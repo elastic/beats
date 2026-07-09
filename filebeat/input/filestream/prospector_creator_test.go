@@ -29,6 +29,20 @@ import (
 )
 
 func TestCreateProspector(t *testing.T) {
+	t.Run("the scanner reuses fingerprints from the input's state table", func(t *testing.T) {
+		tbl := newFileStateTable()
+		p, err := newProspector(defaultConfig(), logptest.NewTestingLogger(t, ""), mustSourceIdentifier("foo-id"), nil, tbl)
+		require.NoError(t, err, "newProspector")
+
+		fp, ok := p.(*fileProspector)
+		require.True(t, ok, "the default config must create a *fileProspector")
+		assert.Same(t, tbl, fp.harvesterState, "the prospector must update the input's state table")
+		w, ok := fp.filewatcher.(*fileWatcher)
+		require.True(t, ok, "the prospector must use a *fileWatcher")
+		s, ok := w.scanner.(*fileScanner)
+		require.True(t, ok, "the watcher must use a *fileScanner")
+		assert.Same(t, tbl, s.harvesterState, "the harvesters fill the table the scanner reads")
+	})
 	t.Run("SetIgnoreInactiveSince", func(t *testing.T) {
 		testCases := map[string]struct {
 			ignore_inactive_since string

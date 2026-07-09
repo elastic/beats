@@ -28,6 +28,7 @@ import (
 type fileStateTable struct {
 	mu      sync.Mutex
 	entries map[string]*openFileState
+	byPath  map[string]*openFileState
 }
 
 // openFileState shares one open file's state with the scanner.
@@ -47,6 +48,7 @@ type openFileState struct {
 func newFileStateTable() *fileStateTable {
 	return &fileStateTable{
 		entries: make(map[string]*openFileState),
+		byPath:  make(map[string]*openFileState),
 	}
 }
 
@@ -58,7 +60,7 @@ func (t *fileStateTable) NewHandle() *openFileState {
 	return &openFileState{table: t}
 }
 
-// Deregister removes h only if it still owns its current key.
+// Deregister removes h's entry and path index entry, each only if h still owns it.
 func (t *fileStateTable) Deregister(h *openFileState) {
 	if t == nil || h == nil {
 		return
@@ -67,6 +69,9 @@ func (t *fileStateTable) Deregister(h *openFileState) {
 	t.mu.Lock()
 	if t.entries[h.name] == h {
 		delete(t.entries, h.name)
+	}
+	if t.byPath[h.desc.Filename] == h {
+		delete(t.byPath, h.desc.Filename)
 	}
 	t.mu.Unlock()
 }
@@ -82,7 +87,7 @@ func (t *fileStateTable) UpdateDescriptor(name string, desc loginp.FileDescripto
 	defer t.mu.Unlock()
 
 	if h, ok := t.entries[name]; ok {
-		h.desc = desc
+		t.setDesc(h, desc)
 	}
 }
 
@@ -102,6 +107,36 @@ func (t *fileStateTable) LookupOSState(name string) (file.StateOS, bool) {
 		return file.StateOS{}, false
 	}
 	return h.os, true
+}
+
+// setDesc stores desc on h and points desc's path at h: the handle that last
+// received a descriptor for a path owns it. The caller holds t.mu.
+func (t *fileStateTable) setDesc(h *openFileState, desc loginp.FileDescriptor) {
+	if old := h.desc.Filename; old != desc.Filename && t.byPath[old] == h {
+		delete(t.byPath, old)
+	}
+	// Reassert ownership even if the path is unchanged: another handle may have
+	// taken the path and then deregistered, dropping the entry.
+	if desc.Filename != "" {
+		t.byPath[desc.Filename] = h
+	}
+	h.desc = desc
+}
+
+// PinnedDescriptor returns the descriptor and file identity for an open harvester.
+// It returns ok=false if the path has no pinned harvester.
+func (t *fileStateTable) PinnedDescriptor(path string) (desc loginp.FileDescriptor, pin file.StateOS, ok bool) {
+	if t == nil {
+		return loginp.FileDescriptor{}, file.StateOS{}, false
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	h, ok := t.byPath[path]
+	if !ok || h.os == (file.StateOS{}) {
+		return loginp.FileDescriptor{}, file.StateOS{}, false
+	}
+	return h.desc, h.os, true
 }
 
 // PinOSState records the open file identity from fstat.
@@ -126,7 +161,7 @@ func (h *openFileState) Publish(name string, desc loginp.FileDescriptor) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	h.desc = desc
+	t.setDesc(h, desc)
 	if t.entries[h.name] == h {
 		delete(t.entries, h.name)
 	}
