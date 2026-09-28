@@ -1707,23 +1707,27 @@ service:
 
 	collector := oteltestcol.New(t, configStr)
 	requireOwnCursorOnly()
+	collector.Shutdown()
 
+	// Count after Shutdown so the first collector's polls aren't taken as restarts.
 	pollsBeforeRestart := map[string]int{}
 	for _, id := range params.InputIDs {
 		pollsBeforeRestart[id] = len(sinceValues(id))
 	}
-	collector.Shutdown()
 
 	oteltestcol.New(t, configStr)
 
-	// Every input must resume from its own stored cursor.
+	// Every input must resume from its own stored cursor. The first poll may be
+	// in flight from the stopped collector, so check at least two.
 	for _, id := range params.InputIDs {
 		require.EventuallyWithTf(t, func(ct *assert.CollectT) {
-			since := sinceValues(id)
-			if !assert.Greater(ct, len(since), pollsBeforeRestart[id]) {
+			since := sinceValues(id)[pollsBeforeRestart[id]:]
+			if !assert.GreaterOrEqual(ct, len(since), 2) {
 				return
 			}
-			assert.Equal(ct, cursorTime, since[pollsBeforeRestart[id]])
+			for _, s := range since {
+				assert.Equal(ct, cursorTime, s)
+			}
 		}, time.Minute, time.Second, "input %s must resume from its stored cursor after the restart", id)
 	}
 	requireOwnCursorOnly()
