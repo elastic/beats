@@ -139,7 +139,6 @@ require (
 	github.com/google/gopacket v1.1.19
 	github.com/googleapis/gax-go/v2 v2.26.2
 	github.com/gorhill/cronexpr v0.0.0-20180427100037-88b0669f7d75
-	github.com/gorilla/handlers v1.5.1
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	github.com/h2non/filetype v1.1.1
 	github.com/hashicorp/go-cleanhttp v0.5.2
