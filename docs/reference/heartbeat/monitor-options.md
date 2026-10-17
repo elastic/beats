@@ -125,11 +125,13 @@ Example:
 stack: preview 9.6+
 ```
 
-Use the `secret_stores` option to read secrets from an external secret store when the monitor runs, instead of writing them in the monitor configuration. Heartbeat supports HashiCorp Vault KV v2 secrets.
+Use the `secret_stores` option to read secrets from an external secret store when the monitor runs, instead of writing them in the monitor configuration. Heartbeat supports HashiCorp Vault KV v2 secrets (`vault`) and CyberArk Central Credential Provider accounts (`cyberark`).
 
 Reference a secret as `vault://<name>@<path>#<field>`, where `<name>` is the `name` of the `secret_stores` entry holding the connection, in any string setting of the monitor. A reference can be part of a longer value, such as `"Bearer vault://prod@my-app/api#token"`. The path is relative to `kv_mount` and can't contain `.` or `..` segments. Percent-encode `#` and `@` in the path or field, as `%23` and `%40`. A reference can also be the value of a [keystore](/reference/heartbeat/keystore.md) or environment variable.
 
-The name selects the connection, so references can use several Vault connections. Heartbeat reports an error for a reference without a name or with a name no entry has. Percent-encode characters of the name that are not allowed in a reference, such as `@`.
+Reference a CyberArk account as `cyberark://<name>@<safe>/<object>#<field>` or `cyberark://<name>@<safe>/<folder>/<object>#<field>`.
+
+The name selects the connection, so references can use several connections. Heartbeat reports an error for a reference without a name or with a name no entry has. Percent-encode characters of the name that are not allowed in a reference, such as `@`.
 
 Example:
 
@@ -153,28 +155,38 @@ Example:
 Each `secret_stores` entry takes these options:
 
 `type`
-:   The secret store type. Must be `vault`.
+:   The secret store type: `vault` or `cyberark`.
 
 `name`
 :   The name that references use to select this entry, as in `vault://prod@my-app/api#token`. Names must be unique.
 
 `address`
-:   The URL of the Vault server. Non-loopback addresses must use `https`. Plain HTTP is allowed only for `localhost`, IPv4 addresses in `127.0.0.0/8`, and the IPv6 address `::1`.
+:   The URL of the Vault or CyberArk CCP server. Non-loopback addresses must use `https`. Plain HTTP is allowed only for `localhost`, IPv4 addresses in `127.0.0.0/8`, and the IPv6 address `::1`.
 
 `namespace`
-:   (Optional) The Vault Enterprise namespace.
+:   (Optional, `vault` only) The Vault Enterprise namespace.
 
 `kv_mount`
-:   (Optional) The mount path of the KV v2 secrets engine. Defaults to `secret`.
+:   (Optional, `vault` only) The mount path of the KV v2 secrets engine. Defaults to `secret`.
+
+`app_id`
+:   (`cyberark` only) The CyberArk Application ID (`AppID`) registered for Heartbeat.
+
+`service_path`
+:   (Optional, `cyberark` only) The CCP web service path. Defaults to `/AIMWebService/api/Accounts`.
 
 `auth`
-:   The authentication method, exactly one of:
+:   The authentication method:
 
-    * `token`: A Vault token.
-    * `approle`: AppRole credentials: `role_id`, `secret_id`, and optionally `mount_path`, which defaults to `approle`.
+    * For `vault` (required, exactly one):
+        * `token`: A Vault token.
+        * `approle`: AppRole credentials: `role_id`, `secret_id`, and optionally `mount_path`, which defaults to `approle`.
+    * For `cyberark` (optional when using mTLS via `ssl` or IP allowlisting):
+        * `token`: A bearer token.
+        * `basic`: HTTP Basic credentials (`username` and `password`).
 
 `ssl`
-:   (Optional) TLS settings of the connection to Vault. You can set `certificate_authorities` to trust a private CA. For a non-loopback Vault address, `verification_mode` must be `full` (the default) or `strict`. These settings only apply to Vault: the `ssl` settings of the monitor apply to the monitored host. See [SSL](/reference/heartbeat/configuration-ssl.md) for the available settings.
+:   (Optional) TLS settings of the connection to the secret store. Use `certificate` and `key` for CyberArk CCP mutual TLS authentication. You can set `certificate_authorities` to trust a private CA. For a non-loopback Vault address, `verification_mode` must be `full` (the default) or `strict`. These settings only apply to Vault: the `ssl` settings of the monitor apply to the monitored host. See [SSL](/reference/heartbeat/configuration-ssl.md) for the available settings.
 
 `allowed_hosts`
 :   (Optional) The hosts that the secrets of this connection can be sent to, as host names or IP addresses, without scheme, port, or path. Refer to [Restrict the hosts that receive secrets](#monitor-secret-stores-allowed-hosts). If you don't set this option, or set it to an empty list, any host can receive the secrets.
