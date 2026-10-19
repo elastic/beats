@@ -186,12 +186,12 @@ Each `secret_stores` entry takes these options:
         * `basic`: HTTP Basic credentials (`username` and `password`).
 
 `ssl`
-:   (Optional) TLS settings of the connection to the secret store. Use `certificate` and `key` for CyberArk CCP mutual TLS authentication. You can set `certificate_authorities` to trust a private CA. For a non-loopback Vault address, `verification_mode` must be `full` (the default) or `strict`. These settings only apply to Vault: the `ssl` settings of the monitor apply to the monitored host. See [SSL](/reference/heartbeat/configuration-ssl.md) for the available settings.
+:   (Optional) TLS settings of the connection to the secret store. Use `certificate` and `key` for CyberArk CCP mutual TLS authentication. You can set `certificate_authorities` to trust a private CA. For a non-loopback secret store address, `verification_mode` must be `full` (the default) or `strict`. These settings only apply to the secret store: the `ssl` settings of the monitor apply to the monitored host. See [SSL](/reference/heartbeat/configuration-ssl.md) for the available settings.
 
 `allowed_hosts`
 :   (Optional) The hosts that the secrets of this connection can be sent to, as host names or IP addresses, without scheme, port, or path. Refer to [Restrict the hosts that receive secrets](#monitor-secret-stores-allowed-hosts). If you don't set this option, or set it to an empty list, any host can receive the secrets.
 
-Heartbeat resolves the references before each run. A secret is read from Vault at most once every 5 minutes and shared by the monitors that use the same connection, so rotated secrets are used within 5 minutes without changing the monitor. On runs that read from Vault, the monitor duration includes the time of the read.
+Heartbeat resolves the references before each run. A secret is read from the secret store at most once every 5 minutes and shared by the monitors that use the same connection, so rotated secrets are used within 5 minutes without changing the monitor. On runs that read from the secret store, the monitor duration includes the time of the read.
 
 If a reference can't be resolved, for example because Vault is unavailable or the path doesn't exist, the monitor reports `down` with the error and tries again on its next run. Failed reads are not retried for 30 seconds.
 

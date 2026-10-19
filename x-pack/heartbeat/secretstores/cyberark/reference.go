@@ -32,11 +32,11 @@ func (r accountRef) String() string {
 func parseReference(content string) (ref accountRef, field string, err error) {
 	// "@" is reserved to select a named secret_stores connection.
 	if strings.Contains(content, "@") {
-		return accountRef{}, "", errors.New(`named connections are not supported yet, percent-encode "@" as %40`)
+		return accountRef{}, "", errors.New(`unexpected @ in account reference, percent-encode "@" as %40`)
 	}
 	rawPath, rawField, ok := strings.Cut(content, "#")
 	if !ok {
-		return accountRef{}, "", errors.New("must have the form cyberark://<safe>/<object>#<field>")
+		return accountRef{}, "", errors.New("must have the form cyberark://<name>@<safe>/<object>#<field>")
 	}
 	if strings.Contains(rawField, "#") {
 		return accountRef{}, "", errors.New(`field must not contain "#", percent-encode it as %23`)
@@ -44,7 +44,7 @@ func parseReference(content string) (ref accountRef, field string, err error) {
 
 	rawSegments := strings.Split(strings.Trim(rawPath, "/"), "/")
 	if len(rawSegments) < 2 || len(rawSegments) > 3 {
-		return accountRef{}, "", errors.New("must have the form cyberark://<safe>/<object>#<field> or cyberark://<safe>/<folder>/<object>#<field>")
+		return accountRef{}, "", errors.New("must have the form cyberark://<name>@<safe>/<object>#<field> or cyberark://<name>@<safe>/<folder>/<object>#<field>")
 	}
 	segments := make([]string, len(rawSegments))
 	for i, rawSeg := range rawSegments {

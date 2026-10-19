@@ -12,9 +12,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
+	"github.com/elastic/beats/v7/heartbeat/monitors/secretstores"
+	conf "github.com/elastic/beats/v7/pkg/config"
 	ucfg "github.com/elastic/go-ucfg"
 )
+
+var defaultScope = secretstores.Scope{Name: "main", AllNames: []string{"main"}}
 
 func newReplaceTestStore(t *testing.T) (*store, *fakeCCP) {
 	t.Helper()
@@ -46,18 +49,18 @@ func textSettings(t *testing.T, cfg *conf.C) map[string]any {
 
 func TestReplaceReferences(t *testing.T) {
 	tests := []struct{ in, want string }{
-		{in: "cyberark://AppSafe/Creds#Content", want: "<AppSafe/Creds#Content>"},
-		{in: "Bearer cyberark://AppSafe/Creds#password", want: "Bearer <AppSafe/Creds#password>"},
-		{in: "cyberark://a/b#c,cyberark://d/e#f", want: "<a/b#c>,<d/e#f>"},
-		{in: "${HOME}:cyberark://a/b#c", want: "${HOME}:<a/b#c>"},
-		{in: "mycyberark://a/b#c", want: "mycyberark://a/b#c"},
-		{in: "x-cyberark://a/b#c", want: "x-cyberark://a/b#c"},
+		{in: "cyberark://main@AppSafe/Creds#Content", want: "<AppSafe/Creds#Content>"},
+		{in: "Bearer cyberark://main@AppSafe/Creds#password", want: "Bearer <AppSafe/Creds#password>"},
+		{in: "cyberark://main@a/b#c,cyberark://main@d/e#f", want: "<a/b#c>,<d/e#f>"},
+		{in: "${HOME}:cyberark://main@a/b#c", want: "${HOME}:<a/b#c>"},
+		{in: "mycyberark://main@a/b#c", want: "mycyberark://main@a/b#c"},
+		{in: "x-cyberark://main@a/b#c", want: "x-cyberark://main@a/b#c"},
 		{in: "vault://a/b#c", want: "vault://a/b#c"},
 		{in: "https://example.com/path#frag", want: "https://example.com/path#frag"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.in, func(t *testing.T) {
-			got, err := replaceReferences(tc.in, func(content string) (string, error) { return "<" + content + ">", nil })
+			got, err := replaceReferences(tc.in, defaultScope, func(content string) (string, error) { return "<" + content + ">", nil })
 			require.NoError(t, err, "replacement must not fail")
 			assert.Equal(t, tc.want, got, "unexpected replacement of %q", tc.in)
 		})
@@ -66,10 +69,10 @@ func TestReplaceReferences(t *testing.T) {
 
 func TestReplace(t *testing.T) {
 	t.Setenv("CYBERARK_TEST_ENV", "from-env")
-	t.Setenv("CYBERARK_TEST_REF", "cyberark://AppSafe/Creds#username")
+	t.Setenv("CYBERARK_TEST_REF", "cyberark://main@AppSafe/Creds#username")
 	s, _ := newReplaceTestStore(t)
-	const user = "cyberark://AppSafe/Creds#username"
-	script := "step('login', () => page.fill('#pw', 'cyberark://AppSafe/Creds#password'))"
+	const user = "cyberark://main@AppSafe/Creds#username"
+	script := "step('login', () => page.fill('#pw', 'cyberark://main@AppSafe/Creds#password'))"
 
 	tests := []struct {
 		name      string
@@ -80,12 +83,12 @@ func TestReplace(t *testing.T) {
 	}{
 		{
 			name: "embedded reference with alias",
-			cfg:  map[string]any{"headers": map[string]any{"Authorization": "Bearer cyberark://AppSafe/Creds#password"}},
+			cfg:  map[string]any{"headers": map[string]any{"Authorization": "Bearer cyberark://main@AppSafe/Creds#password"}},
 			want: map[string]any{"headers": map[string]any{"Authorization": "Bearer s3cr3t"}},
 		},
 		{
 			name: "secret value is not expanded",
-			cfg:  map[string]any{"v": "cyberark://AppSafe/Creds#tricky"},
+			cfg:  map[string]any{"v": "cyberark://main@AppSafe/Creds#tricky"},
 			want: map[string]any{"v": "a${b}c"},
 		},
 		{
@@ -100,7 +103,7 @@ func TestReplace(t *testing.T) {
 		},
 		{
 			name: "base64 setting with references is decoded",
-			cfg:  map[string]any{"ntlm": toBase64(`{"domain": "${CYBERARK_TEST_ENV}", "password": "cyberark://AppSafe/Creds#password"}`)},
+			cfg:  map[string]any{"ntlm": toBase64(`{"domain": "${CYBERARK_TEST_ENV}", "password": "cyberark://main@AppSafe/Creds#password"}`)},
 			want: map[string]any{"ntlm": map[string]any{"domain": "from-env", "password": "s3cr3t"}},
 		},
 		{
@@ -115,7 +118,7 @@ func TestReplace(t *testing.T) {
 		},
 		{
 			name:    "missing field",
-			cfg:     map[string]any{"v": "cyberark://AppSafe/Creds#nope"},
+			cfg:     map[string]any{"v": "cyberark://main@AppSafe/Creds#nope"},
 			wantErr: `cyberark: field "nope" not found in account AppSafe/Creds`,
 		},
 	}
@@ -124,7 +127,7 @@ func TestReplace(t *testing.T) {
 			cfg := newMonitorConfig(t, tc.cfg)
 			before := textSettings(t, cfg)
 
-			got, err := s.Replace(context.Background(), cfg)
+			got, err := s.Replace(context.Background(), cfg, defaultScope)
 			if tc.wantErr != "" {
 				assert.ErrorContains(t, err, tc.wantErr, "replacement must fail")
 				return
@@ -144,7 +147,7 @@ func TestReplace(t *testing.T) {
 }
 
 func TestValidate(t *testing.T) {
-	t.Setenv("CYBERARK_TEST_BAD_REF", "cyberark://bad")
+	t.Setenv("CYBERARK_TEST_BAD_REF", "cyberark://main@bad")
 	s, fc := newReplaceTestStore(t)
 
 	tests := []struct {
@@ -152,16 +155,16 @@ func TestValidate(t *testing.T) {
 		cfg     map[string]any
 		wantErr string
 	}{
-		{name: "valid", cfg: map[string]any{"target": "cyberark://AppSafe/Creds#password"}},
-		{name: "unresolved env", cfg: map[string]any{"target": "${missing.env}:cyberark://AppSafe/Creds#password"}},
-		{name: "inline script", cfg: map[string]any{"source": map[string]any{"inline": map[string]any{"script": "'cyberark://bad'"}}}},
-		{name: "invalid", cfg: map[string]any{"target": "cyberark://AppSafe/Creds"}, wantErr: "cyberark: invalid reference cyberark://AppSafe/Creds"},
-		{name: "invalid in an environment variable", cfg: map[string]any{"target": "${CYBERARK_TEST_BAD_REF}"}, wantErr: "invalid reference cyberark://bad"},
-		{name: "invalid in base64 ntlm", cfg: map[string]any{"ntlm": toBase64("password: cyberark://bad\n")}, wantErr: "invalid reference cyberark://bad"},
+		{name: "valid", cfg: map[string]any{"target": "cyberark://main@AppSafe/Creds#password"}},
+		{name: "unresolved env", cfg: map[string]any{"target": "${missing.env}:cyberark://main@AppSafe/Creds#password"}},
+		{name: "inline script", cfg: map[string]any{"source": map[string]any{"inline": map[string]any{"script": "'cyberark://main@bad'"}}}},
+		{name: "invalid", cfg: map[string]any{"target": "cyberark://main@AppSafe/Creds"}, wantErr: "cyberark: invalid reference to connection"},
+		{name: "invalid in an environment variable", cfg: map[string]any{"target": "${CYBERARK_TEST_BAD_REF}"}, wantErr: "invalid reference to connection"},
+		{name: "invalid in base64 ntlm", cfg: map[string]any{"ntlm": toBase64("password: cyberark://main@bad\n")}, wantErr: "invalid reference to connection"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := s.Validate(newMonitorConfig(t, tc.cfg))
+			err := s.Validate(newMonitorConfig(t, tc.cfg), defaultScope)
 			if tc.wantErr == "" {
 				assert.NoError(t, err, "config must be valid")
 				return

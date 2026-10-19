@@ -23,9 +23,9 @@ import (
 	"regexp"
 	"strings"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
+	conf "github.com/elastic/beats/v7/pkg/config"
 	ucfg "github.com/elastic/go-ucfg"
 )
 
@@ -52,15 +52,15 @@ func NewSchemeReplacer(scheme string) *SchemeReplacer {
 }
 
 // Validate checks all <scheme>://<content> references in cfg using check.
-func (r *SchemeReplacer) Validate(cfg *conf.C, check func(content string) error) error {
+func (r *SchemeReplacer) Validate(cfg *conf.C, scope Scope, check func(content string) error) error {
 	m, _, err := r.referenceSettings(cfg)
 	if err != nil {
 		return err
 	}
 	return walkSettings(m, func(v string) (string, error) {
-		return r.ReplaceString(v, func(content string) (string, error) {
+		return r.ReplaceString(v, scope, func(content string) (string, error) {
 			if err := check(content); err != nil {
-				return "", fmt.Errorf("%s: invalid reference %s://%s: %w", r.scheme, r.scheme, content, err)
+				return "", fmt.Errorf("%s: invalid reference to connection %q: %w", r.scheme, scope.Name, err)
 			}
 			return "", nil
 		})
@@ -70,7 +70,7 @@ func (r *SchemeReplacer) Validate(cfg *conf.C, check func(content string) error)
 // Replace returns a copy of cfg with all <scheme>://<content> references
 // replaced by the values returned by resolve. Without references, cfg is
 // returned as is.
-func (r *SchemeReplacer) Replace(cfg *conf.C, resolve func(content string) (string, error)) (*conf.C, error) {
+func (r *SchemeReplacer) Replace(cfg *conf.C, scope Scope, resolve func(content string) (string, error)) (*conf.C, error) {
 	m, resolveErr, err := r.referenceSettings(cfg)
 	if err != nil {
 		return nil, err
@@ -82,11 +82,16 @@ func (r *SchemeReplacer) Replace(cfg *conf.C, resolve func(content string) (stri
 		return nil, fmt.Errorf("could not read monitor config: %w", resolveErr)
 	}
 
+	var replaced bool
 	err = walkSettings(m, func(v string) (string, error) {
-		return r.ReplaceString(v, resolve)
+		return r.ReplaceString(v, scope, func(content string) (string, error) { replaced = true; return resolve(content) })
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	if !replaced {
+		return cfg, nil
 	}
 
 	// No VarExp: resolved values must stay literal. PathSep("") keeps keys
@@ -100,14 +105,22 @@ func (r *SchemeReplacer) Replace(cfg *conf.C, resolve func(content string) (stri
 
 // ReplaceString replaces all <scheme>://<content> references in s with the
 // values returned by resolve, called with the text after "<scheme>://".
-func (r *SchemeReplacer) ReplaceString(s string, resolve func(content string) (string, error)) (string, error) {
+func (r *SchemeReplacer) ReplaceString(s string, scope Scope, resolve func(content string) (string, error)) (string, error) {
 	var firstErr error
 	out := r.pattern.ReplaceAllStringFunc(s, func(expr string) string {
 		if firstErr != nil {
 			return expr
 		}
 		sm := r.pattern.FindStringSubmatch(expr)
-		v, err := resolve(sm[2])
+		content, mine, err := scope.Claim(sm[2])
+		if err != nil {
+			firstErr = fmt.Errorf("%s: invalid reference: %w", r.scheme, err)
+			return expr
+		}
+		if !mine {
+			return expr
+		}
+		v, err := resolve(content)
 		if err != nil {
 			firstErr = err
 			return expr

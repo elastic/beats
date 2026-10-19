@@ -6,11 +6,10 @@ package cyberark
 
 import (
 	"errors"
-	"fmt"
-	"net/url"
+	"github.com/elastic/beats/v7/heartbeat/monitors/secretstores"
 	"strings"
 
-	"github.com/elastic/elastic-agent-libs/transport/tlscommon"
+	"github.com/elastic/beats/v7/pkg/transport/tlscommon"
 )
 
 const defaultServicePath = "/AIMWebService/api/Accounts"
@@ -42,12 +41,8 @@ func defaultConfig() config {
 }
 
 func (c *config) validate() error {
-	if c.Address == "" {
-		return errors.New("'address' is required")
-	}
-	u, err := url.Parse(c.Address)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return fmt.Errorf("'address' must be an http or https URL, got %q", c.Address)
+	if err := secretstores.ValidateAddress(c.Address, c.SSL); err != nil {
+		return err
 	}
 	if strings.TrimSpace(c.AppID) == "" {
 		return errors.New("'app_id' is required")
