@@ -1006,6 +1006,30 @@ func TestRunDrainsProducersOnShutdown(t *testing.T) {
 		assert.NoError(t, ms.Close(), "closing metricset must succeed")
 	}()
 
+	// Seed a stale entry that no scan will reach. It is older than
+	// scanStart, so a purge triggered by the cancelled scan would delete it.
+	// The bucket is reference counted, so keeping this handle open also
+	// keeps the DB available after ms.Close().
+	seedBucket, err := datastore.OpenBucket(
+		bucketName,
+		ms.GetPath(),
+		logptest.NewTestingLogger(t, ""),
+	)
+	require.NoError(t, err, "opening seed bucket must succeed")
+	defer func() {
+		assert.NoError(t, seedBucket.Close(), "closing seed bucket must succeed")
+	}()
+	stalePath := filepath.Join(dir, "stale-not-scanned")
+	require.NoError(
+		t,
+		store(seedBucket, &Event{
+			Timestamp: time.Now().Add(-time.Hour).UTC(),
+			Path:      stalePath,
+			Action:    Created,
+		}),
+		"seeding stale entry must succeed",
+	)
+
 	releaseReader := make(chan struct{})
 	waitingReader := make(chan struct{})
 	reader := &stubProducer{
@@ -1065,6 +1089,24 @@ func TestRunDrainsProducersOnShutdown(t *testing.T) {
 		t,
 		ms.scanChan,
 		"scanChan must be drained until closed before MetricSet.Run returns",
+	)
+	assert.Empty(
+		t,
+		reporter.events,
+		"no events must be reported once reporter.Done() is closed",
+	)
+	assert.Empty(
+		t,
+		reporter.errors,
+		"no errors must be reported once reporter.Done() is closed",
+	)
+
+	stale, err := load(seedBucket, stalePath)
+	require.NoError(t, err, "loading stale entry must succeed")
+	assert.NotNil(
+		t,
+		stale,
+		"cancelled scan must not purge entries older than scanStart",
 	)
 }
 

@@ -153,16 +153,32 @@ func (ms *MetricSet) Run(reporter mb.PushReporterV2) {
 				continue
 			}
 
+			// select picks randomly among ready cases, so re-check Done
+			// before touching the datastore.
+			if isDone(reporter) {
+				ms.drain()
+				return
+			}
 			ms.reportEvent(reporter, &event)
 		case event, ok := <-ms.scanChan:
 			if !ok {
 				ms.scanChan = nil
+				// A scanner aborted by Done closes its channel too; that is
+				// not a completed scan, so purging would delete live keys.
+				if isDone(reporter) {
+					ms.drain()
+					return
+				}
 				// When the scan completes purge datastore keys that no longer
 				// exist on disk based on being older than scanStart.
 				ms.purgeDeleted(reporter)
 				continue
 			}
 
+			if isDone(reporter) {
+				ms.drain()
+				return
+			}
 			ms.reportEvent(reporter, &event)
 		case <-reporter.Done():
 			// Drain and discard remaining events until both producers close their
@@ -171,6 +187,16 @@ func (ms *MetricSet) Run(reporter mb.PushReporterV2) {
 			ms.drain()
 			return
 		}
+	}
+}
+
+// isDone reports whether reporter.Done() is closed.
+func isDone(reporter mb.PushReporterV2) bool {
+	select {
+	case <-reporter.Done():
+		return true
+	default:
+		return false
 	}
 }
 
