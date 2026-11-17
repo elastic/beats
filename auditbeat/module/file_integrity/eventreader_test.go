@@ -442,26 +442,64 @@ func TestEventReaderStopsWhenEventChannelFull(t *testing.T) {
 		)
 	}
 
-	assert.Eventually(
+	require.Positive(
 		t,
-		func() bool { return len(events) > 0 },
+		cap(events),
+		"event channel must be buffered for this test",
+	)
+
+	// Wait until the buffer is full. Nothing reads from events, so the
+	// producer ends up blocked sending the next event (each file generates
+	// more than one event, so there is always another one pending).
+	require.Eventually(
+		t,
+		func() bool { return len(events) == cap(events) },
 		5*time.Second,
 		10*time.Millisecond,
 		"event channel buffer must fill before shutdown",
 	)
 
+	// The blocked send cannot be observed directly, give the producer time
+	// to pick the next event and block on the full channel.
+	time.Sleep(200 * time.Millisecond)
+	require.Equal(
+		t,
+		cap(events),
+		len(events),
+		"event channel must still be full before shutdown",
+	)
+
 	close(done)
 
+	// The producer must give up the blocked send because of done, so no
+	// further event is pushed: exactly cap(events) buffered events remain
+	// and the channel is closed right after them.
 	timer := time.NewTimer(5 * time.Second)
 	defer timer.Stop()
-	for {
+	for i := range cap(events) {
 		select {
 		case _, ok := <-events:
-			if !ok {
-				return
-			}
+			require.True(
+				t,
+				ok,
+				"buffered event %d must be readable before close",
+				i,
+			)
 		case <-timer.C:
-			t.Fatal("event reader did not close event channel after done closed")
+			t.Fatal("timed out reading buffered events after done closed")
 		}
+	}
+
+	select {
+	case ev, ok := <-events:
+		assert.False(
+			t,
+			ok,
+			"event channel must be closed after draining its buffer, "+
+				"got extra event for %q",
+			ev.Path,
+		)
+	case <-timer.C:
+		t.Fatal("event reader did not close event channel after done closed")
 	}
 }
