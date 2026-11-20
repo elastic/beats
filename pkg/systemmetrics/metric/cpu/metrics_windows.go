@@ -47,27 +47,18 @@ func Get(m *Monitor) (CPUMetrics, error) {
 }
 
 func getUsingSystemTimes() (CPUMetrics, error) {
-	idle, kernel, user, err := windows.GetSystemTimes()
+	cpus, err := windows.NtQuerySystemProcessorPerformanceInformation()
 	if err != nil {
-		return CPUMetrics{}, fmt.Errorf("call to GetSystemTimes failed: %w", err)
+		return CPUMetrics{}, fmt.Errorf("call to NtQuerySystemProcessorPerformanceInformation failed: %w", err)
 	}
 
 	globalMetrics := CPUMetrics{}
-	//convert from duration to ticks
-	idleMetric := uint64(idle / time.Millisecond)  //nolint:gosec // G115 — system time values are non-negative
-	sysMetric := uint64(kernel / time.Millisecond) //nolint:gosec // G115 — system time values are non-negative
-	userMetrics := uint64(user / time.Millisecond) //nolint:gosec // G115 — system time values are non-negative
-	globalMetrics.totals.Idle = opt.UintWith(idleMetric)
-	globalMetrics.totals.Sys = opt.UintWith(sysMetric)
-	globalMetrics.totals.User = opt.UintWith(userMetrics)
-
-	// get per-cpu data
-	cpus, err := windows.NtQuerySystemProcessorPerformanceInformation()
-	if err != nil {
-		return CPUMetrics{}, fmt.Errorf("catll to NtQuerySystemProcessorPerformanceInformation failed: %w", err)
-	}
+	var idle, kernel, user time.Duration
 	globalMetrics.list = make([]CPU, 0, len(cpus))
 	for _, cpu := range cpus {
+		idle += cpu.IdleTime
+		kernel += cpu.KernelTime
+		user += cpu.UserTime
 		idleMetric := uint64(cpu.IdleTime / time.Millisecond)  //nolint:gosec // G115 — CPU time values are non-negative
 		sysMetric := uint64(cpu.KernelTime / time.Millisecond) //nolint:gosec // G115 — CPU time values are non-negative
 		userMetrics := uint64(cpu.UserTime / time.Millisecond) //nolint:gosec // G115 — CPU time values are non-negative
@@ -77,6 +68,10 @@ func getUsingSystemTimes() (CPUMetrics, error) {
 			User: opt.UintWith(userMetrics),
 		})
 	}
+
+	globalMetrics.totals.Idle = opt.UintWith(uint64(idle / time.Millisecond))
+	globalMetrics.totals.Sys = opt.UintWith(uint64(kernel / time.Millisecond))
+	globalMetrics.totals.User = opt.UintWith(uint64(user / time.Millisecond))
 
 	return globalMetrics, nil
 }

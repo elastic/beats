@@ -22,15 +22,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"syscall"
+	"time"
 	"unsafe"
 
 	xsyswindows "golang.org/x/sys/windows"
 
 	"github.com/elastic/beats/v7/pkg/opt"
 	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/resolve"
-	gowindows "github.com/elastic/go-windows"
 	"github.com/elastic/gosigar/sys/windows"
 )
 
@@ -405,13 +404,19 @@ func getProcCredName(pid int) (string, error) {
 }
 
 func getIdleProcessTime() (float64, float64, error) {
-	idle, kernel, user, err := gowindows.GetSystemTimes()
+	cpus, err := windows.NtQuerySystemProcessorPerformanceInformation()
 	if err != nil {
 		return 0, 0, toNonFatal(err)
 	}
 
-	// Average by cpu because GetSystemTimes returns summation of across all cpus
-	numCpus := float64(runtime.NumCPU())
+	var idle, kernel, user time.Duration
+	for _, cpu := range cpus {
+		idle += cpu.IdleTime
+		kernel += cpu.KernelTime
+		user += cpu.UserTime
+	}
+
+	numCpus := float64(len(cpus))
 	idleTime := float64(idle) / numCpus
 	kernelTime := float64(kernel) / numCpus
 	userTime := float64(user) / numCpus
