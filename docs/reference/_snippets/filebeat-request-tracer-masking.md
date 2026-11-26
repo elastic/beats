@@ -11,7 +11,7 @@ Names of query parameters and body fields are matched without regard to case, un
 
 When the tracer masks a value in a query string, a form body or a JSON body, it writes that text again: query and form parameters are sorted, and in a JSON body object keys are sorted and whitespace is removed. To do this it decodes the whole body, which adds CPU and memory use for large responses while the tracer is on.
 
-The tracer does not mask:
+The tracer does not mask, by name:
 
 - Credentials in body fields, query parameters or headers that have other names.
 - Headers whose names join a credential word to another word without a separator, such as `X-AuthToken`. Header names are case-insensitive and the HTTP client changes their case, so the tracer can see `X-Authtoken`, which it does not recognize.

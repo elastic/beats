@@ -1056,6 +1056,12 @@ stack: ga 9.7+
 ::::{include} /reference/_snippets/filebeat-request-tracer-masking.md
 ::::
 
+The tracer also masks, in headers, URLs, and request and response bodies of any type, the value of the `jamf_password` setting, if it is at least eight characters long.
+
+
+::::{include} /reference/_snippets/filebeat-request-tracer-secret-masking.md
+::::
+
 
 ### `tracer.filename` [_tracer_filename_2]
 
@@ -1574,6 +1580,12 @@ stack: ga 9.7+
 ```
 
 ::::{include} /reference/_snippets/filebeat-request-tracer-masking.md
+::::
+
+The tracer also masks, in headers, URLs, and request and response bodies of any type, the values of the `okta_token` and `oauth2.client.secret` settings, if they are at least eight characters long.
+
+
+::::{include} /reference/_snippets/filebeat-request-tracer-secret-masking.md
 ::::
 
 

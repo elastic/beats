@@ -874,6 +874,12 @@ stack: ga 9.7+
 ::::{include} /reference/_snippets/filebeat-request-tracer-masking.md
 ::::
 
+The tracer also masks, in headers, URLs, and request and response bodies of any type, the values of the `auth.basic.password`, `auth.oauth2.client.secret`, `auth.oauth2.password`, `auth.aws.secret_access_key` and `auth.aws.session_token` settings, if they are at least eight characters long.
+
+
+::::{include} /reference/_snippets/filebeat-request-tracer-secret-masking.md
+::::
+
 
 ## `request.tracer.filename` [_request_tracer_filename]
 
