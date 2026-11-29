@@ -321,11 +321,30 @@ An example config is shown below:
 stack: ga 9.7.0+
 ```
 
-The maximum number of bytes, after any gzip decompression, that a [`decoding`](#input-azure-blob-storage-decoding) codec will read from a single blob. This bounds the memory and processing used for each blob, since codecs may buffer the whole blob in memory. The default is `256MiB`. If it is unset or `0` the default is used, and the limit cannot be switched off, so set a larger value if you need to read larger blobs. It does not apply when no `decoding` codec is configured.
+The maximum number of bytes that a [`decoding`](#input-azure-blob-storage-decoding) codec reads from a single blob, counted after any gzip decompression. This bounds the memory and processing used for each blob, since codecs may buffer the whole blob in memory. The default is `256MiB`. Setting it to `0` also uses the default. The limit can't be turned off, so increase the value if you need to read larger blobs.
+
+This setting has no effect when no `decoding` codec is configured.
 
 A blob that is larger than the limit fails to decode and is reported as an error. A blob that has failed this way is not marked as processed, so it is read again at each poll until the limit is raised or the blob is removed. With the CSV codec the rows that were read before the limit was reached are published each time. With the parquet codec nothing is published.
 
 This attribute can be specified at the root level of the configuration and at the container level. A container that does not set it uses the root level value, and this does not depend on whether the container sets its own `decoding` options.
+
+```yaml
+filebeat.inputs:
+- type: azure-blob-storage
+  id: my-azureblobstorage-id
+  enabled: true
+  account_name: some_account
+  auth.shared_credentials.account_key: some_key
+  decoding.codec.csv.enabled: true
+  max_decode_bytes: 512MiB
+  containers:
+  - name: container_1
+  - name: container_2
+    max_decode_bytes: 1GiB
+```
+
+In this example `container_1` uses the root level CSV codec and a limit of 512MiB. `container_2` also uses the root level CSV codec, with a limit of 1GiB.
 
 
 ## `file_selectors` [attrib-file_selectors]
