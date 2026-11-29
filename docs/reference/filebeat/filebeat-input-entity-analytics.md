@@ -51,8 +51,6 @@ If a full synchronization fails, it is retried after `update_interval`. The wait
 * After a failed full synchronization, the status stays degraded until a full synchronization succeeds.
 * After a failed incremental synchronization, it stays degraded until a later synchronization of either kind succeeds.
 
-The legacy implementation works in the same way. In earlier releases, it retries a failed full synchronization only after `sync_interval`, and a successful incremental synchronization clears the degraded status.
-
 {applies_to}`stack: preview 9.5.8+` The input also reports a degraded status when a synchronization is incomplete: it finishes but could not collect some data, for example when some Okta enrichment requests still fail after retrying. Its changes are kept, and the missing data is collected again by the next full synchronization, so the status stays degraded until a full synchronization succeeds, and an incomplete full synchronization is not retried early.
 
 Defaults to `false`. The Okta, Microsoft Entra ID and Active Directory integration packages set this to `true` by default.
@@ -64,6 +62,17 @@ With `use_minimal_state: true`, the HTTP settings (`request.*` for Jamf and Okta
 - For Azure Active Directory, `timeout` defaults to 90 seconds, and the `expand.*` options are not supported.
 
 In earlier patch releases of 9.5 and 9.6, these settings were ignored when `use_minimal_state` is `true`.
+
+
+### Failed synchronizations [_failed_synchronizations]
+
+```{applies_to}
+stack: preview 9.5.8+
+```
+
+When `use_minimal_state` is `false`, failed synchronizations are handled as described for [`use_minimal_state`](#_use_minimal_state). A failed full synchronization is retried after `update_interval`, and the wait doubles after each further failure, up to `sync_interval`. The status stays degraded until a full synchronization succeeds, even if incremental updates succeed in the meantime. A panic during a synchronization is logged and handled as a failed synchronization.
+
+In earlier versions, the legacy implementation retries a failed full synchronization only after `sync_interval`, a successful incremental update clears the degraded status, and a panic stops the input.
 
 
 ## Common options [filebeat-input-entity-analytics-common-options]
@@ -400,6 +409,8 @@ The interval in which full synchronizations should occur. The interval must be l
 #### `update_interval` [_update_interval]
 
 The interval in which incremental updates should occur. The interval must be shorter than the full synchronization interval (`sync_interval`). Expressed as a duration string (e.g., 1m, 3h, 24h). Defaults to `15m` (15 minutes).
+
+{applies_to}`stack: preview 9.5.8+` A failed full synchronization is retried after this interval. See [Failed synchronizations](#_failed_synchronizations).
 
 
 ## Azure Active Directory (`azure-ad`) [provider-azure-ad]
@@ -746,6 +757,8 @@ The interval in which full synchronizations should occur. The interval must be l
 
 The interval in which incremental updates should occur. The interval must be shorter than the full synchronization interval (`sync_interval`). Expressed as a duration string (e.g., 1m, 3h, 24h). Defaults to `15m` (15 minutes).
 
+{applies_to}`stack: preview 9.5.8+` A failed full synchronization is retried after this interval. See [Failed synchronizations](#_failed_synchronizations).
+
 
 #### `login_endpoint` [_login_endpoint]
 
@@ -977,6 +990,8 @@ The interval in which full synchronizations should occur. The interval must be l
 #### `update_interval` [_update_interval_3]
 
 The interval in which incremental updates should occur. The interval must be shorter than the full synchronization interval (`sync_interval`). Expressed as a duration string (e.g., 1m, 3h, 24h). Defaults to `15m` (15 minutes).
+
+{applies_to}`stack: preview 9.5.8+` A failed full synchronization is retried after this interval. See [Failed synchronizations](#_failed_synchronizations).
 
 #### `request.redirect.forward_headers` [_jamf_request_redirect_forward_headers]
 
@@ -1452,6 +1467,8 @@ The interval in which full synchronizations should occur. The interval must be l
 #### `update_interval` [_update_interval_4]
 
 The interval in which incremental updates should occur. The interval must be shorter than the full synchronization interval (`sync_interval`). Expressed as a duration string (e.g., 1m, 3h, 24h). Defaults to `15m` (15 minutes).
+
+{applies_to}`stack: preview 9.5.8+` A failed full synchronization is retried after this interval. See [Failed synchronizations](#_failed_synchronizations).
 
 
 #### `limit_window` [_limit_window]

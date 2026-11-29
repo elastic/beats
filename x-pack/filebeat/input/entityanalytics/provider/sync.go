@@ -22,7 +22,10 @@ import (
 // SyncLoop schedules the full syncs and incremental updates of a provider
 // that does not use minimal state.
 type SyncLoop struct {
-	Logger  *logp.Logger
+	// Logger receives the loop's log messages, including the stack of a
+	// panic in a sync.
+	Logger *logp.Logger
+	// Metrics are updated after each full sync and incremental update.
 	Metrics SyncMetrics
 
 	// SyncInterval and UpdateInterval are the configured intervals between
@@ -33,6 +36,10 @@ type SyncLoop struct {
 	// last incremental update before the loop starts, or zero.
 	LastSync, LastUpdate time.Time
 
+	// FullSync and IncrementalUpdate run a single full sync or incremental
+	// update. They are called from the goroutine that calls Run. A sync
+	// stopped by the input's cancellation should return an error that wraps
+	// context.Canceled, so that it is not reported as a failure.
 	FullSync          func() error
 	IncrementalUpdate func() error
 }

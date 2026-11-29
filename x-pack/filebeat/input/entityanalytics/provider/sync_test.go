@@ -170,27 +170,54 @@ func TestSyncLoop_IncrementalUpdateStatus(t *testing.T) {
 	}
 }
 
-// TestSyncLoop_Interrupted checks that a sync interrupted by the input's
-// cancellation does not degrade the input.
+// TestSyncLoop_Interrupted checks that a full sync or an incremental update
+// interrupted by the input's cancellation is counted as an error but does
+// not degrade the input.
 func TestSyncLoop_Interrupted(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		l := newTestSyncLoop(t, time.Hour, time.Minute)
-		l.FullSync = func() error {
-			cancel()
-			return ctx.Err()
-		}
-		rec := &statusRecorder{}
-		err := l.Run(v2.Context{Logger: l.Logger, ID: t.Name(), Cancelation: ctx}.WithStatusReporter(rec))
-		if err != nil {
-			t.Errorf("Run = %v; want nil", err)
-		}
-		for _, u := range rec.updates {
-			if u.status == status.Degraded {
-				t.Errorf("status %v %q reported for an interrupted sync", u.status, u.msg)
-			}
-		}
-	})
+	tests := []struct {
+		name                       string
+		full                       bool
+		wantSyncErr, wantUpdateErr uint64
+	}{
+		{name: "full_sync", full: true, wantSyncErr: 1},
+		{name: "incremental_update", full: false, wantUpdateErr: 1},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				l := newTestSyncLoop(t, time.Hour, time.Minute)
+				interrupt := func() error {
+					cancel()
+					return ctx.Err()
+				}
+				// Only the interrupted kind of sync is due at the start.
+				if test.full {
+					l.LastUpdate = time.Now()
+					l.FullSync = interrupt
+				} else {
+					l.LastSync = time.Now()
+					l.IncrementalUpdate = interrupt
+				}
+				rec := &statusRecorder{}
+				err := l.Run(v2.Context{Logger: l.Logger, ID: t.Name(), Cancelation: ctx}.WithStatusReporter(rec))
+				if err != nil {
+					t.Errorf("Run = %v; want nil", err)
+				}
+				for _, u := range rec.updates {
+					if u.status == status.Degraded {
+						t.Errorf("status %v %q reported for an interrupted sync", u.status, u.msg)
+					}
+				}
+				if got := l.Metrics.SyncError.Get(); got != test.wantSyncErr {
+					t.Errorf("sync_error = %d; want %d", got, test.wantSyncErr)
+				}
+				if got := l.Metrics.UpdateError.Get(); got != test.wantUpdateErr {
+					t.Errorf("update_error = %d; want %d", got, test.wantUpdateErr)
+				}
+			})
+		})
+	}
 }
 
 // TestRetryBackoff checks the doubling, the cap and the reset of the full

@@ -26,7 +26,8 @@ import (
 func TestLegacyInput_RunFullSyncRetry(t *testing.T) {
 	// Provider requests fail quickly, since the server closes every
 	// connection.
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	var lc net.ListenConfig
+	l, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("failed to listen: %v", err)
 	}
