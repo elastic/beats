@@ -123,7 +123,7 @@ When using `managed_identity` authentication, the managed identity must have the
 ### Workload identity federation (processor v2)
 
 ```{applies_to}
-stack: ga 9.7
+stack: ga =9.4, ga 9.7
 ```
 
 For the prerequisites and the identity settings you need to set, refer to [Workload identity federation](#_workload_identity).
@@ -151,12 +151,12 @@ The following authentication types are supported:
 - **`connection_string`** (default if `auth_type` is not specified): Uses Azure Event Hubs and Storage Account connection strings.
 - {applies_to}`stack: ga 9.3.0` **`client_secret`**: Uses Azure Active Directory service principal with client secret credentials.
 - {applies_to}`stack: ga 9.2.6+` {applies_to}`stack: ga 8.19.12+` **`managed_identity`**: Uses Azure Managed Identity. Supports both system-assigned and user-assigned managed identities. Available starting from {{filebeat}} 9.2.6 and later, 9.3.1 and later, 9.4.0 and later, and {{stack}} 8.19.12 and later.
-- {applies_to}`stack: ga 9.7` **`workload_identity`**: Uses a projected Kubernetes service account token for [workload identity federation](#_workload_identity). Requires processor v2.
+- {applies_to}`stack: ga =9.4, ga 9.7` **`workload_identity`**: Uses a projected Kubernetes service account token for [workload identity federation](#_workload_identity). Requires processor v2.
 
 ### Workload identity federation [_workload_identity]
 
 ```{applies_to}
-stack: ga 9.7
+stack: ga =9.4, ga 9.7
 ```
 
 Use workload identity federation to read Event Hubs and write Blob checkpoints from Kubernetes, including clusters outside Azure, without client secrets or connection strings.
@@ -230,7 +230,7 @@ Valid values include:
 - `connection_string` (default): Uses connection string authentication. You _must_ provide a [`connection_string`](#_connection_string).
 - `client_secret`: Uses Azure Active Directory service principal with client secret credentials.
 - {applies_to}`stack: ga 9.2.6+` {applies_to}`stack: ga 8.19.12+` `managed_identity`: Uses Azure Managed Identity. Ideal for workloads running on Azure infrastructure. Available starting from {{filebeat}} 9.2.6 and later, 9.3.1 and later, 9.4.0 and later, and {{stack}} 8.19.12 and later.
-- {applies_to}`stack: ga 9.7` `workload_identity`: Uses [workload identity federation](#_workload_identity) for both Event Hubs and Blob Storage. Requires processor v2.
+- {applies_to}`stack: ga =9.4, ga 9.7` `workload_identity`: Uses [workload identity federation](#_workload_identity) for both Event Hubs and Blob Storage. Requires processor v2.
 
 ### `connection_string` [_connection_string]
 
@@ -259,7 +259,7 @@ stack: ga 9.3.0
 
 The Azure Active Directory tenant ID. Required when using `client_secret` authentication for Event Hub or Storage Account.
 
-{applies_to}`stack: ga 9.7` With `workload_identity`, refer to [identity settings](#_workload_identity).
+{applies_to}`stack: ga =9.4, ga 9.7` With `workload_identity`, refer to [identity settings](#_workload_identity).
 
 ### `client_id` [_client_id]
 
@@ -269,12 +269,12 @@ stack: ga 9.3.0
 
 The Azure Active Directory application (client) ID. Required when using `client_secret` authentication for Event Hub or Storage Account.
 
-{applies_to}`stack: ga 9.7` With `workload_identity`, refer to [identity settings](#_workload_identity).
+{applies_to}`stack: ga =9.4, ga 9.7` With `workload_identity`, refer to [identity settings](#_workload_identity).
 
 ### `federated_token_file` [_federated_token_file]
 
 ```{applies_to}
-stack: ga 9.7
+stack: ga =9.4, ga 9.7
 ```
 
 The path to the projected Kubernetes service account token file inside the {{filebeat}} container. Used only with `auth_type: workload_identity`. If you don't set this option, {{filebeat}} reads the path from the `AZURE_FEDERATED_TOKEN_FILE` environment variable. For identity settings and deployment prerequisites, refer to [Workload identity federation](#_workload_identity).
