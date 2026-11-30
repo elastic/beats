@@ -702,6 +702,12 @@ func (s *fileScanner) walk(g *walkGroup, sink walkSink) {
 
 			isDir := e.IsDir()
 			isSymlink := e.Type()&os.ModeSymlink != 0
+
+			// skip symlinks if they're disabled
+			if !s.cfg.Symlinks && isSymlink {
+				continue
+			}
+
 			if !isDir && !isSymlink {
 				continue
 			}
@@ -909,22 +915,24 @@ func (s *fileScanner) getIngestTarget(filename string) (it ingestTarget, err err
 		return it, fmt.Errorf("file %q is a directory", it.filename)
 	}
 
-	symlink := info.Mode()&os.ModeSymlink > 0
-
+	leafSymlink := info.Mode()&os.ModeSymlink > 0
 	// we don't need to process empty files
-	if !symlink && info.Size() == 0 {
+	if !leafSymlink && info.Size() == 0 {
 		return it, errFileEmpty
 	}
 
 	it.info = commonfile.ExtendFileInfo(info)
-	it.symlink = symlink
+	it.symlink = leafSymlink
 
-	if it.symlink {
-		if !s.cfg.Symlinks {
+	if !s.cfg.Symlinks {
+		if it.symlink {
 			return it, fmt.Errorf("file %q is a symlink and they're disabled", it.filename)
 		}
+		return it, nil
+	}
 
-		// now we know it's a symlink, we stat with link resolution
+	if leafSymlink {
+		// now we know the leaf is a symlink, we stat with link resolution
 		info, err := os.Stat(it.filename)
 		if err != nil {
 			return it, fmt.Errorf("failed to stat the symlink %q: %w", it.filename, err)
@@ -940,7 +948,21 @@ func (s *fileScanner) getIngestTarget(filename string) (it ingestTarget, err err
 			s.log.Debugf("finding path to original file has failed %s: %+v", it.filename, err)
 			it.originalFilename = it.filename
 		}
+	} else if baseDir := s.baseDir(it.filename); filepath.Dir(it.filename) != baseDir {
+		// Resolve the base dir symlink independently so ancestors that are a
+		// symlink (like /var, /tmp, etc on macOS) do not flag a path as symlink.
+		rel := strings.TrimPrefix(it.filename, baseDir)
+		resolvedBase, baseErr := filepath.EvalSymlinks(baseDir)
+		orig, evalErr := filepath.EvalSymlinks(it.filename)
+		if evalErr != nil || baseErr != nil {
+			s.log.Debugf("finding path to original file has failed %s: %+v", it.filename, evalErr)
+		} else if orig != filepath.Join(resolvedBase, rel) {
+			it.symlink = true
+			it.originalFilename = orig
+		}
+	}
 
+	if it.symlink {
 		if s.isFileExcluded(it.originalFilename) {
 			return it, ignoredFileError(fmt.Sprintf("file %q->%q is excluded from ingestion", it.filename, it.originalFilename))
 		}
@@ -951,6 +973,34 @@ func (s *fileScanner) getIngestTarget(filename string) (it ingestTarget, err err
 	}
 
 	return it, nil
+}
+
+// baseDir returns the configured base directory for filename: the shortest
+// matching walkGroup root when filename falls under a glob walk group, or
+// filepath.Dir(filename) for a literal path.
+func (s *fileScanner) baseDir(filename string) string {
+	var base string
+	for root := range s.walkGroups {
+		if isUnderRoot(filename, root) {
+			if base == "" || len(root) < len(base) {
+				base = root
+			}
+		}
+	}
+	if base != "" {
+		return base
+	}
+	return filepath.Dir(filename)
+}
+
+func isUnderRoot(path, root string) bool {
+	if !strings.HasPrefix(path, root) || len(path) <= len(root) {
+		return false
+	}
+	if root[len(root)-1] == filepath.Separator {
+		return true
+	}
+	return path[len(root)] == filepath.Separator
 }
 
 // toFileDescriptor builds a FileDescriptor for the given ingest target.
