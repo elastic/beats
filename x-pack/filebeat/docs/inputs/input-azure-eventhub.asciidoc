@@ -173,31 +173,10 @@ The input reads the projected token directly without a managed identity endpoint
 
 === Required permissions
 
-When using `client_secret`, `managed_identity`, or `workload_identity` authentication, the identity needs the following Azure RBAC permissions:
+When using `client_secret`, `managed_identity`, or `workload_identity` authentication, assign these built-in Azure RBAC roles to the identity:
 
-**For Azure Event Hubs:**
-
-- `Azure Event Hubs Data Receiver` role on the Event Hubs namespace or Event Hub
-
-- Alternatively, a custom role with the following permissions:
-
-  - `Microsoft.EventHub/namespaces/eventhubs/read`
-
-  - `Microsoft.EventHub/namespaces/eventhubs/consumergroups/read`
-
-**For Azure Storage Account:**
-
-- `Storage Blob Data Contributor` role scoped to the checkpoint container or storage account. Container scope limits access to that container and its blobs. You can assign the role at the container scope before the container exists. The input creates the container if needed.
-
-- Alternatively, a custom role with the following permissions:
-
-  - `Microsoft.Storage/storageAccounts/blobServices/containers/read`
-
-  - `Microsoft.Storage/storageAccounts/blobServices/containers/write`
-
-  - `Microsoft.Storage/storageAccounts/blobServices/containers/delete`
-
-  - `Microsoft.Storage/storageAccounts/blobServices/generateUserDelegationKey/action`
+- Assign `Azure Event Hubs Data Receiver` at the Event Hub or Event Hubs namespace scope.
+- Assign `Storage Blob Data Contributor` at the checkpoint container or storage account scope. Container scope limits access to that container and its blobs. You can assign the role at the container scope before the container exists. The input creates the container if needed.
 
 For detailed instructions on how to set up an Azure AD service principal and configure permissions, refer to the official Microsoft documentation:
 
