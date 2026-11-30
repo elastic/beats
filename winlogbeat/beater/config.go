@@ -41,6 +41,21 @@ type settings struct {
 	RegistryFile string
 	// OverwritePipelines mirrors winlogbeat.overwrite_pipelines.
 	OverwritePipelines bool
+	// Ignored lists the Filebeat-only settings that were present and dropped.
+	Ignored []string
+}
+
+// filebeatOnlyKeys are settings the Filebeat beater acts on or rejects, but
+// that Winlogbeat has never had. Winlogbeat ignored unknown settings before it
+// ran on the Filebeat beater, so they are dropped rather than passed through.
+var filebeatOnlyKeys = []string{
+	"inputs",
+	"modules",
+	"config", // config.inputs, config.modules and config.prospectors.
+	"autodiscover",
+	"config_dir",
+	"prospectors",
+	"registry_file_permissions",
 }
 
 // translateConfig turns the winlogbeat config section into the shape the
@@ -70,6 +85,18 @@ func translateConfig(old *conf.C) (settings, error) {
 		_, err = fb.Remove(key, -1)
 		if err != nil {
 			return settings{}, err
+		}
+	}
+
+	var ignored []string
+	for _, key := range filebeatOnlyKeys {
+		var found bool
+		found, err = fb.Remove(key, -1)
+		if err != nil {
+			return settings{}, err
+		}
+		if found {
+			ignored = append(ignored, key)
 		}
 	}
 
@@ -116,5 +143,6 @@ func translateConfig(old *conf.C) (settings, error) {
 		EventLogs:          eventLogs,
 		RegistryFile:       typed.RegistryFile,
 		OverwritePipelines: typed.OverwritePipelines,
+		Ignored:            ignored,
 	}, nil
 }

@@ -249,3 +249,95 @@ event_logs:
 	require.NoError(t, err, "failed to read fields.v")
 	assert.Equal(t, "${HOME}", v, "unexpected fields.v")
 }
+
+// TestTranslateConfigFilebeatOnly checks that settings only the Filebeat beater
+// knows are dropped, in both the nested and the dotted form, and that Filebeat
+// settings Winlogbeat relies on are kept.
+func TestTranslateConfigFilebeatOnly(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+	}{
+		{
+			name: "nested",
+			in: `
+event_logs:
+- name: Security
+registry:
+  path: custom
+inputs:
+- type: log
+  paths: [a.log]
+- type: log
+  paths: [b.log]
+modules:
+- module: system
+config:
+  inputs:
+    enabled: true
+    path: inputs.d/*.yml
+  modules:
+    enabled: true
+    path: modules.d/*.yml
+autodiscover:
+  providers:
+  - type: docker
+config_dir: conf.d
+prospectors:
+- type: log
+registry_file_permissions: 0600
+`,
+		},
+		{
+			name: "dotted",
+			in: `
+event_logs:
+- name: Security
+registry.path: custom
+inputs:
+- type: log
+  paths: [a.log]
+- type: log
+  paths: [b.log]
+modules:
+- module: system
+config.inputs.enabled: true
+config.inputs.path: inputs.d/*.yml
+config.modules.enabled: true
+config.modules.path: modules.d/*.yml
+autodiscover.providers:
+- type: docker
+config_dir: conf.d
+prospectors:
+- type: log
+registry_file_permissions: 0600
+`,
+		},
+	}
+
+	want := map[string]any{
+		"inputs": []any{
+			map[string]any{
+				"type":           "winlog",
+				"name":           "Security",
+				"clean_inactive": neverCleanInactive,
+			},
+		},
+		"registry": map[string]any{"path": "custom"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			old, err := conf.NewConfigWithYAML([]byte(tt.in), "test")
+			require.NoError(t, err, "failed to parse test config")
+
+			got, err := translateConfig(old)
+			require.NoError(t, err, "unexpected error")
+
+			var gotMap map[string]any
+			require.NoError(t, got.Filebeat.Unpack(&gotMap), "failed to unpack translated config")
+			assert.Equal(t, want, gotMap, "unexpected translated config")
+			assert.Equal(t, filebeatOnlyKeys, got.Ignored, "unexpected ignored settings")
+		})
+	}
+}

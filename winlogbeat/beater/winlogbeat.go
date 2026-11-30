@@ -25,6 +25,7 @@ package beater
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 
 	fbbeater "github.com/elastic/beats/v7/filebeat/beater"
@@ -66,6 +67,10 @@ func New(b *beat.Beat, _ *conf.C) (beat.Beater, error) {
 	s, err := translateConfig(b.BeatConfig)
 	if err != nil {
 		return nil, fmt.Errorf("error reading configuration file: %w", err)
+	}
+	if len(s.Ignored) != 0 {
+		b.Info.Logger.Warnf("Ignoring settings that Winlogbeat does not support: winlogbeat.%s",
+			strings.Join(s.Ignored, ", winlogbeat."))
 	}
 
 	if !b.InSetupCmd {
