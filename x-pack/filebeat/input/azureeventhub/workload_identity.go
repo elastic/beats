@@ -31,9 +31,7 @@ func workloadIdentityCredentialOptions(config *azureInputConfig) *azidentity.Wor
 		ClientID:      config.ClientID,
 		TenantID:      config.TenantID,
 		TokenFilePath: config.FederatedTokenFile,
-		ClientOptions: azcore.ClientOptions{
-			Cloud: getAzureCloud(config.AuthorityHost),
-		},
+		Cloud:         getAzureCloud(config.AuthorityHost),
 	}
 	if httpClient := proxyHTTPClient(config.Proxy); httpClient != nil {
 		options.Transport = httpClient
