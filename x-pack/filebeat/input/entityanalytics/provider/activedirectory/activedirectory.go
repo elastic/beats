@@ -87,7 +87,9 @@ func (p *adInput) configure(cfg *config.C) (kvstore.Input, error) {
 	if err != nil {
 		return nil, err
 	}
-	if p.cfg.TLS.IsEnabled() && u.Scheme == "ldaps" {
+	// The configuration has been validated, so enabled TLS means an
+	// ldaps:// URL.
+	if p.cfg.TLS.IsEnabled() {
 		tlsConfig, err := tlscommon.LoadTLSConfig(p.cfg.TLS, p.logger)
 		if err != nil {
 			return nil, err
