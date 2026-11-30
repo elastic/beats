@@ -7,9 +7,12 @@ package cluster_settings
 import (
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
+	"strings"
 
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/mapstr"
 
 	"github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_es/events"
@@ -112,6 +115,13 @@ var (
 			"search_power_max": c.Str("search_power_max", s.IgnoreAllErrors),
 			"search_power_min": c.Str("search_power_min", s.IgnoreAllErrors),
 			"min_search_vcu":   c.Ifc("min_search_vcu", s.Optional),
+			"low_watermark": c.Dict("low_watermark", s.Schema{
+				"data_size": c.Ifc("data_size", s.Optional),
+			}, c.DictOptional),
+			"high_watermark": c.Dict("high_watermark", s.Schema{
+				"data_size":             c.Ifc("data_size", s.Optional),
+				"hysteresis_percentage": c.Ifc("hysteresis_percentage", s.Optional),
+			}, c.DictOptional),
 		}, c.DictOptional),
 	}, c.DictOptional)
 
@@ -267,12 +277,88 @@ func flattenSettings(metricSetFields mapstr.M) mapstr.M {
 	return result
 }
 
-// normalizeMinSearchVCU converts the merged min_search_vcu to an integer, or removes it when unset (-1),
-// null, negative or not a whole number. The raw value is kept until here so that an unset or invalid
-// override in a higher-precedence scope also hides a valid value from a lower one.
-func normalizeMinSearchVCU(flattened mapstr.M) {
-	const key = "serverless.search.min_search_vcu"
+const (
+	kilobyte = 1024
+	megabyte = 1024 * kilobyte
+	gigabyte = 1024 * megabyte
+	terabyte = 1024 * gigabyte
+	petabyte = 1024 * terabyte
+)
 
+// byteUnits are the units Elasticsearch accepts in a byte size setting.
+var byteUnits = []struct {
+	suffix string
+	bytes  int64
+}{
+	{"pb", petabyte},
+	{"tb", terabyte},
+	{"gb", gigabyte},
+	{"mb", megabyte},
+	{"kb", kilobyte},
+	{"p", petabyte},
+	{"t", terabyte},
+	{"g", gigabyte},
+	{"m", megabyte},
+	{"k", kilobyte},
+	{"b", 1},
+}
+
+func parseWholeNumber(text string) (int64, bool) {
+	number, err := strconv.ParseInt(text, 10, 64)
+
+	return number, err == nil
+}
+
+func parseByteSize(text string) (int64, bool) {
+	text = strings.TrimSpace(strings.ToLower(text))
+
+	if text == "0" {
+		return 0, true
+	}
+
+	for _, unit := range byteUnits {
+		number, found := strings.CutSuffix(text, unit.suffix)
+		if !found {
+			continue
+		}
+
+		return scaleByteSize(strings.TrimSpace(number), unit.bytes)
+	}
+
+	return 0, false
+}
+
+func scaleByteSize(number string, unit int64) (int64, bool) {
+	if value, ok := parseWholeNumber(number); ok {
+		if value > math.MaxInt64/unit || value < math.MinInt64/unit {
+			return 0, false
+		}
+
+		return value * unit, true
+	}
+
+	if unit == 1 {
+		return 0, false
+	}
+
+	value, err := strconv.ParseFloat(number, 64)
+	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0, false
+	}
+
+	scaled := value * float64(unit)
+	// float64(math.MaxInt64) rounds up to 2^63, which does not fit, hence >=
+	if scaled >= math.MaxInt64 || scaled <= math.MinInt64 {
+		return 0, false
+	}
+
+	return int64(scaled), true
+}
+
+// normalizeNumber replaces the string setting at key with the number parse reads from it. The
+// setting is removed when it is not a valid number, and when it is negative (e.g. `-1b`, which
+// Elasticsearch uses for "disabled"), so a higher scope can hide a lower scope value.
+func normalizeNumber(logger *logp.Logger, flattened mapstr.M, key string, parse func(string) (int64, bool)) {
 	raw, err := flattened.GetValue(key)
 	if err != nil {
 		return
@@ -280,17 +366,25 @@ func normalizeMinSearchVCU(flattened mapstr.M) {
 
 	text, ok := raw.(string)
 	if !ok {
+		logger.Warnf("Dropping cluster setting %s: expected a string, got %T", key, raw)
 		_ = flattened.Delete(key)
 		return
 	}
 
-	vcu, err := strconv.ParseInt(text, 10, 64)
-	if err != nil || vcu < 0 {
+	number, ok := parse(text)
+	if !ok {
+		logger.Warnf("Dropping cluster setting %s: cannot parse %q", key, text)
 		_ = flattened.Delete(key)
 		return
 	}
 
-	_, _ = flattened.Put(key, vcu)
+	// negative values are the expected "disabled" state, so they are not worth a log line
+	if number < 0 {
+		_ = flattened.Delete(key)
+		return
+	}
+
+	_, _ = flattened.Put(key, number)
 }
 
 // collectArchivedSettings returns the names of the settings Elasticsearch has archived, gathered
@@ -352,7 +446,7 @@ func joinSettingName(prefix string, key string) string {
 	return prefix + "." + key
 }
 
-func eventsMapping(r mb.ReporterV2, info *utils.ClusterInfo, settings *map[string]any) error {
+func eventsMapping(logger *logp.Logger, r mb.ReporterV2, info *utils.ClusterInfo, settings *map[string]any) error {
 	metricSetFields, err := schema.Apply(*settings)
 
 	if err != nil {
@@ -363,7 +457,10 @@ func eventsMapping(r mb.ReporterV2, info *utils.ClusterInfo, settings *map[strin
 
 	// Flatten settings with precedence: transient > persistent > defaults
 	flattenedSettings := flattenSettings(metricSetFields)
-	normalizeMinSearchVCU(flattenedSettings)
+	normalizeNumber(logger, flattenedSettings, "serverless.search.min_search_vcu", parseWholeNumber)
+	normalizeNumber(logger, flattenedSettings, "serverless.search.low_watermark.data_size", parseByteSize)
+	normalizeNumber(logger, flattenedSettings, "serverless.search.high_watermark.data_size", parseByteSize)
+	normalizeNumber(logger, flattenedSettings, "serverless.search.high_watermark.hysteresis_percentage", parseWholeNumber)
 
 	// archived settings are collected outside the schema and are not subject to that precedence:
 	// they are reported as a single, scope-independent list of names
