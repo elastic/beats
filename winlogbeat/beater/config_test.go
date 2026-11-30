@@ -254,12 +254,37 @@ event_logs:
 // knows are dropped, in both the nested and the dotted form, and that Filebeat
 // settings Winlogbeat relies on are kept.
 func TestTranslateConfigFilebeatOnly(t *testing.T) {
+	all := []string{"inputs", "modules", "config", "autodiscover", "config_dir", "prospectors", "registry_file_permissions"}
 	tests := []struct {
-		name string
-		in   string
+		name        string
+		in          string
+		wantIgnored []string
 	}{
 		{
-			name: "nested",
+			name: "none present",
+			in: `
+event_logs:
+- name: Security
+registry.path: custom
+`,
+		},
+		{
+			name: "some present",
+			in: `
+event_logs:
+- name: Security
+registry.path: custom
+modules:
+- module: system
+inputs:
+- type: log
+  paths: [a.log]
+`,
+			wantIgnored: []string{"inputs", "modules"},
+		},
+		{
+			name:        "nested",
+			wantIgnored: all,
 			in: `
 event_logs:
 - name: Security
@@ -289,7 +314,8 @@ registry_file_permissions: 0600
 `,
 		},
 		{
-			name: "dotted",
+			name:        "dotted",
+			wantIgnored: all,
 			in: `
 event_logs:
 - name: Security
@@ -337,7 +363,7 @@ registry_file_permissions: 0600
 			var gotMap map[string]any
 			require.NoError(t, got.Filebeat.Unpack(&gotMap), "failed to unpack translated config")
 			assert.Equal(t, want, gotMap, "unexpected translated config")
-			assert.Equal(t, filebeatOnlyKeys, got.Ignored, "unexpected ignored settings")
+			assert.Equal(t, tt.wantIgnored, got.Ignored, "unexpected ignored settings")
 		})
 	}
 }

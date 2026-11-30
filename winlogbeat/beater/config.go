@@ -61,7 +61,8 @@ var filebeatOnlyKeys = []string{
 // translateConfig turns the winlogbeat config section into the shape the
 // Filebeat beater expects: each enabled event log becomes a winlog input,
 // registry_flush becomes registry.flush and registry_file is dropped because
-// the Filebeat beater rejects it. old is not modified.
+// the Filebeat beater rejects it. Settings in filebeatOnlyKeys are dropped and
+// reported in Ignored. old is not modified.
 func translateConfig(old *conf.C) (settings, error) {
 	typed := struct {
 		EventLogs          []*conf.C `config:"event_logs"`
