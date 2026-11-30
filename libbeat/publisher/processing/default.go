@@ -29,9 +29,9 @@ import (
 	"github.com/elastic/beats/v7/libbeat/processors"
 	"github.com/elastic/beats/v7/libbeat/processors/actions/addfields"
 	"github.com/elastic/beats/v7/libbeat/processors/timeseries"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 // builder is used to create the event processing pipeline in Beats.  The
@@ -148,9 +148,13 @@ var WithECS = WithFields(mapstr.M{
 
 // WithHost modifier adds `host.name` builtin fields to a processing pipeline
 var WithHost modifier = builtinModifier(func(info beat.Info) mapstr.M {
+	name := info.Name
+	if override := beat.GetHostnameOverride(); override != "" {
+		name = override
+	}
 	return mapstr.M{
 		"host": mapstr.M{
-			"name": info.Name,
+			"name": name,
 		},
 	}
 })

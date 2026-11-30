@@ -12,10 +12,10 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat/events"
 	"github.com/elastic/beats/v7/libbeat/processors"
 	"github.com/elastic/beats/v7/libbeat/processors/add_data_stream"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/x-pack/osquerybeat/internal/config"
 	"github.com/elastic/beats/v7/x-pack/osquerybeat/internal/ecs"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
 )
 
 const (
@@ -198,9 +198,10 @@ func (p *Publisher) PublishActionResult(req map[string]interface{}, res map[stri
 	p.publishActionResponseEvent(fields, time.Now())
 }
 
-// PublishScheduledResponse publishes a synthetic response document for a scheduled query run (no action).
-// Includes schedule_execution_count;
-// native uses 1 + (run_time - start_date) / interval).
+// PublishScheduledResponse publishes a synthetic response document for a
+// scheduled query run (no action). Native schedule execution counts use
+// 1 + (run_time - start_date) / interval. The event timestamp is floored at the
+// planned slot while the original started_at and completed_at fields are kept.
 func (p *Publisher) PublishScheduledResponse(scheduleID, packID, packName, queryName, spaceID, responseID string, startedAt, completedAt, plannedScheduleTime time.Time, resultCount int, scheduleExecutionCount int64) {
 	p.mx.Lock()
 	defer p.mx.Unlock()
@@ -238,7 +239,11 @@ func (p *Publisher) PublishScheduledResponse(scheduleID, packID, packName, query
 	}
 
 	p.log.Debugf("Scheduled response event sent, schedule_id=%s, schedule_execution_count=%d", scheduleID, scheduleExecutionCount)
-	p.publishActionResponseEvent(fields, completedAt)
+	eventTimestamp := completedAt
+	if eventTimestamp.Before(plannedScheduleTime) {
+		eventTimestamp = plannedScheduleTime
+	}
+	p.publishActionResponseEvent(fields, eventTimestamp)
 }
 
 func (p *Publisher) publishActionResponseEvent(fields map[string]interface{}, timestamp time.Time) {

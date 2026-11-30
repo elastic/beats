@@ -29,7 +29,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"go.uber.org/zap"
+
+	"github.com/elastic/beats/v7/pkg/mapstr"
 
 	input "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/beat"
@@ -39,8 +41,8 @@ import (
 	"github.com/elastic/beats/v7/libbeat/feature"
 	"github.com/elastic/beats/v7/libbeat/reader"
 	"github.com/elastic/beats/v7/libbeat/reader/parser"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/sarama"
 )
 
@@ -64,6 +66,8 @@ func configure(cfg *conf.C, logger *logp.Logger) (input.Input, error) {
 		return nil, err
 	}
 
+	kafka.SetSaramaLogger(logger.Named("kafka").WithOptions(zap.AddCallerSkip(1)))
+
 	saramaConfig, err := newSaramaConfig(config, logger)
 	if err != nil {
 		return nil, fmt.Errorf("initializing Sarama config: %w", err)
@@ -86,11 +90,17 @@ func (input *kafkaInput) Name() string { return pluginName }
 func (input *kafkaInput) Test(ctx input.TestContext) error {
 	client, err := sarama.NewClient(input.config.Hosts, input.saramaConfig)
 	if err != nil {
-		ctx.Logger.Error(err)
+		return fmt.Errorf("failed to create kafka client: %w", err)
 	}
+	defer func() {
+		if closeErr := client.Close(); closeErr != nil {
+			ctx.Logger.Errorw("error closing kafka client", "error", closeErr)
+		}
+	}()
+
 	topics, err := client.Topics()
 	if err != nil {
-		ctx.Logger.Error(err)
+		return fmt.Errorf("failed to list kafka topics: %w", err)
 	}
 
 	var missingTopics []string
@@ -109,6 +119,8 @@ func (input *kafkaInput) Test(ctx input.TestContext) error {
 
 func (input *kafkaInput) Run(ctx input.Context, pipeline beat.Pipeline) error {
 	log := ctx.Logger.Named("kafka input").With("hosts", input.config.Hosts)
+
+	attachSaramaMetrics(input.saramaConfig, ctx.MetricsRegistry, log)
 
 	client, err := pipeline.ConnectWith(beat.ClientConfig{
 		EventListener: acker.ConnectionOnly(
@@ -197,17 +209,24 @@ func (input *kafkaInput) runConsumerGroup(log *logp.Logger, client beat.Client, 
 		log:                      log,
 	}
 
-	input.saramaWaitGroup.Add(1)
-	defer func() {
-		consumerGroup.Close()
-		input.saramaWaitGroup.Done()
-	}()
-
-	// Listen asynchronously to any errors during the consume process
+	var errorsWG sync.WaitGroup
+	errorsWG.Add(1)
 	go func() {
+		defer errorsWG.Done()
 		for err := range consumerGroup.Errors() {
 			log.Errorw("Error reading from kafka", "error", err)
 		}
+	}()
+
+	input.saramaWaitGroup.Add(1)
+	defer func() {
+		if err := consumerGroup.Close(); err != nil {
+			log.Errorw("Error closing kafka consumer group", "error", err)
+		}
+		// Close() closes the errors channel asynchronously; wait so this
+		// goroutine cannot outlive the input and keep logging.
+		errorsWG.Wait()
+		input.saramaWaitGroup.Done()
 	}()
 
 	err := consumerGroup.Consume(context, input.config.Topics, handler)
@@ -391,34 +410,41 @@ func (l *listFromFieldReader) Close() error {
 }
 
 func (l *listFromFieldReader) Next() (reader.Message, error) {
-	if len(l.buffer) != 0 {
-		return l.returnFromBuffer()
-	}
-
-	msg, ok := <-l.claim.Messages()
-	if !ok {
-		return reader.Message{}, io.EOF
-	}
-
-	timestamp, kafkaFields := composeEventMetadata(l.claim, l.groupHandler, msg)
-	messages := l.parseMultipleMessages(msg.Value)
-
-	neededAcks := atomic.Int64{}
-	neededAcks.Add(int64(len(messages)))
-	ackHandler := func() {
-		if neededAcks.Add(-1) == 0 {
-			l.groupHandler.ack(msg)
+	// Loop until a message yields events: returning EOF/err would abort
+	// ConsumeClaim, and the next message that yields events will advance the
+	// committed offset past any skipped zero-event messages once acknowledged.
+	for len(l.buffer) == 0 {
+		msg, ok := <-l.claim.Messages()
+		if !ok {
+			return reader.Message{}, io.EOF
 		}
-	}
-	for _, message := range messages {
-		newBuffer := append(l.buffer, composeMessage(timestamp, []byte(message), kafkaFields, ackHandler))
-		l.buffer = newBuffer
+
+		messages := l.parseMultipleMessages(msg.Value)
+		if len(messages) == 0 {
+			continue
+		}
+		timestamp, kafkaFields := composeEventMetadata(l.claim, l.groupHandler, msg)
+
+		neededAcks := atomic.Int64{}
+		neededAcks.Add(int64(len(messages)))
+		ackHandler := func() {
+			if neededAcks.Add(-1) == 0 {
+				l.groupHandler.ack(msg)
+			}
+		}
+		for _, message := range messages {
+			newBuffer := append(l.buffer, composeMessage(timestamp, []byte(message), kafkaFields, ackHandler))
+			l.buffer = newBuffer
+		}
 	}
 
 	return l.returnFromBuffer()
 }
 
 func (l *listFromFieldReader) returnFromBuffer() (reader.Message, error) {
+	if len(l.buffer) == 0 {
+		return reader.Message{}, io.EOF
+	}
 	next := l.buffer[0]
 	newBuffer := l.buffer[1:]
 	l.buffer = newBuffer
