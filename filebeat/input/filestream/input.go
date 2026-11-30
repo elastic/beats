@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	"golang.org/x/text/transform"
@@ -92,6 +93,8 @@ type filestream struct {
 		cursor loginp.Cursor,
 		path string,
 		gracePeriod, checkInterval time.Duration,
+		openFi os.FileInfo,
+		resolvedPath string,
 		statFn func(string) (os.FileInfo, error),
 	) (bool, error)
 	tickFn   func(time.Duration) <-chan time.Time
@@ -273,6 +276,8 @@ func (inp *filestream) deleteFile(
 	logger *logp.Logger,
 	cursor loginp.Cursor,
 	path string,
+	openFi os.FileInfo,
+	resolvedPath string,
 ) error {
 	// We can only try deleting the file if all events have been published.
 	// There are some cases when not all events have been published:
@@ -299,6 +304,8 @@ func (inp *filestream) deleteFile(
 		path,
 		inp.deleterConfig.GracePeriod,
 		inp.scannerCheckInterval,
+		openFi,
+		resolvedPath,
 		inp.statFn,
 	)
 	if err != nil {
@@ -365,6 +372,8 @@ func waitGracePeriod(
 	cursor loginp.Cursor,
 	path string,
 	gracePeriod, checkInterval time.Duration,
+	openFi os.FileInfo,
+	resolvedPath string,
 	statFn func(string) (os.FileInfo, error),
 ) (bool, error) {
 	// Check if file grows during the grace period
@@ -388,7 +397,7 @@ func waitGracePeriod(
 			case <-ctx.Cancelation.Done():
 				return false, ctx.Cancelation.Err()
 			case <-checkIntervalTickerChan:
-				canDelete, err := canDeleteFile(logger, path, st.Offset, statFn)
+				canDelete, err := canDeleteFile(logger, path, st.Offset, openFi, resolvedPath, statFn)
 				if err != nil && !canDelete {
 					return false, err
 				}
@@ -398,16 +407,18 @@ func waitGracePeriod(
 		}
 	}
 
-	return canDeleteFile(logger, path, st.Offset, statFn)
+	return canDeleteFile(logger, path, st.Offset, openFi, resolvedPath, statFn)
 }
 
-// canDeleteFile returns true if the file size has not changed and
+// canDeleteFile returns true if the file size and identity have not changed and
 // the file can be removed. If the file does not exist, false is returned.
 // If there is an error reading the file size, false and an error are returned.
 func canDeleteFile(
 	logger *logp.Logger,
 	path string,
 	expectedSize int64,
+	openFi os.FileInfo,
+	resolvedPath string,
 	statFn func(string) (os.FileInfo, error),
 ) (bool, error) {
 
@@ -420,6 +431,28 @@ func canDeleteFile(
 		}
 		// Return the error and cause the harvester to close
 		return false, fmt.Errorf("cannot stat '%s': %w", path, err)
+	}
+
+	if !os.SameFile(openFi, stat) {
+		logger.Warnf("'%s' was replaced, won't remove. Closing harvester", path)
+		return false, nil
+	}
+
+	currentResolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("cannot resolve '%s': %w", path, err)
+	}
+	if currentResolved != resolvedPath {
+		logger.Warnf(
+			"'%s' resolved path changed from '%s' to '%s', won't remove. Closing harvester",
+			path,
+			resolvedPath,
+			currentResolved,
+		)
+		return false, nil
 	}
 
 	// If the file has been written to, close the harvester so the filewatcher

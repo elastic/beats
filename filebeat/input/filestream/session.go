@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -53,8 +54,9 @@ type harvestSession struct {
 	cursor  loginp.Cursor
 	metrics *loginp.Metrics
 
-	file       File              // kept open across slices; nil when done/closed
-	enc        encoding.Encoding // detected once at open, reused per slice
+	file         File              // kept open across slices; nil when done/closed
+	resolvedPath string            // resolved path at open time; verified before delete
+	enc          encoding.Encoding // detected once at open, reused per slice
 	state      state
 	readOffset int64
 
@@ -123,6 +125,9 @@ func (inp *filestream) OpenSession(
 	if fi, err := f.Stat(); err == nil {
 		s.harvesterState.PinOSState(file.GetOSState(fi))
 	}
+	if resolved, err := filepath.EvalSymlinks(fs.newPath); err == nil {
+		s.resolvedPath = resolved
+	}
 	if truncated {
 		s.state.Offset = 0
 	}
@@ -154,7 +159,7 @@ func (s *harvestSession) ReadSlice(
 	// block the waker.
 	if s.pendingDelete {
 		s.pendingDelete = false
-		if err := s.inp.deleteFile(ctx, s.log, s.cursor, s.src.newPath); err != nil {
+		if err := s.deleteFile(ctx); err != nil {
 			return loginp.SliceDone, fmt.Errorf("cannot remove file '%s': %w", s.src.newPath, err)
 		}
 		return loginp.SliceDone, nil
@@ -203,7 +208,7 @@ func (s *harvestSession) ReadSlice(
 				// archived); tailing files yield via ErrWouldBlock instead.
 				s.log.Debugf("EOF has been reached. Closing. Path='%s'", s.src.newPath)
 				if s.inp.deleterConfig.Enabled {
-					if derr := s.inp.deleteFile(ctx, s.log, s.cursor, s.src.newPath); derr != nil {
+					if derr := s.deleteFile(ctx); derr != nil {
 						return loginp.SliceDone,
 							fmt.Errorf("cannot remove file '%s': %w", s.src.newPath, derr)
 					}
@@ -365,6 +370,14 @@ func (s *harvestSession) TrackSource(current loginp.Source) {
 
 // Offset returns the current read offset.
 func (s *harvestSession) Offset() int64 { return s.state.Offset }
+
+func (s *harvestSession) deleteFile(ctx input.Context) error {
+	openFi, err := s.file.Stat()
+	if err != nil {
+		return fmt.Errorf("cannot stat open file '%s': %w", s.src.newPath, err)
+	}
+	return s.inp.deleteFile(ctx, s.log, s.cursor, s.src.newPath, openFi, s.resolvedPath)
+}
 
 // IsGZIP reports whether the session reads a GZIP-compressed source.
 func (s *harvestSession) IsGZIP() bool { return s.src.desc.GZIP }

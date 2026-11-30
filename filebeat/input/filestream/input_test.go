@@ -696,6 +696,96 @@ func TestOpenFile_SymlinkAndIdentityChecks(t *testing.T) {
 	})
 }
 
+func TestCanDeleteFile_SymlinkAndIdentityChecks(t *testing.T) {
+	log := logp.NewNopLogger()
+	content := []byte("some log data\n")
+
+	t.Run("allows deletion when file identity and resolved path match", func(t *testing.T) {
+		filePath := filepath.Join(t.TempDir(), "app.log")
+		require.NoError(t, os.WriteFile(filePath, content, 0o644))
+
+		openFi, err := os.Stat(filePath)
+		require.NoError(t, err)
+		resolvedPath, err := filepath.EvalSymlinks(filePath)
+		require.NoError(t, err)
+
+		canDelete, err := canDeleteFile(
+			log,
+			filePath,
+			int64(len(content)),
+			openFi,
+			resolvedPath,
+			os.Stat,
+		)
+		require.NoError(t, err)
+		assert.True(t, canDelete, "canDeleteFile must return true when identity and path match")
+	})
+
+	t.Run("refuses deletion when file was replaced with another file of same size", func(t *testing.T) {
+		dir := t.TempDir()
+		filePath := filepath.Join(dir, "app.log")
+		otherPath := filepath.Join(dir, "other.log")
+		require.NoError(t, os.WriteFile(filePath, content, 0o644))
+		require.NoError(t, os.WriteFile(otherPath, content, 0o644))
+
+		otherFi, err := os.Stat(otherPath)
+		require.NoError(t, err)
+		resolvedPath, err := filepath.EvalSymlinks(filePath)
+		require.NoError(t, err)
+
+		canDelete, err := canDeleteFile(
+			log,
+			filePath,
+			int64(len(content)),
+			otherFi,
+			resolvedPath,
+			os.Stat,
+		)
+		require.NoError(t, err)
+		assert.False(
+			t,
+			canDelete,
+			"canDeleteFile must return false when file identity differs from open file",
+		)
+	})
+
+	t.Run("refuses deletion when parent directory is replaced with symlink", func(t *testing.T) {
+		baseDir := t.TempDir()
+		subDir := filepath.Join(baseDir, "sub")
+		require.NoError(t, os.MkdirAll(subDir, 0o700))
+
+		filePath := filepath.Join(subDir, "app.log")
+		require.NoError(t, os.WriteFile(filePath, content, 0o644))
+
+		openFi, err := os.Stat(filePath)
+		require.NoError(t, err)
+		resolvedPath, err := filepath.EvalSymlinks(filePath)
+		require.NoError(t, err)
+
+		// Rename subDir to targetDir and replace subDir with a symlink to
+		// targetDir so the file keeps the same inode (passing os.SameFile)
+		// while its resolved path changes.
+		targetDir := filepath.Join(baseDir, "target")
+		require.NoError(t, os.Rename(subDir, targetDir))
+		require.NoError(t, os.Symlink(targetDir, subDir))
+
+		canDelete, err := canDeleteFile(
+			log,
+			filePath,
+			int64(len(content)),
+			openFi,
+			resolvedPath,
+			os.Stat,
+		)
+		require.NoError(t, err)
+		assert.False(
+			t,
+			canDelete,
+			"canDeleteFile must return false when resolved path changed via directory symlink",
+		)
+	})
+}
+
 // runFilestreamBenchmark runs the entire filestream input with the in-memory registry and the test pipeline.
 // `testID` must be unique for each test run
 // `cfg` must be a valid YAML string containing valid filestream configuration
