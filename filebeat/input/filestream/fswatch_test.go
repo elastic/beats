@@ -3164,6 +3164,55 @@ func TestGetIngestTarget(t *testing.T) {
 		)
 	})
 
+	t.Run("directory symlink honours exclude_files matching resolved target directory prefix", func(t *testing.T) {
+		baseDir := t.TempDir()
+		regularFile := filepath.Join(baseDir, "sub", "app.log")
+		require.NoError(t, os.MkdirAll(filepath.Dir(regularFile), 0o700))
+		require.NoError(t, os.WriteFile(regularFile, []byte("normal"), 0o600))
+
+		excludedTargetDir := filepath.Join(t.TempDir(), "excluded_logs")
+		require.NoError(t, os.MkdirAll(excludedTargetDir, 0o700))
+		targetFile := filepath.Join(excludedTargetDir, "app2.log")
+		require.NoError(t, os.WriteFile(targetFile, []byte("target"), 0o600))
+
+		symlinkDir := filepath.Join(baseDir, "symlink")
+		require.NoError(t, os.Symlink(excludedTargetDir, symlinkDir))
+
+		resolvedTargetDir, err := filepath.EvalSymlinks(excludedTargetDir)
+		require.NoError(t, err)
+		prefixPattern := "^" + regexp.QuoteMeta(resolvedTargetDir+string(filepath.Separator))
+
+		cfg := fileScannerConfig{
+			RecursiveGlob: true,
+			Symlinks:      true,
+			ExcludedFiles: []match.Matcher{
+				match.MustCompile(prefixPattern),
+			},
+			Fingerprint: fingerprintConfig{Enabled: false},
+		}
+		s, err := newFileScanner(
+			logp.NewNopLogger(),
+			[]string{filepath.Join(baseDir, "**", "*.log")},
+			cfg,
+			CompressionNone,
+		)
+		require.NoError(t, err)
+
+		got := s.GetFiles(loginp.FileScanOptions{}).Files
+		assert.Contains(
+			t,
+			got,
+			regularFile,
+			"regular file inside baseDir must be returned",
+		)
+		assert.NotContains(
+			t,
+			got,
+			filepath.Join(symlinkDir, "app2.log"),
+			"regular leaf file under symlinked directory matching excluded target prefix must be filtered out",
+		)
+	})
+
 	t.Run("symlinked ancestor above baseDir does not block regular files", func(t *testing.T) {
 		realBase := t.TempDir()
 		symlinkParent := t.TempDir()

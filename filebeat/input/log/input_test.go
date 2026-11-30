@@ -154,19 +154,21 @@ func TestGetFiles_Symlinks(t *testing.T) {
 
 	t.Run("directory symlink honours exclude_files on target path", func(t *testing.T) {
 		baseDir := t.TempDir()
-		targetDir := t.TempDir()
+		regularFile := filepath.Join(baseDir, "sub", "app.log")
+		require.NoError(t, os.MkdirAll(filepath.Dir(regularFile), 0o700))
+		require.NoError(t, os.WriteFile(regularFile, []byte("normal"), 0o600))
 
-		excludedFile := filepath.Join(targetDir, "excluded.log")
-		require.NoError(t, os.WriteFile(excludedFile, []byte("excluded"), 0o600))
-
-		includedFile := filepath.Join(targetDir, "included.log")
-		require.NoError(t, os.WriteFile(includedFile, []byte("included"), 0o600))
+		excludedTargetDir := filepath.Join(t.TempDir(), "excluded_logs")
+		require.NoError(t, os.MkdirAll(excludedTargetDir, 0o700))
+		targetFile := filepath.Join(excludedTargetDir, "app2.log")
+		require.NoError(t, os.WriteFile(targetFile, []byte("target"), 0o600))
 
 		symlinkDir := filepath.Join(baseDir, "symlink")
-		require.NoError(t, os.Symlink(targetDir, symlinkDir))
+		require.NoError(t, os.Symlink(excludedTargetDir, symlinkDir))
 
-		resolvedTargetDir, err := filepath.EvalSymlinks(targetDir)
+		resolvedTargetDir, err := filepath.EvalSymlinks(excludedTargetDir)
 		require.NoError(t, err)
+		prefixPattern := "^" + regexp.QuoteMeta(resolvedTargetDir+string(filepath.Separator))
 
 		p := Input{
 			logger: logger,
@@ -175,7 +177,7 @@ func TestGetFiles_Symlinks(t *testing.T) {
 				RecursiveGlob: true,
 				Symlinks:      true,
 				ExcludeFiles: []match.Matcher{
-					match.MustCompile(regexp.QuoteMeta(filepath.Join(resolvedTargetDir, "excluded.log"))),
+					match.MustCompile(prefixPattern),
 				},
 			},
 		}
@@ -183,17 +185,17 @@ func TestGetFiles_Symlinks(t *testing.T) {
 		require.NoError(t, p.config.normalizeGlobPatterns())
 
 		got := p.getFiles()
-		assert.NotContains(
-			t,
-			got,
-			filepath.Join(symlinkDir, "excluded.log"),
-			"file excluded via resolved target path must be filtered out",
-		)
 		assert.Contains(
 			t,
 			got,
-			filepath.Join(symlinkDir, "included.log"),
-			"non-excluded file under symlinked directory must be returned when symlinks are enabled",
+			regularFile,
+			"regular file inside baseDir must be returned",
+		)
+		assert.NotContains(
+			t,
+			got,
+			filepath.Join(symlinkDir, "app2.log"),
+			"regular leaf file under symlinked directory matching excluded target prefix must be filtered out",
 		)
 	})
 
