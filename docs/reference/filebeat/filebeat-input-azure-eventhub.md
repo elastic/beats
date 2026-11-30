@@ -182,21 +182,10 @@ This authentication method uses the projected token directly and does not requir
 
 ### Required permissions [_required_permissions]
 
-When using credential-based authentication, the identity (service principal or managed identity) needs the following Azure RBAC permissions:
+For credential-based authentication, assign these built-in Azure roles to the identity (service principal or managed identity).
 
-**For Azure Event Hubs:**
-- `Azure Event Hubs Data Receiver` role on the Event Hubs namespace or Event Hub
-- Alternatively, a custom role with the following permissions:
-  - `Microsoft.EventHub/namespaces/eventhubs/read`
-  - `Microsoft.EventHub/namespaces/eventhubs/consumergroups/read`
-
-**For Azure Storage Account:**
-- `Storage Blob Data Contributor` role scoped to the checkpoint container or storage account. Container scope limits access to that container and its blobs. You can assign the role at the container scope before the container exists. The input creates the container if needed. Storage account scope grants access to all containers in the account.
-- Alternatively, a custom role with the following permissions:
-  - `Microsoft.Storage/storageAccounts/blobServices/containers/read`
-  - `Microsoft.Storage/storageAccounts/blobServices/containers/write`
-  - `Microsoft.Storage/storageAccounts/blobServices/containers/delete`
-  - `Microsoft.Storage/storageAccounts/blobServices/generateUserDelegationKey/action`
+- **Azure Event Hubs Data Receiver** on the Event Hubs namespace or event hub.
+- **Storage Blob Data Contributor** on the checkpoint container or storage account. Container scope limits access to that container and its blobs. You can assign the role at the container scope before the container exists. The input creates the container if needed. Storage account scope grants access to all containers in the account.
 
 For detailed instructions on how to set up an Azure AD service principal and configure permissions, refer to the official Microsoft documentation:
 
