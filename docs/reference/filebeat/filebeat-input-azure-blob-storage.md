@@ -139,7 +139,7 @@ $$$supported-attributes$$$
 16. [path_prefix](#attrib-path_prefix) {applies_to}`stack: ga 9.1.4+`
 17. [custom_properties](#attrib-custom-properties) {applies_to}`stack: ga 9.1.0+`
 18. [retry](#attrib-retry) {applies_to}`stack: ga 9.3+`
-19. [max_decode_bytes](#attrib-max-decode-bytes-azureblobstorage) {applies_to}`stack: ga 9.7.0+`
+19. [max_decode_bytes](#attrib-max-decode-bytes-azureblobstorage) {applies_to}`stack: ga 9.5+`
 
 ## `account_name` [attrib-account-name]
 
@@ -318,7 +318,7 @@ An example config is shown below:
 ## `max_decode_bytes` [attrib-max-decode-bytes-azureblobstorage]
 
 ```{applies_to}
-stack: ga 9.7.0+
+stack: ga 9.5+
 ```
 
 The maximum number of bytes that a [`decoding`](#input-azure-blob-storage-decoding) codec reads from a single blob, counted after any gzip decompression. This bounds the memory and processing used for each blob, since codecs may buffer the whole blob in memory. The default is `256MiB`. Setting it to `0` also uses the default. The limit can't be turned off, so increase the value if you need to read larger blobs.
