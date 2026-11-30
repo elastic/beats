@@ -340,6 +340,13 @@ func (p *Input) getFiles() map[string]os.FileInfo {
 			continue
 		}
 
+		baseDir := globBaseDir(filepath.Clean(path))
+		var (
+			resolvedBase    string
+			resolvedBaseErr error
+			baseEvaluated   bool
+		)
+
 	OUTER:
 		// Check any matched files to see if we need to start a harvester
 		for _, file := range matches {
@@ -368,6 +375,46 @@ func (p *Input) getFiles() map[string]os.FileInfo {
 				continue
 			}
 
+			var (
+				resolvedFile string
+				evalErr      error
+			)
+			if isSymlink {
+				resolvedFile, evalErr = filepath.EvalSymlinks(file)
+				if evalErr != nil {
+					logger.Debugf("evalSymlinks(%s) failed: %s", file, evalErr)
+					resolvedFile = file
+				}
+			} else if filepath.Dir(file) != baseDir {
+				// Resolve the base dir symlink independently so ancestors that are a
+				// symlink (like /var, /tmp, etc on macOS) do not flag a path as symlink.
+				if !baseEvaluated {
+					resolvedBase, resolvedBaseErr = filepath.EvalSymlinks(baseDir)
+					baseEvaluated = true
+				}
+				resolvedFile, evalErr = filepath.EvalSymlinks(file)
+				if evalErr != nil || resolvedBaseErr != nil {
+					logger.Debugf("evalSymlinks(%s) failed: %s", file, evalErr)
+					resolvedFile = file
+				} else {
+					rel := strings.TrimPrefix(file, baseDir)
+					if resolvedFile != filepath.Join(resolvedBase, rel) {
+						isSymlink = true
+					}
+				}
+			}
+
+			if isSymlink {
+				if !p.config.Symlinks {
+					logger.Debugf("File %s skipped as it is a symlink.", file)
+					continue
+				}
+				if p.isFileExcluded(resolvedFile) {
+					logger.Debugf("Exclude file: %s (resolved to %s)", file, resolvedFile)
+					continue
+				}
+			}
+
 			// Fetch Stat file info which fetches the inode. In case of a symlink, the original inode is fetched
 			fileInfo, err = os.Stat(file)
 			if err != nil {
@@ -391,6 +438,32 @@ func (p *Input) getFiles() map[string]os.FileInfo {
 	}
 
 	return paths
+}
+
+var globMagic = func() string {
+	if filepath.Separator == '\\' {
+		return `*?[`
+	}
+	return `*?[\`
+}()
+
+func hasGlobMeta(path string) bool {
+	return strings.ContainsAny(path, globMagic)
+}
+
+func globBaseDir(pattern string) string {
+	if !hasGlobMeta(pattern) {
+		return filepath.Dir(pattern)
+	}
+	dir := pattern
+	for hasGlobMeta(dir) {
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return dir
 }
 
 // matchesFile returns true in case the given filePath is part of this input, means matches its glob patterns

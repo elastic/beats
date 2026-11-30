@@ -22,6 +22,8 @@ package log
 import (
 	"os"
 	"path"
+	"path/filepath"
+	"regexp"
 	"sync"
 	"testing"
 	"time"
@@ -38,6 +40,7 @@ import (
 	"github.com/elastic/beats/v7/libbeat/management"
 	"github.com/elastic/beats/v7/libbeat/tests/resources"
 	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/logp/logptest"
 	"github.com/elastic/beats/v7/pkg/mapstr"
 )
@@ -105,6 +108,124 @@ func TestInputFileExclude(t *testing.T) {
 
 	assert.True(t, p.isFileExcluded("/tmp/log/logw.gz"))
 	assert.False(t, p.isFileExcluded("/tmp/log/logw.log"))
+}
+
+func TestGetFiles_Symlinks(t *testing.T) {
+	logger := logp.NewNopLogger()
+
+	t.Run("directory symlink skipped when symlinks disabled", func(t *testing.T) {
+		baseDir := t.TempDir()
+		targetDir := t.TempDir()
+
+		regularFile := filepath.Join(baseDir, "regular.log")
+		require.NoError(t, os.WriteFile(regularFile, []byte("normal"), 0o600))
+
+		linkedFile := filepath.Join(targetDir, "linked.log")
+		require.NoError(t, os.WriteFile(linkedFile, []byte("linked"), 0o600))
+
+		symlinkDir := filepath.Join(baseDir, "symlink")
+		require.NoError(t, os.Symlink(targetDir, symlinkDir))
+
+		p := Input{
+			logger: logger,
+			config: config{
+				Paths:         []string{filepath.Join(baseDir, "**", "*.log")},
+				RecursiveGlob: true,
+				Symlinks:      false,
+			},
+		}
+		require.NoError(t, p.config.resolveRecursiveGlobs(logger))
+		require.NoError(t, p.config.normalizeGlobPatterns())
+
+		got := p.getFiles()
+		assert.Contains(
+			t,
+			got,
+			regularFile,
+			"regular file inside base directory must be returned",
+		)
+		assert.NotContains(
+			t,
+			got,
+			filepath.Join(symlinkDir, "linked.log"),
+			"file under symlinked directory must not be returned when symlinks are disabled",
+		)
+	})
+
+	t.Run("directory symlink honours exclude_files on target path", func(t *testing.T) {
+		baseDir := t.TempDir()
+		targetDir := t.TempDir()
+
+		excludedFile := filepath.Join(targetDir, "excluded.log")
+		require.NoError(t, os.WriteFile(excludedFile, []byte("excluded"), 0o600))
+
+		includedFile := filepath.Join(targetDir, "included.log")
+		require.NoError(t, os.WriteFile(includedFile, []byte("included"), 0o600))
+
+		symlinkDir := filepath.Join(baseDir, "symlink")
+		require.NoError(t, os.Symlink(targetDir, symlinkDir))
+
+		resolvedTargetDir, err := filepath.EvalSymlinks(targetDir)
+		require.NoError(t, err)
+
+		p := Input{
+			logger: logger,
+			config: config{
+				Paths:         []string{filepath.Join(baseDir, "**", "*.log")},
+				RecursiveGlob: true,
+				Symlinks:      true,
+				ExcludeFiles: []match.Matcher{
+					match.MustCompile(regexp.QuoteMeta(filepath.Join(resolvedTargetDir, "excluded.log"))),
+				},
+			},
+		}
+		require.NoError(t, p.config.resolveRecursiveGlobs(logger))
+		require.NoError(t, p.config.normalizeGlobPatterns())
+
+		got := p.getFiles()
+		assert.NotContains(
+			t,
+			got,
+			filepath.Join(symlinkDir, "excluded.log"),
+			"file excluded via resolved target path must be filtered out",
+		)
+		assert.Contains(
+			t,
+			got,
+			filepath.Join(symlinkDir, "included.log"),
+			"non-excluded file under symlinked directory must be returned when symlinks are enabled",
+		)
+	})
+
+	t.Run("symlinked ancestor above baseDir does not block regular files", func(t *testing.T) {
+		realBase := t.TempDir()
+		symlinkParent := t.TempDir()
+		symlinkBase := filepath.Join(symlinkParent, "logs")
+		require.NoError(t, os.Symlink(realBase, symlinkBase))
+
+		subFile := filepath.Join(realBase, "sub", "app.log")
+		require.NoError(t, os.MkdirAll(filepath.Dir(subFile), 0o700))
+		require.NoError(t, os.WriteFile(subFile, []byte("log line"), 0o600))
+
+		p := Input{
+			logger: logger,
+			config: config{
+				Paths:         []string{filepath.Join(symlinkBase, "**", "*.log")},
+				RecursiveGlob: true,
+				Symlinks:      false,
+			},
+		}
+		require.NoError(t, p.config.resolveRecursiveGlobs(logger))
+		require.NoError(t, p.config.normalizeGlobPatterns())
+
+		got := p.getFiles()
+		assert.Contains(
+			t,
+			got,
+			filepath.Join(symlinkBase, "sub", "app.log"),
+			"regular file under symlinked baseDir ancestor must be returned when symlinks are disabled",
+		)
+	})
 }
 
 var cleanInactiveTests = []struct {
