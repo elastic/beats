@@ -6,7 +6,7 @@
 ::::{dropdown} This removes the `enable_krb5_fast` option from top level kafka config. Use `kerberos.enable_krb5_fast` instead.
 % Describe the functionality that changed
 
-For more information, check [#54733](https://github.com/elastic/beats/pull/54733) [#54615](https://github.com/elastic/beats/pull/54615) [#54459](https://github.com/elastic/beats/pull/54459)[#51992](https://github.com/elastic/beats/issues/51992).
+For more information, check [#52530](https://github.com/elastic/beats/pull/52530).
 
 % **Impact**<br>_Add a description of the impact_
 
@@ -26,7 +26,7 @@ setting with an explicit `file_identity.fingerprint` made the input fail
 to start.
 
 
-For more information, check [#54733](https://github.com/elastic/beats/pull/54733) [#54615](https://github.com/elastic/beats/pull/54615) [#54459](https://github.com/elastic/beats/pull/54459)[#51559](https://github.com/elastic/beats/issues/51559).
+For more information, check [#52147](https://github.com/elastic/beats/pull/52147)[#51559](https://github.com/elastic/beats/issues/51559).
 
 **Impact**<br>The `prospector.scanner.fingerprint.enabled` setting is ignored, and
 Filebeat logs a deprecation warning when its value contradicts the
@@ -103,7 +103,7 @@ reporting nanoseconds; on cgroups v2 it was 1000x too small because the
 microsecond value was reported as-is, and it is now converted as well.
 
 
-For more information, check [#54733](https://github.com/elastic/beats/pull/54733) [#54615](https://github.com/elastic/beats/pull/54615) [#54459](https://github.com/elastic/beats/pull/54459)[#51992](https://github.com/elastic/beats/issues/51992).
+For more information, check [#53312](https://github.com/elastic/beats/pull/53312).
 
 **Impact**<br>On cgroups v1 hosts, `system.process.cgroup.cpu.stats.throttled.us` drops by
 a factor of 1000, and values collected before and after the upgrade are not
