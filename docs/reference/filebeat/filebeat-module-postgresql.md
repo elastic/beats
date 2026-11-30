@@ -52,7 +52,11 @@ This module can collect any logs from PostgreSQL servers, but to be able to bett
 
 There are some settings to take into account for the log format.
 
+<<<<<<< HEAD
 To include the timestamp with millisecond precision, process ID, username, and database name in your PostgreSQL logs, set `log_line_prefix` in `postgresql.conf` as follows:
+=======
+Log lines should be prefixed with the timestamp in milliseconds, the process id, the user id and the database name. This used to be the default in most distributions, and is translated to this setting in the configuration file:
+>>>>>>> 597d1c0 (Fix wording in obs-signals module docs, fields and error text (#54461) (#55009))
 
 ```sh
 log_line_prefix = '%m [%p] %q%u@%d '
