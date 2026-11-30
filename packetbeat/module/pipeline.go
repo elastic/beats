@@ -26,17 +26,13 @@ import (
 	"path/filepath"
 	"strings"
 
-<<<<<<< HEAD
 	"github.com/joeshaw/multierror"
-	"gopkg.in/yaml.v2"
-=======
 	"go.yaml.in/yaml/v2"
->>>>>>> 3b62662 (feat: replace archived yaml dependency (#49339))
 
 	"github.com/elastic/beats/v7/filebeat/fileset"
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/esleg/eslegclient"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 // PipelinesFS is used from the x-pack/packetbeat code to inject modules. The
