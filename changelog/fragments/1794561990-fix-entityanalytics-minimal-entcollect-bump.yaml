@@ -13,16 +13,20 @@ kind: bug-fix
 
 # REQUIRED for all kinds
 # Change summary; a 80ish characters long description of the change.
-summary: Fix Filebeat receivers that share a registry failing to start together on Windows.
+summary: Fix entity analytics minimal-state enrichment, retries, timeouts and config checks.
 
 # REQUIRED for breaking-change, deprecation, known-issue
 # Long description; in case the summary is not enough to describe the change
 # this field accommodate a description without length limits.
-description: >-
-  When several Filebeat receivers in the same process shared a registry path
-  and started at the same time with a new registry, one of them could fail on
-  Windows with "Failed to migrate registry file" and stop without starting its
-  inputs.
+description: |
+  With use_minimal_state, Entra ID MFA and sign-in activity are published
+  under azure_ad.mfa and azure_ad.signInActivity, where the integration
+  reads them. Okta retries transient request failures, and a sync that
+  could not collect some enrichment is kept and reported as degraded.
+  Active Directory LDAP requests time out after three minutes, and
+  searches are paged with 500 records by default. Invalid Okta, Jamf and
+  Active Directory settings are rejected at startup, and okta_domain may
+  start with https://.
 
 # REQUIRED for breaking-change, deprecation, known-issue
 # impact:
