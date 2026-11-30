@@ -40,6 +40,7 @@ import (
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/filebeat/testing/gziptest"
 	"github.com/elastic/beats/v7/libbeat/beat"
+	"github.com/elastic/beats/v7/libbeat/common/file"
 	"github.com/elastic/beats/v7/libbeat/processors"
 	"github.com/elastic/beats/v7/libbeat/publisher/processing"
 	publishertest "github.com/elastic/beats/v7/libbeat/publisher/testing"
@@ -631,12 +632,68 @@ func TestOpenFile_GZIPNeverTruncated(t *testing.T) {
 		}
 
 		f, _, truncated, err := inp.openFile(
-			log, tc.path, int64(len(plainData)*2))
+			log, tc.path, int64(len(plainData)*2), nil)
 		require.NoError(t, err, "unexpected error")
 		f.Close()
 
 		assert.Equal(t, tc.want, truncated, tc.errMsg)
 	}
+}
+
+func TestOpenFile_SymlinkAndIdentityChecks(t *testing.T) {
+	log := logp.NewNopLogger()
+
+	plainData := []byte("some plain data\n")
+	plainPath := filepath.Join(t.TempDir(), "plain.txt")
+	require.NoError(t, os.WriteFile(plainPath, plainData, 0o644), "could not save plain file")
+
+	t.Run("rejects symlink when symlinks are disabled", func(t *testing.T) {
+		linkPath := filepath.Join(t.TempDir(), "link.log")
+		require.NoError(t, os.Symlink(plainPath, linkPath))
+
+		inp := filestream{
+			compression:     CompressionNone,
+			encodingFactory: encoding.Plain,
+			readerConfig:    readerConfig{BufferSize: 32},
+			symlinks:        false,
+		}
+
+		f, _, _, err := inp.openFile(log, linkPath, 0, nil)
+		assert.Nil(t, f, "file handle must be nil when symlink is rejected")
+		assert.ErrorContains(
+			t,
+			err,
+			"symlinks are disabled",
+			"openFile must reject symlinks when disabled",
+		)
+	})
+
+	t.Run("rejects file when target changed after scan", func(t *testing.T) {
+		otherPath := filepath.Join(t.TempDir(), "other.log")
+		require.NoError(t, os.WriteFile(otherPath, plainData, 0o644))
+		otherFi, err := os.Stat(otherPath)
+		require.NoError(t, err)
+
+		inp := filestream{
+			compression:     CompressionNone,
+			encodingFactory: encoding.Plain,
+			readerConfig:    readerConfig{BufferSize: 32},
+		}
+
+		f, _, _, err := inp.openFile(
+			log,
+			plainPath,
+			0,
+			file.ExtendFileInfo(otherFi),
+		)
+		assert.Nil(t, f, "file handle must be nil when identity does not match")
+		assert.ErrorContains(
+			t,
+			err,
+			"changed since it was scanned",
+			"openFile must reject a file whose identity differs from scan time",
+		)
+	})
 }
 
 // runFilestreamBenchmark runs the entire filestream input with the in-memory registry and the test pipeline.

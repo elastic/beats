@@ -112,7 +112,7 @@ func (inp *filestream) OpenSession(
 		return s, nil
 	}
 
-	f, enc, truncated, err := inp.openFile(log, fs.newPath, st.Offset)
+	f, enc, truncated, err := inp.openFile(log, fs.newPath, st.Offset, fs.desc.Info)
 	if err != nil {
 		log.Errorf("File could not be opened for reading: %v", err)
 		return nil, err

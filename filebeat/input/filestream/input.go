@@ -75,6 +75,7 @@ type filestream struct {
 	includeFileOwnerGroupName bool
 	includeFileFingerprint    bool
 	hasLineFilter             bool
+	symlinks                  bool
 
 	// sliceBudget, when > 0, bounds how long a single ReadSlice call keeps
 	// reading a file that never runs dry, so Poll still runs on schedule for a
@@ -189,6 +190,7 @@ func configure(
 		includeFileOwnerGroupName: c.IncludeFileOwnerGroupName,
 		includeFileFingerprint:    c.IncludeFileFingerprint && c.FileWatcher.Scanner.Fingerprint.Enabled,
 		hasLineFilter:             len(c.Reader.IncludeLines) > 0 || len(c.Reader.ExcludeLines) > 0,
+		symlinks:                  c.FileWatcher.Scanner.Symlinks,
 		deleterConfig:             c.Delete,
 		harvesterState:            harvesterState,
 		waitGracePeriodFn:         waitGracePeriod,
@@ -253,7 +255,7 @@ func (inp *filestream) Test(src loginp.Source, ctx input.TestContext) error {
 
 	// Validate the source can be opened and the reader pipeline built. The file
 	// handle is owned here (not by a session), so it must be closed explicitly.
-	f, enc, _, err := inp.openFile(ctx.Logger, fs.newPath, 0)
+	f, enc, _, err := inp.openFile(ctx.Logger, fs.newPath, 0, fs.desc.Info)
 	if err != nil {
 		return err
 	}
@@ -532,16 +534,27 @@ func (inp *filestream) openFile(
 	log *logp.Logger,
 	path string,
 	offset int64,
+	expectedInfo file.ExtendedFileInfo,
 ) (File, encoding.Encoding, bool, error) {
-	fi, err := os.Stat(path)
+	statFi, err := os.Lstat(path)
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("failed to stat source file %s: %w", path, err)
+		return nil, nil, false, fmt.Errorf("failed to lstat source file %s: %w", path, err)
+	}
+
+	if statFi.Mode()&os.ModeSymlink != 0 {
+		if !inp.symlinks {
+			return nil, nil, false, fmt.Errorf("failed to open file %s: file is a symlink and symlinks are disabled", path)
+		}
+		statFi, err = os.Stat(path)
+		if err != nil {
+			return nil, nil, false, fmt.Errorf("failed to stat source file %s: %w", path, err)
+		}
 	}
 
 	// it must be checked if the file is not a named pipe before we try to open it
 	// if it is a named pipe os.OpenFile fails, so there is no need to try opening it.
-	if fi.Mode()&os.ModeNamedPipe != 0 {
-		return nil, nil, false, fmt.Errorf("failed to open file %s, named pipes are not supported", fi.Name())
+	if statFi.Mode()&os.ModeNamedPipe != 0 {
+		return nil, nil, false, fmt.Errorf("failed to open file %s, named pipes are not supported", statFi.Name())
 	}
 
 	rawFile, err := file.ReadOpen(path)
@@ -558,9 +571,19 @@ func (inp *filestream) openFile(
 	ok := false
 	defer cleanup.IfNot(&ok, cleanup.IgnoreError(f.Close))
 
-	fi, err = f.Stat()
+	fi, err := f.Stat()
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("failed to stat source file %s: %w", path, err)
+	}
+
+	if !os.SameFile(statFi, fi) {
+		return nil, nil, false, fmt.Errorf("file %s changed while opening", path)
+	}
+
+	if expectedInfo != nil {
+		if expectedOS := expectedInfo.GetOSState(); expectedOS != (file.StateOS{}) && !expectedOS.IsSame(file.GetOSState(fi)) {
+			return nil, nil, false, fmt.Errorf("file %s changed since it was scanned", path)
+		}
 	}
 
 	err = checkFileBeforeOpening(fi)
