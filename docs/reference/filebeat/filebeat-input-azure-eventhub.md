@@ -313,7 +313,9 @@ The name of the storage account. Required.
 
 ### `storage_account_key` [_storage_account_key]
 
-The storage account key, this key will be used to authorize access to data in your storage account, option is required.
+Required with `processor_version: v1` to authenticate to Azure Blob Storage. With processor v2 and `auth_type: connection_string`, set [`storage_account_connection_string`](#_storage_account_connection_string) directly. For backward compatibility, {{filebeat}} can build that connection string from `storage_account` and `storage_account_key` when you omit it.
+
+Omit `storage_account_key` when using processor v2 with [credential-based authentication](#_authentication).
 
 ### `storage_account_container` [_storage_account_container]
 
@@ -375,9 +377,9 @@ Switching from v1 to v2 changes the checkpoint storage layout. Existing v1 check
 stack: ga 9.4+
 ```
 
-The connection string for the storage account used for checkpoint storage (processor v2 only). When not set, the input attempts to construct it from `storage_account` and `storage_account_key` if both are present.
+The Azure Blob Storage connection string for checkpoints when using processor v2 with `auth_type: connection_string`. If you omit this setting in that mode, {{filebeat}} builds the connection string from `storage_account` and [`storage_account_key`](#_storage_account_key) if you provide both.
 
-When using credential-based authentication with processor v2, this option is not needed — the storage account uses the same credentials as Event Hub.
+With credential-based authentication in processor v2, omit this setting. {{filebeat}} uses the same identity for Event Hubs and Blob Storage.
 
 ## Metrics [_metrics_3]
 
