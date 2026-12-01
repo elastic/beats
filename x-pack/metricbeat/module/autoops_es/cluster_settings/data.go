@@ -101,6 +101,7 @@ var (
 			"rebalance": c.Dict("rebalance", s.Schema{
 				"enable": c.Str("enable", s.IgnoreAllErrors),
 			}, c.DictOptional),
+			"use_adaptive_replica_selection": c.Str("use_adaptive_replica_selection", s.IgnoreAllErrors),
 		}, c.DictOptional),
 		"blocks": c.Dict("blocks", s.Schema{
 			"read_only":              c.Str("read_only", s.IgnoreAllErrors),
