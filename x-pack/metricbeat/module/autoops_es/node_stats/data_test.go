@@ -120,14 +120,9 @@ func expectValidParsedDetailed(t *testing.T, data metricset.FetcherData[NodesSta
 		require.Equal(t, false, node1MetricSet["is_elected_master"])
 		require.ElementsMatch(t, []string{"data_content", "data_hot", "ingest", "master", "remote_cluster_client", "transform"}, node1MetricSet["roles"])
 		require.EqualValues(t, 2902603, auto_ops_testing.GetObjectValue(node1MetricSet, "indices.docs.count"))
-<<<<<<< HEAD
-=======
-		require.EqualValues(t, 593809157, auto_ops_testing.GetObjectValue(node1MetricSet, "indices.bulk.total_size_in_bytes"))
 		// fixture reports index_failed=155 and index_failed_due_to_version_conflict=155
 		require.EqualValues(t, 0, auto_ops_testing.GetObjectValue(node1MetricSet, "indices.indexing.index_failed"))
 		require.Nil(t, auto_ops_testing.GetObjectValue(node1MetricSet, "indices.indexing.index_failed_due_to_version_conflict"))
-		require.EqualValues(t, 646725, auto_ops_testing.GetObjectValue(node1MetricSet, "indices.bulk.total_operations"))
->>>>>>> 73252a2 ([AutoOps] Exclude version conflicts from index_failed in the AutoOps ES module (#54994))
 		require.EqualValues(t, 2818360, auto_ops_testing.GetObjectValue(node1MetricSet, "indices.dense_vector.count"))
 		require.EqualValues(t, 4510292000, auto_ops_testing.GetObjectValue(node1MetricSet, "indices.dense_vector.off_heap.total_size_bytes"))
 	}
