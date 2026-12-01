@@ -8,12 +8,14 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 	"github.com/elastic/beats/v7/pkg/paths"
 )
 
@@ -230,5 +232,73 @@ func TestInput_Run(t *testing.T) {
 
 		require.ErrorContains(t, err, "test panic")
 		require.True(t, called)
+	})
+
+	t.Run("run-locked", func(t *testing.T) {
+		setLockWait(t, 300*time.Millisecond, 100*time.Millisecond)
+		runCtx := v2.Context{
+			Logger:      logptest.NewTestingLogger(t, "test"),
+			ID:          "lockedInput",
+			Cancelation: t.Context(),
+		}
+		// Another input with the same ID holds the store.
+		holder, err := OpenInputStore(runCtx, tempPath, logptest.NewTestingLogger(t, "test"))
+		require.NoError(t, err)
+		defer holder.Close()
+
+		called := false
+		inp := input{
+			manager: &Manager{
+				Path: tempPath,
+			},
+			managedInput: &testInput{
+				runFn: func(inputCtx v2.Context, store *Store, client beat.Client) error {
+					called = true
+					return nil
+				},
+			},
+		}
+
+		returnsWithin(t, 5*time.Second, func() {
+			err = inp.Run(runCtx, &testPipeline{})
+		})
+
+		require.ErrorIs(t, err, ErrLocked, "Run should fail when the store is locked")
+		require.ErrorContains(t, err, `"lockedInput"`, "the error should name the input ID")
+		require.False(t, called, "the managed input should not run without its store")
+	})
+
+	t.Run("run-locked-canceled", func(t *testing.T) {
+		setLockWait(t, time.Minute, 100*time.Millisecond)
+		ctx, cancel := context.WithCancel(t.Context())
+		runCtx := v2.Context{
+			Logger:      logptest.NewTestingLogger(t, "test"),
+			ID:          "lockedInput",
+			Cancelation: ctx,
+		}
+		holder, err := OpenInputStore(runCtx, tempPath, logptest.NewTestingLogger(t, "test"))
+		require.NoError(t, err)
+		defer holder.Close()
+
+		called := false
+		inp := input{
+			manager: &Manager{
+				Path: tempPath,
+			},
+			managedInput: &testInput{
+				runFn: func(inputCtx v2.Context, store *Store, client beat.Client) error {
+					called = true
+					return nil
+				},
+			},
+		}
+
+		time.AfterFunc(100*time.Millisecond, cancel)
+		returnsWithin(t, 5*time.Second, func() {
+			err = inp.Run(runCtx, &testPipeline{})
+		})
+
+		require.NoError(t, err, "Run should stop cleanly when cancelled while waiting for the store")
+		require.False(t, called, "the managed input should not run without its store")
 	})
 }
