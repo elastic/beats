@@ -131,6 +131,42 @@ func TestDeserializeShardUnassigned(t *testing.T) {
 	require.Same(t, &unassignedDetails, unassignedShard4.unassigned_details)
 }
 
+func TestDeserializeShardIndexFailedExcludesVersionConflicts(t *testing.T) {
+	tests := []struct {
+		name      string
+		failed    json.Number
+		conflicts json.Number
+		expected  *int64
+	}{
+		{name: "conflict field absent leaves value unchanged", failed: "10", conflicts: "", expected: ptr(int64(10))},
+		{name: "conflicts are subtracted", failed: "10", conflicts: "4", expected: ptr(int64(6))},
+		{name: "all failures are conflicts", failed: "10", conflicts: "10", expected: ptr(int64(0))},
+		{name: "conflicts greater than failures are clamped", failed: "3", conflicts: "10", expected: ptr(int64(0))},
+		{name: "failed absent stays nil", failed: "", conflicts: "4", expected: nil},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			shard := deserializeShard(JSONShard{
+				ShardId:                                 "1",
+				PrimaryOrReplica:                        "p",
+				State:                                   STARTED,
+				IndexingIndexFailed:                     test.failed,
+				IndexingIndexFailedDueToVersionConflict: test.conflicts,
+			})
+
+			if test.expected == nil {
+				require.Nil(t, shard.indexing_index_failed, "expected nil indexing_index_failed")
+			} else {
+				require.NotNil(t, shard.indexing_index_failed, "expected non-nil indexing_index_failed")
+				require.Equal(t, *test.expected, *shard.indexing_index_failed, "unexpected indexing_index_failed")
+			}
+		})
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
 func TestDeserializeShard(t *testing.T) {
 	shard1 := deserializeShard(JSONShard{
 		NodeId:   "node1",
