@@ -87,6 +87,7 @@ func expectStatefulSettings(t *testing.T, data metricset.FetcherData[map[string]
 	// allocation and rebalance settings present in every supported version
 	require.Equal(t, "all", auto_ops_testing.GetObjectValue(event.MetricSetFields, "cluster.routing.allocation.enable"))
 	require.Equal(t, "all", auto_ops_testing.GetObjectValue(event.MetricSetFields, "cluster.routing.rebalance.enable"))
+	require.Equal(t, "true", auto_ops_testing.GetObjectValue(event.MetricSetFields, "cluster.routing.use_adaptive_replica_selection"))
 	require.Equal(t, "4", auto_ops_testing.GetObjectValue(event.MetricSetFields, "cluster.routing.allocation.node_initial_primaries_recoveries"))
 	require.Equal(t, "true", auto_ops_testing.GetObjectValue(event.MetricSetFields, "cluster.routing.allocation.disk.threshold_enabled"))
 
@@ -418,4 +419,73 @@ func withSiblings(persistent any) map[string]any {
 	search["search"].(map[string]any)["search_power_min"] = "3"
 
 	return scope
+}
+
+// routingScope builds one scope (defaults/persistent/transient) of a _cluster/settings response
+// holding only cluster.routing settings.
+func routingScope(settings map[string]any) map[string]any {
+	return map[string]any{"cluster": map[string]any{"routing": settings}}
+}
+
+// use_adaptive_replica_selection is read by the analyzer's ENABLE_ADAPTIVE_REPLICA_SELECTION check,
+// which stays silent when the value is missing, so it must be reported with the same
+// transient > persistent > defaults precedence as every other setting.
+func TestUseAdaptiveReplicaSelection(t *testing.T) {
+	const key = "cluster.routing.use_adaptive_replica_selection"
+
+	tests := map[string]struct {
+		settings map[string]any
+		// nil means the field must be absent from the event
+		expected any
+	}{
+		"read from defaults": {
+			settings: map[string]any{"defaults": routingScope(map[string]any{"use_adaptive_replica_selection": "true"})},
+			expected: "true",
+		},
+		"persistent overrides defaults": {
+			settings: map[string]any{
+				"defaults":   routingScope(map[string]any{"use_adaptive_replica_selection": "true"}),
+				"persistent": routingScope(map[string]any{"use_adaptive_replica_selection": "false"}),
+			},
+			expected: "false",
+		},
+		"transient overrides persistent and defaults": {
+			settings: map[string]any{
+				"defaults":   routingScope(map[string]any{"use_adaptive_replica_selection": "true"}),
+				"persistent": routingScope(map[string]any{"use_adaptive_replica_selection": "false"}),
+				"transient":  routingScope(map[string]any{"use_adaptive_replica_selection": "true"}),
+			},
+			expected: "true",
+		},
+		"absent everywhere": {
+			settings: map[string]any{
+				"defaults":   routingScope(map[string]any{"allocation": map[string]any{"enable": "all"}}),
+				"persistent": routingScope(map[string]any{}),
+			},
+			expected: nil,
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			settings := test.settings
+
+			reporter := &mbtest.CapturingReporterV2{}
+			info := auto_ops_testing.CreateClusterInfo("8.11.0")
+
+			require.NoError(t, eventsMapping(reporter, &info, &settings))
+			require.Empty(t, reporter.GetErrors(), "no error events are expected")
+			require.Len(t, reporter.GetEvents(), 1, "exactly one event is expected")
+
+			fields := reporter.GetEvents()[0].MetricSetFields
+
+			if test.expected == nil {
+				_, err := fields.GetValue(key)
+				require.Error(t, err, "a missing setting must be omitted, not reported empty")
+				return
+			}
+
+			require.Equal(t, test.expected, auto_ops_testing.GetObjectValue(fields, key), "setting must be reported with scope precedence applied")
+		})
+	}
 }
