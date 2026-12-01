@@ -106,10 +106,14 @@ func (n *minimalStateInput) Run(runCtx v2.Context, connector beat.PipelineConnec
 	defer syncTimer.Stop()
 	defer incrTimer.Stop()
 
-	// The most recent full and incremental sync errors. The input is
-	// degraded while either is set. A successful full sync clears both.
-	var fullErr, incrErr error
-	retry := retryBackoff{initial: n.incrSyncInterval, max: n.fullSyncInterval}
+	// The most recent full sync error, the most recent failed incremental
+	// sync and the most recent incomplete incremental sync. The input is
+	// degraded while any is set. A failed incremental sync is redone by the
+	// next one, so the next sync of either kind that commits clears it. What
+	// an incomplete one skipped is only collected again by a full sync, so
+	// only a successful full sync clears it, as it clears the other two.
+	var fullErr, incrErr, incrIncomplete error
+	retry := provider.RetryBackoff{Initial: n.incrSyncInterval, Max: n.fullSyncInterval}
 
 	runCtx.UpdateStatus(status.Running, "")
 	for {
@@ -121,21 +125,29 @@ func (n *minimalStateInput) Run(runCtx v2.Context, connector beat.PipelineConnec
 			return nil
 
 		case <-syncTimer.C:
-			err := recoverSync(runCtx, log, syncer, n.provider, client, slogger, true)
+			err := provider.RecoverSync(runCtx, log, func() error {
+				return syncer.runSync(runCtx, n.provider, client, slogger, true)
+			})
 			wait := n.fullSyncInterval
 			switch {
 			case err == nil:
-				fullErr, incrErr = nil, nil
-				retry.reset()
+				fullErr, incrErr, incrIncomplete = nil, nil, nil
+				retry.Reset()
 			case provider.SyncInterrupted(runCtx, err):
 				log.Infow(provider.SyncInterruptedMsg, "error", err)
 				continue // The input is stopping.
+			case incomplete(err):
+				// The sync was committed. What it could not collect is
+				// collected again by the next full sync, so don't retry early.
+				log.Warnw("Incomplete full sync", "error", err)
+				fullErr = err
+				retry.Reset()
 			default:
 				log.Errorw("Error running full sync", "error", err)
 				fullErr = err
-				wait = retry.failed()
+				wait = retry.Failed()
 			}
-			updateSyncStatus(runCtx, fullErr, incrErr, "Successful full sync")
+			updateSyncStatus(runCtx, fullErr, incrErr, incrIncomplete, "Successful full sync")
 			syncTimer.Reset(wait)
 			log.Debugf("Next full sync expected at: %v", time.Now().Add(wait))
 
@@ -148,71 +160,63 @@ func (n *minimalStateInput) Run(runCtx v2.Context, connector beat.PipelineConnec
 			incrTimer.Reset(n.incrSyncInterval)
 
 		case <-incrTimer.C:
-			err := recoverSync(runCtx, log, syncer, n.provider, client, slogger, false)
+			err := provider.RecoverSync(runCtx, log, func() error {
+				return syncer.runSync(runCtx, n.provider, client, slogger, false)
+			})
 			switch {
 			case err == nil:
 				incrErr = nil
 			case provider.SyncInterrupted(runCtx, err):
 				log.Infow(provider.SyncInterruptedMsg, "error", err)
 				continue // The input is stopping.
+			case incomplete(err):
+				log.Warnw("Incomplete incremental sync", "error", err)
+				incrErr, incrIncomplete = nil, err
 			default:
 				log.Errorw("Error running incremental sync", "error", err)
 				incrErr = err
 			}
-			updateSyncStatus(runCtx, fullErr, incrErr, "Successful incremental sync")
+			updateSyncStatus(runCtx, fullErr, incrErr, incrIncomplete, "Successful incremental sync")
 			incrTimer.Reset(n.incrSyncInterval)
 			log.Debugf("Next incremental sync expected at: %v", time.Now().Add(n.incrSyncInterval))
 		}
 	}
 }
 
-// retryBackoff tracks the wait before retrying a failed full sync. It starts
-// at initial and doubles after each further failure, up to max.
-type retryBackoff struct {
-	initial, max time.Duration
-	next         time.Duration // zero means initial
+// incomplete reports whether err is an *entcollect.IncompleteError: the
+// sync finished and was committed, but some data could not be collected.
+func incomplete(err error) bool {
+	var ie *entcollect.IncompleteError
+	return errors.As(err, &ie)
 }
 
-// failed returns the wait before the next retry, and doubles the wait
-// for the retry after it.
-func (b *retryBackoff) failed() time.Duration {
-	if b.next == 0 {
-		b.next = b.initial
-	}
-	wait := min(b.next, b.max)
-	b.next = min(2*b.next, b.max)
-	return wait
-}
-
-// reset restarts the backoff after a successful full sync.
-func (b *retryBackoff) reset() {
-	b.next = 0
-}
-
-// recoverSync runs a single sync with s. A panic during the sync is
-// logged with its stack and returned as an error, so that one failed
-// sync does not stop the input.
-func recoverSync(runCtx v2.Context, log *logp.Logger, s syncer, p entcollect.Provider, client beat.Client, slogger *slog.Logger, full bool) (err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			log.Errorf("Minimal input %s sync panic: %+v\n%s", runCtx.ID, r, debug.Stack())
-			err = fmt.Errorf("sync panic: %+v", r)
-		}
-	}()
-	return s.runSync(runCtx, p, client, slogger, full)
-}
-
-// updateSyncStatus reports the input as degraded if the most recent full
-// or incremental sync failed, and as running with msg otherwise.
-func updateSyncStatus(runCtx v2.Context, fullErr, incrErr error, msg string) {
+// updateSyncStatus reports the input as degraded if any of the full sync
+// error, the failed incremental sync error or the incomplete incremental
+// sync error is set, and as running with msg otherwise.
+func updateSyncStatus(runCtx v2.Context, fullErr, incrErr, incrIncomplete error, msg string) {
 	switch {
 	case fullErr != nil:
-		runCtx.UpdateStatus(status.Degraded, fmt.Sprintf("Error running full sync: %v", fullErr))
+		runCtx.UpdateStatus(status.Degraded, degradedMsg("full", fullErr))
 	case incrErr != nil:
-		runCtx.UpdateStatus(status.Degraded, fmt.Sprintf("Error running incremental sync: %v", incrErr))
+		runCtx.UpdateStatus(status.Degraded, degradedMsg("incremental", incrErr))
+	case incrIncomplete != nil:
+		runCtx.UpdateStatus(status.Degraded, degradedMsg("incremental", incrIncomplete))
 	default:
 		runCtx.UpdateStatus(status.Running, msg)
 	}
+}
+
+// degradedMsg returns the status message for a failed or incomplete sync
+// of the given kind, "full" or "incremental".
+func degradedMsg(kind string, err error) string {
+	var ie *entcollect.IncompleteError
+	if !errors.As(err, &ie) {
+		return fmt.Sprintf("Error running %s sync: %v", kind, err)
+	}
+	if ie.Err == nil {
+		return fmt.Sprintf("Incomplete %s sync", kind)
+	}
+	return fmt.Sprintf("Incomplete %s sync: %v", kind, ie.Err)
 }
 
 // syncer abstracts state storage for sync operations. The bbolt
@@ -279,7 +283,8 @@ func (s *bboltSyncer) runSync(runCtx v2.Context, provider entcollect.Provider, c
 	// Always wait for in-flight events to be ACKed, even on error.
 	tracker.Wait()
 
-	if err != nil {
+	// An incomplete sync is committed, and its error returned after.
+	if err != nil && !incomplete(err) {
 		buf.Discard()
 		return err
 	}
@@ -295,7 +300,7 @@ func (s *bboltSyncer) runSync(runCtx v2.Context, provider entcollect.Provider, c
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("unable to commit transaction: %w", err)
 	}
-	return nil
+	return err // The sync's IncompleteError, if any.
 }
 
 func (s *bboltSyncer) close() {
@@ -337,7 +342,8 @@ func (s *esSyncer) runSync(runCtx v2.Context, provider entcollect.Provider, clie
 	// Always wait for in-flight events to be ACKed, even on error.
 	tracker.Wait()
 
-	if err != nil {
+	// An incomplete sync is committed, and its error returned after.
+	if err != nil && !incomplete(err) {
 		buf.Discard()
 		return err
 	}
@@ -350,7 +356,7 @@ func (s *esSyncer) runSync(runCtx v2.Context, provider entcollect.Provider, clie
 	if err := buf.Commit(); err != nil {
 		return fmt.Errorf("unable to commit buffer: %w", err)
 	}
-	return nil
+	return err // The sync's IncompleteError, if any.
 }
 
 func (s *esSyncer) close() {
