@@ -28,6 +28,12 @@ The following identity providers are supported:
 
 The `entity-analytics` input supports the following configuration options plus the [Common options](#filebeat-input-entity-analytics-common-options) described later.
 
+### `id` [_id_entity_analytics]
+
+A unique identifier for the input. Unless the state is stored in Elasticsearch, each input keeps its state in a file named after its ID, `kvstore/<id>.db` under the Filebeat data directory, so two inputs with the same `id` share a state file.
+
+From 9.5.8 and 9.6.1, if another input holds the file, an input waits about 10 seconds for it and then fails with an error that names the file and the ID. In earlier versions, the input waits for the file indefinitely.
+
 
 ### `provider` [_provider_2]
 
