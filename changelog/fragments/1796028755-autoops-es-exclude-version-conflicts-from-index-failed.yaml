@@ -1,0 +1,8 @@
+kind: enhancement
+summary: Exclude version conflicts from index_failed in the AutoOps ES module.
+description: |
+  Elasticsearch 8.18+ reports indexing.index_failed_due_to_version_conflict as a subset of indexing.index_failed.
+  The node_stats and cat_shards metricsets now report index_failed minus that subset, so expected optimistic-concurrency conflicts are no longer counted as indexing failures.
+  Older versions, which do not report the subset, are unchanged.
+component: metricbeat
+issue: https://github.com/elastic/beats/issues/54950
