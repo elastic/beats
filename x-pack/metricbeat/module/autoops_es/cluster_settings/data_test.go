@@ -589,7 +589,7 @@ func TestWatermarkDataSize(t *testing.T) {
 	}
 }
 
-// the hysteresis percentage is a whole number; anything else is dropped.
+// the hysteresis percentage is a whole number between 50 and 100; anything else is dropped.
 func TestWatermarkHysteresisPercentage(t *testing.T) {
 	const key = "serverless.search.high_watermark.hysteresis_percentage"
 
@@ -606,6 +606,11 @@ func TestWatermarkHysteresisPercentage(t *testing.T) {
 		"persistent overrides":      {settings: map[string]any{"defaults": hysteresis("95"), "persistent": hysteresis("80")}, expected: int64(80)},
 		"transient overrides":       {settings: map[string]any{"defaults": hysteresis("95"), "transient": hysteresis("100")}, expected: int64(100)},
 		"lower bound":               {settings: map[string]any{"defaults": hysteresis("50")}, expected: int64(50)},
+		"upper bound":               {settings: map[string]any{"defaults": hysteresis("100")}, expected: int64(100)},
+		"below lower bound":         {settings: map[string]any{"defaults": hysteresis("49")}},
+		"above upper bound":         {settings: map[string]any{"defaults": hysteresis("101")}},
+		"negative":                  {settings: map[string]any{"defaults": hysteresis("-1")}},
+		"out of range hides lower":  {settings: map[string]any{"defaults": hysteresis("95"), "transient": hysteresis("30")}},
 		"fractional":                {settings: map[string]any{"defaults": hysteresis("95.5")}},
 		"non-numeric":               {settings: map[string]any{"defaults": hysteresis("abc")}},
 		"null":                      {settings: map[string]any{"defaults": hysteresis(nil)}},

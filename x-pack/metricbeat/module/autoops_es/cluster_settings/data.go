@@ -309,6 +309,17 @@ func parseWholeNumber(text string) (int64, bool) {
 	return number, err == nil
 }
 
+// parseHysteresisPercentage reads a whole number between 50 and 100, the range Elasticsearch accepts
+// for the high watermark hysteresis.
+func parseHysteresisPercentage(text string) (int64, bool) {
+	number, ok := parseWholeNumber(text)
+	if !ok || number < 50 || number > 100 {
+		return 0, false
+	}
+
+	return number, true
+}
+
 func parseByteSize(text string) (int64, bool) {
 	text = strings.TrimSpace(strings.ToLower(text))
 
@@ -479,7 +490,7 @@ func eventsMapping(logger *logp.Logger, r mb.ReporterV2, info *utils.ClusterInfo
 	normalizeNumber(logger, flattenedSettings, "serverless.search.min_search_vcu", parseWholeNumber)
 	normalizeNumber(logger, flattenedSettings, "serverless.search.low_watermark.data_size", parseByteSize)
 	normalizeNumber(logger, flattenedSettings, "serverless.search.high_watermark.data_size", parseByteSize)
-	normalizeNumber(logger, flattenedSettings, "serverless.search.high_watermark.hysteresis_percentage", parseWholeNumber)
+	normalizeNumber(logger, flattenedSettings, "serverless.search.high_watermark.hysteresis_percentage", parseHysteresisPercentage)
 	removeEmptyWatermarks(flattenedSettings)
 
 	// archived settings are collected outside the schema and are not subject to that precedence:
