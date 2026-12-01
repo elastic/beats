@@ -14,14 +14,14 @@ import (
 	"github.com/gofrs/uuid/v5"
 	"github.com/stretchr/testify/require"
 
-	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/internal/collections"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/internal/kvstore"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider/azuread/fetcher"
 )
 
 func testSetupStore(t *testing.T, filename string) *kvstore.Store {
-	store, err := kvstore.NewStore(logp.L(), filename, 0644)
+	store, err := kvstore.NewStore(t.Context(), logptest.NewTestingLogger(t, "test"), filename, 0644)
 	require.NoError(t, err)
 
 	return store

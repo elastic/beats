@@ -27,6 +27,17 @@ The `entity-analytics` input supports the following configuration options plus
 the <<{beatname_lc}-input-{type}-common-options>> described later.
 
 [float]
+==== `id`
+
+A unique identifier for the input. Each input keeps its state in a file named
+after its ID, `kvstore/<id>.db` under the {beatname_uc} data directory, so two
+inputs with the same `id` share a state file.
+
+From 8.19.27, if another input holds the file, an input waits about 10 seconds
+for it and then fails with an error that names the file and the ID. In earlier
+versions, the input waits for the file indefinitely.
+
+[float]
 ==== `provider`
 
 The identity provider. Must be one of: `activedirectory`, `azure-ad` or `okta`.
