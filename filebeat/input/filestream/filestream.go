@@ -26,7 +26,6 @@ import (
 	"sync"
 	"sync/atomic"
 
-	input "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/pkg/logp"
 )
 
@@ -52,7 +51,7 @@ type logFile struct {
 	file File
 	log  *logp.Logger
 
-	canceler input.Canceler
+	canceler context.Context
 	closed   atomic.Bool
 
 	closeOnEOF bool
@@ -72,8 +71,6 @@ func newFileReader(
 	if err != nil {
 		return nil, err
 	}
-
-	ctx, cancel := context.WithCancel(canceler)
 
 	return &logFile{
 		file:       f,
