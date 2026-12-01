@@ -13,10 +13,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/gofrs/uuid/v5"
 	"go.elastic.co/ecszap"
@@ -218,6 +222,13 @@ type graph struct {
 	deviceOwnerUserURL string
 	mfaDetailsURL      string
 	signInActivityURL  string
+
+	// ownershipBudget limits the retries of registered owner and user
+	// requests, across all devices. A failed request leaves the device's
+	// stored owners and users in place, so while the endpoint keeps
+	// failing, retrying it in full for every device would only slow the
+	// sync down.
+	ownershipBudget *retryBudget
 }
 
 // SetLogger sets the logger on this fetcher.
@@ -240,7 +251,7 @@ func (f *graph) Groups(ctx context.Context, deltaLink string) ([]*fetcher.Group,
 	for {
 		var response apiGroupResponse
 
-		body, err := f.doRequest(ctx, http.MethodGet, fetchURL, nil)
+		body, err := f.doRequest(ctx, fetchURL, nil)
 		if err != nil {
 			return nil, "", fmt.Errorf("unable to fetch groups: %w", err)
 		}
@@ -277,6 +288,11 @@ func (f *graph) Groups(ctx context.Context, deltaLink string) ([]*fetcher.Group,
 // a full list of known users will be returned. In either case, a new delta link
 // will be returned as well.
 func (f *graph) Users(ctx context.Context, deltaLink string) ([]*fetcher.User, string, error) {
+	return f.users(ctx, deltaLink, nil)
+}
+
+// users is Users, with retries limited by budget, if it is not nil.
+func (f *graph) users(ctx context.Context, deltaLink string, budget *retryBudget) ([]*fetcher.User, string, error) {
 	var users []*fetcher.User
 
 	fetchURL := f.usersURL
@@ -287,7 +303,7 @@ func (f *graph) Users(ctx context.Context, deltaLink string) ([]*fetcher.User, s
 	for {
 		var response apiUserResponse
 
-		body, err := f.doRequest(ctx, http.MethodGet, fetchURL, nil)
+		body, err := f.doRequest(ctx, fetchURL, budget)
 		if err != nil {
 			return nil, "", fmt.Errorf("unable to fetch users: %w", err)
 		}
@@ -339,7 +355,7 @@ func (f *graph) Devices(ctx context.Context, deltaLink string) ([]*fetcher.Devic
 	for {
 		var response apiDeviceResponse
 
-		body, err := f.doRequest(ctx, http.MethodGet, fetchURL, nil)
+		body, err := f.doRequest(ctx, fetchURL, nil)
 		if err != nil {
 			return nil, "", fmt.Errorf("unable to fetch devices: %w", err)
 		}
@@ -386,7 +402,7 @@ func (f *graph) Devices(ctx context.Context, deltaLink string) ([]*fetcher.Devic
 // It returns true if the fetch completed without an unexpected error.
 func (f *graph) addRegistered(ctx context.Context, device *fetcher.Device, typ string, set *collections.UUIDSet) bool {
 	usersLink := fmt.Sprintf("%s/%s/%s", f.deviceOwnerUserURL, device.ID, typ) // ID here is the object ID.
-	users, _, err := f.Users(ctx, usersLink)
+	users, _, err := f.users(ctx, usersLink, f.ownershipBudget)
 	switch {
 	case err == nil, errors.Is(err, nextLinkLoopError{"users"}), errors.Is(err, missingLinkError{"users"}):
 		for _, u := range users {
@@ -409,7 +425,7 @@ func (f *graph) UserMFADetails(ctx context.Context) (map[uuid.UUID]*fetcher.MFAR
 	for {
 		var response apiMFAResponse
 
-		body, err := f.doRequest(ctx, http.MethodGet, fetchURL, nil)
+		body, err := f.doRequest(ctx, fetchURL, nil)
 		if err != nil {
 			return nil, fmt.Errorf("unable to fetch MFA registration details: %w", err)
 		}
@@ -479,7 +495,7 @@ func (f *graph) UserSignInActivity(ctx context.Context) (map[uuid.UUID]*fetcher.
 // merges them into result. It returns the next page URL, or an empty string
 // when all pages have been consumed.
 func (f *graph) fetchSignInActivityPage(ctx context.Context, fetchURL string, result map[uuid.UUID]*fetcher.SignInActivityDetails) (string, error) {
-	body, err := f.doRequest(ctx, http.MethodGet, fetchURL, nil)
+	body, err := f.doRequest(ctx, fetchURL, nil)
 	if err != nil {
 		return "", fmt.Errorf("unable to fetch sign-in activity: %w", err)
 	}
@@ -516,39 +532,223 @@ func (f *graph) fetchSignInActivityPage(ctx context.Context, fetchURL string, re
 	return response.NextLink, nil
 }
 
-// doRequest is a convenience function for making HTTP requests to the Graph API.
-// It will automatically handle requesting a token using the authenticator attached
-// to this fetcher.
-func (f *graph) doRequest(ctx context.Context, method, url string, body io.Reader) (io.ReadCloser, error) {
-	req, err := http.NewRequestWithContext(ctx, method, url, body)
+// doRequest makes a GET request for url to the Graph API, with a token from
+// the authenticator attached to this fetcher, and returns the body of the
+// response. It retries a request that fails with a network error, a server
+// error or a 429 (Too Many Requests) response, waiting for the time a
+// Retry-After header gives, or else for longer after each attempt. After a
+// 401 (Unauthorized) response, it gets a new token and tries once more.
+// Retries are limited by budget, if it is not nil. If the API no longer
+// accepts a delta link in url, the error wraps fetcher.ErrDeltaExpired.
+func (f *graph) doRequest(ctx context.Context, url string, budget *retryBudget) (io.ReadCloser, error) {
+	var (
+		err     error
+		renewed bool
+	)
+	for attempt := range maxRequestAttempts {
+		body, retry, wait, reqErr := f.request(ctx, url, attempt)
+		if errors.Is(reqErr, errUnauthorized) {
+			if renewed {
+				return nil, reqErr
+			}
+			renewed = true
+		}
+		if !retry {
+			return body, reqErr
+		}
+		err = reqErr
+		if attempt+1 == maxRequestAttempts {
+			break
+		}
+		// Trying again with a new token does not wait, so it is not
+		// limited by budget.
+		if budget != nil && !errors.Is(err, errUnauthorized) && !budget.take(time.Now()) {
+			return nil, fmt.Errorf("not retrying, retry budget spent: %w", err)
+		}
+		f.logger.Warnw("retrying request", "error", err, "retry", attempt+1, "max", maxRequestAttempts-1, "wait", wait)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(wait):
+		}
+	}
+	return nil, fmt.Errorf("giving up after %d attempts: %w", maxRequestAttempts, err)
+}
+
+// errUnauthorized is wrapped by the error for a 401 (Unauthorized) response.
+var errUnauthorized = errors.New("unauthorized")
+
+// maxRequestAttempts is the number of times doRequest makes a request
+// before it gives up.
+const maxRequestAttempts = 5
+
+// request makes the attempt'th request of doRequest. If the request should
+// be retried, it returns true, the error, and how long to wait first.
+func (f *graph) request(ctx context.Context, url string, attempt int) (_ io.ReadCloser, retry bool, wait time.Duration, _ error) {
+	wait = retryDelay(attempt)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, fmt.Errorf("unable to create request: %w", err)
+		return nil, false, 0, fmt.Errorf("unable to create request: %w", err)
 	}
 	bearer, err := f.auth.Token(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("unable to get bearer token: %w", err)
+		return nil, false, 0, fmt.Errorf("unable to get bearer token: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+bearer)
 
 	res, err := f.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("request failed: %w", err)
+		err = fmt.Errorf("request failed: %w", err)
+		return nil, ctx.Err() == nil, wait, err
 	}
-	if res.StatusCode != http.StatusOK {
-		bodyData, err := io.ReadAll(res.Body)
-		_ = res.Body.Close()
-		if err != nil {
-			return nil, fmt.Errorf("unexpected status code: %d", res.StatusCode)
+	if res.StatusCode == http.StatusOK {
+		return res.Body, false, 0, nil
+	}
+	bodyData, readErr := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if readErr != nil {
+		err = fmt.Errorf("unexpected status code: %d", res.StatusCode)
+	} else {
+		err = fmt.Errorf("unexpected status code: %d body: %s", res.StatusCode, bodyData)
+	}
+	switch {
+	case res.StatusCode == http.StatusTooManyRequests, res.StatusCode == http.StatusServiceUnavailable:
+		if d, ok := retryAfter(res.Header.Get("Retry-After"), time.Now()); ok {
+			if d > maxRetryAfter {
+				return nil, false, 0, fmt.Errorf("%w: Retry-After of %v is longer than %v", err, d, maxRetryAfter)
+			}
+			wait = d
 		}
-		return nil, fmt.Errorf("unexpected status code: %d body: %s", res.StatusCode, string(bodyData))
+		return nil, true, wait, err
+	case res.StatusCode == http.StatusUnauthorized:
+		// The token may have been revoked or have expired early, so get
+		// a new one at once.
+		f.auth.Expire()
+		return nil, true, 0, fmt.Errorf("%w: %w", errUnauthorized, err)
+	case deltaExpired(res.StatusCode, bodyData):
+		return nil, false, 0, fmt.Errorf("%w: %w", fetcher.ErrDeltaExpired, err)
+	case res.StatusCode >= http.StatusInternalServerError:
+		return nil, true, wait, err
+	default:
+		return nil, false, 0, err
 	}
+}
 
-	return res.Body, nil
+// retryDelay returns how long to wait before retrying after the attempt'th
+// request: retryBaseDelay doubled for each attempt, up to 30 seconds.
+func retryDelay(attempt int) time.Duration {
+	return min(retryBaseDelay<<attempt, 30*time.Second)
+}
+
+// retryBaseDelay is the wait before the first retry. It is a variable so
+// tests can shorten it.
+var retryBaseDelay = time.Second
+
+// maxRetryAfter is the longest Retry-After wait doRequest accepts. A longer
+// one fails the request rather than holding the sync up.
+const maxRetryAfter = 30 * time.Minute
+
+// retryAfter returns the wait a Retry-After header value gives, in seconds
+// or as an HTTP date relative to now, and whether it gives one.
+func retryAfter(v string, now time.Time) (time.Duration, bool) {
+	if v == "" {
+		return 0, false
+	}
+	if v[0] >= '0' && v[0] <= '9' {
+		secs, err := strconv.ParseInt(v, 10, 64)
+		switch {
+		case err == nil:
+			// Bound secs so that the conversion does not overflow.
+			return time.Duration(min(secs, int64(math.MaxInt64/time.Second))) * time.Second, true
+		case errors.Is(err, strconv.ErrRange):
+			// Too many digits for an int64: longer than any wait accepted.
+			return time.Duration(math.MaxInt64), true
+		default:
+			return 0, false
+		}
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		return max(t.Sub(now), 0), true
+	}
+	return 0, false
+}
+
+// deltaExpired returns whether a response with status and body says that a
+// delta link is no longer accepted. The Graph API asks for a full
+// synchronization with 410 (Gone), and answers an expired delta token with
+// a 4xx response and an error code such as syncStateNotFound. See
+// https://learn.microsoft.com/en-us/graph/delta-query-overview.
+func deltaExpired(status int, body []byte) bool {
+	if status == http.StatusGone {
+		return true
+	}
+	if status < 400 || status >= 500 {
+		return false
+	}
+	var e struct {
+		Error graphError `json:"error"`
+	}
+	if json.Unmarshal(body, &e) != nil {
+		return false
+	}
+	// Microsoft asks clients to check every nested error code.
+	for inner := &e.Error; inner != nil; inner = inner.InnerError {
+		for _, code := range []string{"syncStateNotFound", "syncStateInvalid", "resyncRequired"} {
+			if strings.EqualFold(inner.Code, code) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// graphError is a Graph API error, with its nested errors. See
+// https://learn.microsoft.com/en-us/graph/errors.
+type graphError struct {
+	Code       string      `json:"code"`
+	InnerError *graphError `json:"innerError"`
+}
+
+// Registered owner and user requests may be retried at most
+// ownershipRetryLimit times within any ownershipRetryWindow, across all
+// devices.
+const (
+	ownershipRetryLimit  = 20
+	ownershipRetryWindow = 5 * time.Minute
+)
+
+// retryBudget limits retries to limit within any window.
+type retryBudget struct {
+	limit  int
+	window time.Duration
+
+	mu    sync.Mutex
+	spent []time.Time // Times of the retries within the last window, oldest first.
+}
+
+// take spends a retry at now and returns true if the budget allows it, and
+// otherwise returns false.
+func (b *retryBudget) take(now time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	start := now.Add(-b.window)
+	i := 0
+	for i < len(b.spent) && !b.spent[i].After(start) {
+		i++
+	}
+	b.spent = b.spent[i:]
+	if len(b.spent) >= b.limit {
+		return false
+	}
+	b.spent = append(b.spent, now)
+	return true
 }
 
 // New creates a new instance of the graph fetcher.
 func New(ctx context.Context, id string, cfg *config.C, logger *logp.Logger, auth authenticator.Authenticator, p *paths.Path) (fetcher.Fetcher, error) {
-	var c graphConf
+	// Start from the default transport settings, so that requests time
+	// out unless timeout is set otherwise.
+	c := graphConf{Transport: httpcommon.DefaultHTTPTransportSettings()}
 	if err := cfg.Unpack(&c); err != nil {
 		return nil, fmt.Errorf("unable to unpack Graph API Fetcher config: %w", err)
 	}
@@ -628,6 +828,8 @@ func New(ctx context.Context, id string, cfg *config.C, logger *logp.Logger, aut
 	}
 	signInActivityURL.RawQuery = "$select=id,signInActivity"
 	f.signInActivityURL = signInActivityURL.String()
+
+	f.ownershipBudget = &retryBudget{limit: ownershipRetryLimit, window: ownershipRetryWindow}
 
 	return &f, nil
 }

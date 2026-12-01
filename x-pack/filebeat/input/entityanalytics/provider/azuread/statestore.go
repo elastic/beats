@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/gofrs/uuid/v5"
@@ -46,6 +48,12 @@ type stateStore struct {
 	devices       map[uuid.UUID]*fetcher.Device
 	groups        map[uuid.UUID]*fetcher.Group
 	relationships collections.UUIDTree
+
+	// staleUsers, staleDevices and staleGroups hold the keys of
+	// deleted entities to remove from the store on commit: those
+	// that earlier versions kept after publishing them as deleted,
+	// and those deleted in this sync.
+	staleUsers, staleDevices, staleGroups collections.UUIDSet
 }
 
 // newStateStore creates a new instance of stateStore. It will open a new write
@@ -87,6 +95,10 @@ func newStateStore(store *kvstore.Store) (*stateStore, error) {
 		if err = json.Unmarshal(value, &u); err != nil {
 			return fmt.Errorf("unable to unmarshal user from state: %w", err)
 		}
+		if u.Deleted {
+			s.staleUsers.Add(u.ID)
+			return nil
+		}
 		s.users[u.ID] = &u
 
 		return nil
@@ -99,6 +111,10 @@ func newStateStore(store *kvstore.Store) (*stateStore, error) {
 		if err = json.Unmarshal(value, &d); err != nil {
 			return fmt.Errorf("unable to unmarshal device from state: %w", err)
 		}
+		if d.Deleted {
+			s.staleDevices.Add(d.ID)
+			return nil
+		}
 		s.devices[d.ID] = &d
 
 		return nil
@@ -110,6 +126,10 @@ func newStateStore(store *kvstore.Store) (*stateStore, error) {
 		var g fetcher.Group
 		if err = json.Unmarshal(value, &g); err != nil {
 			return fmt.Errorf("unable to unmarshal group from state: %w", err)
+		}
+		if g.Deleted {
+			s.staleGroups.Add(g.ID)
+			return nil
 		}
 		s.groups[g.ID] = &g
 
@@ -154,6 +174,121 @@ func (s *stateStore) storeDevice(d *fetcher.Device) {
 // storeGroup stores a group. If the group already exists, it will be overwritten.
 func (s *stateStore) storeGroup(g *fetcher.Group) {
 	s.groups[g.ID] = g
+}
+
+// replace replaces the stored groups and group relationships with groups,
+// and the stored users, if replaceUsers is true, and devices, if
+// replaceDevices is true, with users and devices, which must be a complete
+// listing. A stored user or device that the listing does not have, or has
+// as deleted, is kept, marked as deleted, so that it is published as deleted
+// once before it is removed on commit. Stored groups that are not listed are
+// removed on commit. A device whose registered owners and users could not
+// be fetched keeps its stored ones. replace returns the IDs of the listed
+// and deleted users and devices.
+//
+// A listing with no users, or no devices, when more than one is stored is
+// more likely to be an unexpected empty response than a directory with
+// every one of them removed, so the stored entities of that kind are kept,
+// and replace returns an emptiedError after replacing the rest. A single
+// stored entity may be listed as removed, so that every entity of a kind
+// can be removed on purpose: remove all but one, let a full sync run, and
+// then remove the last.
+func (s *stateStore) replace(users []*fetcher.User, devices []*fetcher.Device, groups []*fetcher.Group, replaceUsers, replaceDevices bool) (updatedUsers, updatedDevices collections.UUIDSet, err error) {
+	var emptied emptiedError
+	if replaceUsers && len(s.users) > 1 && !slices.ContainsFunc(users, func(u *fetcher.User) bool { return !u.Deleted }) {
+		emptied.users = len(s.users)
+		replaceUsers = false
+	}
+	if replaceDevices && len(s.devices) > 1 && !slices.ContainsFunc(devices, func(d *fetcher.Device) bool { return !d.Deleted }) {
+		emptied.devices = len(s.devices)
+		replaceDevices = false
+	}
+	if emptied != (emptiedError{}) {
+		err = emptied
+	}
+
+	if replaceUsers {
+		old := s.users
+		s.users = make(map[uuid.UUID]*fetcher.User, len(users))
+		for _, u := range users {
+			if u.Deleted {
+				continue
+			}
+			_, known := old[u.ID]
+			u.Discovered = !known
+			u.Modified = known
+			s.users[u.ID] = u
+			updatedUsers.Add(u.ID)
+		}
+		for id, u := range old {
+			if _, ok := s.users[id]; ok {
+				continue
+			}
+			u.Deleted = true
+			s.users[id] = u
+			updatedUsers.Add(id)
+		}
+	}
+
+	if replaceDevices {
+		old := s.devices
+		s.devices = make(map[uuid.UUID]*fetcher.Device, len(devices))
+		for _, d := range devices {
+			if d.Deleted {
+				continue
+			}
+			prev, known := old[d.ID]
+			if known && !d.RegisteredFetched {
+				d.RegisteredOwners = prev.RegisteredOwners
+				d.RegisteredUsers = prev.RegisteredUsers
+			}
+			d.Discovered = !known
+			d.Modified = known
+			s.devices[d.ID] = d
+			updatedDevices.Add(d.ID)
+		}
+		for id, d := range old {
+			if _, ok := s.devices[id]; ok {
+				continue
+			}
+			d.Deleted = true
+			s.devices[id] = d
+			updatedDevices.Add(id)
+		}
+	}
+
+	old := s.groups
+	s.groups = make(map[uuid.UUID]*fetcher.Group, len(groups))
+	for _, g := range groups {
+		s.groups[g.ID] = g
+	}
+	for id, g := range old {
+		if _, ok := s.groups[id]; !ok {
+			g.Deleted = true
+			s.groups[id] = g
+		}
+	}
+	s.relationships = collections.UUIDTree{}
+
+	return updatedUsers, updatedDevices, err
+}
+
+// emptiedError reports the kinds of entity that a full listing had none of,
+// although more than one was stored, with the numbers stored. Their stored
+// state was kept.
+type emptiedError struct {
+	users, devices int
+}
+
+func (e emptiedError) Error() string {
+	var kinds []string
+	if e.users != 0 {
+		kinds = append(kinds, fmt.Sprintf("no users, but %d are stored", e.users))
+	}
+	if e.devices != 0 {
+		kinds = append(kinds, fmt.Sprintf("no devices, but %d are stored", e.devices))
+	}
+	return "full listing has " + strings.Join(kinds, ", and ") + ": not reporting them all as deleted"
 }
 
 // close will close out the stateStore. If commit is true, the staged values on the
@@ -207,19 +342,46 @@ func (s *stateStore) close(commit bool) (err error) {
 		}
 	}
 
+	// Deleted entities have been published, so they are removed.
 	for key, value := range s.users {
+		if value.Deleted {
+			s.staleUsers.Add(key)
+			continue
+		}
 		if err = s.tx.Set(usersBucket, key[:], value); err != nil {
 			return fmt.Errorf("unable to save user %q to state: %w", key, err)
 		}
 	}
 	for key, value := range s.devices {
+		if value.Deleted {
+			s.staleDevices.Add(key)
+			continue
+		}
 		if err = s.tx.Set(devicesBucket, key[:], value); err != nil {
 			return fmt.Errorf("unable to save device %q to state: %w", key, err)
 		}
 	}
 	for key, value := range s.groups {
+		if value.Deleted {
+			s.staleGroups.Add(key)
+			continue
+		}
 		if err = s.tx.Set(groupsBucket, key[:], value); err != nil {
 			return fmt.Errorf("unable to save group %q to state: %w", key, err)
+		}
+	}
+	for _, stale := range []struct {
+		bucket []byte
+		keys   collections.UUIDSet
+	}{
+		{bucket: usersBucket, keys: s.staleUsers},
+		{bucket: devicesBucket, keys: s.staleDevices},
+		{bucket: groupsBucket, keys: s.staleGroups},
+	} {
+		for _, key := range stale.keys.Values() {
+			if err = s.tx.Delete(stale.bucket, key[:]); err != nil {
+				return fmt.Errorf("unable to remove %q from state: %w", key, err)
+			}
 		}
 	}
 
