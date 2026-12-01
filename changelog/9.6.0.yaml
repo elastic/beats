@@ -97,7 +97,7 @@ entries:
         and was never promoted to a stable feature; no plugins were ever shipped.
       component: libbeat
       pr:
-        - https://github.com/elastic/beats/pull/45840
+        - https://github.com/elastic/beats/pull/51320
       issue:
         - https://github.com/elastic/beats/issues/44903
       impact: |
@@ -282,8 +282,8 @@ entries:
       pr:
         - https://github.com/elastic/beats/pull/52238
       issue: []
-      impact: ""
-      action: ""
+      impact: "Metricbeat no longer reads `system.hostfs`. A module that still sets it falls back to the default root file system (`/`), so a Metricbeat running in a container collects metrics for the container instead of the host."
+      action: "Replace `system.hostfs` with `hostfs` in the configuration of the `system` and `linux` modules."
       timestamp: 1784889342
       file:
         name: 1784889342-remove-system-hostfs.yaml
@@ -363,8 +363,8 @@ entries:
       pr:
         - https://github.com/elastic/beats/pull/52530
       issue: []
-      impact: ""
-      action: ""
+      impact: "Beats no longer read `enable_krb5_fast` from the top level of the Kafka output configuration, so the setting has no effect. Kerberos authentication to Kafka no longer uses FAST, which can cause authentication to fail if your Kerberos environment requires it."
+      action: "Remove `enable_krb5_fast` from the top level of your Kafka output configuration and set `kerberos.enable_krb5_fast` in the `kerberos` settings of the output instead, for example `output.kafka.kerberos.enable_krb5_fast: true`."
       timestamp: 1786362813
       file:
         name: 1786362813-remove-kerberos-fast.yaml
