@@ -18,7 +18,15 @@ summary: Reject Active Directory ssl settings with an ldap:// URL instead of ign
 # REQUIRED for breaking-change, deprecation, known-issue
 # Long description; in case the summary is not enough to describe the change
 # this field accommodate a description without length limits.
-# description:
+description: |
+  An Active Directory entity analytics input that enables ssl with an
+  ldap:// ad_url now fails at startup with "ssl is set, but ad_url does
+  not use ldaps://; use an ldaps:// URL or remove ssl". Before, it
+  started, ignored the ssl settings and sent the bind, including the
+  password, unencrypted. To fix the configuration, change ad_url to
+  ldaps:// (usually port 636), or remove ssl or set ssl.enabled: false.
+  The Fleet integration's default ssl value holds only comments and is
+  not affected.
 
 # REQUIRED for breaking-change, deprecation, known-issue
 # impact:
