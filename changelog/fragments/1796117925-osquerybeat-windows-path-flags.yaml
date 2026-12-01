@@ -13,7 +13,7 @@ kind: bug-fix
 
 # REQUIRED for all kinds
 # Change summary; a 80ish characters long description of the change.
-summary: Fix osquerybeat on Windows failing with exit status 78 when installed under a path with spaces.
+summary: Fix osquerybeat failing with exit status 78 when installed under a path that contains spaces.
 
 # REQUIRED for breaking-change, deprecation, known-issue
 # Long description; in case the summary is not enough to describe the change
@@ -21,9 +21,11 @@ summary: Fix osquerybeat on Windows failing with exit status 78 when installed u
 description: |
   Osquerybeat dropped every osqueryd flag whose value contained a space. Since the
   osqueryd data path became absolute, the extensions_autoload, database_path,
-  pidfile and flagfile paths under C:\Program Files were dropped on Windows.
-  Without the extension, osqueryd stopped at startup with exit status 78 and the
-  osquery_manager integration stayed FAILED. These flags, and tls_server_certs,
+  pidfile and flagfile paths were dropped whenever the install path contained a
+  space. That is the default on Windows (C:\Program Files) and also applies to
+  custom install paths on Linux and macOS. Without the extension, osqueryd
+  stopped at startup with exit status 78 and the osquery_manager integration
+  stayed FAILED. These flags, and tls_server_certs,
   are now always passed to osqueryd. osquery options set in the integration
   policy whose values contain a space are now passed to osqueryd too, instead
   of being silently ignored.
