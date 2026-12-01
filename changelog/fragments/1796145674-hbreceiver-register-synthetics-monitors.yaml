@@ -1,0 +1,4 @@
+kind: bug-fix
+summary: Register browser and api monitor types in the Heartbeat OTel receiver.
+component: heartbeat
+issue: https://github.com/elastic/beats/issues/54969
