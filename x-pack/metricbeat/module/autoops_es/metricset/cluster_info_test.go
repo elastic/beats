@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -26,19 +25,19 @@ import (
 
 const unsupportedEsVersion = "7.16.3"
 
-// countFatalErrorHandlers returns the number of goroutines currently running handleFatalErrors.
-func countFatalErrorHandlers() int {
-	buf := make([]byte, 1<<20)
+// maxNewGoroutines is how many goroutines the leak tests tolerate after their calls. It leaves room
+// for the HTTP client and test server, and is far below one goroutine per call.
+const maxNewGoroutines = 10
 
-	for {
-		n := runtime.Stack(buf, true)
+// requireNoGoroutineLeak fails when the number of goroutines stays more than maxNewGoroutines above
+// the number before. It counts every goroutine, whatever it runs, so it does not depend on how a
+// leak is written.
+func requireNoGoroutineLeak(t *testing.T, before int, msg string) {
+	t.Helper()
 
-		if n < len(buf) {
-			return strings.Count(string(buf[:n]), "metricset.handleFatalErrors(")
-		}
-
-		buf = make([]byte, 2*len(buf))
-	}
+	require.Eventually(t, func() bool {
+		return runtime.NumGoroutine()-before <= maxNewGoroutines
+	}, 5*time.Second, 50*time.Millisecond, "%s: %d goroutines before, %d after", msg, before, runtime.NumGoroutine())
 }
 
 // fatalError is what a fatalErrorHandler received.
@@ -55,13 +54,13 @@ func captureFatalErrors(t *testing.T) <-chan fatalError {
 	captured := make(chan fatalError, 100)
 	original := fatalErrorHandler
 
-	fatalErrorHandler = func(_ *logp.Logger, errChan chan error, errorCode int) {
-		captured <- fatalError{err: <-errChan, code: errorCode}
+	fatalErrorHandler = func(_ *logp.Logger, err error, errorCode int) {
+		captured <- fatalError{err: err, code: errorCode}
 	}
 
 	t.Cleanup(func() {
 		fatalErrorHandler = original
-		isVersionChecked.Store(false)
+		stopOnUnsupportedVersion = sync.Once{}
 	})
 
 	return captured
@@ -114,7 +113,7 @@ func TestGetInfoDoesNotLeakGoroutines(t *testing.T) {
 
 	RunTestsForMetricSetWithGlobFiles(t, "./_meta/test/success.*.json", setupSuccessfulServer, useTestMetricSet, func(t *testing.T, data FetcherData[testObjectType]) {
 		m := elasticsearchMetricSet(t, data)
-		before := countFatalErrorHandlers()
+		before := runtime.NumGoroutine()
 
 		for range calls {
 			info, err := GetInfo(m)
@@ -123,8 +122,7 @@ func TestGetInfoDoesNotLeakGoroutines(t *testing.T) {
 			require.Equal(t, data.ClusterInfo.ClusterID, info.ClusterID)
 		}
 
-		require.Equal(t, before, countFatalErrorHandlers(), "GetInfo must not leave goroutines behind when the version is supported")
-		require.False(t, isVersionChecked.Load())
+		requireNoGoroutineLeak(t, before, "GetInfo must not leave goroutines behind when the version is supported")
 	})
 }
 
@@ -133,14 +131,14 @@ func TestFetchDoesNotLeakGoroutines(t *testing.T) {
 	const calls = 100
 
 	RunTestsForMetricSetWithGlobFiles(t, "./_meta/test/success.*.json", setupSuccessfulServer, useTestMetricSet, func(t *testing.T, data FetcherData[testObjectType]) {
-		before := countFatalErrorHandlers()
+		before := runtime.NumGoroutine()
 
 		for range calls {
 			require.NoError(t, data.MetricSet.Fetch(data.Reporter))
 		}
 
 		require.Len(t, data.Reporter.GetEvents(), 2*calls)
-		require.Equal(t, before, countFatalErrorHandlers(), "Fetch must not leave goroutines behind when the version is supported")
+		requireNoGoroutineLeak(t, before, "Fetch must not leave goroutines behind when the version is supported")
 	})
 }
 
@@ -153,7 +151,6 @@ func TestCheckEsVersionSupported(t *testing.T) {
 	}
 
 	require.Empty(t, captured, "a supported version must not stop the agent")
-	require.False(t, isVersionChecked.Load(), "a supported version must not end the checks")
 }
 
 func TestCheckEsVersionUnsupported(t *testing.T) {
@@ -166,7 +163,6 @@ func TestCheckEsVersionUnsupported(t *testing.T) {
 	require.ErrorAs(t, err, &mismatch)
 	require.Equal(t, MinimumEsVersion, mismatch.ExpectedVersion)
 	require.Equal(t, unsupportedEsVersion, mismatch.ActualVersion)
-	require.True(t, isVersionChecked.Load())
 
 	fatal := requireFatalError(t, captured)
 	require.Same(t, mismatch, fatal.err)
@@ -216,11 +212,11 @@ func TestGetInfoStopsTheAgentOnUnsupportedVersion(t *testing.T) {
 		require.Same(t, mismatch, fatal.err)
 		require.Equal(t, CLUSTER_INFO_INITIAL_ERROR, fatal.code)
 
-		// while the agent is stopping, the version is not checked again
+		// while the agent is stopping, fetches keep failing but do not stop it again
 		info, err = GetInfo(m)
 
-		require.NoError(t, err)
-		require.Equal(t, unsupportedEsVersion, info.Version.Number.String())
+		require.ErrorAs(t, err, &mismatch)
+		require.Nil(t, info)
 		require.Empty(t, captured, "the agent must be stopped only once")
 	})
 }
