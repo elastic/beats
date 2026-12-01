@@ -207,6 +207,8 @@ The Active Directory provider periodically:
 
 Fetching and shipping updates occurs in one of two processes: **full synchronizations** and **incremental updates**. Full synchronizations will send the entire list of users, devices, and group membership in state, along with write markers to indicate the start and end of the synchronization event. Incremental updates will only send data for changed users and devices during that event. Changes on a user or device can come in many forms, whether it be a change to the user or device metadata, a user or device was added or modified, or group membership was changed.
 
+From 9.5.8 and 9.6.1, with `use_minimal_state: false`, the provider stops waiting for an LDAP request after three minutes, and stops in-flight requests when the input stops. Each incremental update fetches the users, devices and empty groups that changed since the last change of the same kind, and a user or device sent again because one of its groups changed lists all its groups. In earlier versions, an LDAP request could wait indefinitely, an incremental update missed the devices and empty groups changed before the latest user change it read, and could miss a user changed while it ran, until the next full synchronization, and a user or device sent again because a group changed listed only the changed groups.
+
 
 #### Sending User and Device Metadata to Elasticsearch [_sending_user_and_device_metadata_to_elasticsearch]
 
@@ -384,6 +386,10 @@ The Active Directory server URL. Field is required. Use an `ldaps://` URL to con
 
 The Active Directory Base Distinguished Name. Field is required.
 
+If the base DN names a group, for example `CN=Admins,CN=Users,DC=example,DC=com`, the provider collects the members of that group, including members of nested groups. Otherwise it collects the entities under the base DN, for example under the `CN=Users,DC=example,DC=com` container.
+
+From 9.5.8 and 9.6.1, with `use_minimal_state: false`, empty groups (see [`include_empty_groups`](#_include_empty_groups)) are limited in the same way, and if the provider cannot check whether the base DN names a group, the synchronization fails. In earlier versions, a failed check was treated as "not a group", so the provider searched under the group's own DN, found no users, and a full synchronization reported them all as deleted. Also in earlier versions, a base DN that starts with a `CN` component, such as `CN=Users,DC=example,DC=com`, made the provider report empty groups from the container above it, for example the whole domain. After an upgrade, the first full synchronization reports empty groups outside the base DN as deleted.
+
 
 #### `ad_user` [_ad_user]
 
@@ -392,14 +398,14 @@ The client user name. Used for authentication. The user must have Active Directo
 
 #### `user_attributes` [_user_attributes]
 
-The set of directory attributes to request from the Active Directory server when collecting user data. If not set, all user attributes are requested. If set, only listed attributes are requested, including `distinguishedDomain` and `whenChanged`. Note that the Active Directory attribute names are used.
+The set of directory attributes to request from the Active Directory server when collecting user data. If not set, all user attributes are requested. If set, only listed attributes are requested, including `distinguishedName` and `whenChanged`. Note that the Active Directory attribute names are used.
 
 
 #### `group_attributes` [_group_attributes]
 
-The set of directory attributes to request from the Active Directory server when collecting group data. If not set, all group attributes are requested. If set, only listed attributes are requested, including `distinguishedDomain` and `whenChanged`. Note that the Active Directory attribute names are used.
+The set of directory attributes to request from the Active Directory server when collecting group data. If not set, all group attributes are requested. If set, only listed attributes are requested, including `distinguishedName` and `whenChanged`. Note that the Active Directory attribute names are used.
 
-{applies_to}`stack: preview 9.5.8+` When `use_minimal_state` is `true`, the `member` attribute is removed from the groups in user and device documents unless `group_attributes` lists it or [`preserve_group_member_list`](#_preserve_group_member_list) is `true`.
+From 9.5.8 and 9.6.1, whatever the value of `use_minimal_state`, the `member` attribute, which lists every member of the group, is removed from the groups embedded in user and device documents, unless `group_attributes` lists it or [`preserve_group_member_list`](#_preserve_group_member_list) is `true`.
 
 
 #### `preserve_group_member_list` [_preserve_group_member_list]
@@ -408,16 +414,16 @@ The set of directory attributes to request from the Active Directory server when
 stack: preview 9.5.8+
 ```
 
-When set to `true`, the groups in user and device documents keep their `member` attribute, which lists the distinguished name of every member of the group. Defaults to `false`, which removes it, because in a large directory it makes every document very large. Active Directory returns at most 1500 values of an attribute by default, and the provider doesn't request the rest, so a larger group keeps only its first 1500 members, in an attribute named, for example, `member;range=0-1499`.
+When set to `true`, the groups in user and device documents keep their `member` attribute, which lists the distinguished name of every member of the group, if it is requested: `group_attributes` is not set, or lists `member`. Defaults to `false`, which removes it, because in a large directory it makes every document very large. Active Directory returns at most 1500 values of an attribute by default, and the provider doesn't request the rest, so a larger group keeps only its first 1500 members, in an attribute named, for example, `member;range=0-1499`.
 
-This option is used only when `use_minimal_state` is `true`. In earlier patch releases of 9.5 and 9.6, the `member` attribute is always kept.
+This option applies whatever the value of `use_minimal_state`. In earlier patch releases of 9.5 and 9.6, the `member` attribute is always kept.
 
 
 #### `ad_paging_size` [_ad_paging_size]
 
-The number of records to request from the Active Directory server for each page, if set.
+The number of records to request from the Active Directory server for each page. Defaults to `500`.
 
-{applies_to}`stack: preview 9.5.8+` When `use_minimal_state` is `true`, it defaults to `500`.
+From 9.5.8 and 9.6.1, searches are always paged. In earlier versions with `use_minimal_state: false`, searches were not paged unless this was set, and Active Directory rejects an unpaged search that matches more entries than its `MaxPageSize` limit, which is 1,000 by default.
 
 
 #### `ad_password` [_ad_password]

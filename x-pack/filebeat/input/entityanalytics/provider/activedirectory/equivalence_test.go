@@ -76,6 +76,7 @@ func runLegacyFetch(t *testing.T, url string) (users, devices []json.RawMessage)
 		users:   make(map[string]*User),
 		devices: make(map[string]*User),
 		groups:  make(map[string]*User),
+		cursors: make(map[string]time.Time),
 	}
 
 	ctx := context.Background()
