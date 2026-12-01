@@ -44,6 +44,8 @@ When set to `true`, the input uses the minimal-state sync implementation. This m
 
 In agentless deployments, state is stored in Elasticsearch (index `agentless-state-<input-id>`) rather than on local disk, enabling stateless pod scheduling. The routing is automatic when the `AGENTLESS_ELASTICSEARCH_STATE_STORE_INPUT_TYPES` environment variable includes `entity-analytics`.
 
+The Elasticsearch state store uses the connection settings of the Elasticsearch output that Elastic Agent sends. From 9.5.8 and 9.6.1, if the store has not received them, or has not finished connecting, 30 seconds after a synchronization starts, the synchronization fails and the input reports a degraded status with the error `elasticsearch state store not ready after 30s`. Check that the policy uses an Elasticsearch output and that Filebeat can reach it. The synchronization is retried as described below. In earlier versions, the synchronization waits indefinitely and the input keeps reporting a running status.
+
 When running with a local file store (the default for non-agentless deployments), state is stored in a bbolt database under the Filebeat data directory.
 
 If a full synchronization fails, it is retried after `update_interval`. The wait doubles after each further failure, up to `sync_interval`. The input reports a degraded status when a synchronization fails:
