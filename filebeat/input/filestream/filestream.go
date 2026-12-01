@@ -19,6 +19,7 @@ package filestream
 
 import (
 	"compress/gzip"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -63,7 +64,7 @@ type logFile struct {
 // newFileReader creates a new log instance to read log sources
 func newFileReader(
 	log *logp.Logger,
-	canceler input.Canceler,
+	canceler context.Context,
 	f File,
 	closerConfig closerConfig,
 ) (*logFile, error) {
@@ -71,6 +72,8 @@ func newFileReader(
 	if err != nil {
 		return nil, err
 	}
+
+	ctx, cancel := context.WithCancel(canceler)
 
 	return &logFile{
 		file:       f,
