@@ -250,12 +250,17 @@ var queryNames = normalisedSetOf(
 	"assertion",
 	"auth_token",
 	"client_assertion",
+	"client_key",
 	"client_secret",
+	"code_verifier",
 	"id_token",
 	"key",
+	"passwd",
 	"password",
+	"private_key",
 	"refresh_token",
 	"secret",
+	"secret_key",
 	"session_token",
 	"sig",
 	"signature",
@@ -263,6 +268,7 @@ var queryNames = normalisedSetOf(
 	"token",
 	"x-amz-security-token",
 	"x-amz-signature",
+	"x-goog-signature",
 )
 
 // maskBody returns body with the values of the fields named in bodyNames
@@ -274,10 +280,14 @@ func maskBody(contentType string, body []byte) []byte {
 	if len(body) == 0 || !namesField(body) {
 		return body
 	}
-	switch formatOf(contentType, body) {
-	case formBody:
+	switch format := formatOf(contentType, body); format {
+	case formBody, plainFormBody:
 		got, ok := maskForm(body)
 		if !ok {
+			if format == plainFormBody {
+				// Plain text that is not a form stays readable.
+				return body
+			}
 			return []byte(unparsedBody)
 		}
 		return got
@@ -312,12 +322,18 @@ const (
 	otherBody bodyFormat = iota
 	formBody
 	jsonBody
+
+	// plainFormBody is a text/plain body that looks like a form. Some token
+	// endpoints reply this way, and the oauth2 package reads such a reply as a
+	// form.
+	plainFormBody
 )
 
 // formatOf returns the format to parse a body as, from its declared content
 // type and, if the type is missing or not a known one, from its content. A
 // body that starts like a JSON document is treated as JSON even if it is
-// declared as a form.
+// declared as a form, and a plain text body that contains an equals sign is
+// treated as a form.
 func formatOf(contentType string, body []byte) bodyFormat {
 	mt, _, _ := mime.ParseMediaType(contentType)
 	t := bytes.TrimSpace(body)
@@ -335,6 +351,8 @@ func formatOf(contentType string, body []byte) bodyFormat {
 		return jsonBody
 	case mt == "" && bytes.Contains(t, []byte("=")):
 		return formBody
+	case mt == "text/plain" && bytes.Contains(t, []byte("=")):
+		return plainFormBody
 	}
 	return otherBody
 }
@@ -407,11 +425,16 @@ var bodyNames = normalisedSetOf(
 	"assertion",
 	"auth_token",
 	"client_assertion",
+	"client_key",
 	"client_secret",
+	"code_verifier",
 	"id_token",
+	"passwd",
 	"password",
+	"private_key",
 	"refresh_token",
 	"secret",
+	"secret_key",
 	"session_token",
 	"token",
 )

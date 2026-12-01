@@ -187,6 +187,12 @@ var maskURLTests = []struct {
 		wantQuery:    "accessToken=REDACTED&api-key=REDACTED&nextPageToken=5&sessionToken=REDACTED&subscription-key=REDACTED",
 	},
 	{
+		name:         "more_credential_names",
+		in:           "https://example.com/?X-Goog-Signature=a&code_verifier=b&client_key=c&private_key=d&secret_key=e&passwd=f&limit=1",
+		wantOriginal: "https://example.com/?X-Goog-Signature=REDACTED&client_key=REDACTED&code_verifier=REDACTED&limit=1&passwd=REDACTED&private_key=REDACTED&secret_key=REDACTED",
+		wantQuery:    "X-Goog-Signature=REDACTED&client_key=REDACTED&code_verifier=REDACTED&limit=1&passwd=REDACTED&private_key=REDACTED&secret_key=REDACTED",
+	},
+	{
 		name:         "name_ignores_case",
 		in:           "https://example.com/?Access_Token=abc",
 		wantOriginal: "https://example.com/?Access_Token=REDACTED",
@@ -306,6 +312,37 @@ var maskBodyTests = []struct {
 		contentType: jsonType,
 		body:        `{"api-key":"a","limit":1}`,
 		want:        `{"api-key":"REDACTED","limit":1}`,
+	},
+	{
+		name:        "json_more_credential_names",
+		contentType: jsonType,
+		body:        `{"code_verifier":"b","clientKey":"c","private-key":"d","secretKey":"e","passwd":"f","limit":1}`,
+		want:        `{"clientKey":"REDACTED","code_verifier":"REDACTED","limit":1,"passwd":"REDACTED","private-key":"REDACTED","secretKey":"REDACTED"}`,
+	},
+	{
+		// The oauth2 package reads a text/plain token response as a form.
+		name:        "form_in_text_plain",
+		contentType: "text/plain",
+		body:        "access_token=abc123&token_type=bearer",
+		want:        "access_token=REDACTED&token_type=bearer",
+	},
+	{
+		name:        "form_in_text_plain_with_charset",
+		contentType: "text/plain; charset=utf-8",
+		body:        "access_token=abc123&token_type=bearer",
+		want:        "access_token=REDACTED&token_type=bearer",
+	},
+	{
+		name:        "text_plain_that_is_not_a_form_unchanged",
+		contentType: "text/plain",
+		body:        "access_token=abc123;note=a;b",
+		want:        "access_token=abc123;note=a;b",
+	},
+	{
+		name:        "text_plain_with_equals_and_no_credential_name_unchanged",
+		contentType: "text/plain",
+		body:        "status=ok&count=3",
+		want:        "status=ok&count=3",
 	},
 	{
 		name:        "form_token_names",
