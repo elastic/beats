@@ -1,0 +1,3 @@
+kind: enhancement
+summary: Collect cluster.routing.use_adaptive_replica_selection in the autoops_es cluster_settings metricset
+component: metricbeat
