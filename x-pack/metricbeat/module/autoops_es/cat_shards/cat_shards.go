@@ -10,7 +10,11 @@ import (
 
 const (
 	catShardsMetricSet = "cat_shards"
+<<<<<<< HEAD
 	catShardsPath      = "/_cat/shards?s=i&h=n,i,id,s,p,st,d,sto,sc,sqto,sqti,iito,iiti,iif,mt,mtt,gmto,gmti,ur,ud&bytes=b&time=ms&format=json"
+=======
+	catShardsPath      = "/_cat/shards?s=i&h=n,i,id,s,p,st,d,sto,sc,sqto,sqti,iito,iiti,iif,iifvc,mt,mtt,gmto,gmti,ur,ud,btsi,bto,dataset,dvc&bytes=b&time=ms&format=json"
+>>>>>>> 73252a2 ([AutoOps] Exclude version conflicts from index_failed in the AutoOps ES module (#54994))
 	resolveIndexPath   = "/_resolve/index/*?expand_wildcards=all&filter_path=indices"
 )
 
