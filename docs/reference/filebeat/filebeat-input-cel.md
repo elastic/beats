@@ -1147,12 +1147,14 @@ auth.jwt:
     sub: MYORG-MYACCOUNT.MYUSER
 ```
 
-The account and user names must be in upper case. For the account identifier, `.` must be replaced with `-`, and an account locator must not include the region.
+The account and user names must be in upper case. For the account identifier, `.` must be replaced with `-`, and an account locator must not include the region. The user name is the `LOGIN_NAME` of the Snowflake user, not its `NAME`, and it can contain periods. Snowflake can reject a token that has another value for the user with the general error `390144`, "JWT token is invalid".
 
-Snowflake infers the type of the token, so the `X-Snowflake-Authorization-Token-Type` header is optional. To send it, set it with `resource.headers`:
+Snowflake's REST API rejects a request that has no `Accept` header, with error `391902`, and the input does not add one. Set it with `resource.headers`. Snowflake infers the type of the token, so the `X-Snowflake-Authorization-Token-Type` header is optional, but it can be sent in the same way:
 
 ```yaml
 resource.headers:
+  Accept:
+    - application/json
   X-Snowflake-Authorization-Token-Type:
     - KEYPAIR_JWT
 ```
