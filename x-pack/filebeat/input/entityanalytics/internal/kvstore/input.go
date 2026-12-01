@@ -5,6 +5,8 @@
 package kvstore
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/beat"
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/paths"
 )
 
@@ -72,16 +75,30 @@ func (n *input) Run(runCtx v2.Context, connector beat.PipelineConnector) (err er
 	}
 	defer client.Close()
 
-	dataDir := n.manager.Path.Resolve(paths.Data, "kvstore")
-	if err = os.MkdirAll(dataDir, 0700); err != nil {
-		return fmt.Errorf("kvstore: unable to make data directory: %w", err)
-	}
-	filename := filepath.Join(dataDir, runCtx.ID+".db")
-	store, err := NewStore(runCtx.Logger, filename, 0600)
+	store, err := OpenInputStore(runCtx, n.manager.Path, runCtx.Logger)
 	if err != nil {
+		if errors.Is(err, context.Canceled) && runCtx.Cancelation.Err() != nil {
+			return nil // The input stopped while waiting for the store.
+		}
 		return err
 	}
 	defer store.Close()
 
 	return n.managedInput.Run(runCtx, store, client)
+}
+
+// OpenInputStore opens the store of the input with the ID in runCtx, in
+// the kvstore directory under the data path of p. If another input or
+// process holds the store, the error names the input ID.
+func OpenInputStore(runCtx v2.Context, p *paths.Path, logger *logp.Logger) (*Store, error) {
+	dataDir := p.Resolve(paths.Data, "kvstore")
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return nil, fmt.Errorf("kvstore: unable to make data directory: %w", err)
+	}
+	filename := filepath.Join(dataDir, runCtx.ID+".db")
+	store, err := NewStore(v2.GoContextFromCanceler(runCtx.Cancelation), logger, filename, 0o600)
+	if errors.Is(err, ErrLocked) {
+		return nil, fmt.Errorf("%w; check that no other input uses the ID %q", err, runCtx.ID)
+	}
+	return store, err
 }

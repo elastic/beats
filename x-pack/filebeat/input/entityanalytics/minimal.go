@@ -10,8 +10,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
-	"path/filepath"
 	"runtime/debug"
 	"time"
 
@@ -95,6 +93,9 @@ func (n *minimalStateInput) Run(runCtx v2.Context, connector beat.PipelineConnec
 
 	syncer, err := n.newSyncer(runCtx, log)
 	if err != nil {
+		if errors.Is(err, context.Canceled) && runCtx.Cancelation.Err() != nil {
+			return nil // The input stopped while waiting for the store.
+		}
 		return err
 	}
 	defer syncer.close()
@@ -245,12 +246,7 @@ type bboltSyncer struct {
 }
 
 func (n *minimalStateInput) newBBoltSyncer(runCtx v2.Context, log *logp.Logger) (*bboltSyncer, error) {
-	dataDir := n.path.Resolve(paths.Data, "kvstore")
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return nil, fmt.Errorf("kvstore: unable to make data directory: %w", err)
-	}
-	filename := filepath.Join(dataDir, runCtx.ID+".db")
-	store, err := kvstore.NewStore(log, filename, 0o600)
+	store, err := kvstore.OpenInputStore(runCtx, n.path, log)
 	if err != nil {
 		return nil, err
 	}

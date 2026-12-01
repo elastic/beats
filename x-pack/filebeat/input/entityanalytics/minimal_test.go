@@ -111,7 +111,7 @@ func TestMinimalInput_RunSync_FullCycle(t *testing.T) {
 	dbFile := filepath.Join(tmpDir, "test.db")
 
 	log := logptest.NewTestingLogger(t, "test")
-	store, err := kvstore.NewStore(log, dbFile, 0o600)
+	store, err := kvstore.NewStore(t.Context(), log, dbFile, 0o600)
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
@@ -186,7 +186,7 @@ func TestMinimalInput_RunSync_ErrorDiscardsBuffer(t *testing.T) {
 	dbFile := filepath.Join(tmpDir, "test-err.db")
 
 	log := logptest.NewTestingLogger(t, "test")
-	store, err := kvstore.NewStore(log, dbFile, 0o600)
+	store, err := kvstore.NewStore(t.Context(), log, dbFile, 0o600)
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
@@ -248,7 +248,7 @@ func TestMinimalInput_RunSync_WaitsForLastACK(t *testing.T) {
 	t.Parallel()
 
 	log := logptest.NewTestingLogger(t, "test")
-	store, err := kvstore.NewStore(log, filepath.Join(t.TempDir(), "test.db"), 0o600)
+	store, err := kvstore.NewStore(t.Context(), log, filepath.Join(t.TempDir(), "test.db"), 0o600)
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
@@ -374,7 +374,7 @@ func TestMinimalInput_RunSync_IncompleteCommits(t *testing.T) {
 		{
 			name: "bbolt",
 			newSyncer: func(t *testing.T) (syncer, func(string, any) error) {
-				store, err := kvstore.NewStore(logptest.NewTestingLogger(t, "test"), filepath.Join(t.TempDir(), "test.db"), 0o600)
+				store, err := kvstore.NewStore(t.Context(), logptest.NewTestingLogger(t, "test"), filepath.Join(t.TempDir(), "test.db"), 0o600)
 				if err != nil {
 					t.Fatalf("NewStore: %v", err)
 				}
@@ -474,6 +474,54 @@ func TestMinimalInput_RunCancelation(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run did not return after cancel")
+	}
+}
+
+// TestMinimalInput_RunLockedStore checks that Run stops cleanly, without
+// syncing, when it is cancelled while another input holds its store.
+func TestMinimalInput_RunLockedStore(t *testing.T) {
+	t.Parallel()
+
+	var syncs atomic.Int32
+	prov := &fakeProvider{
+		fullFunc: func(ctx context.Context, s entcollect.Store, pub entcollect.Publisher, log *slog.Logger) error {
+			syncs.Add(1)
+			return nil
+		},
+	}
+	mi := newTestMinimalInput(t, prov, time.Hour, time.Hour)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	runCtx := v2.Context{
+		Logger:      logptest.NewTestingLogger(t, "test"),
+		ID:          "test-locked",
+		Cancelation: ctx,
+	}
+	// Another input with the same ID holds the store.
+	holder, err := kvstore.OpenInputStore(runCtx, mi.path, runCtx.Logger)
+	if err != nil {
+		t.Fatalf("failed to open the store: %v", err)
+	}
+	defer holder.Close()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- mi.Run(runCtx, &fakeConnector{client: &fakeClient{}})
+	}()
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("Run = %v; want nil", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return after cancel while waiting for the store")
+	}
+	if got := syncs.Load(); got != 0 {
+		t.Errorf("got %d syncs; want 0 without the store", got)
 	}
 }
 
