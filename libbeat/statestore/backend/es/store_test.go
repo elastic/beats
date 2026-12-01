@@ -21,6 +21,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -106,6 +107,50 @@ func TestStoreWaitReadyReconfigure(t *testing.T) {
 		notifier.Notify(cfg)
 		assert.NoError(t, s.WaitReady(ctx), "WaitReady")
 	}
+}
+
+func TestStoreCloseWhileConnecting(t *testing.T) {
+	connecting := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		once.Do(func() { close(connecting) })
+		// Do not answer until the request ends, like an Elasticsearch
+		// that is slow to respond.
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+
+	notifier := NewNotifier()
+	// The store's goroutine can log after the test ends, so it must not
+	// log to t.
+	s, err := openStore(t.Context(), logp.NewNopLogger(), "test", notifier, beat.Info{})
+	require.NoError(t, err, "openStore")
+
+	// The timeout is well beyond the wait for Close below, so that only
+	// cancellation can end the connection attempt.
+	cfg, err := conf.NewConfigFrom(map[string]any{"hosts": []string{srv.URL}, "timeout": "1m"})
+	require.NoError(t, err, "making output config")
+	notifier.Notify(cfg)
+	select {
+	case <-connecting:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the store did not try to connect")
+	}
+
+	closed := make(chan error, 1)
+	go func() { closed <- s.Close() }()
+	select {
+	case err := <-closed:
+		assert.NoError(t, err, "Close")
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close waited for the connection attempt instead of ending it")
+	}
+	assert.ErrorIs(t, s.WaitReady(t.Context()), context.Canceled, "WaitReady after Close")
 }
 
 // newHealthyES returns the URL of a fake Elasticsearch that the store can
