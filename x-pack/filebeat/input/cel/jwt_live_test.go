@@ -22,6 +22,15 @@
 //	                           without the SHA256: prefix (optional)
 //	SNOWFLAKE_HOST             host name, default <account>.snowflakecomputing.com
 //	                           in lower case (optional)
+//	SNOWFLAKE_PROBE_ACCOUNT_FORMS  set to 1 to also try several spellings of
+//	                           the account identifier and report which one
+//	                           Snowflake accepts (makes several requests)
+//	SNOWFLAKE_ACCOUNT_CANDIDATES  comma-separated extra account identifiers for
+//	                           the probe, such as the account locator from
+//	                           SELECT CURRENT_ACCOUNT() (optional)
+//	SNOWFLAKE_USER_CANDIDATES  comma-separated extra user names for the probe,
+//	                           such as the LOGIN_NAME from DESCRIBE USER
+//	                           (optional)
 //
 // DocuSign:
 //
@@ -38,6 +47,9 @@ package cel
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -64,7 +76,7 @@ func TestLiveSnowflake(t *testing.T) {
 	}
 	const path = "/api/v2/databases"
 
-	cfg := func(alg string, lifetime time.Duration) *jwtAuthConfig {
+	cfgFor := func(account, user, alg string, lifetime time.Duration) *jwtAuthConfig {
 		return &jwtAuthConfig{
 			Mode:       jwtModeDirect,
 			PrivateKey: key,
@@ -77,6 +89,30 @@ func TestLiveSnowflake(t *testing.T) {
 			},
 		}
 	}
+	cfg := func(alg string, lifetime time.Duration) *jwtAuthConfig {
+		return cfgFor(account, user, alg, lifetime)
+	}
+
+	t.Run("claims", func(t *testing.T) {
+		// Show what is sent, without a request. The claims are not secret.
+		// The signature is not logged.
+		t.Logf("host: %s", host)
+		if account != strings.ToUpper(account) || strings.Contains(account, ".") {
+			t.Logf("warning: Snowflake requires the account identifier in iss and sub to be upper case with no periods; SNOWFLAKE_ACCOUNT is %q", account)
+		}
+		if user != strings.ToUpper(user) {
+			t.Logf("warning: Snowflake requires the user in iss and sub to be upper case; SNOWFLAKE_USER is %q", user)
+		}
+		s, err := cfg("RS256", 0).signer()
+		if err != nil {
+			t.Fatal(err)
+		}
+		signed, err := s.Sign(time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		logJWT(t, "token for RS256", signed)
+	})
 
 	t.Run("fingerprint", func(t *testing.T) {
 		want := os.Getenv("SNOWFLAKE_EXPECTED_FP")
@@ -101,17 +137,56 @@ func TestLiveSnowflake(t *testing.T) {
 	// RS256.
 	for _, alg := range []string{"RS256", "RS384", "RS512"} {
 		t.Run("request_"+alg, func(t *testing.T) {
-			c, err := cfg(alg, 0).client(context.Background(), &http.Client{Timeout: time.Minute})
+			rec := &recordAuth{base: http.DefaultTransport}
+			c, err := cfg(alg, 0).client(context.Background(), &http.Client{Transport: rec, Timeout: time.Minute})
 			if err != nil {
 				t.Fatal(err)
 			}
 			status, body := liveGet(t, c, "https://"+host+path)
 			t.Logf("%s: status %d: %.200s", alg, status, body)
+			if sent := rec.seen(); len(sent) != 0 {
+				if tok, ok := strings.CutPrefix(sent[0], "Bearer "); ok {
+					logJWT(t, "token sent for "+alg, tok)
+				}
+			}
 			if status != http.StatusOK && alg == "RS256" {
 				t.Errorf("status = %d; want 200: %s", status, body)
 			}
 		})
 	}
+
+	t.Run("account_forms", func(t *testing.T) {
+		if os.Getenv("SNOWFLAKE_PROBE_ACCOUNT_FORMS") != "1" {
+			t.Skip("SNOWFLAKE_PROBE_ACCOUNT_FORMS is not set to 1")
+		}
+		accounts := accountForms(account)
+		for _, extra := range splitList(os.Getenv("SNOWFLAKE_ACCOUNT_CANDIDATES")) {
+			accounts = uniqueStrings(append(accounts, extra, strings.ToUpper(extra))...)
+		}
+		users := uniqueStrings(user, strings.ToUpper(user))
+		for _, extra := range splitList(os.Getenv("SNOWFLAKE_USER_CANDIDATES")) {
+			users = uniqueStrings(append(users, extra, strings.ToUpper(extra))...)
+		}
+		var worked []string
+		for _, acct := range accounts {
+			for _, usr := range users {
+				c, err := cfgFor(acct, usr, "RS256", 0).client(context.Background(), &http.Client{Timeout: time.Minute})
+				if err != nil {
+					t.Fatal(err)
+				}
+				status, body := liveGet(t, c, "https://"+host+path)
+				t.Logf("account=%q user=%q: status %d: %s", acct, usr, status, oneLine(body, 120))
+				if status == http.StatusOK {
+					worked = append(worked, fmt.Sprintf("account=%q user=%q", acct, usr))
+				}
+			}
+		}
+		if len(worked) == 0 {
+			t.Log("no spelling of the account identifier was accepted")
+			return
+		}
+		t.Logf("accepted: %s", strings.Join(worked, "; "))
+	})
 
 	t.Run("refresh", func(t *testing.T) {
 		// With a 15s lifetime the token expires 1.5s early, and the oauth2
@@ -222,6 +297,9 @@ func liveGet(t *testing.T, c *http.Client, url string) (status int, body string)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Snowflake's REST API rejects a request with no Accept header, with
+	// error 391902 "Unsupported Accept header null is specified".
+	req.Header.Set("Accept", "application/json")
 	// Snowflake accepts this header and infers the type without it.
 	req.Header.Set("X-Snowflake-Authorization-Token-Type", "KEYPAIR_JWT")
 	resp, err := c.Do(req) //nolint:gosec // G704: the URL is given by the person running the test.
@@ -255,4 +333,94 @@ func (r *recordAuth) seen() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]string(nil), r.auth...)
+}
+
+// logJWT logs the header and the claims of a JWT, and the times in iat and
+// exp. It does not log the signature.
+func logJWT(t *testing.T, what, token string) {
+	t.Helper()
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		t.Logf("%s: not a JWT (%d parts)", what, len(parts))
+		return
+	}
+	decode := func(seg string) map[string]any {
+		b, err := base64.RawURLEncoding.DecodeString(seg)
+		if err != nil {
+			return map[string]any{"error": err.Error()}
+		}
+		var m map[string]any
+		if err := json.Unmarshal(b, &m); err != nil {
+			return map[string]any{"error": err.Error()}
+		}
+		return m
+	}
+	header, claims := decode(parts[0]), decode(parts[1])
+	t.Logf("%s: header %v", what, header)
+	t.Logf("%s: iss=%v sub=%v", what, claims["iss"], claims["sub"])
+	iat, _ := claims["iat"].(float64)
+	exp, _ := claims["exp"].(float64)
+	t.Logf("%s: iat=%s exp=%s (lifetime %s)", what,
+		time.Unix(int64(iat), 0).UTC().Format(time.RFC3339),
+		time.Unix(int64(exp), 0).UTC().Format(time.RFC3339),
+		time.Duration(exp-iat)*time.Second)
+}
+
+// accountForms returns plausible spellings of a Snowflake account identifier
+// for the iss and sub claims, with the one given first. Snowflake's
+// documentation is inconsistent about how an account identifier is written
+// there, so the forms include the upper-case identifier, one with periods
+// replaced by hyphens, and ones cut at the first period or hyphen.
+func accountForms(account string) []string {
+	up := strings.ToUpper(account)
+	forms := []string{
+		account,
+		up,
+		strings.ReplaceAll(up, ".", "-"),
+		strings.ReplaceAll(up, "-", "_"),
+		strings.ReplaceAll(up, "_", "-"),
+	}
+	if i := strings.Index(up, "."); i > 0 {
+		forms = append(forms, up[:i])
+	}
+	if i := strings.Index(up, "-"); i > 0 {
+		forms = append(forms, up[:i])
+	}
+	return uniqueStrings(forms...)
+}
+
+// uniqueStrings returns its arguments without duplicates, in order.
+func uniqueStrings(s ...string) []string {
+	var out []string
+	seen := make(map[string]bool)
+	for _, v := range s {
+		if v != "" && !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// splitList splits a comma-separated list, dropping empty items and white
+// space around items.
+func splitList(s string) []string {
+	var out []string
+	for v := range strings.SplitSeq(s, ",") {
+		v = strings.TrimSpace(v)
+		if v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// oneLine returns s with runs of white space replaced by single spaces, cut
+// to at most n bytes.
+func oneLine(s string, n int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > n {
+		s = s[:n]
+	}
+	return s
 }
