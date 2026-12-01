@@ -346,7 +346,13 @@ func scaleByteSize(number string, unit int64) (int64, bool) {
 		return 0, false
 	}
 
-	scaled := value * float64(unit)
+	// Elasticsearch rejects negative decimals, and rounding one up would turn it into a zero-byte cap
+	if value < 0 {
+		return 0, false
+	}
+
+	// Elasticsearch rounds fractional sizes up to whole bytes (1.1kb is 1127 bytes)
+	scaled := math.Ceil(value * float64(unit))
 	// float64(math.MaxInt64) rounds up to 2^63, which does not fit, hence >=
 	if scaled >= math.MaxInt64 || scaled <= math.MinInt64 {
 		return 0, false
@@ -385,6 +391,19 @@ func normalizeNumber(logger *logp.Logger, flattened mapstr.M, key string, parse 
 	}
 
 	_, _ = flattened.Put(key, number)
+}
+
+// removeEmptyWatermarks drops the watermark objects left empty once all their settings were omitted, so a
+// cluster without watermarks does not report empty objects. A high watermark that still holds the
+// hysteresis percentage is kept.
+func removeEmptyWatermarks(flattened mapstr.M) {
+	for _, key := range []string{"serverless.search.low_watermark", "serverless.search.high_watermark"} {
+		if watermark, err := flattened.GetValue(key); err == nil {
+			if fields, ok := watermark.(mapstr.M); ok && len(fields) == 0 {
+				_ = flattened.Delete(key)
+			}
+		}
+	}
 }
 
 // collectArchivedSettings returns the names of the settings Elasticsearch has archived, gathered
@@ -461,6 +480,7 @@ func eventsMapping(logger *logp.Logger, r mb.ReporterV2, info *utils.ClusterInfo
 	normalizeNumber(logger, flattenedSettings, "serverless.search.low_watermark.data_size", parseByteSize)
 	normalizeNumber(logger, flattenedSettings, "serverless.search.high_watermark.data_size", parseByteSize)
 	normalizeNumber(logger, flattenedSettings, "serverless.search.high_watermark.hysteresis_percentage", parseWholeNumber)
+	removeEmptyWatermarks(flattenedSettings)
 
 	// archived settings are collected outside the schema and are not subject to that precedence:
 	// they are reported as a single, scope-independent list of names

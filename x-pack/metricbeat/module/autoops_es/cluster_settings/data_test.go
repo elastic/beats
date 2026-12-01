@@ -80,6 +80,8 @@ func expectServerlessSettings(t *testing.T, event mb.Event, displayName string) 
 		// both watermarks are disabled (-1b) so their data_size is omitted, while the default hysteresis is kept
 		require.Nil(t, auto_ops_testing.GetObjectValue(event.MetricSetFields, "serverless.search.low_watermark.data_size"))
 		require.Nil(t, auto_ops_testing.GetObjectValue(event.MetricSetFields, "serverless.search.high_watermark.data_size"))
+		// the low watermark has nothing left, so its empty object is not emitted; the high one keeps the hysteresis
+		require.Nil(t, auto_ops_testing.GetObjectValue(event.MetricSetFields, "serverless.search.low_watermark"))
 		require.Equal(t, int64(95), auto_ops_testing.GetObjectValue(event.MetricSetFields, "serverless.search.high_watermark.hysteresis_percentage"))
 	default:
 		require.Failf(t, "unexpected serverless fixture", "no expectations for display name %q", displayName)
@@ -538,6 +540,14 @@ func TestWatermarkDataSize(t *testing.T) {
 			low:      int64(3) << 39,
 			high:     int64(1) << 29,
 		},
+		"fractional values are rounded up to whole bytes like Elasticsearch": {
+			settings: map[string]any{"defaults": watermarks("-1b", "-1b"), "persistent": watermarks("1.1kb", "0.01kb")},
+			low:      int64(1127),
+			high:     int64(11),
+		},
+		"negative fractional values": {
+			settings: map[string]any{"defaults": watermarks("-0.0001kb", "-1.5gb")},
+		},
 		"unit-less non-zero values": {
 			settings: map[string]any{"defaults": watermarks("100", "5")},
 		},
@@ -565,9 +575,11 @@ func TestWatermarkDataSize(t *testing.T) {
 
 			fields := reporter.GetEvents()[0].MetricSetFields
 
+			// the watermarks hold nothing but data_size here, so an omitted size must not leave an empty object
 			for key, expected := range map[string]any{lowKey: test.low, highKey: test.high} {
 				if expected == nil {
 					require.Nil(t, auto_ops_testing.GetObjectValue(fields, key), "%s must be omitted", key)
+					require.Nil(t, auto_ops_testing.GetObjectValue(fields, strings.TrimSuffix(key, ".data_size")), "%s must not leave an empty object", key)
 					continue
 				}
 
