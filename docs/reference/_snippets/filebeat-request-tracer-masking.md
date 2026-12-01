@@ -14,6 +14,7 @@ When the tracer masks a value in a query string, a form body or a JSON body, it 
 The tracer does not mask:
 
 - Credentials in body fields, query parameters or headers that have other names.
+- Headers whose names join a credential word to another word without a separator, such as `X-AuthToken`. Header names are case-insensitive and the HTTP client changes their case, so the tracer can see `X-Authtoken`, which it does not recognize.
 - Bodies that are neither form nor JSON, such as XML or other plain text.
 
 If a form or JSON body contains one of the field names above but cannot be parsed, the tracer logs a fixed message in place of the body.
