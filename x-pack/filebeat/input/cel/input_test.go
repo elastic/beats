@@ -1108,6 +1108,38 @@ var inputTests = []struct {
 		},
 	},
 	{
+		// The Location is longer than the 1024-byte limit for header values
+		// in span attributes, as with some pre-signed download URLs.
+		name:   "GET_redirect_follow_long_location",
+		server: newTestServer(httptest.NewServer),
+		config: map[string]any{
+			"interval": 1,
+			"program": `
+	get(state.url).Body.as(body, {
+		"events": [{"message": string(body)}]
+	})
+	`,
+		},
+		handler: func(w http.ResponseWriter, r *http.Request) {
+			token := strings.Repeat("a", 1100)
+			if r.URL.Path == "/" {
+				w.Header().Set("Location", "/file?token="+token)
+				w.WriteHeader(http.StatusFound)
+				return
+			}
+			if r.URL.Query().Get("token") != token {
+				http.Error(w, "token was cut", http.StatusForbidden)
+				return
+			}
+			_, _ = w.Write([]byte("hello"))
+		},
+		want: []map[string]any{
+			{
+				"message": "hello",
+			},
+		},
+	},
+	{
 		name:   "GET_redirect_no_follow",
 		server: newTestServer(httptest.NewServer),
 		config: map[string]any{
