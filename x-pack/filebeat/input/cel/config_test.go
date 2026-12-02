@@ -23,6 +23,52 @@ import (
 	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
 )
 
+<<<<<<< HEAD
+=======
+// testBoxPEMForConfig is the plain testBoxPlainKey reformatted for use in
+// oAuth2ValidationTests table entries, where it appears as a raw string.
+const testBoxPEMForConfig = `-----BEGIN PRIVATE KEY-----
+MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCzy2cU1+L8Tpht
+Lg9q9nCNqy3pXQQAiuWhGRtBS9pmRo/xl+tlVUeJxN8AVdBjJGjra6pZZ6g8x+NW
+tUfuOXNgRa8NUVQIRNkspSQVlb00DD8LQetehnSRQV6I0CY2g4xmobw9246HFIlO
+64/KhBF0BxnYx45rJ7CHEuo61p97dzGbvq0yf3aUMKo/NkqxgSLi5dKeOBuolHJb
+k/fbRGaXG0YDqpz0EjxnSRZ8PNw35JSNjEpiRhxcLEJo002V+x/SrS/w7peGjdFN
+axe47SoKSF2SErtLYxciGEY5Cn3E1A/8DGFXVsIQx987+nzfZJU2Yos/2iHwA/+N
+O+u2zGYlAgMBAAECggEACK1pdTUSLHEypBpT/iqUthGr7pZhqhEKEiNfEGCz0rnX
+GqblYoeiI0EQLjj2DMLmGW6h0xzQntZa34VySkoVinDyiOcC8j84aBI0UqJedlOc
++1McI/zDRXttL5c0MO9aaF2n8yhUkappEhkGYJTNLtdk5PSEqCFLQMml6l8PZWr/
+j8tbbIuNudzpBR8H4/agc0UFZwLK1YpCF9vD9oRZ+HZSum5sM7Hg4UV4UqZUmyaE
+Fqdy82P1bw9W2mJ171yYsTP7UzQo6eJ7H0Mdo5AYmReNXLIgE0rPtc1S3KIxWvVl
+0k6kp1P0ria11qzjpIuzYZkzE1cLZfuuaVinoznWoQKBgQDRPazPohVCdbc3frT1
+a9hBotAAAKg0Mc7eRIb9JqPPj2p5eUanpZgWaQ1To+I/uN+i7EWiCHAAeZhzj8wm
+O8H+QEo3jUntIam7TNdEW/TC5Uex4GKshA2EaNekoFudzAcmgrzi3CLsF3e9Ks3a
+iOE/1io3NwcAvYb/z+m9tvJrPQKBgQDb+SY+Xwu6wzVPTK6TRPhoBFEDasyzElKt
+5i1Jg6K8W0YHe1L9y5jwPVXGPBhN3loRqrO1zJxVwK8CbR13VNagvPw4UEKkkCjh
+fuYlNx0ifukAK8fKWqWJm/NyFy5uPqsEh8KrPbkONzKC6oJRxYd3lmZoOYnSr+6u
+jwU2BY81CQKBgC7xRkbi1yAs5qjlnVV+F2tKSp3lh9cF4aJN/3bl51RWmY2dHrPX
+29ITSXEdUFH5ePrFRS3/9Ji2rvQmK6fcOj5/T+c8pHw11C14JMdqVfQvmjEW5SxN
+B/dPyild7I/vSR9jr1q6Bn+vGCbxZnODx/0ZYCk5CDIrUxErJQZx99sFAoGBALGW
+co6WExUjNa2gnavdWaI4IeNdXIcROtiT5GneMQpZsa6mnHiy3vTMv6u7pm9vHE34
+/v69glUkquWNi+VkA6ZfDEy2VyceDzMFTO4skYPg62Cs963hApWW5rJsDpsIUu7k
+X3/546WbYFca1j0H+HbOYDyyfxct28bnRfC4CkZpAoGAeEZ4ZPh2ufpMzKgwWK/U
+5lXA5QVH167KYRJR5ptH3GjNjBc6jmsHqb24Dnx9y+7jmVDGSWhRvjhbpj9mT19m
+yzbNC9wNkT3IGwoEu1C3SbsstDnPmDILXZXoGODn5jYWYKXwUPRmakkkFpqdkQ4f
+A7JN9GvuuK/jTvNqCQDmIb0=
+-----END PRIVATE KEY-----
+`
+
+// testBoxPEMFingerprint is the SHA-256 fingerprint of the public key of
+// testBoxPEMForConfig, computed with:
+//
+//	openssl pkey -in key.pem -pubout -outform DER |
+//	  openssl dgst -sha256 -binary | openssl enc -base64 -A
+const testBoxPEMFingerprint = "SHA256:Tvq/+IIPVW7431HDrncaSXHADRMkRTAKyYC8r2pGiwo="
+
+// boxTestKeyOneLiner is testBoxPEMForConfig with newlines escaped as \n so
+// the key can be embedded directly in a JSON string literal.
+var boxTestKeyOneLiner = strings.ReplaceAll(strings.TrimSpace(testBoxPEMForConfig), "\n", `\n`)
+
+>>>>>>> 7386886 (x-pack/filebeat/input/cel: add JWT authentication (#54857))
 func TestProviderCanonical(t *testing.T) {
 	const (
 		a oAuth2Provider = "gOoGle"
