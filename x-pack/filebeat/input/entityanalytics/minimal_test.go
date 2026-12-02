@@ -968,14 +968,9 @@ func runWithMetrics(t *testing.T, mi *minimalStateInput, reg *monitoring.Registr
 			v2.Context{
 				Logger: logptest.NewTestingLogger(t, "test"),
 				// The ID names the store file, so it can't contain a slash.
-<<<<<<< HEAD
-				ID:          "test-" + strings.ReplaceAll(t.Name(), "/", "_"),
-				Cancelation: v2.GoContextFromCanceler(ctx),
-=======
 				ID:              "test-" + strings.ReplaceAll(t.Name(), "/", "_"),
-				Cancelation:     ctx,
+				Cancelation:     v2.GoContextFromCanceler(ctx),
 				MetricsRegistry: reg,
->>>>>>> 325cbec (x-pack/filebeat/input/entityanalytics: add minimal-state sync metrics (#55022))
 			}.WithStatusReporter(reporter),
 			&fakeConnector{client: &ackingClient{inner: &fakeClient{}}},
 		)
