@@ -84,9 +84,9 @@ stack: ga 9.5.0
 
 The slab queue is a second in-memory queue. Like the memory queue it holds all events in memory and never writes to disk, but it keeps events in a pool of slots that several publishing pipelines can share while each pipeline keeps its own FIFO. A stalled output on one pipeline therefore does not hold up the others, and the pool bounds the total number of events held across all of them.
 
-This is the queue a Beat uses when it runs as an OpenTelemetry receiver, where several receivers share one event budget. A standalone Beat has a single pipeline, so the isolation does not come into play; what it offers there is a lighter publishing path than the memory queue.
+When a Beat runs as an OpenTelemetry receiver, it uses the slab queue automatically. With the default queue settings or `queue.mem`, all Beat receivers in the process share one slab queue pool, and each receiver's `queue.mem.events` value caps how many events that receiver can hold. If you configure `queue.slab` on a receiver, that receiver gets its own pool instead and no longer shares the budget with the other receivers.
 
-To use it, configure it in place of `queue.mem`:
+A standalone Beat has a single pipeline, so this sharing doesn't apply. To use the slab queue in a standalone Beat, configure it in place of `queue.mem`:
 
 ```yaml
 queue.slab:
