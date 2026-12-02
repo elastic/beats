@@ -1170,7 +1170,7 @@ Trace export can also be turned off for the whole input with the `BEATS_OTEL_TRA
 export BEATS_OTEL_TRACES_DISABLE="cel"
 ```
 
-When the input's name appears in that list, no span exporter is created and no spans are exported, regardless of how `OTEL_TRACES_EXPORTER` and the other `OTEL_EXPORTER_OTLP_*` variables are set. Spans are still created in process, so this disables export rather than tracing itself. Leaving the variable unset, empty, or without `cel` in it keeps the behavior described above.
+When the input's name is in that list, the input doesn't create a span exporter and doesn't export spans, even if `OTEL_TRACES_EXPORTER` is set. The other tracing variables are still read, so an invalid value, such as an unsupported exporter name or a malformed `OTEL_EXPORTER_OTLP_HEADERS` value, still causes the input to fail. Spans are still created, and trace and span IDs still appear in logs. Leaving the variable unset, empty, or without `cel` in it keeps the behavior described above.
 
 By default, the value of an HTTP header or query string parameter will be redacted in span attributes if its name contains a word that suggests sensitive data and its full name isn't in a list of known-safe names.
 
