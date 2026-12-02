@@ -196,10 +196,10 @@ func (itr *EventIterator) moreHandles() bool {
 						return false
 					}
 					batchSize = batchSize / 2
-					// Keep the smaller size for later calls. A start at the
-					// configured size each time recreates the subscription
-					// on almost every read when that size is too large for
-					// the host.
+					// Keep the smaller size for later calls. While the events
+					// are too large for the configured size, a start at that
+					// size fails again and recreates the subscription on each
+					// call.
 					itr.batchSize = batchSize
 				}
 				continue
