@@ -5,6 +5,7 @@
 package activedirectory
 
 import (
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -61,6 +62,38 @@ func TestMinimalConfigRoundTrip(t *testing.T) {
 	}
 	if ms.IncrementalSync != wantUpdate {
 		t.Errorf("update_interval: got %v, want %v", ms.IncrementalSync, wantUpdate)
+	}
+}
+
+// TestMinimalConfigSSLWithLDAP checks that ssl settings with an ldap:// URL,
+// which would be ignored, are rejected, and that an ssl block that only
+// holds comments, as the Fleet integration's default does, is not.
+func TestMinimalConfigSSLWithLDAP(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		yaml    string
+		wantErr error
+	}{
+		{name: "ssl", yaml: "ssl:\n  verification_mode: none\n", wantErr: errSSLNeedsLDAPS},
+		{name: "empty_ssl", yaml: "ssl: {}\n", wantErr: errSSLNeedsLDAPS},
+		{name: "fleet_default_ssl", yaml: "ssl:\n  #certificate_authorities:\n  #  - |\n", wantErr: nil},
+		{name: "ssl_disabled", yaml: "ssl:\n  enabled: false\n", wantErr: nil},
+		{name: "no_ssl", yaml: "", wantErr: nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg, err := config.NewConfigWithYAML([]byte(`ad_url: ldap://dc.example.com:389
+ad_base_dn: DC=example,DC=com
+ad_user: cn=admin,dc=example,dc=com
+ad_password: secret
+`+test.yaml), "")
+			if err != nil {
+				t.Fatalf("parse config: %v", err)
+			}
+			_, err = minimalProvider(cfg, logptest.NewTestingLogger(t, "test"))
+			if !errors.Is(err, test.wantErr) {
+				t.Errorf("minimalProvider error = %v; want %v", err, test.wantErr)
+			}
+		})
 	}
 }
 
