@@ -32,21 +32,27 @@ import (
 	"github.com/elastic/elastic-agent-client/v7/pkg/proto"
 )
 
-// The receiver test binary does not link the real browser monitor, which needs
-// node anyway. These stand-ins emit what synthexec emits for one journey: a
-// root event plus continuations tagged with a sub-dataset (see
-// x-pack/heartbeat/monitors/browser/synthexec/enrich.go).
+// The real browser/api monitors need node, so the test runs stand-ins that
+// emit what synthexec emits for one journey: a root event plus continuations
+// tagged with a sub-dataset (see
+// x-pack/heartbeat/monitors/browser/synthexec/enrich.go). Keyed by the policy
+// monitor type, which is also the base dataset.
 var fakeSyntheticsPlugins = map[string][]string{
 	"browser": {"browser.network", "browser.screenshot"},
 	"api":     {"api.network"},
 }
 
+// fakeMonitorType is the Heartbeat monitor type the stand-in for monitorType is
+// registered as. The real browser/api monitors are linked into the receiver, so
+// the stand-ins can't take their names. Routing doesn't depend on it: the
+// data_stream setting and add_data_stream decide where events are written.
+func fakeMonitorType(monitorType string) string {
+	return "fake-" + monitorType
+}
+
 func init() {
 	for monitorType, datasets := range fakeSyntheticsPlugins {
-		if _, exists := plugin.GlobalPluginsReg.Get(monitorType); exists {
-			panic(monitorType + " monitor is already registered; the fake routing plugin would shadow nothing")
-		}
-		plugin.Register(monitorType, fakeSyntheticsMake(datasets))
+		plugin.Register(fakeMonitorType(monitorType), fakeSyntheticsMake(datasets))
 	}
 }
 
@@ -111,7 +117,7 @@ func newMonitorSource(monitorType, index string) map[string]any {
 	source := map[string]any{
 		"id":       "my-" + monitorType + "-monitor",
 		"name":     "My " + monitorType + " monitor",
-		"type":     monitorType,
+		"type":     fakeMonitorType(monitorType),
 		"schedule": "@every 1h",
 		"enabled":  true,
 		"origin":   "ui",
@@ -133,14 +139,15 @@ func assertRouting(t *testing.T, monitor map[string]any, monitorType, index stri
 		return "synthetics-" + dataset + "-" + testNamespace
 	}
 
-	events := runMonitorOnce(t, monitor)
+	subDatasets := fakeSyntheticsPlugins[monitorType]
+	events := runMonitorOnce(t, monitor, subDatasets)
 
 	root, ok := findSubDatasetEvent(events(), "")
 	require.True(t, ok, "no root event received")
 	assert.Equal(t, wantIndex(monitorType), root.index, "root event index")
 	assertDataStream(t, root, monitorType)
 
-	for _, ds := range fakeSyntheticsPlugins[monitorType] {
+	for _, ds := range subDatasets {
 		ev, ok := findSubDatasetEvent(events(), ds)
 		require.Truef(t, ok, "no %s event received", ds)
 		assert.Equalf(t, wantIndex(ds), ev.index, "%s event index", ds)
@@ -219,7 +226,7 @@ func receiverMonitor(t *testing.T, unit *proto.UnitExpectedConfig) map[string]an
 	return inputs[0]
 }
 
-func runMonitorOnce(t *testing.T, monitor map[string]any) func() []routedEvent {
+func runMonitorOnce(t *testing.T, monitor map[string]any, subDatasets []string) func() []routedEvent {
 	t.Helper()
 
 	var mu sync.Mutex
@@ -251,9 +258,6 @@ func runMonitorOnce(t *testing.T, monitor map[string]any) func() []routedEvent {
 		// outlive this test and panic on the next subtest's run log.
 		Logger: zap.NewNop(),
 	}
-	monitorType, ok := monitor["type"].(string)
-	require.True(t, ok, "monitor type must be a string")
-
 	rec, err := factory.CreateLogs(t.Context(), set, cfg, sink)
 	require.NoError(t, err, "creating receiver")
 	require.NoError(t, rec.Start(t.Context(), componenttest.NewNopHost()), "starting receiver")
@@ -265,7 +269,7 @@ func runMonitorOnce(t *testing.T, monitor map[string]any) func() []routedEvent {
 		return append([]routedEvent(nil), got...)
 	}
 	require.Eventually(t, func() bool {
-		for _, ds := range fakeSyntheticsPlugins[monitorType] {
+		for _, ds := range subDatasets {
 			if _, ok := findSubDatasetEvent(snapshot(), ds); !ok {
 				return false
 			}
