@@ -57,8 +57,8 @@ type harvestSession struct {
 	file         File              // kept open across slices; nil when done/closed
 	resolvedPath string            // resolved path at open time; verified before delete
 	enc          encoding.Encoding // detected once at open, reused per slice
-	state      state
-	readOffset int64
+	state        state
+	readOffset   int64
 
 	done          bool      // terminal reached at open (e.g. GZIP already at EOF)
 	closed        bool      // Close has been called
