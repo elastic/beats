@@ -89,8 +89,6 @@ func TestConfValidate(t *testing.T) {
 		})
 	}
 }
-<<<<<<< HEAD
-=======
 
 // TestConfSSLWithLDAP checks that unpacking a configuration with ssl
 // settings and an ldap:// URL fails, as the legacy provider unpacks it, and
@@ -125,20 +123,3 @@ ad_password: secret
 		})
 	}
 }
-
-func TestWantEmptyGroups(t *testing.T) {
-	t.Run("default_off", func(t *testing.T) {
-		c := defaultConfig()
-		if c.wantEmptyGroups() {
-			t.Error("expected wantEmptyGroups to be false by default")
-		}
-	})
-	t.Run("enabled", func(t *testing.T) {
-		c := defaultConfig()
-		c.IncludeEmptyGroups = true
-		if !c.wantEmptyGroups() {
-			t.Error("expected wantEmptyGroups to be true when IncludeEmptyGroups is set")
-		}
-	})
-}
->>>>>>> d52cf71 (x-pack/filebeat/input/entityanalytics/provider/activedirectory: reject ssl with an ldap:// URL (#54988))
