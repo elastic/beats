@@ -134,11 +134,13 @@ func TestErrorClusterInfoFetch(t *testing.T) {
 				require.NoError(t, data.Error)
 
 				require.Equal(t, testCase.expected, len(data.Reporter.GetEvents()))
-
-				fatal := requireFatalError(t, captured)
-				require.ErrorContains(t, fatal.err, "Code: 401")
-				require.Equal(t, CLUSTER_INFO_RUNTIME_ERROR, fatal.code)
 			})
+
+			// every test file gets a 401, but only the first one stops the agent
+			fatal := requireFatalError(t, captured)
+			require.ErrorContains(t, fatal.err, "Code: 401", "the agent must be stopped with the HTTP error")
+			require.Equal(t, CLUSTER_INFO_RUNTIME_ERROR, fatal.code, "an HTTP error must exit with the runtime error code")
+			requireNoFatalError(t, captured, "the agent must be stopped only once")
 		})
 	}
 

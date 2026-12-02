@@ -7,6 +7,7 @@
 package metricset
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/metricbeat/module/elasticsearch"
@@ -47,7 +49,7 @@ type fatalError struct {
 }
 
 // captureFatalErrors replaces the handler that stops the agent with one that records what it was
-// asked to handle, and resets the version check state when the test ends.
+// asked to handle, and lets the next test stop the agent again when this one ends.
 func captureFatalErrors(t *testing.T) <-chan fatalError {
 	t.Helper()
 
@@ -60,7 +62,7 @@ func captureFatalErrors(t *testing.T) <-chan fatalError {
 
 	t.Cleanup(func() {
 		fatalErrorHandler = original
-		stopOnUnsupportedVersion = sync.Once{}
+		stopAgentOnce = sync.Once{}
 	})
 
 	return captured
@@ -77,6 +79,14 @@ func requireFatalError(t *testing.T, captured <-chan fatalError) fatalError {
 		t.Fatal("the agent was not stopped")
 		return fatalError{}
 	}
+}
+
+// requireNoFatalError fails when the handler that stops the agent is called. The handler runs in
+// its own goroutine, so a call can arrive after the code under test has returned: wait for it.
+func requireNoFatalError(t *testing.T, captured <-chan fatalError, msg string) {
+	t.Helper()
+
+	require.Never(t, func() bool { return len(captured) > 0 }, 200*time.Millisecond, 10*time.Millisecond, msg)
 }
 
 // elasticsearchMetricSet returns the elasticsearch.MetricSet behind the test metricset.
@@ -118,8 +128,8 @@ func TestGetInfoDoesNotLeakGoroutines(t *testing.T) {
 		for range calls {
 			info, err := GetInfo(m)
 
-			require.NoError(t, err)
-			require.Equal(t, data.ClusterInfo.ClusterID, info.ClusterID)
+			require.NoError(t, err, "the cluster info must be fetched")
+			assert.Equal(t, data.ClusterInfo.ClusterID, info.ClusterID, "the cluster info must be the one the server returned")
 		}
 
 		requireNoGoroutineLeak(t, before, "GetInfo must not leave goroutines behind when the version is supported")
@@ -134,10 +144,10 @@ func TestFetchDoesNotLeakGoroutines(t *testing.T) {
 		before := runtime.NumGoroutine()
 
 		for range calls {
-			require.NoError(t, data.MetricSet.Fetch(data.Reporter))
+			assert.NoError(t, data.MetricSet.Fetch(data.Reporter), "the fetch must succeed")
 		}
 
-		require.Len(t, data.Reporter.GetEvents(), 2*calls)
+		assert.Len(t, data.Reporter.GetEvents(), 2*calls, "each fetch must report its two events")
 		requireNoGoroutineLeak(t, before, "Fetch must not leave goroutines behind when the version is supported")
 	})
 }
@@ -147,10 +157,10 @@ func TestCheckEsVersionSupported(t *testing.T) {
 	logger := logptest.NewTestingLogger(t, "")
 
 	for _, v := range []string{MinimumEsVersion, "7.17.29", "8.19.0", "9.5.5", "10.0.0"} {
-		require.NoError(t, checkEsVersion(logger, libversion.MustNew(v)), "version %s is supported", v)
+		assert.NoError(t, checkEsVersion(logger, libversion.MustNew(v)), "version %s is supported", v)
 	}
 
-	require.Empty(t, captured, "a supported version must not stop the agent")
+	requireNoFatalError(t, captured, "a supported version must not stop the agent")
 }
 
 func TestCheckEsVersionUnsupported(t *testing.T) {
@@ -160,17 +170,17 @@ func TestCheckEsVersionUnsupported(t *testing.T) {
 	err := checkEsVersion(logger, libversion.MustNew(unsupportedEsVersion))
 
 	var mismatch *utils.VersionMismatchError
-	require.ErrorAs(t, err, &mismatch)
-	require.Equal(t, MinimumEsVersion, mismatch.ExpectedVersion)
-	require.Equal(t, unsupportedEsVersion, mismatch.ActualVersion)
+	require.ErrorAs(t, err, &mismatch, "an unsupported version must be reported as a version mismatch")
+	assert.Equal(t, MinimumEsVersion, mismatch.ExpectedVersion, "the error must name the minimum version")
+	assert.Equal(t, unsupportedEsVersion, mismatch.ActualVersion, "the error must name the version found")
 
 	fatal := requireFatalError(t, captured)
-	require.Same(t, mismatch, fatal.err)
-	require.Equal(t, CLUSTER_INFO_INITIAL_ERROR, fatal.code)
+	assert.Same(t, mismatch, fatal.err, "the agent must be stopped with the version mismatch")
+	assert.Equal(t, CLUSTER_INFO_INITIAL_ERROR, fatal.code, "a version mismatch must exit with the initial error code")
 
 	// a second check still fails, but the agent is already stopping
-	require.Error(t, checkEsVersion(logger, libversion.MustNew(unsupportedEsVersion)))
-	require.Empty(t, captured, "the agent must be stopped only once")
+	assert.Error(t, checkEsVersion(logger, libversion.MustNew(unsupportedEsVersion)), "the version must still be reported as unsupported")
+	requireNoFatalError(t, captured, "the agent must be stopped only once")
 }
 
 // Metricsets are fetched concurrently, and each of them checks the version.
@@ -184,16 +194,14 @@ func TestCheckEsVersionUnsupportedConcurrently(t *testing.T) {
 
 	for range metricsets {
 		wg.Go(func() {
-			if err := checkEsVersion(logger, libversion.MustNew(unsupportedEsVersion)); err == nil {
-				t.Error("the version must not be supported")
-			}
+			assert.Error(t, checkEsVersion(logger, libversion.MustNew(unsupportedEsVersion)), "the version must not be supported")
 		})
 	}
 
 	wg.Wait()
 
 	requireFatalError(t, captured)
-	require.Empty(t, captured, "the agent must be stopped only once")
+	requireNoFatalError(t, captured, "the agent must be stopped only once")
 }
 
 func TestGetInfoStopsTheAgentOnUnsupportedVersion(t *testing.T) {
@@ -204,19 +212,73 @@ func TestGetInfoStopsTheAgentOnUnsupportedVersion(t *testing.T) {
 		info, err := GetInfo(m)
 
 		var mismatch *utils.VersionMismatchError
-		require.ErrorAs(t, err, &mismatch)
-		require.Nil(t, info)
-		require.Equal(t, unsupportedEsVersion, mismatch.ActualVersion)
+		require.ErrorAs(t, err, &mismatch, "an unsupported version must be reported as a version mismatch")
+		assert.Nil(t, info, "no cluster info must be returned for an unsupported version")
+		assert.Equal(t, unsupportedEsVersion, mismatch.ActualVersion, "the error must name the version found")
 
 		fatal := requireFatalError(t, captured)
-		require.Same(t, mismatch, fatal.err)
-		require.Equal(t, CLUSTER_INFO_INITIAL_ERROR, fatal.code)
+		assert.Same(t, mismatch, fatal.err, "the agent must be stopped with the version mismatch")
+		assert.Equal(t, CLUSTER_INFO_INITIAL_ERROR, fatal.code, "a version mismatch must exit with the initial error code")
 
 		// while the agent is stopping, fetches keep failing but do not stop it again
 		info, err = GetInfo(m)
 
-		require.ErrorAs(t, err, &mismatch)
-		require.Nil(t, info)
-		require.Empty(t, captured, "the agent must be stopped only once")
+		assert.ErrorAs(t, err, &mismatch, "the version must still be reported as unsupported")
+		assert.Nil(t, info, "no cluster info must be returned while the agent is stopping")
+		requireNoFatalError(t, captured, "the agent must be stopped only once")
+	})
+}
+
+// A version mismatch and a terminal HTTP error are found by different code paths, and both can
+// happen while the agent is stopping. Only the first one stops it, and decides the exit code.
+func TestFatalErrorsFromDifferentPathsStopTheAgentOnce(t *testing.T) {
+	unauthorized := &utils.HTTPResponse{StatusCode: http.StatusUnauthorized, Status: "401 Unauthorized", Err: errors.New("unauthorized")}
+
+	versionMismatch := func(m *elasticsearch.MetricSet) {
+		_ = checkEsVersion(m.Logger(), libversion.MustNew(unsupportedEsVersion))
+	}
+	httpError := func(m *elasticsearch.MetricSet) {
+		handleClusterInfoError(m, unauthorized, nil)
+	}
+
+	testCases := []struct {
+		name         string
+		first        func(m *elasticsearch.MetricSet)
+		second       func(m *elasticsearch.MetricSet)
+		expectedCode int
+	}{
+		{name: "version mismatch first", first: versionMismatch, second: httpError, expectedCode: CLUSTER_INFO_INITIAL_ERROR},
+		{name: "http error first", first: httpError, second: versionMismatch, expectedCode: CLUSTER_INFO_RUNTIME_ERROR},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			RunTestsForMetricSetWithGlobFiles(t, "./_meta/test/success.9.2.0.json", setupSuccessfulServer, useTestMetricSet, func(t *testing.T, data FetcherData[testObjectType]) {
+				captured := captureFatalErrors(t)
+				m := elasticsearchMetricSet(t, data)
+
+				testCase.first(m)
+
+				fatal := requireFatalError(t, captured)
+				assert.Equal(t, testCase.expectedCode, fatal.code, "the first fatal error must decide the exit code")
+
+				testCase.second(m)
+
+				requireNoFatalError(t, captured, "the agent must be stopped only once")
+			})
+		})
+	}
+}
+
+// Errors the agent can recover from must not stop it.
+func TestHandleClusterInfoErrorIgnoresRecoverableErrors(t *testing.T) {
+	RunTestsForMetricSetWithGlobFiles(t, "./_meta/test/success.9.2.0.json", setupSuccessfulServer, useTestMetricSet, func(t *testing.T, data FetcherData[testObjectType]) {
+		captured := captureFatalErrors(t)
+		m := elasticsearchMetricSet(t, data)
+
+		handleClusterInfoError(m, &utils.HTTPResponse{StatusCode: http.StatusServiceUnavailable, Status: "503 Service Unavailable", Err: errors.New("unavailable")}, nil)
+		handleClusterInfoError(m, errors.New("connection refused"), nil)
+
+		requireNoFatalError(t, captured, "a recoverable error must not stop the agent")
 	})
 }
