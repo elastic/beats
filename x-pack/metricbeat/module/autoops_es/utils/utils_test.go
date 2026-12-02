@@ -30,6 +30,37 @@ func TestAddInt64OrNull(t *testing.T) {
 	require.Equal(t, changedBase+unchanged*2, *AddInt64OrNull(&changed, &unchanged))
 }
 
+func TestSubtractClampedInt64OrNull(t *testing.T) {
+	ptr := func(v int64) *int64 { return &v }
+
+	tests := []struct {
+		name     string
+		total    *int64
+		subset   *int64
+		expected *int64
+	}{
+		{name: "both nil", total: nil, subset: nil, expected: nil},
+		{name: "nil total", total: nil, subset: ptr(5), expected: nil},
+		{name: "nil subset leaves total unchanged", total: ptr(10), subset: nil, expected: ptr(10)},
+		{name: "subtracts", total: ptr(10), subset: ptr(4), expected: ptr(6)},
+		{name: "equal values", total: ptr(10), subset: ptr(10), expected: ptr(0)},
+		{name: "subset greater than total is clamped", total: ptr(3), subset: ptr(10), expected: ptr(0)},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			result := SubtractClampedInt64OrNull(test.total, test.subset)
+
+			if test.expected == nil {
+				require.Nil(t, result, "expected nil result")
+			} else {
+				require.NotNil(t, result, "expected non-nil result")
+				require.Equal(t, *test.expected, *result, "unexpected result")
+			}
+		})
+	}
+}
+
 func TestParseArrayOfStrings(t *testing.T) {
 	tests := []struct {
 		name     string

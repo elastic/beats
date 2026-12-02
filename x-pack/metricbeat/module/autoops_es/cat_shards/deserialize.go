@@ -6,6 +6,8 @@ package cat_shards
 
 import (
 	"encoding/json"
+
+	"github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_es/utils"
 )
 
 func toInt32(num json.Number) *int32 {
@@ -53,7 +55,10 @@ func deserializeShard(jsonShard JSONShard) Shard {
 	shard.docs = toInt64(jsonShard.Docs)
 	shard.get_missing_time = toInt64(jsonShard.GetMissingTime)
 	shard.get_missing_total = toInt64(jsonShard.GetMissingTotal)
-	shard.indexing_index_failed = toInt64(jsonShard.IndexingIndexFailed)
+	shard.indexing_index_failed = utils.SubtractClampedInt64OrNull(
+		toInt64(jsonShard.IndexingIndexFailed),
+		toInt64(jsonShard.IndexingIndexFailedDueToVersionConflict),
+	)
 	shard.indexing_index_time = toInt64(jsonShard.IndexingIndexTime)
 	shard.indexing_index_total = toInt64(jsonShard.IndexingIndexTotal)
 	shard.merges_total = toInt64(jsonShard.MergeTotal)
