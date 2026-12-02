@@ -13,8 +13,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/rcrowley/go-metrics"
-
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/pkg/logp/logptest"
@@ -273,17 +271,10 @@ func (r *statusRecorder) UpdateStatus(s status.Status, msg string) {
 // newTestSyncLoop returns a loop with syncs that succeed. No sync has run
 // before it starts.
 func newTestSyncLoop(t *testing.T, full, update time.Duration) *SyncLoop {
-	reg := monitoring.NewRegistry()
+	log := logptest.NewTestingLogger(t, "test")
 	return &SyncLoop{
-		Logger: logptest.NewTestingLogger(t, "test"),
-		Metrics: SyncMetrics{
-			SyncTotal:            monitoring.NewUint(reg, "sync_total"),
-			SyncError:            monitoring.NewUint(reg, "sync_error"),
-			SyncProcessingTime:   metrics.NewUniformSample(1024),
-			UpdateTotal:          monitoring.NewUint(reg, "update_total"),
-			UpdateError:          monitoring.NewUint(reg, "update_error"),
-			UpdateProcessingTime: metrics.NewUniformSample(1024),
-		},
+		Logger:            log,
+		Metrics:           NewSyncMetrics(monitoring.NewRegistry(), log),
 		SyncInterval:      full,
 		UpdateInterval:    update,
 		FullSync:          func() error { return nil },

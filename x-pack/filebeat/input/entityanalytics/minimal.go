@@ -21,6 +21,7 @@ import (
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/libbeat/statestore"
 	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 	"github.com/elastic/beats/v7/pkg/paths"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/internal/kvstore"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider"
@@ -51,8 +52,11 @@ type minimalStateInput struct {
 
 var _ v2.Input = (*minimalStateInput)(nil)
 
+// Name returns the input's name with its provider, as the legacy inputs
+// are named. Filebeat labels the input's metrics with it, so dashboards
+// find both implementations the same way.
 func (n *minimalStateInput) Name() string {
-	return Name
+	return Name + "-" + n.providerName
 }
 
 func (n *minimalStateInput) Test(_ v2.TestContext) error {
@@ -101,6 +105,13 @@ func (n *minimalStateInput) Run(runCtx v2.Context, connector beat.PipelineConnec
 	defer syncer.close()
 
 	slogger := slogLogger(log)
+	reg := runCtx.MetricsRegistry
+	if reg == nil {
+		// Inputs run by Filebeat always have a registry, but tests may
+		// not, and NewSyncMetrics panics without one.
+		reg = monitoring.NewRegistry()
+	}
+	metrics := provider.NewSyncMetrics(reg, log)
 
 	syncTimer := time.NewTimer(0) // fire immediately on first run
 	incrTimer := time.NewTimer(n.incrSyncInterval)
@@ -126,9 +137,18 @@ func (n *minimalStateInput) Run(runCtx v2.Context, connector beat.PipelineConnec
 			return nil
 
 		case <-syncTimer.C:
+			start := time.Now()
 			err := provider.RecoverSync(runCtx, log, func() error {
 				return syncer.runSync(runCtx, n.provider, client, slogger, true)
 			})
+			// As in the legacy providers, an interrupted sync counts as
+			// an error. So does an incomplete one, which leaves the input
+			// degraded.
+			metrics.SyncTotal.Inc()
+			metrics.SyncProcessingTime.Update(time.Since(start).Nanoseconds())
+			if err != nil {
+				metrics.SyncError.Inc()
+			}
 			wait := n.fullSyncInterval
 			switch {
 			case err == nil:
@@ -161,9 +181,15 @@ func (n *minimalStateInput) Run(runCtx v2.Context, connector beat.PipelineConnec
 			incrTimer.Reset(n.incrSyncInterval)
 
 		case <-incrTimer.C:
+			start := time.Now()
 			err := provider.RecoverSync(runCtx, log, func() error {
 				return syncer.runSync(runCtx, n.provider, client, slogger, false)
 			})
+			metrics.UpdateTotal.Inc()
+			metrics.UpdateProcessingTime.Update(time.Since(start).Nanoseconds())
+			if err != nil {
+				metrics.UpdateError.Inc()
+			}
 			switch {
 			case err == nil:
 				incrErr = nil
