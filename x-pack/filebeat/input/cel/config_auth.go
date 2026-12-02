@@ -443,11 +443,7 @@ func (o *oAuth2Config) validateOktaProvider() error {
 	}
 	// jwk_pem
 	if o.OktaJWKPEM != "" {
-<<<<<<< HEAD
-		_, err := pemPKCS8PrivateKey([]byte(o.OktaJWKPEM))
-=======
 		_, err := jwtauth.ParsePrivateKey([]byte(o.OktaJWKPEM), "")
->>>>>>> 7386886 (x-pack/filebeat/input/cel: add JWT authentication (#54857))
 		if err != nil {
 			return fmt.Errorf("okta validation error: %w", err)
 		}
