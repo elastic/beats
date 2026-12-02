@@ -30,7 +30,6 @@ import (
 	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/monitoring"
 	"github.com/elastic/beats/v7/winlogbeat/checkpoint"
-	"github.com/elastic/go-concert/timed"
 )
 
 var (
@@ -38,9 +37,6 @@ var (
 	openRetryInitialDelay = 5 * time.Second
 	readRetryInitialDelay = 5 * time.Second
 	retryMaxDelay         = time.Minute
-	emptyReadDelay        = time.Second
-	// timeAfter is a variable so tests can record the backoff delays.
-	timeAfter = time.After
 )
 
 type Publisher interface {
@@ -54,6 +50,21 @@ func Run(
 	api EventLog,
 	evtCheckpoint checkpoint.EventLogState,
 	publisher Publisher,
+	log *logp.Logger,
+) error {
+	return run(reporter, ctx, metricsRegistry, api, evtCheckpoint, publisher, time.After, log)
+}
+
+// run is Run with the wait function as a parameter. Tests give a function
+// that records the delays and does not wait.
+func run(
+	reporter status.StatusReporter,
+	ctx context.Context,
+	metricsRegistry *monitoring.Registry,
+	api EventLog,
+	evtCheckpoint checkpoint.EventLogState,
+	publisher Publisher,
+	after func(d time.Duration) <-chan time.Time,
 	log *logp.Logger,
 ) error {
 	// Pin the runner goroutine so Win32 Event Log calls execute on one OS thread.
@@ -91,7 +102,7 @@ func Run(
 		openChannelNotFoundErrDetected = true
 	}
 
-	openErrHandler := newExponentialLimitedBackoff(log, openRetryInitialDelay, retryMaxDelay, func(err error) bool {
+	openErrHandler := newExponentialLimitedBackoff(log, openRetryInitialDelay, retryMaxDelay, after, func(err error) bool {
 		if mustIgnoreError(err, api) {
 			if isChannelNotFound(err) {
 				logChannelNotFoundOpenRetry(err)
@@ -112,7 +123,7 @@ func Run(
 		return true
 	})
 
-	readErrHandler := newExponentialLimitedBackoff(log, readRetryInitialDelay, retryMaxDelay, func(err error) bool {
+	readErrHandler := newExponentialLimitedBackoff(log, readRetryInitialDelay, retryMaxDelay, after, func(err error) bool {
 		if mustIgnoreError(err, api) {
 			log.Warnw("ignoring read error", "error", err, "channel", api.Channel())
 			if resetErr := api.Reset(); resetErr != nil {
@@ -184,7 +195,10 @@ runLoop:
 			}
 
 			if len(records) == 0 {
-				_ = timed.Wait(cancelCtx, emptyReadDelay)
+				select {
+				case <-cancelCtx.Done():
+				case <-after(time.Second):
+				}
 				continue
 			}
 
@@ -206,14 +220,16 @@ type exponentialLimitedBackoff struct {
 	initialDelay     time.Duration
 	maxDelay         time.Duration
 	currentDelay     time.Duration
+	wait             func(d time.Duration) <-chan time.Time
 	backoffCondition func(error) bool
 }
 
-func newExponentialLimitedBackoff(log *logp.Logger, initialDelay, maxDelay time.Duration, errCondition func(error) bool) *exponentialLimitedBackoff {
+func newExponentialLimitedBackoff(log *logp.Logger, initialDelay, maxDelay time.Duration, wait func(d time.Duration) <-chan time.Time, errCondition func(error) bool) *exponentialLimitedBackoff {
 	b := &exponentialLimitedBackoff{
 		log:              log,
 		initialDelay:     initialDelay,
 		maxDelay:         maxDelay,
+		wait:             wait,
 		backoffCondition: errCondition,
 	}
 	b.reset()
@@ -229,7 +245,7 @@ func (b *exponentialLimitedBackoff) backoff(ctx context.Context, err error) bool
 	select {
 	case <-ctx.Done():
 		return false
-	case <-timeAfter(b.currentDelay):
+	case <-b.wait(b.currentDelay):
 		// Calculate the next delay, doubling it but not exceeding maxDelay
 		b.currentDelay = time.Duration(math.Min(float64(b.maxDelay), float64(b.currentDelay*2)))
 		return true

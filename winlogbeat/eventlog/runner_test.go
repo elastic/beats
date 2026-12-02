@@ -179,28 +179,23 @@ func TestRunResetsReadBackoffAfterReadWithRecords(t *testing.T) {
 
 	restore := stubRecoverableForTest(errRead)
 	defer restore()
-	// Use the production delays. No time is spent because timeAfter is stubbed.
+	// Use the production delays. No time is spent because the wait function
+	// below returns at once.
 	readRetryInitialDelay = 5 * time.Second
 	retryMaxDelay = time.Minute
 
-	originalEmptyReadDelay := emptyReadDelay
-	emptyReadDelay = time.Nanosecond
-	defer func() { emptyReadDelay = originalEmptyReadDelay }()
-
 	var delays []time.Duration
-	originalTimeAfter := timeAfter
-	timeAfter = func(d time.Duration) <-chan time.Time {
+	after := func(d time.Duration) <-chan time.Time {
 		delays = append(delays, d)
 		fired := make(chan time.Time, 1)
 		fired <- time.Time{}
 		return fired
 	}
-	defer func() { timeAfter = originalTimeAfter }()
 
 	api := &scriptedReadEventLog{
 		reads: []scriptedRead{
 			{err: errRead},
-			{}, // An empty read. It must not reset the backoff.
+			{}, // An empty read. It waits one second and must not reset the backoff.
 			{err: errRead},
 			{err: errRead},
 			{records: []Record{{}}},
@@ -209,19 +204,22 @@ func TestRunResetsReadBackoffAfterReadWithRecords(t *testing.T) {
 		},
 	}
 
-	err := Run(
+	err := run(
 		noOpStatusReporter{},
 		context.Background(),
 		monitoring.NewRegistry(),
 		api,
 		checkpoint.EventLogState{Name: "System"},
 		noOpPublisher{},
+		after,
 		logptest.NewTestingLogger(t, "eventlog_runner_test"),
 	)
 	require.NoError(t, err, "run must end cleanly at io.EOF")
 
+	// The one-second entry is the wait after the empty read. The other
+	// entries are backoff delays.
 	require.Equal(t,
-		[]time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 5 * time.Second},
+		[]time.Duration{5 * time.Second, time.Second, 10 * time.Second, 20 * time.Second, 5 * time.Second},
 		delays,
 		"the backoff must double on repeated read errors, also across an empty read, and start again at the initial delay after a read that returns records")
 }
