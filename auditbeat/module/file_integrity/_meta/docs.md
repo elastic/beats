@@ -58,7 +58,7 @@ The file integrity module should not be used to monitor paths on network file sy
 
 ## Configuration options [_configuration_options_18]
 
-This module has some configuration options for tuning its behavior. The following example reproduces the `file_integrity` section of the `auditbeat.yml` file shipped for Linux. It combines the paths pre-configured in that file, the `exclude_files` patterns taken from `auditbeat.reference.yml`, and the built-in defaults of the other settings.
+This module has some configuration options for tuning its behavior. The following example starts with the `paths` from the `auditbeat.yml` file shipped for Linux, adds the `exclude_files` patterns from `auditbeat.reference.yml`, and shows the built-in defaults of the other settings.
 
 ```yaml
 - module: file_integrity
