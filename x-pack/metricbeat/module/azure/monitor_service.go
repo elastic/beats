@@ -42,18 +42,27 @@ type MonitorService struct {
 	queryResourceClientConfig queryResourceClientConfig
 	context                   context.Context
 	log                       *logp.Logger
+	clientOptions             policy.ClientOptions
 }
 
 const (
 	metricNameLimit        = 20
 	ApiVersion             = "2021-04-01"
 	BatchApiResourcesLimit = 50
+
+	// defaultTryTimeout bounds a single HTTP attempt to the Azure APIs. The Azure
+	// SDK sets no per-attempt timeout by default, so a stalled connection would
+	// block the fetch, and every later fetch of the metricset, forever.
+	defaultTryTimeout = 60 * time.Second
 )
 
 // NewService instantiates the Azure monitoring service
 func NewService(config Config, logger *logp.Logger) (*MonitorService, error) {
 	clientOptions := policy.ClientOptions{
 		Cloud: BuildCloudConfig(config),
+		Retry: policy.RetryOptions{
+			TryTimeout: defaultTryTimeout,
+		},
 	}
 
 	if config.EnableBatchApi {
@@ -116,6 +125,7 @@ func NewService(config Config, logger *logp.Logger) (*MonitorService, error) {
 		queryResourceClientConfig: queryResourceClientConfig,
 		context:                   context.Background(),
 		log:                       logger.Named("azure monitor service"),
+		clientOptions:             clientOptions,
 	}
 
 	return service, nil
