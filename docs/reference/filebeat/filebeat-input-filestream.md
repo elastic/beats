@@ -1173,6 +1173,8 @@ This feature is enabled by default. Set `prospector.scanner.recursive_glob` to f
 
 A list of regular expressions to match the files that you want Filebeat to ignore. By default no files are excluded.
 
+{applies_to}`stack: ga 9.5.8+` When [`prospector.scanner.symlinks`](#filebeat-input-filestream-prospector-scanner-symlinks) is enabled, patterns are matched against both the symlink path and the resolved target path, including for files under symlinked directories.
+
 The following example configures Filebeat to ignore all the files that have a `gz` extension:
 
 ```yaml
@@ -1187,6 +1189,8 @@ See [Regular expression support](/reference/filebeat/regexp-support.md) for a li
 #### `prospector.scanner.include_files` [_prospector_scanner_include_files]
 
 A list of regular expressions to match the files that you want Filebeat to include. If a list of regexes is provided, only the files that are allowed by the patterns are harvested.
+
+{applies_to}`stack: ga 9.5.8+` When [`prospector.scanner.symlinks`](#filebeat-input-filestream-prospector-scanner-symlinks) is enabled, both the symlink path and the resolved target path must match at least one pattern, including for files under symlinked directories.
 
 By default no files are excluded. This option is the counterpart of `prospector.scanner.exclude_files`.
 
@@ -1210,6 +1214,8 @@ See [Regular expression support](/reference/filebeat/regexp-support.md) for a li
 #### `prospector.scanner.symlinks` [filebeat-input-filestream-prospector-scanner-symlinks]
 
 The `symlinks` option allows Filebeat to harvest symlinks in addition to regular files. When harvesting symlinks, Filebeat opens and reads the original file even though it reports the path of the symlink.
+
+{applies_to}`stack: ga 9.5.8+` When `symlinks` is disabled (`false`), Filebeat skips symlinked directories when scanning configured paths. In versions earlier than 9.5.8, Filebeat followed symlinked directories even when `symlinks` was disabled.
 
 When you configure a symlink for harvesting, make sure the original path is excluded. If a single input is configured to harvest both the symlink and the original file, Filebeat will detect the problem and only process the first file it finds. However, if two different inputs are configured (one to read the symlink and the other the original path), both paths will be harvested, causing Filebeat to send duplicate data and the inputs to overwrite each other’s state.
 
