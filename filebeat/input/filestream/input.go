@@ -297,6 +297,11 @@ func (inp *filestream) deleteFile(
 		"all events from '%s' have been published, waiting for %s grace period",
 		path, inp.deleterConfig.GracePeriod.String())
 
+	st := state{}
+	if err := cursor.Unpack(&st); err != nil {
+		return fmt.Errorf("cannot unpack cursor from '%s' to read offset: %w", path, err)
+	}
+
 	canRemove, err := inp.waitGracePeriodFn(
 		ctx,
 		logger,
@@ -337,7 +342,15 @@ func (inp *filestream) deleteFile(
 
 			case <-tickerChan:
 				retries++
-				err := inp.removeFn(path)
+				ok, err := canDeleteFile(logger, path, st.Offset, openFi, resolvedPath, inp.statFn)
+				if err != nil {
+					lastErr = err
+					break
+				}
+				if !ok {
+					return nil
+				}
+				err = inp.removeFn(path)
 				if err == nil {
 					logger.Infof("'%s' removed", path)
 					return nil

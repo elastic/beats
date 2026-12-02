@@ -188,6 +188,7 @@ func TestFilestreamDeleteFileRemoveRetries(t *testing.T) {
 			retryBackoff: 10 * time.Millisecond,
 		},
 		scannerCheckInterval: time.Millisecond,
+		statFn:               os.Stat,
 		waitGracePeriodFn: func(
 			ctx v2.Context,
 			logger *logp.Logger,
@@ -220,6 +221,10 @@ func TestFilestreamDeleteFileRemoveRetries(t *testing.T) {
 
 	data := []byte("foo bar")
 	logFile := env.mustWriteToFile("log.log", data)
+	openFi, err := os.Stat(logFile)
+	require.NoError(t, err, "must stat logFile")
+	resolvedPath, err := filepath.EvalSymlinks(logFile)
+	require.NoError(t, err, "must resolve logFile")
 	cur := loginp.NewCursorForTest(
 		t.Name()+":"+logFile,
 		int64(len(data)),
@@ -241,7 +246,7 @@ func TestFilestreamDeleteFileRemoveRetries(t *testing.T) {
 		var deleteErr error
 		go func() {
 			defer wg.Done()
-			deleteErr = f.deleteFile(v2Ctx, env.testLogger.Logger, cur, logFile, nil, "")
+			deleteErr = f.deleteFile(v2Ctx, env.testLogger.Logger, cur, logFile, openFi, resolvedPath)
 		}()
 
 		cancel()
@@ -281,7 +286,7 @@ func TestFilestreamDeleteFileRemoveRetries(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			defer deleteDone.Store(true)
-			deleteErr = f.deleteFile(v2Ctx, env.testLogger.Logger, cur, logFile, nil, "")
+			deleteErr = f.deleteFile(v2Ctx, env.testLogger.Logger, cur, logFile, openFi, resolvedPath)
 		}()
 
 		tickChan <- time.Now()
@@ -333,7 +338,7 @@ func TestFilestreamDeleteFileRemoveRetries(t *testing.T) {
 		var gotErr error
 		go func() {
 			defer wg.Done()
-			gotErr = f.deleteFile(v2Ctx, env.testLogger.Logger, cur, logFile, nil, "")
+			gotErr = f.deleteFile(v2Ctx, env.testLogger.Logger, cur, logFile, openFi, resolvedPath)
 		}()
 
 		// Run the retry loop
@@ -371,7 +376,7 @@ func TestFilestreamDeleteFileRemoveRetries(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			defer deleteDone.Store(true)
-			gotErr = f.deleteFile(v2Ctx, env.testLogger.Logger, cur, logFile, nil, "")
+			gotErr = f.deleteFile(v2Ctx, env.testLogger.Logger, cur, logFile, openFi, resolvedPath)
 		}()
 
 		for i := range 9 {
