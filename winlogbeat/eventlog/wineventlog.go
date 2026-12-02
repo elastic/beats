@@ -620,6 +620,7 @@ func (l *winEventLog) Reset() error {
 	}
 	// The iterator reduces its batch size after RPC_S_INVALID_BOUND. Keep
 	// that size for the next iterator so it does not fail in the same way.
+	// The size is not raised again until the input restarts.
 	l.batchSize = l.iterator.BatchSize()
 	err := l.iterator.Close()
 	l.iterator = nil
