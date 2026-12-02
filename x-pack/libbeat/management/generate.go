@@ -5,6 +5,7 @@
 package management
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -182,10 +183,10 @@ func CreateInputsFromStreamsForReceiver(raw *proto.UnitExpectedConfig, defaultDa
 
 func createStreamRulesForReceiver(raw *proto.UnitExpectedConfig, streamSource map[string]any, stream *proto.Stream, defaultDataStreamType string, agentInfo *client.AgentInfo) (map[string]any, error) {
 	// Heartbeat routes browser/api sub-datasets (browser.network, ...) per
-	// event through its own add_data_stream processor. A fixed `index` or a
-	// processor rewriting data_stream.* would override that, so for synthetics
-	// inputs we hand Heartbeat the data_stream setting and let it build the
-	// index itself, like the process runtime does.
+	// event through its own add_data_stream processor, so for synthetics inputs
+	// we don't inject a fixed index or a processor rewriting data_stream.*.
+	// We hand Heartbeat the data_stream setting instead, as the process runtime
+	// does.
 	isSynthetics := strings.HasPrefix(raw.GetType(), syntheticsInputPrefix)
 	dsType, dataset, namespace := metadataFromDatastreamValues(defaultDataStreamType, raw, stream)
 
@@ -195,11 +196,7 @@ func createStreamRulesForReceiver(raw *proto.UnitExpectedConfig, streamSource ma
 		// Always hand Heartbeat the data_stream, even next to an explicit
 		// index: Heartbeat sets data_stream.* from it and only lets the index
 		// override where the event is written, as in the process runtime.
-		streamSource["data_stream"] = map[string]any{
-			"type":      dsType,
-			"dataset":   dataset,
-			"namespace": namespace,
-		}
+		streamSource["data_stream"] = syntheticsDataStream(raw, stream)
 	case hasIndex:
 		// an explicit index takes precedence, data_stream would be ignored.
 		delete(streamSource, "data_stream")
@@ -342,6 +339,26 @@ func injectIndexStream(defaultDataStreamType string, expected *proto.UnitExpecte
 	index := fmt.Sprintf("%s-%s-%s", streamType, dataset, namespace)
 	stream["index"] = index
 	return stream
+}
+
+// syntheticsDataStream returns the data_stream setting for a synthetics stream.
+// It only carries the values set in the policy, so Heartbeat applies its own
+// defaults (type synthetics, the monitor type as dataset) for the rest, as in
+// the process runtime. Input-level values win over stream-level ones, as in
+// stdfields.UnnestStream.
+func syntheticsDataStream(raw *proto.UnitExpectedConfig, stream *proto.Stream) map[string]any {
+	unitDS, streamDS := raw.GetDataStream(), stream.GetDataStream()
+	ds := map[string]any{}
+	for key, value := range map[string]string{
+		"type":      cmp.Or(unitDS.GetType(), streamDS.GetType()),
+		"dataset":   cmp.Or(unitDS.GetDataset(), streamDS.GetDataset()),
+		"namespace": cmp.Or(unitDS.GetNamespace(), streamDS.GetNamespace()),
+	} {
+		if value != "" {
+			ds[key] = value
+		}
+	}
+	return ds
 }
 
 // injectStreamProcessors is an emulation of the InjectStreamProcessorRule AST code

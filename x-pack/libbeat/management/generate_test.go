@@ -230,6 +230,36 @@ func TestSyntheticsStreamsForReceiver(t *testing.T) {
 		})
 	}
 
+	// Values missing from the policy are left out, so Heartbeat applies its own
+	// defaults (type synthetics, the monitor type as dataset) instead of the
+	// generic logs/generic ones.
+	t.Run("missing stream data_stream values are left to Heartbeat", func(t *testing.T) {
+		unit := &proto.UnitExpectedConfig{
+			Id:         "synthetics/browser-my-monitor",
+			Type:       "synthetics/browser",
+			DataStream: &proto.DataStream{Namespace: "custom-ns"},
+			Streams: []*proto.Stream{{
+				Id:     "stream-id",
+				Source: requireNewStruct(t, map[string]any{"id": "m"}),
+			}},
+		}
+		inputs, err := CreateInputsFromStreamsForReceiver(unit, "logs", agentInfo)
+		require.NoError(t, err, "creating inputs")
+		require.Len(t, inputs, 1, "one input per stream")
+		assert.Equal(t, map[string]any{"namespace": "custom-ns"}, inputs[0]["data_stream"],
+			"only the values set in the policy are passed on")
+	})
+
+	t.Run("input-level data_stream values win over stream-level ones", func(t *testing.T) {
+		unit := newUnit(t, "synthetics/browser", "browser", map[string]any{"id": "m"})
+		unit.Streams[0].DataStream.Namespace = "stream-ns"
+		inputs, err := CreateInputsFromStreamsForReceiver(unit, "logs", agentInfo)
+		require.NoError(t, err, "creating inputs")
+		require.Len(t, inputs, 1, "one input per stream")
+		assert.Equal(t, map[string]any{"type": "synthetics", "dataset": "browser", "namespace": "custom-ns"},
+			inputs[0]["data_stream"], "input-level namespace wins, as in stdfields.UnnestStream")
+	})
+
 	// An explicit index only changes where events are written; Heartbeat still
 	// needs the policy's data_stream to set data_stream.* on them.
 	for _, tc := range []struct{ inputType, dataset string }{
