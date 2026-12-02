@@ -1566,6 +1566,14 @@ It is possible to log HTTP requests and responses in a CEL program to a local fi
 
 Enabling this option compromises security and should only be used for debugging.
 
+#### Credential masking [_resource_tracer_masking]
+```{applies_to}
+stack: ga 9.7+
+```
+
+::::{include} /reference/_snippets/filebeat-request-tracer-masking.md
+::::
+
 
 ### `resource.tracer.filename` [_resource_tracer_filename]
 
