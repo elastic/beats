@@ -359,7 +359,7 @@ The `activedirectory` provider supports the following configuration:
 
 #### `ad_url` [_ad_url]
 
-The Active Directory server URL. Field is required.
+The Active Directory server URL. Field is required. Use an `ldaps://` URL to connect over TLS. An `ldap://` URL sends the bind, including the password, unencrypted.
 
 
 #### `ad_base_dn` [_ad_base_dn]
@@ -392,6 +392,14 @@ The number of records to request from the Active Directory server for each page,
 #### `ad_password` [_ad_password]
 
 The client’s password, used for authentication. Field is required.
+
+
+#### `ssl` [_ad_ssl]
+
+The TLS settings for the connection to Active Directory, such as the certificate authorities to trust. Refer to [SSL](/reference/filebeat/configuration-ssl.md) for the options. They are used only with an `ldaps://` `ad_url`.
+
+From 9.5.8 and 9.6.1, enabling `ssl` with an `ldap://` `ad_url` is a configuration error. In 9.6.0 and in versions before 9.5.8, the settings are ignored, and the bind is sent unencrypted.
+
 
 #### `dataset` [_ad_dataset]
 
