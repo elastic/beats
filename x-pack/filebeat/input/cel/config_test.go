@@ -23,6 +23,83 @@ import (
 	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
 )
 
+// The names of the test keys match main, where they are also used by the
+// tests for the Box provider, which 9.5 does not have.
+
+// testBoxPEMForConfig is the plain testBoxPlainKey reformatted for use in
+// oAuth2ValidationTests table entries, where it appears as a raw string.
+const testBoxPEMForConfig = `-----BEGIN PRIVATE KEY-----
+MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCzy2cU1+L8Tpht
+Lg9q9nCNqy3pXQQAiuWhGRtBS9pmRo/xl+tlVUeJxN8AVdBjJGjra6pZZ6g8x+NW
+tUfuOXNgRa8NUVQIRNkspSQVlb00DD8LQetehnSRQV6I0CY2g4xmobw9246HFIlO
+64/KhBF0BxnYx45rJ7CHEuo61p97dzGbvq0yf3aUMKo/NkqxgSLi5dKeOBuolHJb
+k/fbRGaXG0YDqpz0EjxnSRZ8PNw35JSNjEpiRhxcLEJo002V+x/SrS/w7peGjdFN
+axe47SoKSF2SErtLYxciGEY5Cn3E1A/8DGFXVsIQx987+nzfZJU2Yos/2iHwA/+N
+O+u2zGYlAgMBAAECggEACK1pdTUSLHEypBpT/iqUthGr7pZhqhEKEiNfEGCz0rnX
+GqblYoeiI0EQLjj2DMLmGW6h0xzQntZa34VySkoVinDyiOcC8j84aBI0UqJedlOc
++1McI/zDRXttL5c0MO9aaF2n8yhUkappEhkGYJTNLtdk5PSEqCFLQMml6l8PZWr/
+j8tbbIuNudzpBR8H4/agc0UFZwLK1YpCF9vD9oRZ+HZSum5sM7Hg4UV4UqZUmyaE
+Fqdy82P1bw9W2mJ171yYsTP7UzQo6eJ7H0Mdo5AYmReNXLIgE0rPtc1S3KIxWvVl
+0k6kp1P0ria11qzjpIuzYZkzE1cLZfuuaVinoznWoQKBgQDRPazPohVCdbc3frT1
+a9hBotAAAKg0Mc7eRIb9JqPPj2p5eUanpZgWaQ1To+I/uN+i7EWiCHAAeZhzj8wm
+O8H+QEo3jUntIam7TNdEW/TC5Uex4GKshA2EaNekoFudzAcmgrzi3CLsF3e9Ks3a
+iOE/1io3NwcAvYb/z+m9tvJrPQKBgQDb+SY+Xwu6wzVPTK6TRPhoBFEDasyzElKt
+5i1Jg6K8W0YHe1L9y5jwPVXGPBhN3loRqrO1zJxVwK8CbR13VNagvPw4UEKkkCjh
+fuYlNx0ifukAK8fKWqWJm/NyFy5uPqsEh8KrPbkONzKC6oJRxYd3lmZoOYnSr+6u
+jwU2BY81CQKBgC7xRkbi1yAs5qjlnVV+F2tKSp3lh9cF4aJN/3bl51RWmY2dHrPX
+29ITSXEdUFH5ePrFRS3/9Ji2rvQmK6fcOj5/T+c8pHw11C14JMdqVfQvmjEW5SxN
+B/dPyild7I/vSR9jr1q6Bn+vGCbxZnODx/0ZYCk5CDIrUxErJQZx99sFAoGBALGW
+co6WExUjNa2gnavdWaI4IeNdXIcROtiT5GneMQpZsa6mnHiy3vTMv6u7pm9vHE34
+/v69glUkquWNi+VkA6ZfDEy2VyceDzMFTO4skYPg62Cs963hApWW5rJsDpsIUu7k
+X3/546WbYFca1j0H+HbOYDyyfxct28bnRfC4CkZpAoGAeEZ4ZPh2ufpMzKgwWK/U
+5lXA5QVH167KYRJR5ptH3GjNjBc6jmsHqb24Dnx9y+7jmVDGSWhRvjhbpj9mT19m
+yzbNC9wNkT3IGwoEu1C3SbsstDnPmDILXZXoGODn5jYWYKXwUPRmakkkFpqdkQ4f
+A7JN9GvuuK/jTvNqCQDmIb0=
+-----END PRIVATE KEY-----
+`
+
+// testBoxPEMFingerprint is the SHA-256 fingerprint of the public key of
+// testBoxPEMForConfig, computed with:
+//
+//	openssl pkey -in key.pem -pubout -outform DER |
+//	  openssl dgst -sha256 -binary | openssl enc -base64 -A
+const testBoxPEMFingerprint = "SHA256:Tvq/+IIPVW7431HDrncaSXHADRMkRTAKyYC8r2pGiwo="
+
+// testBoxEncryptedKey is testBoxPlainKey encrypted with passphrase "testpassphrase"
+// using pkcs8.MarshalPrivateKey (AES-256-CBC, PBKDF2-SHA256, 16-byte salt).
+// The 16-byte salt meets the FIPS 140 minimum of 128 bits.
+const testBoxEncryptedKey = `-----BEGIN ENCRYPTED PRIVATE KEY-----
+MIIFNTBfBgkqhkiG9w0BBQ0wUjAxBgkqhkiG9w0BBQwwJAQQRClYqexUC+KWMXCl
+tRTRFwICCAAwDAYIKoZIhvcNAgkFADAdBglghkgBZQMEASoEEHFjmh5JgPRJ3UAU
+L8LAVdUEggTQ0iOxBv/pmJzQIF3s+PJ8eMeU33gZob2ATxEHxkI/VycwUkI9JrFy
+LJCW4D9k2r8RVnYT6vlOlVpd8oXHsDuegxOWRmyj7uqfBylT8WHya8Oh7VrhyGQY
+TC+NnCh7/IO9kMBXviD0jlCo0OKvWKyQfO4EVWc4oWRklv3gDYto4uUvmrGHbKZP
++W9Zxc9VVc52Rc+AK/zgSNaiDZGBH7Fz2vhkkGGcEAy0Fi/ca+W0ttCfXWvsn8VI
+iH9U0Cfzrvs7eejClR5HMwE08AM4w+7lvFxJWGRehXYNiLp1axinaTYXoGq1XhDW
+rBad+nlgIKYdzWMhV2qqVUI8NAGp5ez858Bau4YyGsMgO/LONRbhaSVjRnZgdrRz
+N3GpdUabkkaFA/Lbkph4aP2wmNcbIrKTzOImsKKZeZn/846CG/AwA/SouITPQOCG
+pp8NKtjIth2nkD28gGRPLDHlFgF/QFnRWPq6DNVDVdcAnCSpzyUNf4MYDlR2+6no
+JyLC5BTbfV/HY2itZsM5DMIi1br4tlV4ILnjQIgtdFcG0PxhU+kHwVkUPFCo1Rrv
+Nq26aB7IVUomTkORluDYhPNZNFkGgm1Hdivce04Za0NJURKgFILh5CgnIvBf5OXe
+h75Fpz7qBV6QiO0bi6m0DQTQI3d4GyWRu+zyEccra5ppmhJ6kWRnnzednO397b3n
+oR998vgORdzqj/WKdbT0djxKjbQJ+mN+le/U2c0m3qMQQ3pdpA3rO21CSPHiXQIl
+T2kri7SXgI0vscUMUyMfN/hs5pu9b1nmor6I9Eil4cR8JGIF2rCJY3PNX7JnvWA2
+IXBY6+X1E8ZB+BKdFgsl2swzch1ISSOLdkIo4dUrcpz2R28ui0LoOiOOcBzlF3Me
+fir9LXrLj2EoUb6lpUeksMD6vujX7xeCUQoGZ6t0PXtBrSZeUVvRwnAS2ydZeIOY
+ddYrMbaLiD8FCZPICweHEq9Dyt7yeWDu4cJiZzLI+R9yXDUkARweUqdK0ioGyC6j
+xQzit7ZHRXAlRGnfH+XmDB3grT++08isWY0hjQvD/9gDfjBospePD9DJeI86HzEZ
+0vdaFa/3lv/gW288O3SS5lWKcArgsjDiHr5ISpXi5cx5/LW1mTX+AfJD/Pf8Mouv
+hcAitZU0e41iTxwAa2CyPgVfsy0eo+MUMFesLK+oJRpeGjVOl7MQRxxfjrRL15Bl
+5zlYDypNKL32zDWRBx6NhsZhsNUyrrZ2N1msTQA88R68c4h6gbSljTa/PPoVfecm
+gu/o9z/LzYiD8Lrx1YaPUYCmikNRQ0cKMNyYwVZLRJPGd/OJkX/Nyz5vEOfzsXDq
+Fsq5JnN5494lOrXcDXRsnz8ojUBg2xNOtZnFEoqzgl8wi6C9o8brWMr0nVaufpUK
+DYvs2kY9GMCGk7vq0DSDsBshVN84Nu6UZGhwjro1Fkfeqj4u6BvHygCJp0soNkjZ
+uDV2T9eoDYzLPqxlowzMVa2taC2zUgtGKUTbsrLQd+tAgcSnptRxgw9UqiShL7Wh
+7HxwgNbm4oqSJf7DLcbmS6tkNBjCburBvKNRKeRdbCaUqgaufdCl6GQ8F3G0H85z
+QzeSeBLfa1x+ErLI3fmTQ/hwfENyH+USUQlQKg/YW5piA87ANBW9z5g=
+-----END ENCRYPTED PRIVATE KEY-----
+`
+
 func TestProviderCanonical(t *testing.T) {
 	const (
 		a oAuth2Provider = "gOoGle"
