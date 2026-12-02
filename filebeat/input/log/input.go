@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -340,13 +341,6 @@ func (p *Input) getFiles() map[string]os.FileInfo {
 			continue
 		}
 
-		baseDir := globBaseDir(filepath.Clean(path))
-		var (
-			resolvedBase    string
-			resolvedBaseErr error
-			baseEvaluated   bool
-		)
-
 	OUTER:
 		// Check any matched files to see if we need to start a harvester
 		for _, file := range matches {
@@ -385,22 +379,14 @@ func (p *Input) getFiles() map[string]os.FileInfo {
 					logger.Debugf("evalSymlinks(%s) failed: %s", file, evalErr)
 					resolvedFile = file
 				}
-			} else if filepath.Dir(file) != baseDir {
-				// Resolve the base dir symlink independently so ancestors that are a
-				// symlink (like /var, /tmp, etc on macOS) do not flag a path as symlink.
-				if !baseEvaluated {
-					resolvedBase, resolvedBaseErr = filepath.EvalSymlinks(baseDir)
-					baseEvaluated = true
-				}
-				resolvedFile, evalErr = filepath.EvalSymlinks(file)
-				if evalErr != nil || resolvedBaseErr != nil {
+			} else {
+				var hasDirSymlink bool
+				resolvedFile, hasDirSymlink, evalErr = evalSymlinkPath(file)
+				if evalErr != nil {
 					logger.Debugf("evalSymlinks(%s) failed: %s", file, evalErr)
 					resolvedFile = file
-				} else {
-					rel := strings.TrimPrefix(file, baseDir)
-					if resolvedFile != filepath.Join(resolvedBase, rel) {
-						isSymlink = true
-					}
+				} else if hasDirSymlink {
+					isSymlink = true
 				}
 			}
 
@@ -440,30 +426,27 @@ func (p *Input) getFiles() map[string]os.FileInfo {
 	return paths
 }
 
-var globMagic = func() string {
-	if filepath.Separator == '\\' {
-		return `*?[`
+func evalSymlinkPath(path string) (string, bool, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", false, err
 	}
-	return `*?[\`
-}()
-
-func hasGlobMeta(path string) bool {
-	return strings.ContainsAny(path, globMagic)
+	if resolved == path {
+		return path, false, nil
+	}
+	if runtime.GOOS == "darwin" && isDarwinPrivateSymlinkOnly(path, resolved) {
+		return resolved, false, nil
+	}
+	return resolved, true, nil
 }
 
-func globBaseDir(pattern string) string {
-	if !hasGlobMeta(pattern) {
-		return filepath.Dir(pattern)
+func isDarwinPrivateSymlinkOnly(path, resolved string) bool {
+	if strings.TrimPrefix(resolved, "/private") != path {
+		return false
 	}
-	dir := pattern
-	for hasGlobMeta(dir) {
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	return dir
+	return path == "/var" || strings.HasPrefix(path, "/var/") ||
+		path == "/tmp" || strings.HasPrefix(path, "/tmp/") ||
+		path == "/etc" || strings.HasPrefix(path, "/etc/")
 }
 
 // matchesFile returns true in case the given filePath is part of this input, means matches its glob patterns

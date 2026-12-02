@@ -28,6 +28,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -629,6 +630,21 @@ type walkSink interface {
 // the next component of some pattern. Pattern depth bounds the recursion, which
 // preserves the RecursiveGlobDepth cap and makes symlink cycles safe.
 func (s *fileScanner) walk(g *walkGroup, sink walkSink) {
+	if !s.cfg.Symlinks {
+		_, isSymlink, err := evalSymlinkPath(g.root)
+		if err != nil {
+			if isObservationError(err) {
+				sink.recordUnobservable(g.root)
+			}
+			s.log.Debugf("cannot resolve directory %q: %s", g.root, err)
+			return
+		}
+		if isSymlink {
+			s.log.Debugf("skipping directory %q as it traverses a symlink and symlinks are disabled", g.root)
+			return
+		}
+	}
+
 	// rec reads dir, whose entries are at childDepth below the root. alive holds
 	// the patterns whose components matched every ancestor directory of dir.
 	var rec func(dir string, depth int, alive []walkPattern)
@@ -924,14 +940,11 @@ func (s *fileScanner) getIngestTarget(filename string) (it ingestTarget, err err
 	it.info = commonfile.ExtendFileInfo(info)
 	it.symlink = leafSymlink
 
-	if !s.cfg.Symlinks {
-		if it.symlink {
+	if leafSymlink {
+		if !s.cfg.Symlinks {
 			return it, fmt.Errorf("file %q is a symlink and they're disabled", it.filename)
 		}
-		return it, nil
-	}
 
-	if leafSymlink {
 		// now we know the leaf is a symlink, we stat with link resolution
 		info, err := os.Stat(it.filename)
 		if err != nil {
@@ -948,15 +961,14 @@ func (s *fileScanner) getIngestTarget(filename string) (it ingestTarget, err err
 			s.log.Debugf("finding path to original file has failed %s: %+v", it.filename, err)
 			it.originalFilename = it.filename
 		}
-	} else if baseDir := s.baseDir(it.filename); filepath.Dir(it.filename) != baseDir {
-		// Resolve the base dir symlink independently so ancestors that are a
-		// symlink (like /var, /tmp, etc on macOS) do not flag a path as symlink.
-		rel := strings.TrimPrefix(it.filename, baseDir)
-		resolvedBase, baseErr := filepath.EvalSymlinks(baseDir)
-		orig, evalErr := filepath.EvalSymlinks(it.filename)
-		if evalErr != nil || baseErr != nil {
+	} else {
+		orig, isSymlink, evalErr := evalSymlinkPath(it.filename)
+		if evalErr != nil {
 			s.log.Debugf("finding path to original file has failed %s: %+v", it.filename, evalErr)
-		} else if orig != filepath.Join(resolvedBase, rel) {
+		} else if isSymlink {
+			if !s.cfg.Symlinks {
+				return it, fmt.Errorf("file %q is under a symlinked directory and symlinks are disabled", it.filename)
+			}
 			it.symlink = true
 			it.originalFilename = orig
 		}
@@ -975,32 +987,31 @@ func (s *fileScanner) getIngestTarget(filename string) (it ingestTarget, err err
 	return it, nil
 }
 
-// baseDir returns the configured base directory for filename: the shortest
-// matching walkGroup root when filename falls under a glob walk group, or
-// filepath.Dir(filename) for a literal path.
-func (s *fileScanner) baseDir(filename string) string {
-	var base string
-	for root := range s.walkGroups {
-		if isUnderRoot(filename, root) {
-			if base == "" || len(root) < len(base) {
-				base = root
-			}
-		}
+// evalSymlinkPath resolves symlinks in path and reports whether path traverses
+// any non-system symlink component. On macOS, top-level OS symlinks (/var ->
+// /private/var, /tmp -> /private/tmp, /etc -> /private/etc) are exempted unless
+// a deeper component in path is also a symlink.
+func evalSymlinkPath(path string) (string, bool, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", false, err
 	}
-	if base != "" {
-		return base
+	if resolved == path {
+		return path, false, nil
 	}
-	return filepath.Dir(filename)
+	if runtime.GOOS == "darwin" && isDarwinPrivateSymlinkOnly(path, resolved) {
+		return resolved, false, nil
+	}
+	return resolved, true, nil
 }
 
-func isUnderRoot(path, root string) bool {
-	if !strings.HasPrefix(path, root) || len(path) <= len(root) {
+func isDarwinPrivateSymlinkOnly(path, resolved string) bool {
+	if strings.TrimPrefix(resolved, "/private") != path {
 		return false
 	}
-	if root[len(root)-1] == filepath.Separator {
-		return true
-	}
-	return path[len(root)] == filepath.Separator
+	return path == "/var" || strings.HasPrefix(path, "/var/") ||
+		path == "/tmp" || strings.HasPrefix(path, "/tmp/") ||
+		path == "/etc" || strings.HasPrefix(path, "/etc/")
 }
 
 // toFileDescriptor builds a FileDescriptor for the given ingest target.

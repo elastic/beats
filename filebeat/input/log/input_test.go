@@ -199,7 +199,7 @@ func TestGetFiles_Symlinks(t *testing.T) {
 		)
 	})
 
-	t.Run("symlinked ancestor above baseDir does not block regular files", func(t *testing.T) {
+	t.Run("symlinked baseDir skipped when symlinks disabled", func(t *testing.T) {
 		realBase := t.TempDir()
 		symlinkParent := t.TempDir()
 		symlinkBase := filepath.Join(symlinkParent, "logs")
@@ -221,11 +221,10 @@ func TestGetFiles_Symlinks(t *testing.T) {
 		require.NoError(t, p.config.normalizeGlobPatterns())
 
 		got := p.getFiles()
-		assert.Contains(
+		assert.Empty(
 			t,
 			got,
-			filepath.Join(symlinkBase, "sub", "app.log"),
-			"regular file under symlinked baseDir ancestor must be returned when symlinks are disabled",
+			"file under symlinked baseDir must not be returned when symlinks are disabled",
 		)
 	})
 }

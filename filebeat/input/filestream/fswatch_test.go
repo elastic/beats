@@ -3159,7 +3159,7 @@ func TestGetIngestTarget(t *testing.T) {
 		)
 	})
 
-	t.Run("symlinked ancestor above baseDir does not flag regular files as symlinks", func(t *testing.T) {
+	t.Run("symlinked baseDir is treated as symlink", func(t *testing.T) {
 		realBase := t.TempDir()
 		symlinkParent := t.TempDir()
 		symlinkBase := filepath.Join(symlinkParent, "logs")
@@ -3184,13 +3184,55 @@ func TestGetIngestTarget(t *testing.T) {
 
 		expectedPath := filepath.Join(symlinkBase, "sub", "app.log")
 		it, err := s.getIngestTarget(expectedPath)
-		require.NoError(t, err, "getIngestTarget must succeed")
-		assert.False(
+		require.NoError(t, err, "getIngestTarget must succeed when symlinks are enabled")
+		assert.True(
 			t,
 			it.symlink,
-			"regular file under symlinked baseDir ancestor must not be flagged as symlink",
+			"file under symlinked baseDir must be flagged as symlink",
+		)
+
+		s.cfg.Symlinks = false
+		_, err = s.getIngestTarget(expectedPath)
+		assert.ErrorContains(
+			t,
+			err,
+			"symlinks are disabled",
+			"file under symlinked baseDir must be rejected when symlinks are disabled",
+		)
+		assert.Empty(
+			t,
+			s.GetFiles(loginp.FileScanOptions{}).Files,
+			"walk must skip symlinked baseDir when symlinks are disabled",
 		)
 	})
+}
+
+func TestIsDarwinPrivateSymlinkOnly(t *testing.T) {
+	assert.True(
+		t,
+		isDarwinPrivateSymlinkOnly("/var/folders/xx/T/app.log", "/private/var/folders/xx/T/app.log"),
+		"/var -> /private/var must be recognised as darwin system symlink",
+	)
+	assert.True(
+		t,
+		isDarwinPrivateSymlinkOnly("/tmp/test/app.log", "/private/tmp/test/app.log"),
+		"/tmp -> /private/tmp must be recognised as darwin system symlink",
+	)
+	assert.True(
+		t,
+		isDarwinPrivateSymlinkOnly("/etc/hosts", "/private/etc/hosts"),
+		"/etc -> /private/etc must be recognised as darwin system symlink",
+	)
+	assert.False(
+		t,
+		isDarwinPrivateSymlinkOnly("/var/folders/xx/link/app.log", "/private/var/folders/xx/real/app.log"),
+		"additional symlink beneath /var must not be exempted",
+	)
+	assert.False(
+		t,
+		isDarwinPrivateSymlinkOnly("/opt/logs/app.log", "/private/opt/logs/app.log"),
+		"non-system prefix must not be exempted",
+	)
 }
 
 func TestToFileDescriptor_TooSmallFile_NoFileOpen(t *testing.T) {
