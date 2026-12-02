@@ -26,6 +26,7 @@ import (
 	"github.com/elastic/beats/v7/libbeat/processors/add_data_stream"
 	"github.com/elastic/beats/v7/pkg/config"
 	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/x-pack/heartbeat/cmd/agentconfig"
 	"github.com/elastic/beats/v7/x-pack/libbeat/management"
 	"github.com/elastic/elastic-agent-client/v7/pkg/client"
 	"github.com/elastic/elastic-agent-client/v7/pkg/proto"
@@ -90,59 +91,98 @@ func TestSyntheticsSubDatasetRouting(t *testing.T) {
 			"origin":   "ui",
 		}
 
+		unit := newSyntheticsUnit(t, monitorSource, monitorType)
 		configs := map[string]map[string]any{
-			// What the process runtime ends up with after agentconfig.Transform:
-			// the stream source plus its data_stream, no index and no agent
-			// metadata processor.
-			"process-equivalent": withDataStream(monitorSource, monitorType),
+			// What the process runtime hands Heartbeat.
+			"process": processMonitor(t, unit),
 			// What elastic-agent's OTel translation hands the receiver
 			// (internal/pkg/otel/translate/otelconfig.go getInputsForUnit).
-			"otel-translated": agentTranslatedMonitor(t, monitorSource, monitorType),
+			"otel-translated": receiverMonitor(t, unit),
 		}
 
 		for name, monitor := range configs {
 			t.Run(monitorType+"/"+name, func(t *testing.T) {
 				events := runMonitorOnce(t, monitor)
 
+				root, ok := findSubDatasetEvent(events(), "")
+				require.True(t, ok, "no root event received")
+				assert.Equal(t, "synthetics-"+monitorType+"-"+testNamespace, root.index,
+					"root event must stay in the monitor's base data stream")
+
 				for _, ds := range subDatasets {
 					ev, ok := findSubDatasetEvent(events(), ds)
 					require.Truef(t, ok, "no %s event received", ds)
 
-					want := "synthetics-" + ds + "-default"
+					want := "synthetics-" + ds + "-" + testNamespace
 					assert.Equalf(t, want, ev.index, "%s event must be written to its own data stream", ds)
 					flat := ev.body.Flatten()
 					assert.Equalf(t, ds, flat["data_stream.dataset"], "%s event data_stream.dataset", ds)
 					assert.Equalf(t, ds, flat["event.dataset"], "%s event event.dataset", ds)
+					assert.Equalf(t, "synthetics", flat["data_stream.type"], "%s event data_stream.type", ds)
+					assert.Equalf(t, testNamespace, flat["data_stream.namespace"], "%s event data_stream.namespace", ds)
 				}
 			})
 		}
 	}
 }
 
-func withDataStream(source map[string]any, monitorType string) map[string]any {
-	m := mapstr.M(source).Clone()
-	m["data_stream"] = map[string]any{"type": "synthetics", "dataset": monitorType, "namespace": "default"}
-	return m
-}
+// A non-default namespace, so a dropped namespace can't hide behind
+// add_data_stream's "default" fallback.
+const testNamespace = "custom-ns"
 
-func agentTranslatedMonitor(t *testing.T, source map[string]any, monitorType string) map[string]any {
+var testAgentInfo = &client.AgentInfo{ID: "agent-id", Version: "9.9.0"}
+
+// newSyntheticsUnit builds a unit like Elastic Agent sends it: the input
+// source nests the streams (read by agentconfig.Transform), and Streams carries
+// the same streams as protos (read by the OTel translation).
+func newSyntheticsUnit(t *testing.T, source map[string]any, monitorType string) *proto.UnitExpectedConfig {
 	t.Helper()
+	streamID := monitorType + "-my-monitor"
+	dataStream := map[string]any{"type": "synthetics", "dataset": monitorType}
+
+	streamSource := mapstr.M(source).Clone()
+	streamSource["data_stream"] = dataStream
+	inputSource, err := structpb.NewStruct(map[string]any{
+		"id":          "synthetics/" + streamID,
+		"name":        "synthetics-1",
+		"data_stream": map[string]any{"namespace": testNamespace},
+		"streams":     []any{map[string]any(streamSource)},
+	})
+	require.NoError(t, err, "building input source")
+
 	src, err := structpb.NewStruct(source)
 	require.NoError(t, err, "building stream source")
 
-	unit := &proto.UnitExpectedConfig{
-		Id:         "synthetics/" + monitorType + "-my-monitor",
+	return &proto.UnitExpectedConfig{
+		Id:         "synthetics/" + streamID,
 		Type:       "synthetics/" + monitorType,
 		Name:       "synthetics-1",
-		DataStream: &proto.DataStream{Namespace: "default"},
+		Source:     inputSource,
+		DataStream: &proto.DataStream{Namespace: testNamespace},
 		Streams: []*proto.Stream{{
-			Id:         monitorType + "-my-monitor",
+			Id:         streamID,
 			DataStream: &proto.DataStream{Type: "synthetics", Dataset: monitorType},
 			Source:     src,
 		}},
 	}
-	inputs, err := management.CreateInputsFromStreamsForReceiver(unit, "logs",
-		&client.AgentInfo{ID: "agent-id", Version: "9.9.0"})
+}
+
+// processMonitor runs the unit through agentconfig.Transform, as the Heartbeat
+// process does, so the test follows any change made to it.
+func processMonitor(t *testing.T, unit *proto.UnitExpectedConfig) map[string]any {
+	t.Helper()
+	cfgs, err := agentconfig.Transform(unit, testAgentInfo)
+	require.NoError(t, err, "transforming unit like the process runtime does")
+	require.Len(t, cfgs, 1, "one monitor per stream")
+
+	var m mapstr.M
+	require.NoError(t, cfgs[0].Config.Unpack(&m), "unpacking monitor config")
+	return map[string]any(m)
+}
+
+func receiverMonitor(t *testing.T, unit *proto.UnitExpectedConfig) map[string]any {
+	t.Helper()
+	inputs, err := management.CreateInputsFromStreamsForReceiver(unit, "logs", testAgentInfo)
 	require.NoError(t, err, "translating unit like elastic-agent does")
 	require.Len(t, inputs, 1, "one monitor per stream")
 	return inputs[0]
@@ -206,7 +246,12 @@ func runMonitorOnce(t *testing.T, monitor map[string]any) func() []routedEvent {
 
 func findSubDatasetEvent(events []routedEvent, ds string) (routedEvent, bool) {
 	for _, ev := range events {
-		if v, _ := ev.body.GetValue("fake.sub_dataset"); v == ds {
+		// A root event has no fake.sub_dataset; ds "" matches it.
+		v, _ := ev.body.GetValue("fake.sub_dataset")
+		if v == nil {
+			v = ""
+		}
+		if v == ds {
 			return ev, true
 		}
 	}

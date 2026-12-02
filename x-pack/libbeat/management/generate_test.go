@@ -261,29 +261,73 @@ func TestSyntheticsStreamsForReceiver(t *testing.T) {
 		}
 	})
 
-	t.Run("non-synthetics inputs keep index and data_stream processor", func(t *testing.T) {
-		unit := &proto.UnitExpectedConfig{
-			Id: "filestream-1", Type: "filestream",
-			DataStream: &proto.DataStream{Namespace: "default"},
-			Streams: []*proto.Stream{{
-				Id:         "s",
-				DataStream: &proto.DataStream{Type: "logs", Dataset: "foo"},
-				Source:     requireNewStruct(t, map[string]any{"paths": []any{"/x"}}),
-			}},
+	// Only synthetics inputs may skip the fixed index and the data_stream
+	// setting; every other beat keeps both.
+	for _, tc := range []struct {
+		inputType, streamType, dataset string
+		source                         map[string]any
+	}{
+		{"filestream", "logs", "foo", map[string]any{"paths": []any{"/x"}}},
+		{"log", "logs", "foo", map[string]any{"paths": []any{"/x"}}},
+		{"httpjson", "logs", "foo", map[string]any{"request.url": "http://localhost"}},
+		{"winlog", "logs", "foo", map[string]any{"name": "Application"}},
+		{"system/metrics", "metrics", "system.cpu", map[string]any{"metricsets": []any{"cpu"}}},
+		{"http/metrics", "metrics", "http.json", map[string]any{"hosts": []any{"http://localhost"}}},
+	} {
+		newNonSyntheticsUnit := func(t *testing.T) *proto.UnitExpectedConfig {
+			return &proto.UnitExpectedConfig{
+				Id: tc.inputType + "-1", Type: tc.inputType,
+				DataStream: &proto.DataStream{Namespace: "default"},
+				Streams: []*proto.Stream{{
+					Id:         "s",
+					DataStream: &proto.DataStream{Type: tc.streamType, Dataset: tc.dataset},
+					Source:     requireNewStruct(t, tc.source),
+				}},
+			}
 		}
-		inputs, err := CreateInputsFromStreamsForReceiver(unit, "logs", agentInfo)
-		require.NoError(t, err, "creating inputs")
-		assert.Equal(t, "logs-foo-default", inputs[0]["index"], "index still injected")
-		procs, ok := inputs[0]["processors"].([]any)
-		require.True(t, ok, "processors must be a []any")
-		require.NotEmpty(t, procs, "processors must not be empty")
-		first, ok := procs[0].(mapstr.M)
-		require.True(t, ok, "first processor must be a mapstr.M")
-		proc, ok := first["add_agent_metadata"].(mapstr.M)
-		require.True(t, ok, "first processor must be add_agent_metadata")
-		assert.Equal(t, mapstr.M{"dataset": "foo", "namespace": "default", "type": "logs"}, proc["data_stream"],
-			"data_stream still set on add_agent_metadata")
-	})
+
+		t.Run("non-synthetics/"+tc.inputType, func(t *testing.T) {
+			unit := newNonSyntheticsUnit(t)
+			inputs, err := CreateInputsFromStreamsForReceiver(unit, tc.streamType, agentInfo)
+			require.NoError(t, err, "creating inputs")
+			require.Len(t, inputs, 1, "one input per stream")
+
+			assert.Equal(t, tc.streamType+"-"+tc.dataset+"-default", inputs[0]["index"], "index still injected")
+			procs, ok := inputs[0]["processors"].([]any)
+			require.True(t, ok, "processors must be a []any")
+			require.NotEmpty(t, procs, "processors must not be empty")
+			first, ok := procs[0].(mapstr.M)
+			require.True(t, ok, "first processor must be a mapstr.M")
+			proc, ok := first["add_agent_metadata"].(mapstr.M)
+			require.True(t, ok, "first processor must be add_agent_metadata")
+			assert.Equal(t, mapstr.M{"dataset": tc.dataset, "namespace": "default", "type": tc.streamType}, proc["data_stream"],
+				"data_stream still set on add_agent_metadata")
+		})
+
+		t.Run("non-synthetics/"+tc.inputType+"/nil agent info", func(t *testing.T) {
+			unit := newNonSyntheticsUnit(t)
+			inputs, err := CreateInputsFromStreamsForReceiver(unit, tc.streamType, nil)
+			require.NoError(t, err, "creating inputs")
+			require.Len(t, inputs, 1, "one input per stream")
+
+			assert.Equal(t, tc.streamType+"-"+tc.dataset+"-default", inputs[0]["index"], "index still injected")
+			procs, ok := inputs[0]["processors"].([]any)
+			require.True(t, ok, "processors must be a []any")
+			targets := map[string]mapstr.M{}
+			for _, p := range procs {
+				pm, ok := p.(mapstr.M)
+				require.True(t, ok, "processor must be a mapstr.M")
+				if af, ok := pm["add_fields"].(mapstr.M); ok {
+					target, _ := af["target"].(string)
+					fields, _ := af["fields"].(mapstr.M)
+					targets[target] = fields
+				}
+			}
+			assert.Equal(t, mapstr.M{"dataset": tc.dataset, "namespace": "default", "type": tc.streamType}, targets["data_stream"],
+				"add_fields must still set data_stream")
+			assert.Equal(t, mapstr.M{"dataset": tc.dataset}, targets["event"], "add_fields must still set event.dataset")
+		})
+	}
 }
 
 func TestIndexPrecedence(t *testing.T) {

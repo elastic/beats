@@ -62,3 +62,28 @@ func TestAddAgentMetadataRequiresElasticAgent(t *testing.T) {
 	_, err = processors.New(processors.PluginConfig{cfg}, logptest.NewTestingLogger(t, ""))
 	assert.Error(t, err, "elastic_agent must stay required")
 }
+
+// Every other beat configures add_agent_metadata with data_stream and relies on
+// it to set data_stream.* and event.dataset; relaxing the config check must not
+// change that.
+func TestAddAgentMetadataWithDataStreamOverwrites(t *testing.T) {
+	cfg, err := conf.NewConfigFrom(map[string]any{
+		"add_agent_metadata": map[string]any{
+			"elastic_agent": map[string]any{"id": "agent-id", "version": "9.0.0"},
+			"data_stream":   map[string]any{"type": "logs", "dataset": "foo", "namespace": "default"},
+		},
+	})
+	require.NoError(t, err, "building config")
+	p, err := processors.New(processors.PluginConfig{cfg}, logptest.NewTestingLogger(t, ""))
+	require.NoError(t, err, "creating processor")
+
+	event := &beat.Event{Fields: mapstr.M{"data_stream": mapstr.M{"dataset": "other"}, "event": mapstr.M{"dataset": "other"}}}
+	got, err := p.Run(event)
+	require.NoError(t, err, "running processor")
+
+	flat := got.Fields.Flatten()
+	assert.Equal(t, "foo", flat["data_stream.dataset"], "data_stream.dataset must be set from the config")
+	assert.Equal(t, "logs", flat["data_stream.type"], "data_stream.type must be set from the config")
+	assert.Equal(t, "default", flat["data_stream.namespace"], "data_stream.namespace must be set from the config")
+	assert.Equal(t, "foo", flat["event.dataset"], "event.dataset must be set from the config")
+}
