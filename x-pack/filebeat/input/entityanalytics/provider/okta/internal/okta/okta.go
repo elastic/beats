@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -66,6 +67,16 @@ type Provider struct {
 type Group struct {
 	ID      string         `json:"id"`
 	Profile map[string]any `json:"profile"`
+
+	// The fields below are returned by the org-wide group listing but not by
+	// the per-user membership endpoint. They are pointers so that a group
+	// parsed from a user's membership marshals exactly as it did before,
+	// leaving user documents unchanged.
+	Type                  string     `json:"type,omitempty"`
+	ObjectClass           []string   `json:"objectClass,omitempty"`
+	Created               *time.Time `json:"created,omitempty"`
+	LastUpdated           *time.Time `json:"lastUpdated,omitempty"`
+	LastMembershipUpdated *time.Time `json:"lastMembershipUpdated,omitempty"`
 }
 
 // Factor is an Okta identity factor description.
@@ -109,6 +120,132 @@ type Permission struct {
 	Created     time.Time `json:"created"`
 	LastUpdated time.Time `json:"lastUpdated"`
 	Links       HAL       `json:"_links,omitempty"`
+}
+
+// App is an Okta application. Only the fields needed to recognise an
+// application and report which one granted a role are retained.
+//
+// See https://developer.okta.com/docs/api/openapi/okta-management/management/tag/Application/#tag/Application/operation/listApplications for details.
+type App struct {
+	ID         string      `json:"id"`
+	Name       string      `json:"name"`
+	Label      string      `json:"label"`
+	Status     string      `json:"status"`
+	SignOnMode string      `json:"signOnMode"`
+	Settings   AppSettings `json:"settings"`
+}
+
+// AppSettings holds the application-specific configuration. For a cloud
+// federation application this is where the role mapping lives.
+type AppSettings struct {
+	App AppConfig `json:"app"`
+}
+
+// AppConfig is the role mapping configuration of a cloud federation
+// application. The two modes it describes store roles in completely
+// different places, see GroupRoleMapper.
+type AppConfig struct {
+	// UseGroupMapping selects how roles are expressed. When true, a role is
+	// derived from the group's NAME via GroupFilter and RoleValuePattern and
+	// nothing is stored per assignment. When false, roles are set on each
+	// individual assignment profile instead.
+	UseGroupMapping bool `json:"useGroupMapping"`
+	// GroupFilter matches group names, capturing the parts that are
+	// substituted into RoleValuePattern. Okta writes named captures in its
+	// own "(?{{name}}...)" form rather than Go's "(?P<name>...)".
+	GroupFilter string `json:"groupFilter"`
+	// RoleValuePattern is the role value to emit, with "${name}" references
+	// to the captures in GroupFilter.
+	RoleValuePattern string `json:"roleValuePattern"`
+	// JoinAllRoles grants every matching role rather than letting the user
+	// choose one at sign-in. It does not change which roles a group confers.
+	JoinAllRoles bool `json:"joinAllRoles"`
+}
+
+// AppGroupAssignment is an application's assignment to a group. ID is the
+// group's ID. Profile carries the application-specific attributes, which for
+// a cloud federation application is where the roles it grants are held.
+//
+// See https://developer.okta.com/docs/api/openapi/okta-management/management/tag/ApplicationGroups/#tag/ApplicationGroups/operation/listApplicationGroupAssignments for details.
+type AppGroupAssignment struct {
+	ID      string         `json:"id"`
+	Profile map[string]any `json:"profile,omitempty"`
+}
+
+// oktaNamedCapture matches Okta's "(?{{name}}" named capture opening, which
+// is not valid Go regexp syntax and has to be rewritten before compiling.
+var oktaNamedCapture = regexp.MustCompile(`\(\?\{\{(\w+)\}\}`)
+
+// GroupRoleMapper derives the roles a group confers from the group's name,
+// using a cloud federation application's own filter and pattern.
+//
+// This is the only mechanism such an application has for expressing
+// group-to-role mapping: with group mapping enabled it stores nothing on the
+// group assignment, and typically removes the explicit assignment entirely,
+// so the group's name is the whole record.
+type GroupRoleMapper struct {
+	appID    string
+	appName  string
+	appLabel string
+	re       *regexp.Regexp
+	pattern  string
+}
+
+// NewGroupRoleMapper compiles an application's group filter. It returns a nil
+// mapper and no error when the application has no usable mapping configured,
+// so a caller can skip it without treating that as a failure.
+func NewGroupRoleMapper(app App) (*GroupRoleMapper, error) {
+	cfg := app.Settings.App
+	if !cfg.UseGroupMapping || cfg.GroupFilter == "" || cfg.RoleValuePattern == "" {
+		return nil, nil
+	}
+	expr := oktaNamedCapture.ReplaceAllString(cfg.GroupFilter, "(?P<$1>")
+	re, err := regexp.Compile("^" + expr + "$")
+	if err != nil {
+		return nil, fmt.Errorf("compiling group filter for app %s: %w", app.ID, err)
+	}
+	return &GroupRoleMapper{
+		appID: app.ID, appName: app.Name, appLabel: app.Label,
+		re: re, pattern: cfg.RoleValuePattern,
+	}, nil
+}
+
+// Assignment returns the application assignment a group's name earns it, or
+// nil when the name does not match the application's filter and the group
+// therefore confers nothing.
+func (m *GroupRoleMapper) Assignment(groupName string) *AppAssignment {
+	if m == nil {
+		return nil
+	}
+	match := m.re.FindStringSubmatch(groupName)
+	if match == nil {
+		return nil
+	}
+	value := m.pattern
+	for i, name := range m.re.SubexpNames() {
+		if name == "" || i >= len(match) {
+			continue
+		}
+		value = strings.ReplaceAll(value, "${"+name+"}", match[i])
+	}
+	return &AppAssignment{
+		AppID:    m.appID,
+		AppName:  m.appName,
+		AppLabel: m.appLabel,
+		Profile:  map[string]any{"role": value, "derived_from": "group_name"},
+		Roles:    NormalizeSAMLRoles(map[string]any{"role": value}),
+	}
+}
+
+// AppAssignment is an application assignment as published on a group
+// document. Profile is the assignment profile verbatim, and Roles is the
+// normalised set of roles the assignment grants, see NormalizeSAMLRoles.
+type AppAssignment struct {
+	AppID    string         `json:"app_id"`
+	AppName  string         `json:"app_name"`
+	AppLabel string         `json:"app_label,omitempty"`
+	Profile  map[string]any `json:"profile,omitempty"`
+	Roles    []string       `json:"roles,omitempty"`
 }
 
 // Device is an Okta device's details.
@@ -288,6 +425,120 @@ func GetUserGroupDetails(ctx context.Context, cli *http.Client, host, key, user 
 	return getDetails[Group](ctx, cli, u, endpoint, key, true, OmitNone, lim, log)
 }
 
+// GetGroups returns Okta groups for the whole org using the list groups API
+// endpoint. host is the Okta domain and key is the API token to use for the
+// query. Unlike GetUserGroupDetails this sees groups that have no members, and
+// the response carries the group's type and timestamps.
+//
+// See GetUserDetails for details of the query and rate limit parameters.
+//
+// See https://developer.okta.com/docs/api/openapi/okta-management/management/tag/Group/#tag/Group/operation/listGroups for details.
+func GetGroups(ctx context.Context, cli *http.Client, host, key string, query url.Values, lim *RateLimiter, log *logp.Logger) ([]Group, http.Header, error) {
+	const endpoint = "/api/v1/groups"
+
+	u := &url.URL{
+		Scheme:   "https",
+		Host:     host,
+		Path:     endpoint,
+		RawQuery: query.Encode(),
+	}
+	return getDetails[Group](ctx, cli, u, endpoint, key, true, OmitNone, lim, log)
+}
+
+// GetApps returns the org's applications using the list applications API
+// endpoint. host is the Okta domain and key is the API token to use for the
+// query. Pass a query with a "filter" of `name eq "amazon_aws"` to restrict
+// the listing to a single application type.
+//
+// See GetUserDetails for details of the query and rate limit parameters.
+//
+// See https://developer.okta.com/docs/api/openapi/okta-management/management/tag/Application/#tag/Application/operation/listApplications for details.
+func GetApps(ctx context.Context, cli *http.Client, host, key string, query url.Values, lim *RateLimiter, log *logp.Logger) ([]App, http.Header, error) {
+	const endpoint = "/api/v1/apps"
+
+	u := &url.URL{
+		Scheme:   "https",
+		Host:     host,
+		Path:     endpoint,
+		RawQuery: query.Encode(),
+	}
+	return getDetails[App](ctx, cli, u, endpoint, key, true, OmitNone, lim, log)
+}
+
+// GetAppGroupAssignments returns the groups assigned to an application, with
+// the assignment profile that holds whatever the application grants them.
+// host is the Okta domain and key is the API token to use for the query. app
+// must not be empty.
+//
+// See GetUserDetails for details of the query and rate limit parameters.
+//
+// See https://developer.okta.com/docs/api/openapi/okta-management/management/tag/ApplicationGroups/#tag/ApplicationGroups/operation/listApplicationGroupAssignments for details.
+func GetAppGroupAssignments(ctx context.Context, cli *http.Client, host, key, app string, query url.Values, lim *RateLimiter, log *logp.Logger) ([]AppGroupAssignment, http.Header, error) {
+	if app == "" {
+		return nil, nil, errors.New("no app specified")
+	}
+
+	const endpoint = "/api/v1/apps/{app}/groups"
+	path := strings.Replace(endpoint, "{app}", app, 1)
+
+	u := &url.URL{
+		Scheme:   "https",
+		Host:     host,
+		Path:     path,
+		RawQuery: query.Encode(),
+	}
+	return getDetails[AppGroupAssignment](ctx, cli, u, endpoint, key, true, OmitNone, lim, log)
+}
+
+// NormalizeSAMLRoles extracts role identifiers from an application assignment
+// profile. A cloud federation application records roles in one of two shapes,
+// and both have to be handled:
+//
+//   - a comma joined pair of the role and the identity provider, in which case
+//     only the role half is wanted
+//   - a bare role name, which cannot be resolved to a full identifier without
+//     the account it belongs to, and is returned unchanged for the consumer to
+//     assemble
+//
+// Values are returned in the order encountered, without duplicates.
+func NormalizeSAMLRoles(profile map[string]any) []string {
+	if profile == nil {
+		return nil
+	}
+	var raw []string
+	for _, key := range []string{"role", "samlRoles", "roles", "awsRoles"} {
+		switch v := profile[key].(type) {
+		case string:
+			raw = append(raw, v)
+		case []any:
+			for _, e := range v {
+				if s, ok := e.(string); ok {
+					raw = append(raw, s)
+				}
+			}
+		case []string:
+			raw = append(raw, v...)
+		}
+	}
+
+	seen := make(map[string]bool, len(raw))
+	var out []string
+	for _, value := range raw {
+		for _, part := range strings.Split(value, ",") {
+			part = strings.TrimSpace(part)
+			// The identity provider half of a pair is not a role.
+			if part == "" || strings.Contains(part, ":saml-provider/") {
+				continue
+			}
+			if !seen[part] {
+				seen[part] = true
+				out = append(out, part)
+			}
+		}
+	}
+	return out
+}
+
 // GetUserDevices returns Okta device details for devices enrolled by the provided user
 // using the list user devices API. host is the Okta user domain and key is the API
 // token to use for the query. user must not be empty.
@@ -434,7 +685,7 @@ type SupervisedUser struct {
 
 // entity is an Okta entity analytics entity.
 type entity interface {
-	User | Group | Role | Factor | Device | devUser | permissionsWrapper
+	User | Group | Role | Factor | Device | devUser | permissionsWrapper | App | AppGroupAssignment
 }
 
 // permissionsWrapper is used to deserialise the /api/v1/iam/roles/{roleId}/permissions
