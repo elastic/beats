@@ -3,7 +3,6 @@
 // you may not use this file except in compliance with the Elastic License.
 
 //go:build !integration
-// +build !integration
 
 package cluster_settings
 
@@ -13,14 +12,16 @@ import (
 
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	mbtest "github.com/elastic/beats/v7/metricbeat/mb/testing"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 	"github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_es/auto_ops_testing"
 	"github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_es/metricset"
+	"github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_es/utils"
 
 	"github.com/stretchr/testify/require"
 )
 
 // Tests that Cluster Info is consistently reported, the Cluster Name, and the dynamic status from the filename
-func expectValidParsedData(t *testing.T, data metricset.FetcherData[map[string]interface{}]) {
+func expectValidParsedData(t *testing.T, data metricset.FetcherData[map[string]any]) {
 	require.NoError(t, data.Error)
 	require.Equal(t, 0, len(data.Reporter.GetErrors()))
 	require.Equal(t, 1, len(data.Reporter.GetEvents()))
@@ -67,9 +68,21 @@ func expectServerlessSettings(t *testing.T, event mb.Event, displayName string) 
 	case "my-search-project":
 		// persistent "4" overrides the "-1" default and is reported as a whole number, not a string
 		require.Equal(t, int64(4), auto_ops_testing.GetObjectValue(event.MetricSetFields, "serverless.search.min_search_vcu"))
+
+		// persistent watermarks override the disabled (-1b) defaults and are reported as bytes
+		require.Equal(t, int64(800)<<30, auto_ops_testing.GetObjectValue(event.MetricSetFields, "serverless.search.low_watermark.data_size"))
+		require.Equal(t, int64(1)<<40, auto_ops_testing.GetObjectValue(event.MetricSetFields, "serverless.search.high_watermark.data_size"))
+		require.Equal(t, int64(90), auto_ops_testing.GetObjectValue(event.MetricSetFields, "serverless.search.high_watermark.hysteresis_percentage"))
 	case "my-unset-project":
 		// only the "-1" default exists, which means unset: the field is omitted instead of reported as -1
 		require.NotContains(t, auto_ops_testing.GetObjectValue(event.MetricSetFields, "serverless.search"), "min_search_vcu")
+
+		// both watermarks are disabled (-1b) so their data_size is omitted, while the default hysteresis is kept
+		require.Nil(t, auto_ops_testing.GetObjectValue(event.MetricSetFields, "serverless.search.low_watermark.data_size"))
+		require.Nil(t, auto_ops_testing.GetObjectValue(event.MetricSetFields, "serverless.search.high_watermark.data_size"))
+		// the low watermark has nothing left, so its empty object is not emitted; the high one keeps the hysteresis
+		require.Nil(t, auto_ops_testing.GetObjectValue(event.MetricSetFields, "serverless.search.low_watermark"))
+		require.Equal(t, int64(95), auto_ops_testing.GetObjectValue(event.MetricSetFields, "serverless.search.high_watermark.hysteresis_percentage"))
 	default:
 		require.Failf(t, "unexpected serverless fixture", "no expectations for display name %q", displayName)
 	}
@@ -154,7 +167,9 @@ func expectStatefulSettings(t *testing.T, data metricset.FetcherData[map[string]
 
 // Expect a valid response from Elasticsearch to create a single event
 func TestProperlyHandlesResponse(t *testing.T) {
-	metricset.RunTestsForServerlessMetricSetWithGlobFiles(t, "./_meta/test/cluster_settings.*.json", ClusterSettingsMetricSet, eventsMapping, expectValidParsedData)
+	metricset.RunTestsForServerlessMetricSetWithGlobFiles(t, "./_meta/test/cluster_settings.*.json", ClusterSettingsMetricSet, func(r mb.ReporterV2, info *utils.ClusterInfo, settings *map[string]any) error {
+		return eventsMapping(logptest.NewTestingLogger(t, ""), r, info, settings)
+	}, expectValidParsedData)
 }
 
 func TestCollectArchivedSettings(t *testing.T) {
@@ -386,7 +401,7 @@ func TestMinSearchVCU(t *testing.T) {
 			reporter := &mbtest.CapturingReporterV2{}
 			info := auto_ops_testing.CreateClusterInfo("8.11.0")
 
-			require.NoError(t, eventsMapping(reporter, &info, &settings))
+			require.NoError(t, eventsMapping(logptest.NewTestingLogger(t, ""), reporter, &info, &settings))
 			require.Empty(t, reporter.GetErrors(), "no error events are expected")
 			require.Len(t, reporter.GetEvents(), 1, "exactly one event is expected")
 
@@ -420,6 +435,210 @@ func withSiblings(persistent any) map[string]any {
 	search["search"].(map[string]any)["search_power_min"] = "3"
 
 	return scope
+}
+
+// the watermark data_size settings are byte sizes ("100gb"); `-1b` means disabled. They must reach the
+// event as an int64 number of bytes (or not at all) so they can be mapped as a number and aggregated.
+func TestWatermarkDataSize(t *testing.T) {
+	const (
+		lowKey  = "serverless.search.low_watermark.data_size"
+		highKey = "serverless.search.high_watermark.data_size"
+	)
+
+	watermarks := func(low any, high any) map[string]any {
+		return serverlessScope(map[string]any{
+			"low_watermark":  map[string]any{"data_size": low},
+			"high_watermark": map[string]any{"data_size": high},
+		})
+	}
+
+	tests := map[string]struct {
+		settings map[string]any
+		// nil means the field must be absent from the event
+		low  any
+		high any
+	}{
+		"both set in persistent": {
+			settings: map[string]any{"defaults": watermarks("-1b", "-1b"), "persistent": watermarks("800gb", "1tb")},
+			low:      int64(800) << 30,
+			high:     int64(1) << 40,
+		},
+		"every unit is read in powers of 1024": {
+			settings: map[string]any{"defaults": watermarks("1KB", "2mb"), "persistent": watermarks("1pb", "5b")},
+			low:      int64(1) << 50,
+			high:     int64(5),
+		},
+		"units on the defaults scope": {
+			settings: map[string]any{"defaults": watermarks("1kb", "2mb")},
+			low:      int64(1) << 10,
+			high:     int64(2) << 20,
+		},
+		"disabled defaults are omitted": {
+			settings: map[string]any{"defaults": watermarks("-1b", "-1b")},
+		},
+		"transient overrides persistent": {
+			settings: map[string]any{
+				"defaults":   watermarks("-1b", "-1b"),
+				"persistent": watermarks("800gb", "1tb"),
+				"transient":  watermarks("100gb", "200gb"),
+			},
+			low:  int64(100) << 30,
+			high: int64(200) << 30,
+		},
+		"disabled in a higher scope hides a lower scope value": {
+			settings: map[string]any{
+				"defaults":   map[string]any{},
+				"persistent": watermarks("800gb", "1tb"),
+				"transient":  watermarks("-1b", "-1b"),
+			},
+		},
+		"null in a higher scope hides a lower scope value": {
+			settings: map[string]any{
+				"defaults":  watermarks("800gb", "1tb"),
+				"transient": watermarks(nil, nil),
+			},
+		},
+		"non-string in a higher scope hides a lower scope value": {
+			settings: map[string]any{
+				"defaults":   watermarks("800gb", "1tb"),
+				"persistent": watermarks(true, 5),
+			},
+		},
+		"each watermark is independent": {
+			settings: map[string]any{"defaults": watermarks("-1b", "1tb")},
+			high:     int64(1) << 40,
+		},
+		"invalid values": {
+			settings: map[string]any{"defaults": watermarks("abc", "10xb")},
+		},
+		"short suffixes": {
+			settings: map[string]any{"defaults": watermarks("-1b", "-1b"), "persistent": watermarks("800g", "1t")},
+			low:      int64(800) << 30,
+			high:     int64(1) << 40,
+		},
+		"remaining short suffixes": {
+			settings: map[string]any{"defaults": watermarks("-1b", "-1b"), "persistent": watermarks("2K", "1p")},
+			low:      int64(2) << 10,
+			high:     int64(1) << 50,
+		},
+		"megabyte short suffix": {
+			settings: map[string]any{"defaults": watermarks("-1b", "-1b"), "persistent": watermarks("3m", "1b")},
+			low:      int64(3) << 20,
+			high:     int64(1),
+		},
+		"whitespace around the number and unit": {
+			settings: map[string]any{"defaults": watermarks("-1b", "-1b"), "persistent": watermarks("800 gb", " 1tb ")},
+			low:      int64(800) << 30,
+			high:     int64(1) << 40,
+		},
+		"unit-less zero": {
+			settings: map[string]any{"defaults": watermarks("-1b", "-1b"), "persistent": watermarks("0", "0")},
+			low:      int64(0),
+			high:     int64(0),
+		},
+		"fractional values": {
+			settings: map[string]any{"defaults": watermarks("-1b", "-1b"), "persistent": watermarks("1.5tb", "0.5g")},
+			low:      int64(3) << 39,
+			high:     int64(1) << 29,
+		},
+		"fractional values are rounded up to whole bytes like Elasticsearch": {
+			settings: map[string]any{"defaults": watermarks("-1b", "-1b"), "persistent": watermarks("1.1kb", "0.01kb")},
+			low:      int64(1127),
+			high:     int64(11),
+		},
+		"negative fractional values": {
+			settings: map[string]any{"defaults": watermarks("-0.0001kb", "-1.5gb")},
+		},
+		"unit-less non-zero values": {
+			settings: map[string]any{"defaults": watermarks("100", "5")},
+		},
+		"fractional bytes": {
+			settings: map[string]any{"defaults": watermarks("1.5b", "1.5")},
+		},
+		"overflowing values": {
+			settings: map[string]any{"defaults": watermarks("99999999pb", "9000000000000000000.5k")},
+		},
+		"empty and negative values": {
+			settings: map[string]any{"defaults": watermarks("", "-5gb")},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			settings := test.settings
+
+			reporter := &mbtest.CapturingReporterV2{}
+			info := auto_ops_testing.CreateClusterInfo("8.11.0")
+
+			require.NoError(t, eventsMapping(logptest.NewTestingLogger(t, ""), reporter, &info, &settings))
+			require.Empty(t, reporter.GetErrors(), "no error events are expected")
+			require.Len(t, reporter.GetEvents(), 1, "exactly one event is expected")
+
+			fields := reporter.GetEvents()[0].MetricSetFields
+
+			// the watermarks hold nothing but data_size here, so an omitted size must not leave an empty object
+			for key, expected := range map[string]any{lowKey: test.low, highKey: test.high} {
+				if expected == nil {
+					require.Nil(t, auto_ops_testing.GetObjectValue(fields, key), "%s must be omitted", key)
+					require.Nil(t, auto_ops_testing.GetObjectValue(fields, strings.TrimSuffix(key, ".data_size")), "%s must not leave an empty object", key)
+					continue
+				}
+
+				require.Equal(t, expected, auto_ops_testing.GetObjectValue(fields, key), "%s must be reported in bytes", key)
+			}
+		})
+	}
+}
+
+// the hysteresis percentage is a whole number between 50 and 100; anything else is dropped.
+func TestWatermarkHysteresisPercentage(t *testing.T) {
+	const key = "serverless.search.high_watermark.hysteresis_percentage"
+
+	hysteresis := func(value any) map[string]any {
+		return serverlessScope(map[string]any{"high_watermark": map[string]any{"hysteresis_percentage": value}})
+	}
+
+	tests := map[string]struct {
+		settings map[string]any
+		// nil means the field must be absent from the event
+		expected any
+	}{
+		"default":                   {settings: map[string]any{"defaults": hysteresis("95")}, expected: int64(95)},
+		"persistent overrides":      {settings: map[string]any{"defaults": hysteresis("95"), "persistent": hysteresis("80")}, expected: int64(80)},
+		"transient overrides":       {settings: map[string]any{"defaults": hysteresis("95"), "transient": hysteresis("100")}, expected: int64(100)},
+		"lower bound":               {settings: map[string]any{"defaults": hysteresis("50")}, expected: int64(50)},
+		"upper bound":               {settings: map[string]any{"defaults": hysteresis("100")}, expected: int64(100)},
+		"below lower bound":         {settings: map[string]any{"defaults": hysteresis("49")}},
+		"above upper bound":         {settings: map[string]any{"defaults": hysteresis("101")}},
+		"negative":                  {settings: map[string]any{"defaults": hysteresis("-1")}},
+		"out of range hides lower":  {settings: map[string]any{"defaults": hysteresis("95"), "transient": hysteresis("30")}},
+		"fractional":                {settings: map[string]any{"defaults": hysteresis("95.5")}},
+		"non-numeric":               {settings: map[string]any{"defaults": hysteresis("abc")}},
+		"null":                      {settings: map[string]any{"defaults": hysteresis(nil)}},
+		"invalid hides lower scope": {settings: map[string]any{"defaults": hysteresis("95"), "transient": hysteresis("abc")}},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			settings := test.settings
+
+			reporter := &mbtest.CapturingReporterV2{}
+			info := auto_ops_testing.CreateClusterInfo("8.11.0")
+
+			require.NoError(t, eventsMapping(logptest.NewTestingLogger(t, ""), reporter, &info, &settings))
+			require.Empty(t, reporter.GetErrors(), "no error events are expected")
+			require.Len(t, reporter.GetEvents(), 1, "exactly one event is expected")
+
+			fields := reporter.GetEvents()[0].MetricSetFields
+
+			if test.expected == nil {
+				require.Nil(t, auto_ops_testing.GetObjectValue(fields, key), "invalid values must be omitted")
+				return
+			}
+
+			require.Equal(t, test.expected, auto_ops_testing.GetObjectValue(fields, key))
+		})
+	}
 }
 
 // routingScope builds one scope (defaults/persistent/transient) of a _cluster/settings response
@@ -474,7 +693,7 @@ func TestUseAdaptiveReplicaSelection(t *testing.T) {
 			reporter := &mbtest.CapturingReporterV2{}
 			info := auto_ops_testing.CreateClusterInfo("8.11.0")
 
-			require.NoError(t, eventsMapping(reporter, &info, &settings))
+			require.NoError(t, eventsMapping(logptest.NewTestingLogger(t, ""), reporter, &info, &settings))
 			require.Empty(t, reporter.GetErrors(), "no error events are expected")
 			require.Len(t, reporter.GetEvents(), 1, "exactly one event is expected")
 
