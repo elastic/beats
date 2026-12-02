@@ -191,15 +191,18 @@ func createStreamRulesForReceiver(raw *proto.UnitExpectedConfig, streamSource ma
 
 	_, hasIndex := streamSource["index"]
 	switch {
-	case hasIndex:
-		// an explicit index takes precedence, data_stream would be ignored.
-		delete(streamSource, "data_stream")
 	case isSynthetics:
+		// Always hand Heartbeat the data_stream, even next to an explicit
+		// index: Heartbeat sets data_stream.* from it and only lets the index
+		// override where the event is written, as in the process runtime.
 		streamSource["data_stream"] = map[string]any{
 			"type":      dsType,
 			"dataset":   dataset,
 			"namespace": namespace,
 		}
+	case hasIndex:
+		// an explicit index takes precedence, data_stream would be ignored.
+		delete(streamSource, "data_stream")
 	default:
 		streamSource = injectIndexStream(defaultDataStreamType, raw, stream, streamSource)
 	}

@@ -230,14 +230,22 @@ func TestSyntheticsStreamsForReceiver(t *testing.T) {
 		})
 	}
 
-	t.Run("explicit index is preserved", func(t *testing.T) {
-		unit := newUnit(t, "synthetics/http", "http", map[string]any{"id": "m", "index": "custom-index"})
-		inputs, err := CreateInputsFromStreamsForReceiver(unit, "logs", agentInfo)
-		require.NoError(t, err, "creating inputs")
-		require.Len(t, inputs, 1, "one input per stream")
-		assert.Equal(t, "custom-index", inputs[0]["index"], "explicit index wins")
-		assert.NotContains(t, inputs[0], "data_stream", "data_stream is dropped when index is explicit")
-	})
+	// An explicit index only changes where events are written; Heartbeat still
+	// needs the policy's data_stream to set data_stream.* on them.
+	for _, tc := range []struct{ inputType, dataset string }{
+		{"synthetics/http", "http"},
+		{"synthetics/browser", "browser"},
+	} {
+		t.Run(tc.inputType+"/explicit index keeps data_stream", func(t *testing.T) {
+			unit := newUnit(t, tc.inputType, tc.dataset, map[string]any{"id": "m", "index": "custom-index"})
+			inputs, err := CreateInputsFromStreamsForReceiver(unit, "logs", agentInfo)
+			require.NoError(t, err, "creating inputs")
+			require.Len(t, inputs, 1, "one input per stream")
+			assert.Equal(t, "custom-index", inputs[0]["index"], "explicit index wins")
+			assert.Equal(t, map[string]any{"type": "synthetics", "dataset": tc.dataset, "namespace": "custom-ns"},
+				inputs[0]["data_stream"], "data_stream must be kept next to an explicit index")
+		})
+	}
 
 	t.Run("nil agent info does not overwrite the dataset", func(t *testing.T) {
 		unit := newUnit(t, "synthetics/browser", "browser", map[string]any{"id": "m"})

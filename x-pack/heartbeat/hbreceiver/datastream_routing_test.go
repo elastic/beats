@@ -79,51 +79,82 @@ type routedEvent struct {
 
 // TestSyntheticsSubDatasetRouting checks that browser/api sub-dataset events
 // (network, screenshot) keep their own data stream in receiver mode, as they do
-// in process mode.
+// in process mode. With an explicit index, every event is written there but
+// still carries the policy's data_stream.* fields.
 func TestSyntheticsSubDatasetRouting(t *testing.T) {
-	for monitorType, subDatasets := range fakeSyntheticsPlugins {
-		monitorSource := map[string]any{
-			"id":       "my-" + monitorType + "-monitor",
-			"name":     "My " + monitorType + " monitor",
-			"type":     monitorType,
-			"schedule": "@every 1h",
-			"enabled":  true,
-			"origin":   "ui",
-		}
-
-		unit := newSyntheticsUnit(t, monitorSource, monitorType)
-		configs := map[string]map[string]any{
-			// What the process runtime hands Heartbeat.
-			"process": processMonitor(t, unit),
-			// What elastic-agent's OTel translation hands the receiver
-			// (internal/pkg/otel/translate/otelconfig.go getInputsForUnit).
-			"otel-translated": receiverMonitor(t, unit),
-		}
-
-		for name, monitor := range configs {
-			t.Run(monitorType+"/"+name, func(t *testing.T) {
-				events := runMonitorOnce(t, monitor)
-
-				root, ok := findSubDatasetEvent(events(), "")
-				require.True(t, ok, "no root event received")
-				assert.Equal(t, "synthetics-"+monitorType+"-"+testNamespace, root.index,
-					"root event must stay in the monitor's base data stream")
-
-				for _, ds := range subDatasets {
-					ev, ok := findSubDatasetEvent(events(), ds)
-					require.Truef(t, ok, "no %s event received", ds)
-
-					want := "synthetics-" + ds + "-" + testNamespace
-					assert.Equalf(t, want, ev.index, "%s event must be written to its own data stream", ds)
-					flat := ev.body.Flatten()
-					assert.Equalf(t, ds, flat["data_stream.dataset"], "%s event data_stream.dataset", ds)
-					assert.Equalf(t, ds, flat["event.dataset"], "%s event event.dataset", ds)
-					assert.Equalf(t, "synthetics", flat["data_stream.type"], "%s event data_stream.type", ds)
-					assert.Equalf(t, testNamespace, flat["data_stream.namespace"], "%s event data_stream.namespace", ds)
-				}
-			})
-		}
+	cases := []struct {
+		name        string
+		monitorType string
+		index       string
+	}{
+		{name: "browser", monitorType: "browser"},
+		{name: "api", monitorType: "api"},
+		{name: "browser with explicit index", monitorType: "browser", index: "custom-index"},
+		{name: "api with explicit index", monitorType: "api", index: "custom-index"},
 	}
+
+	for _, tc := range cases {
+		unit := newSyntheticsUnit(t, newMonitorSource(tc.monitorType, tc.index), tc.monitorType)
+
+		t.Run(tc.name+"/process", func(t *testing.T) {
+			assertRouting(t, processMonitor(t, unit), tc.monitorType, tc.index)
+		})
+		t.Run(tc.name+"/otel-translated", func(t *testing.T) {
+			// elastic-agent's OTel translation
+			// (internal/pkg/otel/translate/otelconfig.go getInputsForUnit).
+			assertRouting(t, receiverMonitor(t, unit), tc.monitorType, tc.index)
+		})
+	}
+}
+
+func newMonitorSource(monitorType, index string) map[string]any {
+	source := map[string]any{
+		"id":       "my-" + monitorType + "-monitor",
+		"name":     "My " + monitorType + " monitor",
+		"type":     monitorType,
+		"schedule": "@every 1h",
+		"enabled":  true,
+		"origin":   "ui",
+	}
+	if index != "" {
+		source["index"] = index
+	}
+	return source
+}
+
+// assertRouting runs the monitor once and checks where its root and
+// sub-dataset events are written and the data_stream.* fields they carry.
+func assertRouting(t *testing.T, monitor map[string]any, monitorType, index string) {
+	t.Helper()
+	wantIndex := func(dataset string) string {
+		if index != "" {
+			return index
+		}
+		return "synthetics-" + dataset + "-" + testNamespace
+	}
+
+	events := runMonitorOnce(t, monitor)
+
+	root, ok := findSubDatasetEvent(events(), "")
+	require.True(t, ok, "no root event received")
+	assert.Equal(t, wantIndex(monitorType), root.index, "root event index")
+	assertDataStream(t, root, monitorType)
+
+	for _, ds := range fakeSyntheticsPlugins[monitorType] {
+		ev, ok := findSubDatasetEvent(events(), ds)
+		require.Truef(t, ok, "no %s event received", ds)
+		assert.Equalf(t, wantIndex(ds), ev.index, "%s event index", ds)
+		assertDataStream(t, ev, ds)
+	}
+}
+
+func assertDataStream(t *testing.T, ev routedEvent, dataset string) {
+	t.Helper()
+	flat := ev.body.Flatten()
+	assert.Equalf(t, dataset, flat["data_stream.dataset"], "%s event data_stream.dataset", dataset)
+	assert.Equalf(t, dataset, flat["event.dataset"], "%s event event.dataset", dataset)
+	assert.Equalf(t, "synthetics", flat["data_stream.type"], "%s event data_stream.type", dataset)
+	assert.Equalf(t, testNamespace, flat["data_stream.namespace"], "%s event data_stream.namespace", dataset)
 }
 
 // A non-default namespace, so a dropped namespace can't hide behind
