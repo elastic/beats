@@ -1,4 +1,4 @@
-{applies_to}`stack: ga 9.7.0` The request tracer masks the values of credentials that it writes, but it does not remove all sensitive data from the trace. Masked values are replaced with `REDACTED`.
+The request tracer masks the values of credentials that it writes, but it does not remove all sensitive data from the trace. Masked values are replaced with `REDACTED`.
 
 The tracer masks:
 

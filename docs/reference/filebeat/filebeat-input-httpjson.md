@@ -866,6 +866,11 @@ It is possible to log HTTP requests and responses to a local file-system for deb
 
 Enabling this option compromises security and should only be used for debugging.
 
+#### Credential masking [_request_tracer_masking]
+```{applies_to}
+stack: ga 9.7+
+```
+
 ::::{include} /reference/_snippets/filebeat-request-tracer-masking.md
 ::::
 
