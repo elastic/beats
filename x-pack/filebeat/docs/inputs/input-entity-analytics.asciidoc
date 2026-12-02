@@ -256,7 +256,8 @@ The `activedirectory` provider supports the following configuration:
 [float]
 ===== `ad_url`
 
-The Active Directory server URL. Field is required.
+The Active Directory server URL. Field is required. Use an `ldaps://` URL to connect over TLS.
+An `ldap://` URL sends the bind, including the password, unencrypted.
 
 [float]
 ===== `ad_base_dn`
@@ -291,6 +292,15 @@ The number of records to request from the Active Directory server for each page,
 ===== `ad_password`
 
 The client's password, used for authentication. Field is required.
+
+[float]
+===== `ssl`
+
+The TLS settings for the connection to Active Directory, such as the certificate authorities to trust.
+See <<configuration-ssl>> for the options. They are used only with an `ldaps://` `ad_url`.
+
+From 8.19.27, enabling `ssl` with an `ldap://` `ad_url` is a configuration error. In earlier versions,
+the settings are ignored, and the bind is sent unencrypted.
 
 [float]
 ===== `dataset`
