@@ -59,6 +59,8 @@ If a full synchronization fails, it is retried after `update_interval`. The wait
 
 {applies_to}`stack: preview 9.5.8+` The input also reports a degraded status when a synchronization is incomplete: it finishes but could not collect some data, for example when some Okta enrichment requests still fail after retrying. Its changes are kept, and the missing data is collected again by the next full synchronization, so the status stays degraded until a full synchronization succeeds, and an incomplete full synchronization is not retried early.
 
+For every provider, the input reports the same [metrics](#_metrics_6) as the legacy implementation, with the same `input` value, for example `entity-analytics-okta`. A synchronization that fails or is incomplete is counted in `sync_error` or `update_error`.
+
 Defaults to `false`. The Okta, Microsoft Entra ID and Active Directory integration packages set this to `true` by default.
 
 With `use_minimal_state: true`, the HTTP settings (`request.*` for Jamf and Okta, and the top-level `proxy_url`, `ssl` and `timeout` for Azure Active Directory) and the `tracer.*` settings work as they do in the legacy implementation, with these differences:
