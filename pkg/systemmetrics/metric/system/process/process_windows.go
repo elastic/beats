@@ -409,17 +409,17 @@ func getIdleProcessTime() (float64, float64, error) {
 		return 0, 0, toNonFatal(err)
 	}
 
-	var idle, kernel, user time.Duration
+	var idleMs, kernelMs, userMs uint64
 	for _, cpu := range cpus {
-		idle += cpu.IdleTime
-		kernel += cpu.KernelTime
-		user += cpu.UserTime
+		idleMs += uint64(cpu.IdleTime / time.Millisecond)     //nolint:gosec // G115 — CPU time values are non-negative
+		kernelMs += uint64(cpu.KernelTime / time.Millisecond) //nolint:gosec // G115 — CPU time values are non-negative
+		userMs += uint64(cpu.UserTime / time.Millisecond)     //nolint:gosec // G115 — CPU time values are non-negative
 	}
 
 	numCpus := float64(len(cpus))
-	idleTime := float64(idle) / numCpus
-	kernelTime := float64(kernel) / numCpus
-	userTime := float64(user) / numCpus
+	idleTime := float64(idleMs) * 1e6 / numCpus
+	kernelTime := float64(kernelMs) * 1e6 / numCpus
+	userTime := float64(userMs) * 1e6 / numCpus
 	// Calculate total CPU time, averaged by cpu
 	totalTime := idleTime + kernelTime + userTime
 	return totalTime, idleTime, nil

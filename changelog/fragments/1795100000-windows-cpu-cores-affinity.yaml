@@ -5,7 +5,7 @@ description: >
   covered the CPUs in the process affinity mask or in a single processor group.
   gosigar is updated so CPU times are collected for every processor group, and the
   totals are summed from every CPU. The Idle process CPU time in the process
-  metricset and host.cpu.count in the perfmon metricset now use the system-wide
-  CPU count. A warning is logged when the process can run on fewer CPUs than the
-  system has.
+  metricset and host.cpu.count in the perfmon and IIS application_pool
+  metricsets now use the system-wide CPU count. A warning is logged when the
+  process can run on fewer CPUs than the system has.
 component: metricbeat

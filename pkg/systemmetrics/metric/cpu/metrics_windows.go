@@ -53,15 +53,15 @@ func getUsingSystemTimes() (CPUMetrics, error) {
 	}
 
 	globalMetrics := CPUMetrics{}
-	var idle, kernel, user time.Duration
+	var idle, kernel, user uint64
 	globalMetrics.list = make([]CPU, 0, len(cpus))
 	for _, cpu := range cpus {
-		idle += cpu.IdleTime
-		kernel += cpu.KernelTime
-		user += cpu.UserTime
 		idleMetric := uint64(cpu.IdleTime / time.Millisecond)  //nolint:gosec // G115 — CPU time values are non-negative
 		sysMetric := uint64(cpu.KernelTime / time.Millisecond) //nolint:gosec // G115 — CPU time values are non-negative
 		userMetrics := uint64(cpu.UserTime / time.Millisecond) //nolint:gosec // G115 — CPU time values are non-negative
+		idle += idleMetric
+		kernel += sysMetric
+		user += userMetrics
 		globalMetrics.list = append(globalMetrics.list, CPU{
 			Idle: opt.UintWith(idleMetric),
 			Sys:  opt.UintWith(sysMetric),
@@ -69,9 +69,9 @@ func getUsingSystemTimes() (CPUMetrics, error) {
 		})
 	}
 
-	globalMetrics.totals.Idle = opt.UintWith(uint64(idle / time.Millisecond))
-	globalMetrics.totals.Sys = opt.UintWith(uint64(kernel / time.Millisecond))
-	globalMetrics.totals.User = opt.UintWith(uint64(user / time.Millisecond))
+	globalMetrics.totals.Idle = opt.UintWith(idle)
+	globalMetrics.totals.Sys = opt.UintWith(kernel)
+	globalMetrics.totals.User = opt.UintWith(user)
 
 	return globalMetrics, nil
 }
