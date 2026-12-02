@@ -1461,7 +1461,7 @@ metricbeat.modules:
 
   # PLC tags to read, in PLC4X address syntax <area>:<address>:<data type>, for
   # example holding-register:1:REAL or input-register:5:UINT. Addresses are
-  # 1-based. Modbus coils and discrete inputs are not supported yet. The
+  # 1-based. Modbus coils and discrete inputs aren't supported. The
   # optional name is added to the event.
   plc_tags:
     - address: "holding-register:1:REAL"

@@ -7,7 +7,7 @@ The default metricset is `tag`.
 
 The module uses PLC4X 0.13.1 and supports the Modbus TCP driver (`modbus-tcp`). It is tested against a Modbus TCP server built with pymodbus 3.16.1.
 
-Modbus holding registers and input registers are supported with all numeric and string data types. Modbus coils and discrete inputs are not supported yet, because PLC4X 0.13 decodes them incorrectly; the module rejects such tags.
+Modbus holding registers and input registers are supported with all numeric and string data types. Modbus coils and discrete inputs aren't supported, because PLC4X 0.13 decodes them incorrectly, so the module rejects such tags.
 
 
 ## Configuration [_configuration_plc4x]

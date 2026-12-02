@@ -19,7 +19,7 @@ The default metricset is `tag`.
 
 The module uses PLC4X 0.13.1 and supports the Modbus TCP driver (`modbus-tcp`). It is tested against a Modbus TCP server built with pymodbus 3.16.1.
 
-Modbus holding registers and input registers are supported with all numeric and string data types. Modbus coils and discrete inputs are not supported yet, because PLC4X 0.13 decodes them incorrectly; the module rejects such tags.
+Modbus holding registers and input registers are supported with all numeric and string data types. Modbus coils and discrete inputs aren't supported, because PLC4X 0.13 decodes them incorrectly, so the module rejects such tags.
 
 
 ## Configuration [_configuration_plc4x]
@@ -44,7 +44,7 @@ metricbeat.modules:
 
   # PLC tags to read, in PLC4X address syntax <area>:<address>:<data type>, for
   # example holding-register:1:REAL or input-register:5:UINT. Addresses are
-  # 1-based. Modbus coils and discrete inputs are not supported yet. The
+  # 1-based. Modbus coils and discrete inputs aren't supported. The
   # optional name is added to the event.
   plc_tags:
     - address: "holding-register:1:REAL"

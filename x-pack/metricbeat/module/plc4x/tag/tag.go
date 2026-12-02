@@ -73,8 +73,9 @@ func New(base mb.BaseMetricSet) (mb.MetricSet, error) {
 	}, nil
 }
 
-// Fetch reads all configured tags in one request and reports one event per
-// tag. A failed request closes the connection so the next fetch reconnects.
+// Fetch reads each configured tag in its own request and reports one event
+// per tag. If no tag can be read, it closes the connection so the next fetch
+// reconnects.
 func (m *MetricSet) Fetch(ctx context.Context, r mb.ReporterV2) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
