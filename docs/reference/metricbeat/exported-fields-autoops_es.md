@@ -350,7 +350,7 @@ watermark settings
     type: keyword
 
 
-**`autoops_es.cluster_settings.defaults.cluster.routing.allocation.disk.watermark.flood_stage_frozen`**
+**`autoops_es.cluster_settings.defaults.cluster.routing.allocation.disk.watermark.flood_stage_frozen`** {applies_to}`stack: beta 9.5.4`
 :   flood_stage.frozen watermark settings
 
     type: keyword
@@ -552,7 +552,7 @@ watermark settings
     type: keyword
 
 
-**`autoops_es.cluster_settings.persistent.cluster.routing.allocation.disk.watermark.flood_stage_frozen`**
+**`autoops_es.cluster_settings.persistent.cluster.routing.allocation.disk.watermark.flood_stage_frozen`** {applies_to}`stack: beta 9.5.4`
 :   flood_stage.frozen watermark settings
 
     type: keyword
@@ -754,7 +754,7 @@ watermark settings
     type: keyword
 
 
-**`autoops_es.cluster_settings.transient.cluster.routing.allocation.disk.watermark.flood_stage_frozen`**
+**`autoops_es.cluster_settings.transient.cluster.routing.allocation.disk.watermark.flood_stage_frozen`** {applies_to}`stack: beta 9.5.4`
 :   flood_stage.frozen watermark settings
 
     type: keyword
