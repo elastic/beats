@@ -30,6 +30,7 @@ import (
 	"github.com/elastic/beats/v7/libbeat/statestore/storetest"
 	"github.com/elastic/beats/v7/pkg/config"
 	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 	"github.com/elastic/beats/v7/pkg/paths"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/internal/kvstore"
 	"github.com/elastic/entcollect"
@@ -794,6 +795,125 @@ func TestMinimalInput_RunFullSyncClearsIncrementalError(t *testing.T) {
 	}
 }
 
+// TestMinimalInput_RunMetrics checks that full and incremental syncs are
+// counted, that failed and incomplete syncs are counted as errors, and
+// that each sync's time is recorded.
+func TestMinimalInput_RunMetrics(t *testing.T) {
+	t.Parallel()
+
+	// Each sync takes at least this long.
+	const minSyncTime = 2 * time.Millisecond
+
+	for _, test := range []struct {
+		name string
+		// full holds the results of the full syncs. The last must not
+		// be a plain error, so that no full sync is retried before the
+		// test stops the input.
+		full          []error
+		incr          error
+		wantSyncError int64
+	}{
+		{name: "success", full: []error{nil}, wantSyncError: 0},
+		{name: "failed_then_incomplete", full: []error{errors.New("provider failure"), &entcollect.IncompleteError{Err: errors.New("skipped")}}, incr: errors.New("incremental failure"), wantSyncError: 2},
+		{name: "incomplete_incremental", full: []error{nil}, incr: &entcollect.IncompleteError{Err: errors.New("skipped")}, wantSyncError: 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			var calls, incrCalls atomic.Int32
+			prov := &fakeProvider{
+				fullFunc: func(ctx context.Context, s entcollect.Store, pub entcollect.Publisher, log *slog.Logger) error {
+					time.Sleep(minSyncTime)
+					return test.full[calls.Add(1)-1]
+				},
+				incrFunc: func(ctx context.Context, s entcollect.Store, pub entcollect.Publisher, log *slog.Logger) error {
+					time.Sleep(minSyncTime)
+					incrCalls.Add(1)
+					return test.incr
+				},
+			}
+			mi := newTestMinimalInput(t, prov, time.Hour, 20*time.Millisecond)
+			reg := monitoring.NewRegistry()
+
+			// Each sync reports a status after its metrics are updated.
+			runWithMetrics(t, mi, reg, func([]statusUpdate) bool {
+				return int(calls.Load()) == len(test.full) && incrCalls.Load() > 0
+			})
+
+			snap := monitoring.CollectFlatSnapshot(reg, monitoring.Full, false).Ints
+			for _, name := range []string{"sync_processing_time", "update_processing_time"} {
+				if got := snap[name+".histogram.min"]; got < minSyncTime.Nanoseconds() {
+					t.Errorf("%s min = %d; want at least %d, the shortest sync in nanoseconds", name, got, minSyncTime.Nanoseconds())
+				}
+			}
+			wants := map[string]int64{
+				"sync_total":                           int64(len(test.full)),
+				"sync_error":                           test.wantSyncError,
+				"sync_processing_time.histogram.count": int64(len(test.full)),
+			}
+			for name, want := range wants {
+				if got := snap[name]; got != want {
+					t.Errorf("%s = %d; want %d", name, got, want)
+				}
+			}
+			// Every incremental sync fails or is incomplete, or every one
+			// succeeds.
+			updates := snap["update_total"]
+			if updates < 1 {
+				t.Errorf("update_total = %d; want at least 1", updates)
+			}
+			wantUpdateErr := int64(0)
+			if test.incr != nil {
+				wantUpdateErr = updates
+			}
+			if got := snap["update_error"]; got != wantUpdateErr {
+				t.Errorf("update_error = %d; want %d", got, wantUpdateErr)
+			}
+			if got := snap["update_processing_time.histogram.count"]; got != updates {
+				t.Errorf("update_processing_time count = %d; want update_total, %d", got, updates)
+			}
+		})
+	}
+}
+
+// TestMinimalInput_Name checks that minimal-state inputs are named as the
+// legacy inputs are for the same configuration. Filebeat labels an input's
+// metrics with its name, and dashboards select the inputs by that label.
+func TestMinimalInput_Name(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		provider string
+		cfg      string // The provider's required settings.
+	}{
+		{provider: "okta", cfg: "okta_domain: example.okta.com\nokta_token: token"},
+		{provider: "jamf", cfg: "jamf_tenant: example.jamfcloud.com\njamf_username: user\njamf_password: pass"},
+		{provider: "azure-ad", cfg: "tenant_id: tenant\nclient_id: client\nsecret: secret"},
+		{provider: "activedirectory", cfg: "ad_url: ldaps://example.com\nad_base_dn: DC=example,DC=com\nad_user: user\nad_password: pass"},
+	} {
+		t.Run(test.provider, func(t *testing.T) {
+			t.Parallel()
+
+			names := make(map[bool]string)
+			for _, minimal := range []bool{false, true} {
+				yaml := fmt.Sprintf("id: test\nprovider: %s\nuse_minimal_state: %t\n%s", test.provider, minimal, test.cfg)
+				c, err := config.NewConfigWithYAML([]byte(yaml), "")
+				if err != nil {
+					t.Fatalf("making config: %v", err)
+				}
+				inp, err := Plugin(logptest.NewTestingLogger(t, "test"), nil, paths.New()).Manager.Create(c)
+				if err != nil {
+					t.Fatalf("Create(use_minimal_state: %t): %v", minimal, err)
+				}
+				names[minimal] = inp.Name()
+			}
+			if names[true] != names[false] {
+				t.Errorf("minimal-state input name = %q; want %q, the legacy name", names[true], names[false])
+			}
+		})
+	}
+}
+
 func TestDegradedMsg(t *testing.T) {
 	t.Parallel()
 
@@ -832,6 +952,12 @@ func newTestMinimalInput(t *testing.T, prov entcollect.Provider, full, incr time
 // stops it and returns the updates.
 func runUntil(t *testing.T, mi *minimalStateInput, done func([]statusUpdate) bool) []statusUpdate {
 	t.Helper()
+	return runWithMetrics(t, mi, monitoring.NewRegistry(), done)
+}
+
+// runWithMetrics is runUntil, with reg as the input's metrics registry.
+func runWithMetrics(t *testing.T, mi *minimalStateInput, reg *monitoring.Registry, done func([]statusUpdate) bool) []statusUpdate {
+	t.Helper()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -842,8 +968,9 @@ func runUntil(t *testing.T, mi *minimalStateInput, done func([]statusUpdate) boo
 			v2.Context{
 				Logger: logptest.NewTestingLogger(t, "test"),
 				// The ID names the store file, so it can't contain a slash.
-				ID:          "test-" + strings.ReplaceAll(t.Name(), "/", "_"),
-				Cancelation: v2.GoContextFromCanceler(ctx),
+				ID:              "test-" + strings.ReplaceAll(t.Name(), "/", "_"),
+				Cancelation:     v2.GoContextFromCanceler(ctx),
+				MetricsRegistry: reg,
 			}.WithStatusReporter(reporter),
 			&fakeConnector{client: &ackingClient{inner: &fakeClient{}}},
 		)

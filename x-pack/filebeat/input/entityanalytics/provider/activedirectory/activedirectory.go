@@ -54,8 +54,7 @@ type adInput struct {
 	baseDN    *ldap.DN
 	tlsConfig *tls.Config
 
-	metrics *inputMetrics
-	logger  *logp.Logger
+	logger *logp.Logger
 }
 
 // New creates a new instance of an Active Directory identity provider.
@@ -124,7 +123,7 @@ func (p *adInput) Run(inputCtx v2.Context, store *kvstore.Store, client beat.Cli
 	inputCtx.UpdateStatus(status.Starting, "")
 
 	p.logger = inputCtx.Logger.With("provider", Name, "domain", p.cfg.URL)
-	p.metrics = newMetrics(inputCtx.MetricsRegistry, inputCtx.Logger)
+	metrics := provider.NewSyncMetrics(inputCtx.MetricsRegistry, inputCtx.Logger)
 
 	lastSyncTime, _ := getLastSync(store)
 	lastUpdateTime, _ := getLastUpdate(store)
@@ -135,7 +134,7 @@ func (p *adInput) Run(inputCtx v2.Context, store *kvstore.Store, client beat.Cli
 	var last time.Time
 	loop := provider.SyncLoop{
 		Logger:         p.logger,
-		Metrics:        p.metrics.syncMetrics(),
+		Metrics:        metrics,
 		SyncInterval:   p.cfg.SyncInterval,
 		UpdateInterval: p.cfg.UpdateInterval,
 		LastSync:       lastSyncTime,
