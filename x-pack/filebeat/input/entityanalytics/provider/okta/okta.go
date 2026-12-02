@@ -63,8 +63,7 @@ type oktaInput struct {
 	client *http.Client
 	lim    *okta.RateLimiter
 
-	metrics *inputMetrics
-	logger  *logp.Logger
+	logger *logp.Logger
 }
 
 // New creates a new instance of an Okta identity provider.
@@ -102,7 +101,7 @@ func (*oktaInput) Test(v2.TestContext) error { return nil }
 func (p *oktaInput) Run(inputCtx v2.Context, store *kvstore.Store, client beat.Client) error {
 	inputCtx.UpdateStatus(status.Starting, "")
 	p.logger = inputCtx.Logger.With("provider", Name, "domain", p.cfg.OktaDomain)
-	p.metrics = newMetrics(inputCtx.MetricsRegistry, p.logger)
+	metrics := provider.NewSyncMetrics(inputCtx.MetricsRegistry, p.logger)
 
 	lastSyncTime, _ := getLastSync(store)
 	lastUpdateTime, _ := getLastUpdate(store)
@@ -126,7 +125,7 @@ func (p *oktaInput) Run(inputCtx v2.Context, store *kvstore.Store, client beat.C
 
 	loop := provider.SyncLoop{
 		Logger:         p.logger,
-		Metrics:        p.metrics.syncMetrics(),
+		Metrics:        metrics,
 		SyncInterval:   p.cfg.SyncInterval,
 		UpdateInterval: p.cfg.UpdateInterval,
 		LastSync:       lastSyncTime,
