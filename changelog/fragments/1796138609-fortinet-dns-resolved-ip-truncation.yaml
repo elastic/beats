@@ -1,0 +1,9 @@
+kind: bug-fix
+summary: Drop non-IP values such as the "+N more not shown" truncation marker from dns.resolved_ip and related.ip in the Fortinet firewall fileset.
+description: |
+  FortiGate truncates long DNS answer lists in the ipaddr field and appends a
+  "+N more not shown" element. The firewall fileset copied this element into the
+  ip-typed dns.resolved_ip and related.ip fields, which can cause documents to be
+  rejected at index time. Each element of dns.resolved_ip is now validated as an
+  IP address and invalid values are removed.
+component: filebeat

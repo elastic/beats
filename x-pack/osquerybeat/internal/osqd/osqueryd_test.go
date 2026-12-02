@@ -20,8 +20,8 @@ import (
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
 
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 
 	"github.com/gofrs/uuid/v5"
 	"github.com/google/go-cmp/cmp"
@@ -443,6 +443,31 @@ func TestArgsExtensionsRequire(t *testing.T) {
 		if strings.HasPrefix(a, "--extensions_require=") {
 			t.Fatalf("expected no extensions_require flag, got: %v", a)
 		}
+	}
+}
+
+// TestArgsKeepsValuesWithSpaces verifies that flags whose values contain a space
+// reach osqueryd. Elastic Agent installs under C:\Program Files on Windows by
+// default, so the data and certs paths there usually contain one.
+func TestArgsKeepsValuesWithSpaces(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "Program Files", "Elastic")
+	data := filepath.Join(dir, "run", "osquery")
+	osq, err := newOsqueryD("/var/run/foobar",
+		WithBinaryPath(dir),
+		WithDataPath(data),
+		WithLogger(logptest.NewTestingLogger(t, "osqueryd_test")))
+	require.NoError(t, err, "create osqueryd runner")
+
+	args := osq.args(Flags{"specified_identifier": "host one"})
+	for _, want := range []string{
+		"--extensions_autoload=" + filepath.Join(data, osqueryAutoload),
+		"--database_path=" + filepath.Join(data, osqueryDb),
+		"--pidfile=" + filepath.Join(data, osqueryPid),
+		"--flagfile=" + filepath.Join(data, osqueryFlagfile),
+		"--tls_server_certs=" + filepath.Join(dir, defaultCertsDir, "certs.pem"),
+		"--specified_identifier=host one",
+	} {
+		assert.Contains(t, args, want, "osqueryd args must keep flags whose values contain a space")
 	}
 }
 

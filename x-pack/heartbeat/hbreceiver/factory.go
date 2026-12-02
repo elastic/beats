@@ -12,7 +12,7 @@ import (
 	"go.opentelemetry.io/collector/consumer"
 	"go.opentelemetry.io/collector/receiver"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
+	conf "github.com/elastic/beats/v7/pkg/config"
 
 	"github.com/elastic/beats/v7/heartbeat/beater"
 	"github.com/elastic/beats/v7/heartbeat/cmd"
@@ -27,6 +27,7 @@ import (
 	// Import X-Pack modules.
 	_ "github.com/elastic/beats/v7/x-pack/libbeat/include"
 
+	"github.com/elastic/beats/v7/x-pack/heartbeat/cmd/agentconfig"
 	_ "github.com/elastic/beats/v7/x-pack/heartbeat/secretstores/vault"
 	xpInstance "github.com/elastic/beats/v7/x-pack/libbeat/cmd/instance"
 )
@@ -59,6 +60,15 @@ func (c *heartbeatCreator) create(b *beat.Beat, cfg *conf.C) (beat.Beater, error
 	return created, nil
 }
 
+// stateLoaders returns the created Heartbeat, or a nil interface if none was
+// created, so the start hook can tell the two apart.
+func (c *heartbeatCreator) stateLoaders() stateLoaderInstaller {
+	if c.heartbeat == nil {
+		return nil
+	}
+	return c.heartbeat
+}
+
 func createReceiver(ctx context.Context, set receiver.Settings, baseCfg component.Config, consumer consumer.Logs) (receiver.Logs, error) {
 	cfg, ok := baseCfg.(*Config)
 	if !ok {
@@ -72,7 +82,8 @@ func createReceiver(ctx context.Context, set receiver.Settings, baseCfg componen
 		return nil, fmt.Errorf("error extracting browser params: %w", err)
 	}
 
-	b, err := xpInstance.NewBeatForReceiver(settings, cfg.Beatconfig, consumer, set.ID.String(), set.Logger.Core())
+	b, err := xpInstance.NewBeatForReceiver(settings, cfg.Beatconfig, consumer, set.ID.String(), set.Logger.Core(),
+		xpInstance.WithAgentConfigTransform(agentconfig.Transform))
 	if err != nil {
 		return nil, fmt.Errorf("error creating %s: %w", Name, err)
 	}
@@ -96,7 +107,7 @@ func createReceiver(ctx context.Context, set receiver.Settings, baseCfg componen
 		beatsAuthStartHook(
 			hbReceiver.ctx,
 			cfg.MonitorState.Elasticsearch,
-			creator.heartbeat,
+			creator.stateLoaders(),
 			func() string { return b.Info.UserAgent },
 			b.Info.Logger,
 			func(requester *eslegclient.Connection) {
