@@ -125,9 +125,14 @@ func (inp *filestream) OpenSession(
 	if fi, err := f.Stat(); err == nil {
 		s.harvesterState.PinOSState(file.GetOSState(fi))
 	}
-	if resolved, err := filepath.EvalSymlinks(fs.newPath); err == nil {
-		s.resolvedPath = resolved
+	resolved, err := filepath.EvalSymlinks(fs.newPath)
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("cannot eval symlink of %q: %w", fs.newPath, err)
 	}
+
+	s.resolvedPath = resolved
+
 	if truncated {
 		s.state.Offset = 0
 	}
