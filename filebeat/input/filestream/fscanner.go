@@ -923,66 +923,45 @@ func (s *fileScanner) getIngestTarget(filename string) (it ingestTarget, err err
 	it.filename = filename
 	it.originalFilename = filename
 
-	info, err := os.Lstat(it.filename) // to determine if it's a symlink
+	orig, isSymlink, evalErr := evalSymlinkPath(it.filename)
+	if evalErr != nil {
+		// Distinguish a dangling symlink (which remains listed on disk) from a
+		// regular file that vanished mid-scan so the caller does not defer
+		// deletion of a broken symlink indefinitely.
+		if lfi, lerr := os.Lstat(it.filename); lerr == nil && lfi.Mode()&os.ModeSymlink != 0 {
+			it.symlink = true
+		}
+		return it, fmt.Errorf("failed to evaluate symlinks for %q: %w", it.filename, evalErr)
+	}
+	if isSymlink {
+		if !s.cfg.Symlinks {
+			return it, fmt.Errorf("file %q is a symlink and they're disabled", it.filename)
+		}
+		it.symlink = true
+		it.originalFilename = orig
+
+		if s.isFileExcluded(it.originalFilename) {
+			return it, ignoredFileError(fmt.Sprintf("file %q->%q is excluded from ingestion", it.filename, it.originalFilename))
+		}
+		if !s.isFileIncluded(it.originalFilename) {
+			return it, ignoredFileError(fmt.Sprintf("file %q->%q is not included in ingestion", it.filename, it.originalFilename))
+		}
+	}
+
+	info, err := os.Stat(it.filename)
 	if err != nil {
-		return it, fmt.Errorf("failed to lstat %q: %w", it.filename, err)
+		return it, fmt.Errorf("failed to stat %q: %w", it.filename, err)
 	}
 	if info.IsDir() {
 		return it, fmt.Errorf("file %q is a directory", it.filename)
 	}
 
-	leafSymlink := info.Mode()&os.ModeSymlink > 0
 	// we don't need to process empty files
-	if !leafSymlink && info.Size() == 0 {
+	if info.Size() == 0 {
 		return it, errFileEmpty
 	}
 
 	it.info = commonfile.ExtendFileInfo(info)
-	it.symlink = leafSymlink
-
-	if leafSymlink {
-		if !s.cfg.Symlinks {
-			return it, fmt.Errorf("file %q is a symlink and they're disabled", it.filename)
-		}
-
-		// now we know the leaf is a symlink, we stat with link resolution
-		info, err := os.Stat(it.filename)
-		if err != nil {
-			return it, fmt.Errorf("failed to stat the symlink %q: %w", it.filename, err)
-		}
-		// we don't need to process empty files
-		if info.Size() == 0 {
-			return it, errFileEmpty
-		}
-
-		it.info = commonfile.ExtendFileInfo(info)
-		it.originalFilename, err = filepath.EvalSymlinks(it.filename)
-		if err != nil {
-			s.log.Debugf("finding path to original file has failed %s: %+v", it.filename, err)
-			it.originalFilename = it.filename
-		}
-	} else {
-		orig, isSymlink, evalErr := evalSymlinkPath(it.filename)
-		if evalErr != nil {
-			s.log.Debugf("finding path to original file has failed %s: %+v", it.filename, evalErr)
-		} else if isSymlink {
-			if !s.cfg.Symlinks {
-				return it, fmt.Errorf("file %q is under a symlinked directory and symlinks are disabled", it.filename)
-			}
-			it.symlink = true
-			it.originalFilename = orig
-		}
-	}
-
-	if it.symlink {
-		if s.isFileExcluded(it.originalFilename) {
-			return it, ignoredFileError(fmt.Sprintf("file %q->%q is excluded from ingestion", it.filename, it.originalFilename))
-		}
-
-		if !s.isFileIncluded(it.originalFilename) {
-			return it, ignoredFileError(fmt.Sprintf("file %q->%q is not included in ingestion", it.filename, it.originalFilename))
-		}
-	}
 
 	return it, nil
 }

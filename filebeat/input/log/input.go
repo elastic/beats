@@ -352,42 +352,10 @@ func (p *Input) getFiles() map[string]os.FileInfo {
 			}
 
 			// Fetch Lstat File info to detected also symlinks
-			fileInfo, err := os.Lstat(file)
+			resolvedFile, isSymlink, err := evalSymlinkPath(file)
 			if err != nil {
-				logger.Debugf("lstat(%s) failed: %s", file, err)
+				logger.Debugf("evalSymlinks(%s) failed: %s", file, err)
 				continue
-			}
-
-			if fileInfo.IsDir() {
-				logger.Debugf("Skipping directory: %s", file)
-				continue
-			}
-
-			isSymlink := fileInfo.Mode()&os.ModeSymlink > 0
-			if isSymlink && !p.config.Symlinks {
-				logger.Debugf("File %s skipped as it is a symlink.", file)
-				continue
-			}
-
-			var (
-				resolvedFile string
-				evalErr      error
-			)
-			if isSymlink {
-				resolvedFile, evalErr = filepath.EvalSymlinks(file)
-				if evalErr != nil {
-					logger.Debugf("evalSymlinks(%s) failed: %s", file, evalErr)
-					resolvedFile = file
-				}
-			} else {
-				var hasDirSymlink bool
-				resolvedFile, hasDirSymlink, evalErr = evalSymlinkPath(file)
-				if evalErr != nil {
-					logger.Debugf("evalSymlinks(%s) failed: %s", file, evalErr)
-					resolvedFile = file
-				} else if hasDirSymlink {
-					isSymlink = true
-				}
 			}
 
 			if isSymlink {
@@ -402,9 +370,14 @@ func (p *Input) getFiles() map[string]os.FileInfo {
 			}
 
 			// Fetch Stat file info which fetches the inode. In case of a symlink, the original inode is fetched
-			fileInfo, err = os.Stat(file)
+			fileInfo, err := os.Stat(file)
 			if err != nil {
 				logger.Debugf("stat(%s) failed: %s", file, err)
+				continue
+			}
+
+			if fileInfo.IsDir() {
+				logger.Debugf("Skipping directory: %s", file)
 				continue
 			}
 

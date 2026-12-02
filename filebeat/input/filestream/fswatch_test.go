@@ -31,7 +31,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -1842,14 +1841,8 @@ func TestScannerWalkMatchesGlob(t *testing.T) {
 					fileScannerConfig{Symlinks: true, Fingerprint: noFingerprint}
 			},
 			extra: func(t *testing.T, dir string, files map[string]loginp.FileDescriptor) {
-				// Walker/oracle parity is asserted above on every OS. Whether the
-				// symlink-to-dir survives getIngestTarget is platform specific: it
-				// drops targets with Size()==0, which a directory reports on Windows
-				// but not Unix. So Unix keeps it like a file; Windows filters it out.
-				if runtime.GOOS != "windows" {
-					assert.Contains(t, files, filepath.Join(dir, "linkdir"),
-						"a symlink resolving to a directory is matched like a file by filepath.Glob")
-				}
+				assert.NotContains(t, files, filepath.Join(dir, "linkdir"),
+					"a symlink resolving to a directory is rejected by getIngestTarget")
 				assert.NotContains(t, files, filepath.Join(dir, "targetdir"),
 					"a plain directory is rejected by getIngestTarget")
 			},
@@ -3196,7 +3189,7 @@ func TestGetIngestTarget(t *testing.T) {
 		assert.ErrorContains(
 			t,
 			err,
-			"symlinks are disabled",
+			"is a symlink and they're disabled",
 			"file under symlinked baseDir must be rejected when symlinks are disabled",
 		)
 		assert.Empty(
