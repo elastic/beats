@@ -3,7 +3,7 @@ summary: Log stale bookmark recovery and reduce recovery delays in the Windows e
 description: |
   The reader now logs a warning when the bookmarked event is not found and it
   restarts at the oldest record. The read-error backoff starts again at the
-  initial delay after a read without error. The batch size that is reduced
+  initial delay after a read that returns events. The batch size that is reduced
   after an RPC_S_INVALID_BOUND error is kept for later reads.
 component: winlogbeat, filebeat
 issue: https://github.com/elastic/beats/issues/53655

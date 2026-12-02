@@ -170,10 +170,11 @@ func (l *replayingGapEventLog) IgnoreMissingChannel() bool {
 	return false
 }
 
-// TestRunResetsReadBackoffAfterSuccessfulRead verifies that a read without
-// error resets the read backoff. A later read error must wait for the initial
-// delay, not for the delay that earlier errors built up.
-func TestRunResetsReadBackoffAfterSuccessfulRead(t *testing.T) {
+// TestRunResetsReadBackoffAfterReadWithRecords verifies that a read that
+// returns records resets the read backoff. A later read error must wait for
+// the initial delay, not for the delay that earlier errors built up. An empty
+// read must not reset the backoff.
+func TestRunResetsReadBackoffAfterReadWithRecords(t *testing.T) {
 	errRead := errors.New("recoverable read error")
 
 	restore := stubRecoverableForTest(errRead)
@@ -181,6 +182,10 @@ func TestRunResetsReadBackoffAfterSuccessfulRead(t *testing.T) {
 	// Use the production delays. No time is spent because timeAfter is stubbed.
 	readRetryInitialDelay = 5 * time.Second
 	retryMaxDelay = time.Minute
+
+	originalEmptyReadDelay := emptyReadDelay
+	emptyReadDelay = time.Nanosecond
+	defer func() { emptyReadDelay = originalEmptyReadDelay }()
 
 	var delays []time.Duration
 	originalTimeAfter := timeAfter
@@ -195,6 +200,7 @@ func TestRunResetsReadBackoffAfterSuccessfulRead(t *testing.T) {
 	api := &scriptedReadEventLog{
 		reads: []scriptedRead{
 			{err: errRead},
+			{}, // An empty read. It must not reset the backoff.
 			{err: errRead},
 			{err: errRead},
 			{records: []Record{{}}},
@@ -217,7 +223,7 @@ func TestRunResetsReadBackoffAfterSuccessfulRead(t *testing.T) {
 	require.Equal(t,
 		[]time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 5 * time.Second},
 		delays,
-		"the backoff must double on repeated read errors and start again at the initial delay after a read without error")
+		"the backoff must double on repeated read errors, also across an empty read, and start again at the initial delay after a read that returns records")
 }
 
 type scriptedRead struct {

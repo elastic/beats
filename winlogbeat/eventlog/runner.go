@@ -38,6 +38,7 @@ var (
 	openRetryInitialDelay = 5 * time.Second
 	readRetryInitialDelay = 5 * time.Second
 	retryMaxDelay         = time.Minute
+	emptyReadDelay        = time.Second
 	// timeAfter is a variable so tests can record the backoff delays.
 	timeAfter = time.After
 )
@@ -182,15 +183,18 @@ runLoop:
 				return readErr
 			}
 
-			// A read without error shows that the reader has recovered. Start
-			// the next backoff at the initial delay. Without this, each later
-			// error on a long-running reader stops reading for retryMaxDelay.
-			readErrHandler.reset()
-
 			if len(records) == 0 {
-				_ = timed.Wait(cancelCtx, time.Second)
+				_ = timed.Wait(cancelCtx, emptyReadDelay)
 				continue
 			}
+
+			// A read that returns records shows that the reader has recovered.
+			// Start the next backoff at the initial delay. Without this, each
+			// later error on a long-running reader stops reading for
+			// retryMaxDelay. An empty read does not reset the delay: it can
+			// come between two retries of a record ID gap or a render error,
+			// and those retries rely on the growing delay.
+			readErrHandler.reset()
 		}
 	}
 	reporter.UpdateStatus(status.Stopped, "")
