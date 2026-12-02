@@ -582,19 +582,18 @@ func (inp *filestream) openFile(
 	offset int64,
 	expectedInfo file.ExtendedFileInfo,
 ) (File, encoding.Encoding, bool, error) {
-	statFi, err := os.Lstat(path)
+	_, isSymlink, err := evalSymlinkPath(path)
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("failed to lstat source file %s: %w", path, err)
+		return nil, nil, false, fmt.Errorf("failed to evaluate symlinks for %s: %w", path, err)
 	}
 
-	if statFi.Mode()&os.ModeSymlink != 0 {
-		if !inp.symlinks {
-			return nil, nil, false, fmt.Errorf("failed to open file %s: file is a symlink and symlinks are disabled", path)
-		}
-		statFi, err = os.Stat(path)
-		if err != nil {
-			return nil, nil, false, fmt.Errorf("failed to stat source file %s: %w", path, err)
-		}
+	if isSymlink && !inp.symlinks {
+		return nil, nil, false, fmt.Errorf("failed to open file %s: file is a symlink and symlinks are disabled", path)
+	}
+
+	statFi, err := os.Stat(path)
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("failed to stat file %s: %w", path, err)
 	}
 
 	// it must be checked if the file is not a named pipe before we try to open it
