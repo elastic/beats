@@ -118,7 +118,7 @@ func convertToArgs(flags Flags) Args {
 
 	sz := len(flags)
 	args := make([]string, 0, sz)
-	// Values may contain spaces, such as paths under C:\Program Files. os/exec
+	// Values may contain spaces, such as paths under C:\Program Files. syscall
 	// passes each element as a single argument and quotes it on Windows.
 	for k, v := range flags {
 		args = append(args, fmt.Sprint("--", k, "=", v))
