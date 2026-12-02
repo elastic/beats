@@ -25,7 +25,7 @@ This input supports:
     * {applies_to}`stack: ga 9.3.0` File
     * OAuth2
     * {applies_to}`stack: ga 9.3.0` AWS
-    * {applies_to}`stack: ga 9.7.0` JWT
+    * {applies_to}`stack: ga 9.5+` JWT
 
 * Retrieval at a configurable interval
 * Pagination
@@ -381,7 +381,7 @@ Additionally, it supports authentication via:
 * file-based headers {applies_to}`stack: ga 9.3+`
 * token authentication {applies_to}`stack: ga 9.1+`
 * AWS Authentication {applies_to}`stack: ga 9.3+`
-* JWT authentication {applies_to}`stack: ga 9.7.0`
+* JWT authentication {applies_to}`stack: ga 9.5+`
 
 As described in Mito's [HTTP]({{mito_docs}}@{{mito_version}}/lib#HTTP) documentation, configuration for Basic Authentication or token authentication will only affect direct HEAD, GET and POST method calls, not explicity constructed requests run with `.do_request()`. Configuration for Digest Authentication, file-based headers, OAuth2 or JWT authentication will be used for all requests made from CEL.
 
@@ -1056,7 +1056,7 @@ The Demonstrating Proof-of-Possession private key PEM block for your Okta authen
 ### `auth.jwt.enabled` [_auth_jwt_enabled]
 
 ```{applies_to}
-stack: ga 9.7.0
+stack: ga 9.5+
 ```
 
 When set to `false`, disables the JWT authentication configuration. Default: `true`.
@@ -1069,7 +1069,7 @@ JWT authentication settings are disabled if either `enabled` is set to `false` o
 ### `auth.jwt.mode` [_auth_jwt_mode]
 
 ```{applies_to}
-stack: ga 9.7.0
+stack: ga 9.5+
 ```
 
 How the signed JWT is used. Required. One of:
@@ -1092,7 +1092,7 @@ In `grant` and `client_assertion` modes, the token request and response bodies a
 ### `auth.jwt.private_key` [_auth_jwt_private_key]
 
 ```{applies_to}
-stack: ga 9.7.0
+stack: ga 9.5+
 ```
 
 The private key used to sign the JWT, in PEM form. Required. These forms are supported:
@@ -1109,7 +1109,7 @@ The key is parsed when the input starts, so a bad key or passphrase is reported 
 ### `auth.jwt.passphrase` [_auth_jwt_passphrase]
 
 ```{applies_to}
-stack: ga 9.7.0
+stack: ga 9.5+
 ```
 
 The passphrase for decrypting `auth.jwt.private_key` when it is an encrypted PKCS#8 key. Leave empty for unencrypted keys.
@@ -1118,7 +1118,7 @@ The passphrase for decrypting `auth.jwt.private_key` when it is an encrypted PKC
 ### `auth.jwt.algorithm` [_auth_jwt_algorithm]
 
 ```{applies_to}
-stack: ga 9.7.0
+stack: ga 9.5+
 ```
 
 The signing algorithm. One of `RS256`, `RS384`, `RS512`, `ES256`, `ES384` or `ES512`. The key must be of the matching type. Default: `RS256`.
@@ -1127,7 +1127,7 @@ The signing algorithm. One of `RS256`, `RS384`, `RS512`, `ES256`, `ES384` or `ES
 ### `auth.jwt.key_id` [_auth_jwt_key_id]
 
 ```{applies_to}
-stack: ga 9.7.0
+stack: ga 9.5+
 ```
 
 If set, added to the JWT header as the `kid` value.
@@ -1136,7 +1136,7 @@ If set, added to the JWT header as the `kid` value.
 ### `auth.jwt.lifetime` [_auth_jwt_lifetime]
 
 ```{applies_to}
-stack: ga 9.7.0
+stack: ga 9.5+
 ```
 
 The time between the `iat` and `exp` claims of each JWT. In `direct` mode the default is `59m`, just under the one hour maximum that Snowflake accepts. In the other modes the JWT is used once to get a token, and the default is `45s`, just under the 60 second maximum that Box accepts.
@@ -1145,7 +1145,7 @@ The time between the `iat` and `exp` claims of each JWT. In `direct` mode the de
 ### `auth.jwt.jti` [_auth_jwt_jti]
 
 ```{applies_to}
-stack: ga 9.7.0
+stack: ga 9.5+
 ```
 
 If `true`, a random `jti` claim is added to each JWT. Default: `false`.
@@ -1154,7 +1154,7 @@ If `true`, a random `jti` claim is added to each JWT. Default: `false`.
 ### `auth.jwt.claims` [_auth_jwt_claims]
 
 ```{applies_to}
-stack: ga 9.7.0
+stack: ga 9.5+
 ```
 
 The claims of the JWT, as a map. `claims.iss` is required and must be a non-empty string. `iat`, `exp` and `jti` are set automatically and must not be included. In `grant` and `client_assertion` modes `aud` defaults to `auth.jwt.token_url`.
@@ -1209,7 +1209,7 @@ For the DocuSign developer environment, use `https://account-d.docusign.com/oaut
 ### `auth.jwt.token_url` [_auth_jwt_token_url]
 
 ```{applies_to}
-stack: ga 9.7.0
+stack: ga 9.5+
 ```
 
 The token endpoint. Required in `grant` and `client_assertion` modes, and not allowed in `direct` mode.
@@ -1218,7 +1218,7 @@ The token endpoint. Required in `grant` and `client_assertion` modes, and not al
 ### `auth.jwt.client.id` [_auth_jwt_client_id]
 
 ```{applies_to}
-stack: ga 9.7.0
+stack: ga 9.5+
 ```
 
 If set, sent as `client_id` in the token request. Not allowed in `direct` mode.
@@ -1227,7 +1227,7 @@ If set, sent as `client_id` in the token request. Not allowed in `direct` mode.
 ### `auth.jwt.client.secret` [_auth_jwt_client_secret]
 
 ```{applies_to}
-stack: ga 9.7.0
+stack: ga 9.5+
 ```
 
 If set, sent as `client_secret` in the token request. Not allowed in `direct` mode.
@@ -1240,7 +1240,7 @@ The secret is sent in the request body, so it is written to the request trace lo
 ### `auth.jwt.scopes` [_auth_jwt_scopes]
 
 ```{applies_to}
-stack: ga 9.7.0
+stack: ga 9.5+
 ```
 
 The scopes to request, sent as the `scope` parameter. Only allowed in `client_assertion` mode. In `grant` mode, use a `scope` claim.
@@ -1249,7 +1249,7 @@ The scopes to request, sent as the `scope` parameter. Only allowed in `client_as
 ### `auth.jwt.endpoint_params` [_auth_jwt_endpoint_params]
 
 ```{applies_to}
-stack: ga 9.7.0
+stack: ga 9.5+
 ```
 
 Additional parameters sent in the token request. Not allowed in `direct` mode. The parameters set by the mode, such as `grant_type` and `assertion`, and `client_id` and `client_secret`, cannot be used.
