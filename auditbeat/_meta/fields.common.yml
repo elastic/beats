@@ -49,6 +49,9 @@
         type: keyword
         example: s0
         description: The object's SELinux level.
+      - name: category
+        type: keyword
+        description: The object's SELinux category or compartments.
 
     - name: extended_attributes
       type: flattened
