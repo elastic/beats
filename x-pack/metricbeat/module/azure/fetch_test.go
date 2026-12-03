@@ -20,8 +20,6 @@ import (
 	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
 
-func strPtr(s string) *string { return &s }
-
 // fetchTestMetricSet returns a MetricSet whose client lists the given resources and maps
 // one metric definition to each of them.
 func fetchTestMetricSet(t *testing.T, service *MockService, resourceIDs ...string) *MetricSet {
@@ -33,7 +31,7 @@ func fetchTestMetricSet(t *testing.T, service *MockService, resourceIDs ...strin
 	var resources []*armresources.GenericResourceExpanded
 	for _, id := range resourceIDs {
 		resources = append(resources, &armresources.GenericResourceExpanded{
-			ID: strPtr(id), Name: strPtr(id), Location: strPtr("westeurope"), Type: strPtr("Microsoft.Test/things"),
+			ID: new(id), Name: new(id), Location: new("westeurope"), Type: new("Microsoft.Test/things"),
 		})
 	}
 	service.On("GetResourceDefinitions", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(resources, nil)
@@ -69,7 +67,7 @@ func TestFetchStatus(t *testing.T) {
 		err := fetch(m, newFetchReporter())
 
 		require.Error(t, err)
-		assert.False(t, errors.As(err, &mb.PartialMetricsError{}), "an empty resource list must not be reported as partial")
+		assert.NotErrorAs(t, err, new(mb.PartialMetricsError), "an empty resource list must not be reported as partial")
 		assert.Contains(t, err.Error(), "no resources were found")
 	})
 
@@ -82,7 +80,7 @@ func TestFetchStatus(t *testing.T) {
 		err := fetch(m, newFetchReporter())
 
 		require.Error(t, err)
-		assert.False(t, errors.As(err, &mb.PartialMetricsError{}), "all resources failing must not be reported as partial")
+		assert.NotErrorAs(t, err, new(mb.PartialMetricsError), "all resources failing must not be reported as partial")
 		assert.Contains(t, err.Error(), "2 of 2 resources")
 		assert.Contains(t, err.Error(), "401 Unauthorized")
 	})
@@ -98,7 +96,7 @@ func TestFetchStatus(t *testing.T) {
 		err := fetch(m, newFetchReporter())
 
 		require.Error(t, err)
-		assert.True(t, errors.As(err, &mb.PartialMetricsError{}), "some resources failing must be reported as partial")
+		assert.ErrorAs(t, err, new(mb.PartialMetricsError), "some resources failing must be reported as partial")
 		assert.Contains(t, err.Error(), "1 of 2 resources")
 		assert.Contains(t, err.Error(), "429 Too Many Requests")
 	})
