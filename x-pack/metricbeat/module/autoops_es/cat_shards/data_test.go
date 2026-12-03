@@ -174,9 +174,28 @@ func expectValidParsedDetailedShards(t *testing.T, data metricset.FetcherData[[]
 	if data.Version == "7.17.0" {
 		require.Equal(t, 14, len(nodeIndexShards))
 		require.EqualValues(t, 14, myIndexNode2.TotalFractions)
-	} else if data.Version == "8.15.3" {
+	} else if data.Version == "8.15.3" || data.Version == "9.2.0" {
 		require.Equal(t, 35, len(nodeIndexShards))
 		require.EqualValues(t, 35, myIndexNode2.TotalFractions)
+	}
+
+	indexFailedByIndexNode := func(indexNode string) *int64 {
+		i := slices.IndexFunc(nodeIndexShards, func(node NodeIndexShards) bool { return node.IndexNode == indexNode })
+		require.GreaterOrEqual(t, i, 0, "expected node index %s to be present", indexNode)
+
+		return nodeIndexShards[i].IndexingFailedIndexTotal
+	}
+
+	switch data.Version {
+	case "8.15.3":
+		// the fixture predates iifvc, so index_failed is reported as-is
+		require.EqualValues(t, 0, *indexFailedByIndexNode("my-index-node_id-57rAsuGfQX-hFg0T0EVSPA"), "index_failed should be untouched without iifvc")
+		require.EqualValues(t, 1, *indexFailedByIndexNode(".kibana_task_manager_8.15.3_001-node_id-57rAsuGfQX-hFg0T0EVSPA"), "index_failed should be untouched without iifvc")
+	case "9.2.0":
+		// iif=5, iifvc=3
+		require.EqualValues(t, 2, *indexFailedByIndexNode("my-index-node_id-57rAsuGfQX-hFg0T0EVSPA"), "iifvc should be subtracted from iif")
+		// iif=1, iifvc=1
+		require.EqualValues(t, 0, *indexFailedByIndexNode(".kibana_task_manager_9.2.0_001-node_id-57rAsuGfQX-hFg0T0EVSPA"), "index_failed should be 0 when all failures are version conflicts")
 	}
 
 	require.Equal(t, "my-index", myIndexNode2.Index)
