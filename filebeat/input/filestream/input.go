@@ -607,16 +607,10 @@ func (inp *filestream) openFile(
 		return nil, nil, false, fmt.Errorf("failed opening %s: %w", path, err)
 	}
 
-	f, err := inp.newFile(rawFile)
-	if err != nil {
-		return nil, nil, false,
-			fmt.Errorf("failed to create a File from an os.File: %w", err)
-	}
-
 	ok := false
-	defer cleanup.IfNot(&ok, cleanup.IgnoreError(f.Close))
+	defer cleanup.IfNot(&ok, cleanup.IgnoreError(rawFile.Close))
 
-	fi, err := f.Stat()
+	fi, err := rawFile.Stat()
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("failed to stat source file %s: %w", path, err)
 	}
@@ -634,6 +628,12 @@ func (inp *filestream) openFile(
 	err = checkFileBeforeOpening(fi)
 	if err != nil {
 		return nil, nil, false, err
+	}
+
+	f, err := inp.newFile(rawFile)
+	if err != nil {
+		return nil, nil, false,
+			fmt.Errorf("failed to create a File from an os.File: %w", err)
 	}
 
 	truncated := false
