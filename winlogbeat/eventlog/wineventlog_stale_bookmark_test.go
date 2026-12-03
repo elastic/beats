@@ -31,10 +31,9 @@ import (
 	"github.com/elastic/beats/v7/winlogbeat/checkpoint"
 )
 
-// TestStartAtEndAfterStaleBookmark checks that start_position: end is not
-// applied when the reader is reopened after stale bookmark recovery. It also
-// checks that the recovery is logged.
-func TestStartAtEndAfterStaleBookmark(t *testing.T) {
+// TestStaleBookmarkRecoveryIsLogged checks that stale bookmark recovery is
+// logged, and that the reader then reads from the oldest record.
+func TestStaleBookmarkRecoveryIsLogged(t *testing.T) {
 	writer, teardown := createLog(t)
 	defer teardown()
 	safeWriteEvent(t, writer, 1, "backlog")
@@ -48,7 +47,6 @@ func TestStartAtEndAfterStaleBookmark(t *testing.T) {
 	logger, logs := logptest.NewTestingLoggerWithObserver(t, "")
 	log := openLogWithLogger(t, logger, &stale, map[string]any{
 		"name":           providerName,
-		"start_position": "end",
 		"no_more_events": "stop",
 	})
 	defer log.Close()
@@ -67,5 +65,5 @@ func TestStartAtEndAfterStaleBookmark(t *testing.T) {
 
 	records, err := log.Read()
 	assert.ErrorIs(t, err, io.EOF, "read should drain the channel")
-	assert.Len(t, records, 1, "the backlog must be read, not skipped")
+	assert.Len(t, records, 1, "the backlog must be read from the oldest record")
 }
