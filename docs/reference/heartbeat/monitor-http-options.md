@@ -81,7 +81,7 @@ Example configuration:
     password: changeme
 ```
 
-Also see [Kerberos](/reference/heartbeat/configuration-kerberos.md) for a full description of the `kerberos` options.
+For a full description of the `kerberos` options, refer to [Kerberos](/reference/heartbeat/configuration-kerberos.md).
 
 ::::{note}
 Kerberos is not available in FIPS builds.
@@ -125,7 +125,7 @@ You can specify the following options in the `ntlm` section:
 :   The client name sent in the NTLM negotiate message. Optional.
 
 ::::{note}
-NTLM is not available in FIPS builds, because it relies on MD4 and RC4.
+NTLM is not available in FIPS builds because it relies on MD4 and RC4.
 ::::
 
 

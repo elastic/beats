@@ -10,7 +10,7 @@ applies_to:
 # HTTP Endpoint input [filebeat-input-http_endpoint]
 
 
-The HTTP Endpoint input initializes a listening HTTP server that collects incoming HTTP POST requests containing a JSON body. The body must be either an object or an array of objects, otherwise a Common Expression Language expression that converts the JSON body to these types can be provided. A body whose top-level value is some other data type, such as a bare number, results in an HTTP 400 (Bad Request) response. For arrays, one document is created for each object in the array; array elements that are not objects are discarded without failing the request.
+The HTTP Endpoint input initializes a listening HTTP server that collects incoming HTTP POST requests containing a JSON body. The body must be either an object or an array of objects, otherwise a Common Expression Language expression that converts the JSON body to these types can be provided. A body whose top-level value is some other data type, such as a bare number, results in an HTTP 400 (Bad Request) response. For arrays, one document is created for each object in the array. Array elements that are not objects are discarded without failing the request.
 
 A well-formed request that produces no events is accepted and receives the configured response, not a 400. This covers an empty array, an array holding only non-objects, a whitespace-only body, and a Common Expression Language program that returns an empty array. A request with no body at all is still rejected with a 406 (Not Acceptable).
 

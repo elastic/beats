@@ -170,7 +170,7 @@ It’s now sending data to your local Elasticsearch instance. If you need to mod
 
 ### Run Environment tests for one module [_run_environment_tests_for_one_module]
 
-All the environments are set up with docker. `mage integTest` can be used to run the integration and system tests for all modules. In case you are developing a module it is convenient to run the tests only for one module.
+All the environments are set up with Docker. You can use `mage integTest` to run the integration and system tests for all modules. If you're developing a module, it's convenient to run the tests for only that module.
 
 Set `MODULE` to the module you want to test and run the following command inside the metricbeat directory:
 
@@ -180,5 +180,5 @@ MODULE=apache mage integTest
 
 Note: The apache module is taken here as an example. You must put the name of your own module here.
 
-This starts the module's docker compose services, waits until they are healthy, and then runs both the Go integration tests and the Python system tests against them. To run only one of the two, use `MODULE=apache mage goIntegTest` or `MODULE=apache mage pythonIntegTest`.
+This starts the module's Docker Compose services, waits until they're healthy, and then runs both the Go integration tests and the Python system tests against them. To run only one of the two, use `MODULE=apache mage goIntegTest` or `MODULE=apache mage pythonIntegTest`.
 
