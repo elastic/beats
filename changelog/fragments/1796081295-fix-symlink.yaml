@@ -1,0 +1,3 @@
+kind: bug-fix
+summary: Honour `symlinks`, `exclude_files`, and `include_files` for symlinked directories in `filestream` and `log` inputs
+component: filebeat
