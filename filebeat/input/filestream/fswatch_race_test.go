@@ -43,8 +43,8 @@ type hookedSink struct {
 	around func(path string, process func())
 }
 
-func (h hookedSink) process(path string, order int) {
-	h.around(path, func() { h.scanState.process(path, order) })
+func (h hookedSink) process(path string, order int, dirIsSymlink bool) {
+	h.around(path, func() { h.scanState.process(path, order, dirIsSymlink) })
 }
 
 // scanDuringChange runs a real walk whose every matched path is handed to

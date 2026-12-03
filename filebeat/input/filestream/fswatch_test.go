@@ -2137,7 +2137,9 @@ type collectingSink struct {
 	vanished     []string
 }
 
-func (c *collectingSink) process(filename string, _ int) { c.matched = append(c.matched, filename) }
+func (c *collectingSink) process(filename string, _ int, _ bool) {
+	c.matched = append(c.matched, filename)
+}
 func (c *collectingSink) recordUnobservable(prefix string) {
 	c.unobservable = append(c.unobservable, prefix)
 }
