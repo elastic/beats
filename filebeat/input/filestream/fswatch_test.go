@@ -42,6 +42,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zapcore"
 
+	inputfile "github.com/elastic/beats/v7/filebeat/input/file"
 	loginp "github.com/elastic/beats/v7/filebeat/input/filestream/internal/input-logfile"
 	"github.com/elastic/beats/v7/libbeat/common/file"
 	"github.com/elastic/beats/v7/libbeat/common/match"
@@ -3169,31 +3170,60 @@ func TestGetIngestTarget(t *testing.T) {
 	})
 }
 
-func TestIsDarwinPrivateSymlinkOnly(t *testing.T) {
-	assert.True(
+// TODO: move it to filebeat/input/file
+func TestEvalSymlinkPath(t *testing.T) {
+	base := t.TempDir()
+	regularFile := filepath.Join(base, "sub", "app.log")
+	require.NoError(
 		t,
-		isDarwinPrivateSymlinkOnly("/var/folders/xx/T/app.log", "/private/var/folders/xx/T/app.log"),
-		"/var -> /private/var must be recognised as darwin system symlink",
+		os.MkdirAll(filepath.Dir(regularFile), 0o700),
+		"must create parent directory",
 	)
-	assert.True(
+	require.NoError(
 		t,
-		isDarwinPrivateSymlinkOnly("/tmp/test/app.log", "/private/tmp/test/app.log"),
-		"/tmp -> /private/tmp must be recognised as darwin system symlink",
+		os.WriteFile(regularFile, []byte("log"), 0o600),
+		"must write regular file",
 	)
-	assert.True(
-		t,
-		isDarwinPrivateSymlinkOnly("/etc/hosts", "/private/etc/hosts"),
-		"/etc -> /private/etc must be recognised as darwin system symlink",
-	)
+
+	resolved, isSymlink, err := inputfile.EvalSymlinkPath(regularFile)
+	require.NoError(t, err, "EvalSymlinkPath must succeed on regular file")
 	assert.False(
 		t,
-		isDarwinPrivateSymlinkOnly("/var/folders/xx/link/app.log", "/private/var/folders/xx/real/app.log"),
-		"additional symlink beneath /var must not be exempted",
+		isSymlink,
+		"regular file under t.TempDir must not be flagged as symlink",
 	)
-	assert.False(
+	assert.Equal(
 		t,
-		isDarwinPrivateSymlinkOnly("/opt/logs/app.log", "/private/opt/logs/app.log"),
-		"non-system prefix must not be exempted",
+		regularFile,
+		resolved,
+		"non-symlink path must be returned unchanged",
+	)
+
+	symlinkDir := filepath.Join(base, "link")
+	require.NoError(
+		t,
+		os.Symlink(filepath.Dir(regularFile), symlinkDir),
+		"must create directory symlink",
+	)
+	viaSymlinkDir := filepath.Join(symlinkDir, "app.log")
+	resolved, isSymlink, err = inputfile.EvalSymlinkPath(viaSymlinkDir)
+	require.NoError(
+		t,
+		err,
+		"EvalSymlinkPath must succeed on file inside symlinked directory",
+	)
+	assert.True(
+		t,
+		isSymlink,
+		"file under symlinked directory must be flagged as symlink",
+	)
+	expectedResolved, err := filepath.EvalSymlinks(regularFile)
+	require.NoError(t, err, "EvalSymlinks must succeed on regular file")
+	assert.Equal(
+		t,
+		expectedResolved,
+		resolved,
+		"resolved path must match symlink target",
 	)
 }
 

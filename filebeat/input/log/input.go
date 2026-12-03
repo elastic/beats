@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -343,41 +342,41 @@ func (p *Input) getFiles() map[string]os.FileInfo {
 
 	OUTER:
 		// Check any matched files to see if we need to start a harvester
-		for _, file := range matches {
+		for _, matchedFile := range matches {
 
 			// check if the file is in the exclude_files list
-			if p.isFileExcluded(file) {
-				logger.Debugf("Exclude file: %s", file)
+			if p.isFileExcluded(matchedFile) {
+				logger.Debugf("Exclude file: %s", matchedFile)
 				continue
 			}
 
 			// Fetch Lstat File info to detected also symlinks
-			resolvedFile, isSymlink, err := evalSymlinkPath(file)
+			resolvedFile, isSymlink, err := file.EvalSymlinkPath(matchedFile)
 			if err != nil {
-				logger.Debugf("evalSymlinks(%s) failed: %s", file, err)
+				logger.Debugf("evalSymlinks(%s) failed: %s", matchedFile, err)
 				continue
 			}
 
 			if isSymlink {
 				if !p.config.Symlinks {
-					logger.Debugf("File %s skipped as it is a symlink.", file)
+					logger.Debugf("File %s skipped as it is a symlink.", matchedFile)
 					continue
 				}
 				if p.isFileExcluded(resolvedFile) {
-					logger.Debugf("Exclude file: %s (resolved to %s)", file, resolvedFile)
+					logger.Debugf("Exclude file: %s (resolved to %s)", matchedFile, resolvedFile)
 					continue
 				}
 			}
 
 			// Fetch Stat file info which fetches the inode. In case of a symlink, the original inode is fetched
-			fileInfo, err := os.Stat(file)
+			fileInfo, err := os.Stat(matchedFile)
 			if err != nil {
-				logger.Debugf("stat(%s) failed: %s", file, err)
+				logger.Debugf("stat(%s) failed: %s", matchedFile, err)
 				continue
 			}
 
 			if fileInfo.IsDir() {
-				logger.Debugf("Skipping directory: %s", file)
+				logger.Debugf("Skipping directory: %s", matchedFile)
 				continue
 			}
 
@@ -386,40 +385,17 @@ func (p *Input) getFiles() map[string]os.FileInfo {
 			if p.config.Symlinks {
 				for _, finfo := range paths {
 					if os.SameFile(finfo, fileInfo) {
-						logger.Infof("Same file found as symlink and original. Skipping file: %s (as it same as %s)", file, finfo.Name())
+						logger.Infof("Same file found as symlink and original. Skipping file: %s (as it same as %s)", matchedFile, finfo.Name())
 						continue OUTER
 					}
 				}
 			}
 
-			paths[file] = fileInfo
+			paths[matchedFile] = fileInfo
 		}
 	}
 
 	return paths
-}
-
-func evalSymlinkPath(path string) (string, bool, error) {
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return "", false, err
-	}
-	if resolved == path {
-		return path, false, nil
-	}
-	if runtime.GOOS == "darwin" && isDarwinPrivateSymlinkOnly(path, resolved) {
-		return resolved, false, nil
-	}
-	return resolved, true, nil
-}
-
-func isDarwinPrivateSymlinkOnly(path, resolved string) bool {
-	if strings.TrimPrefix(resolved, "/private") != path {
-		return false
-	}
-	return path == "/var" || strings.HasPrefix(path, "/var/") ||
-		path == "/tmp" || strings.HasPrefix(path, "/tmp/") ||
-		path == "/etc" || strings.HasPrefix(path, "/etc/")
 }
 
 // matchesFile returns true in case the given filePath is part of this input, means matches its glob patterns

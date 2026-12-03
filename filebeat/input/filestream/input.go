@@ -28,6 +28,7 @@ import (
 
 	"golang.org/x/text/transform"
 
+	inputfile "github.com/elastic/beats/v7/filebeat/input/file"
 	loginp "github.com/elastic/beats/v7/filebeat/input/filestream/internal/input-logfile"
 	input "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/common/cfgwarn"
@@ -582,7 +583,7 @@ func (inp *filestream) openFile(
 	offset int64,
 	expectedInfo file.ExtendedFileInfo,
 ) (File, encoding.Encoding, bool, error) {
-	_, isSymlink, err := evalSymlinkPath(path)
+	_, isSymlink, err := inputfile.EvalSymlinkPath(path)
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("failed to evaluate symlinks for %s: %w", path, err)
 	}

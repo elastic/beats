@@ -28,7 +28,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -631,7 +630,7 @@ type walkSink interface {
 // preserves the RecursiveGlobDepth cap and makes symlink cycles safe.
 func (s *fileScanner) walk(g *walkGroup, sink walkSink) {
 	if !s.cfg.Symlinks {
-		_, isSymlink, err := evalSymlinkPath(g.root)
+		_, isSymlink, err := file.EvalSymlinkPath(g.root)
 		if err != nil {
 			if isObservationError(err) {
 				sink.recordUnobservable(g.root)
@@ -942,7 +941,7 @@ func (s *fileScanner) getIngestTarget(filename string) (it ingestTarget, err err
 	it.symlink = symlink
 
 	if !it.symlink {
-		orig, isSymlink, evalErr := evalSymlinkPath(it.filename)
+		orig, isSymlink, evalErr := file.EvalSymlinkPath(it.filename)
 		if evalErr != nil {
 			return it, fmt.Errorf("failed to evaluate symlinks for %q: %w", it.filename, evalErr)
 		}
@@ -989,33 +988,6 @@ func (s *fileScanner) getIngestTarget(filename string) (it ingestTarget, err err
 	}
 
 	return it, nil
-}
-
-// evalSymlinkPath resolves symlinks in path and reports whether path traverses
-// any non-system symlink component. On macOS, top-level OS symlinks (/var ->
-// /private/var, /tmp -> /private/tmp, /etc -> /private/etc) are exempted unless
-// a deeper component in path is also a symlink.
-func evalSymlinkPath(path string) (string, bool, error) {
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return "", false, err
-	}
-	if resolved == path {
-		return path, false, nil
-	}
-	if runtime.GOOS == "darwin" && isDarwinPrivateSymlinkOnly(path, resolved) {
-		return resolved, false, nil
-	}
-	return resolved, true, nil
-}
-
-func isDarwinPrivateSymlinkOnly(path, resolved string) bool {
-	if strings.TrimPrefix(resolved, "/private") != path {
-		return false
-	}
-	return path == "/var" || strings.HasPrefix(path, "/var/") ||
-		path == "/tmp" || strings.HasPrefix(path, "/tmp/") ||
-		path == "/etc" || strings.HasPrefix(path, "/etc/")
 }
 
 // toFileDescriptor builds a FileDescriptor for the given ingest target.

@@ -19,6 +19,8 @@ package file
 
 import (
 	"os"
+	"path/filepath"
+	"runtime"
 
 	"github.com/elastic/beats/v7/pkg/logp"
 )
@@ -33,4 +35,44 @@ func IsSameFile(path string, info os.FileInfo, logger *logp.Logger) bool {
 	}
 
 	return os.SameFile(fileInfo, info)
+}
+
+// EvalSymlinkPath checks whether path or any of its ancestor components
+// is a symlink (excluding macOS top-level /var, /tmp, /etc symlinks) and,
+// if so, resolves the target path via filepath.EvalSymlinks.
+func EvalSymlinkPath(path string) (string, bool, error) {
+	isSymlink, err := hasSymlinkComponent(path)
+	if err != nil {
+		return "", false, err
+	}
+	if !isSymlink {
+		return path, false, nil
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", true, err
+	}
+	return resolved, true, nil
+}
+
+func hasSymlinkComponent(path string) (bool, error) {
+	volLen := len(filepath.VolumeName(path))
+	for cur := filepath.Clean(path); len(cur) > volLen; {
+		if runtime.GOOS == "darwin" && (cur == "/var" || cur == "/tmp" || cur == "/etc") {
+			break
+		}
+		fi, err := os.Lstat(cur)
+		if err != nil {
+			return false, err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return true, nil
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return false, nil
 }
