@@ -184,6 +184,7 @@ var _ EventLog = &winEventLog{}
 // winEventLog implements the EventLog interface for reading from the Windows
 // Event Log API.
 type winEventLog struct {
+<<<<<<< HEAD
 	config       winEventLogConfig
 	query        string
 	id           string                   // Identifier of this event log.
@@ -192,6 +193,19 @@ type winEventLog struct {
 	subscription win.EvtHandle            // Handle to the subscription.
 	maxRead      int                      // Maximum number returned in one Read.
 	lastRead     checkpoint.EventLogState // Record number of the last read event.
+=======
+	config      config
+	query       string
+	filter      *recordFilter
+	id          string                   // Identifier of this event log.
+	channelName string                   // Name of the channel from which to read.
+	file        bool                     // Reading from file rather than channel.
+	maxRead     int                      // Maximum number returned in one Read.
+	batchSize   int                      // Number of handles to request from EvtNext. Kept across resets.
+	lastRead    checkpoint.EventLogState // Record number of the last read event.
+	hadBookmark bool                     // A bookmark existed at some point.
+	log         *logp.Logger
+>>>>>>> 93c5ab9 (winlogbeat/eventlog: log stale bookmark recovery and reduce recovery delays (#55050))
 
 	render    func(event win.EvtHandle, out io.Writer) error // Function for rendering the event to XML.
 	message   func(event win.EvtHandle) (string, error)      // Message fallback function.
@@ -247,6 +261,7 @@ func newWinEventLog(options *conf.C) (EventLog, error) {
 	}
 
 	l := &winEventLog{
+<<<<<<< HEAD
 		id:           id,
 		config:       c,
 		channelName:  c.Name,
@@ -274,6 +289,14 @@ func newWinEventLog(options *conf.C) (EventLog, error) {
 		l.message = func(event win.EvtHandle) (string, error) {
 			return win.Message(event, l.renderBuf, l.cache.get)
 		}
+=======
+		config:      c,
+		id:          id,
+		channelName: c.Name,
+		maxRead:     c.BatchReadSize,
+		batchSize:   c.BatchReadSize,
+		log:         logger.Named("wineventlog").With("id", id),
+>>>>>>> 93c5ab9 (winlogbeat/eventlog: log stale bookmark recovery and reduce recovery delays (#55050))
 	}
 
 	if c.XMLQuery != "" {
@@ -338,6 +361,26 @@ func (l *winEventLog) Open(state checkpoint.EventLogState, metricsRegistry *moni
 	if l.metrics == nil && l.id != "" {
 		l.metrics = newInputMetrics(l.channelName, metricsRegistry, logp.NewLogger(""))
 	}
+<<<<<<< HEAD
+=======
+
+	var err error
+	l.iterator, err = win.NewEventIterator(
+		l.log,
+		win.WithSubscriptionFactory(func() (handle win.EvtHandle, err error) {
+			return l.open(l.lastRead)
+		}),
+		win.WithBatchSize(l.batchSize))
+	return err
+}
+
+func (l *winEventLog) Checkpoint() checkpoint.EventLogState {
+	return l.lastRead
+}
+
+func (l *winEventLog) open(state checkpoint.EventLogState) (win.EvtHandle, error) {
+	var bookmark win.Bookmark
+>>>>>>> 93c5ab9 (winlogbeat/eventlog: log stale bookmark recovery and reduce recovery delays (#55050))
 	if len(state.Bookmark) > 0 {
 		bookmark, err = win.CreateBookmarkFromXML(state.Bookmark)
 	} else if state.RecordNumber > 0 && l.channelName != "" {
@@ -434,7 +477,21 @@ func (l *winEventLog) openChannel(bookmark win.EvtHandle) error {
 		// The bookmarked event was not found, we retry the subscription from the start.
 		l.metrics.logError(err)
 		incrementMetric(readErrors, err)
+<<<<<<< HEAD
 		subscriptionHandle, err = win.Subscribe(0, signalEvent, "", l.query, 0, win.EvtSubscribeStartAtOldestRecord)
+=======
+		// Records between the bookmark and the oldest record that is still in
+		// the channel cannot be read. Gap detection does not report them
+		// because the checkpoint is cleared below.
+		l.log.Warnw("Bookmarked event not found, restarting at the oldest record. Events after the bookmark may be lost.",
+			"channel", l.channelName,
+			"last_record_id", l.lastRead.RecordNumber,
+			"error", err)
+		// Clear persisted checkpoint fields before restarting at oldest so stale
+		// state does not produce synthetic gap checks on the next records.
+		l.resetLastRead()
+		return win.Subscribe(0, signalEvent, channelPath, l.query, 0, win.EvtSubscribeStartAtOldestRecord)
+>>>>>>> 93c5ab9 (winlogbeat/eventlog: log stale bookmark recovery and reduce recovery delays (#55050))
 	}
 
 	if err != nil {
@@ -595,8 +652,26 @@ func (l *winEventLog) createBookmarkFromEvent(evtHandle win.EvtHandle) (string, 
 }
 
 func (l *winEventLog) Reset() error {
+<<<<<<< HEAD
 	debugf("%s Closing handle for reset", l.logPrefix)
 	return win.Close(l.subscription)
+=======
+	l.log.Debug("Closing event log reader handles for reset.")
+	// Only close the iterator, keep the renderer alive to avoid
+	// unnecessarily recreating render contexts. The renderer's
+	// systemContext and userContext should remain valid across
+	// session resets since they were created independently.
+	if l.iterator == nil {
+		return nil
+	}
+	// The iterator reduces its batch size after RPC_S_INVALID_BOUND. Keep
+	// that size for the next iterator so it does not fail in the same way.
+	// The size is not raised again until the input restarts.
+	l.batchSize = l.iterator.BatchSize()
+	err := l.iterator.Close()
+	l.iterator = nil
+	return err
+>>>>>>> 93c5ab9 (winlogbeat/eventlog: log stale bookmark recovery and reduce recovery delays (#55050))
 }
 
 func (l *winEventLog) Close() error {

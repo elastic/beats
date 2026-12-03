@@ -29,8 +29,11 @@ import (
 	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/monitoring"
 	"github.com/elastic/beats/v7/winlogbeat/checkpoint"
+<<<<<<< HEAD
 	"github.com/elastic/go-concert/ctxtool"
 	"github.com/elastic/go-concert/timed"
+=======
+>>>>>>> 93c5ab9 (winlogbeat/eventlog: log stale bookmark recovery and reduce recovery delays (#55050))
 )
 
 type Publisher interface {
@@ -46,6 +49,28 @@ func Run(
 	publisher Publisher,
 	log *logp.Logger,
 ) error {
+<<<<<<< HEAD
+=======
+	return run(reporter, ctx, metricsRegistry, api, evtCheckpoint, publisher, time.After, log)
+}
+
+// run is Run with the wait function as a parameter. Tests give a function
+// that records the delays and does not wait.
+func run(
+	reporter status.StatusReporter,
+	ctx context.Context,
+	metricsRegistry *monitoring.Registry,
+	api EventLog,
+	evtCheckpoint checkpoint.EventLogState,
+	publisher Publisher,
+	after func(d time.Duration) <-chan time.Time,
+	log *logp.Logger,
+) error {
+	// Pin the runner goroutine so Win32 Event Log calls execute on one OS thread.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+>>>>>>> 93c5ab9 (winlogbeat/eventlog: log stale bookmark recovery and reduce recovery delays (#55050))
 	reporter.UpdateStatus(status.Starting, fmt.Sprintf("Starting to read from %s", api.Channel()))
 	// setup closing the API if either the run function is signaled asynchronously
 	// to shut down or when returning after io.EOF
@@ -68,7 +93,11 @@ func Run(
 		openChannelNotFoundErrDetected = true
 	}
 
+<<<<<<< HEAD
 	openErrHandler := newExponentialLimitedBackoff(log, 5*time.Second, time.Minute, func(err error) bool {
+=======
+	openErrHandler := newExponentialLimitedBackoff(log, openRetryInitialDelay, retryMaxDelay, after, func(err error) bool {
+>>>>>>> 93c5ab9 (winlogbeat/eventlog: log stale bookmark recovery and reduce recovery delays (#55050))
 		if mustIgnoreError(err, api) {
 			if isChannelNotFound(err) {
 				logChannelNotFoundOpenRetry(err)
@@ -77,12 +106,32 @@ func Run(
 			}
 			return true
 		}
+<<<<<<< HEAD
 		if IsRecoverable(err, api.IsFile()) {
 			reporter.UpdateStatus(status.Degraded, fmt.Sprintf("Retrying to open %s: %v", api.Channel(), err))
 			if isChannelNotFound(err) {
 				logChannelNotFoundOpenRetry(err)
 			} else {
 				log.Errorw("encountered recoverable error when opening Windows Event Log", "error", err)
+=======
+		if !isRecoverable(err, api.IsFile()) {
+			return false
+		}
+		reporter.UpdateStatus(status.Degraded, fmt.Sprintf("Retrying to open %s: %v", api.Channel(), err))
+		if isChannelNotFound(err) {
+			logChannelNotFoundOpenRetry(err)
+		} else {
+			log.Errorw("encountered recoverable error when opening Windows Event Log", "error", err)
+		}
+		return true
+	})
+
+	readErrHandler := newExponentialLimitedBackoff(log, readRetryInitialDelay, retryMaxDelay, after, func(err error) bool {
+		if mustIgnoreError(err, api) {
+			log.Warnw("ignoring read error", "error", err, "channel", api.Channel())
+			if resetErr := api.Reset(); resetErr != nil {
+				log.Errorw("error resetting Windows Event Log handle", "error", resetErr)
+>>>>>>> 93c5ab9 (winlogbeat/eventlog: log stale bookmark recovery and reduce recovery delays (#55050))
 			}
 			return true
 		}
@@ -152,14 +201,27 @@ runLoop:
 			}
 
 			if len(records) == 0 {
-				_ = timed.Wait(cancelCtx, time.Second)
+				select {
+				case <-cancelCtx.Done():
+				case <-after(time.Second):
+				}
 				continue
 			}
 
+<<<<<<< HEAD
 			if err := publisher.Publish(records); err != nil {
 				reporter.UpdateStatus(status.Failed, fmt.Sprintf("Publisher error: %v", err))
 				return err
 			}
+=======
+			// A read that returns records shows that the reader has recovered.
+			// Start the next backoff at the initial delay. Without this, each
+			// later error on a long-running reader stops reading for
+			// retryMaxDelay. An empty read does not reset the delay: it can
+			// come between two retries of a record ID gap or a render error,
+			// and those retries rely on the growing delay.
+			readErrHandler.reset()
+>>>>>>> 93c5ab9 (winlogbeat/eventlog: log stale bookmark recovery and reduce recovery delays (#55050))
 		}
 	}
 	reporter.UpdateStatus(status.Stopped, "")
@@ -171,14 +233,16 @@ type exponentialLimitedBackoff struct {
 	initialDelay     time.Duration
 	maxDelay         time.Duration
 	currentDelay     time.Duration
+	wait             func(d time.Duration) <-chan time.Time
 	backoffCondition func(error) bool
 }
 
-func newExponentialLimitedBackoff(log *logp.Logger, initialDelay, maxDelay time.Duration, errCondition func(error) bool) *exponentialLimitedBackoff {
+func newExponentialLimitedBackoff(log *logp.Logger, initialDelay, maxDelay time.Duration, wait func(d time.Duration) <-chan time.Time, errCondition func(error) bool) *exponentialLimitedBackoff {
 	b := &exponentialLimitedBackoff{
 		log:              log,
 		initialDelay:     initialDelay,
 		maxDelay:         maxDelay,
+		wait:             wait,
 		backoffCondition: errCondition,
 	}
 	b.reset()
@@ -194,7 +258,7 @@ func (b *exponentialLimitedBackoff) backoff(ctx context.Context, err error) bool
 	select {
 	case <-ctx.Done():
 		return false
-	case <-time.After(b.currentDelay):
+	case <-b.wait(b.currentDelay):
 		// Calculate the next delay, doubling it but not exceeding maxDelay
 		b.currentDelay = time.Duration(math.Min(float64(b.maxDelay), float64(b.currentDelay*2)))
 		return true
