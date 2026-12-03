@@ -35,11 +35,7 @@ import (
 	"golang.org/x/sys/windows/svc/eventlog"
 
 	conf "github.com/elastic/beats/v7/pkg/config"
-<<<<<<< HEAD
-=======
 	"github.com/elastic/beats/v7/pkg/logp"
-	"github.com/elastic/beats/v7/pkg/logp/logptest"
->>>>>>> 93c5ab9 (winlogbeat/eventlog: log stale bookmark recovery and reduce recovery delays (#55050))
 	"github.com/elastic/beats/v7/pkg/monitoring"
 	"github.com/elastic/beats/v7/winlogbeat/checkpoint"
 	"github.com/elastic/beats/v7/winlogbeat/sys/wineventlog"
@@ -334,7 +330,6 @@ func TestResetKeepsReducedBatchSize(t *testing.T) {
 	require.NoError(t, l.iterator.Close(), "closing the first iterator must succeed")
 	var err error
 	l.iterator, err = wineventlog.NewEventIterator(
-		l.log,
 		wineventlog.WithSubscriptionFactory(func() (wineventlog.EvtHandle, error) {
 			return l.open(l.lastRead)
 		}),
@@ -411,29 +406,29 @@ func setLogSize(t testing.TB, provider string, sizeBytes int) {
 	}
 }
 
-<<<<<<< HEAD
 func openLog(t testing.TB, state *checkpoint.EventLogState, config map[string]interface{}) EventLog {
-=======
-func openLog(t testing.TB, state *checkpoint.EventLogState, config map[string]any) EventLog {
-	return openLogWithLogger(t, logptest.NewTestingLogger(t, ""), state, config)
+	return openLogWithLogger(t, nil, state, config)
 }
 
 // openLogWithLogger is openLog with a given logger, for tests that check the
-// log output.
-func openLogWithLogger(t testing.TB, logger *logp.Logger, state *checkpoint.EventLogState, config map[string]any) EventLog {
->>>>>>> 93c5ab9 (winlogbeat/eventlog: log stale bookmark recovery and reduce recovery delays (#55050))
+// log output. newWinEventLog takes no logger on this branch, so the logger of
+// the reader is replaced before Open. A nil logger keeps the default one.
+func openLogWithLogger(t testing.TB, logger *logp.Logger, state *checkpoint.EventLogState, config map[string]interface{}) EventLog {
 	cfg, err := conf.NewConfigFrom(config)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-<<<<<<< HEAD
 	log, err := newWinEventLog(cfg)
-=======
-	log, err := newWinEventLog(cfg, logger)
->>>>>>> 93c5ab9 (winlogbeat/eventlog: log stale bookmark recovery and reduce recovery delays (#55050))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if logger != nil {
+		l, ok := log.(*winEventLog)
+		if !ok {
+			t.Fatal("the test needs the winEventLog implementation")
+		}
+		l.log = logger
 	}
 
 	var eventLogState checkpoint.EventLogState

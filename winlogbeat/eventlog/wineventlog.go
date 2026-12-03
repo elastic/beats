@@ -141,12 +141,8 @@ func newWinEventLog(options *conf.C) (EventLog, error) {
 		id:          id,
 		channelName: c.Name,
 		maxRead:     c.BatchReadSize,
-<<<<<<< HEAD
-		log:         logp.NewLogger("wineventlog").With("id", id),
-=======
 		batchSize:   c.BatchReadSize,
-		log:         logger.Named("wineventlog").With("id", id),
->>>>>>> 93c5ab9 (winlogbeat/eventlog: log stale bookmark recovery and reduce recovery delays (#55050))
+		log:         logp.NewLogger("wineventlog").With("id", id),
 	}
 
 	if c.XMLQuery != "" {
