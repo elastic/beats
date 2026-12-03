@@ -1164,7 +1164,7 @@ stack: beta 9.4.0
 
 OpenTelemetry tracing is activated using OTel-standard environment variables. You can use input settings to override the default span attribute redaction behavior.
 
-Trace export can also be turned off for the whole input with the `BEATS_OTEL_TRACES_DISABLE` environment variable, which is specific to {{beats}} and is not part of the OTel specification. It takes a comma-separated list of input names, and `cel` is the value that applies to this input:
+To turn off trace export for this input, set the `BEATS_OTEL_TRACES_DISABLE` environment variable. This variable is specific to {{beats}} and isn't part of the OTel specification. It takes a comma-separated list of input names, matched exactly and case-sensitively. For this input, include `cel`:
 
 ```sh
 export BEATS_OTEL_TRACES_DISABLE="cel"
