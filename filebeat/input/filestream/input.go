@@ -412,7 +412,7 @@ func waitGracePeriod(
 				return false, ctx.Cancelation.Err()
 			case <-checkIntervalTickerChan:
 				canDelete, err := canDeleteFile(logger, path, st.Offset, openFi, resolvedPath, statFn)
-				if err != nil && !canDelete {
+				if !canDelete || err != nil {
 					return false, err
 				}
 			case <-graceTimerChan:
