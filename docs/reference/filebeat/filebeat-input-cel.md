@@ -1574,7 +1574,16 @@ stack: ga 9.7+
 ::::{include} /reference/_snippets/filebeat-request-tracer-masking.md
 ::::
 
-The tracer also masks, in headers, URLs, and request and response bodies of any type, the values of the `auth.basic.password`, `auth.token.value`, `auth.digest.password`, `auth.oauth2.client.secret`, `auth.oauth2.password`, `auth.aws.secret_access_key`, `auth.aws.session_token` and `auth.jwt.client.secret` settings, the values in `secret_state`, and the values of the fields in the `state` setting that `redact.fields` names, if they are at least eight characters long. It does not know values that the program fetches while it runs.
+The tracer also masks the values of these settings wherever they appear in the trace, including in headers, URLs, and request and response bodies of any type, if they are at least eight characters long:
+
+- `auth.basic.password`, `auth.digest.password`, and `auth.token.value`
+- `auth.oauth2.client.secret` and `auth.oauth2.password`
+- `auth.aws.secret_access_key` and `auth.aws.session_token`
+- `auth.jwt.client.secret`
+- Every value in `secret_state`
+- The values of the fields in the `state` setting that `redact.fields` lists
+
+The tracer does not know values that the program fetches while it runs.
 
 ::::{include} /reference/_snippets/filebeat-request-tracer-secret-masking.md
 ::::
