@@ -7,10 +7,19 @@
 package billing
 
 import (
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/consumption/armconsumption"
+	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/costmanagement/armcostmanagement"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
+
+	"github.com/elastic/beats/v7/metricbeat/mb"
+	mbtest "github.com/elastic/beats/v7/metricbeat/mb/testing"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/x-pack/metricbeat/module/azure"
 )
 
 func TestUsagePeriodFrom(t *testing.T) {
@@ -76,5 +85,130 @@ func TestForecastPeriodFrom(t *testing.T) {
 
 		assert.Equal(t, expectedStartTime, actualStartTime)
 		assert.Equal(t, expectedEndTime, actualEndTime)
+	})
+}
+
+// legacyUsageDetail returns a minimal legacy usage detail with the given ID.
+func legacyUsageDetail(id string) *armconsumption.LegacyUsageDetail {
+	kind := armconsumption.UsageDetailsKindLegacy
+	return &armconsumption.LegacyUsageDetail{
+		ID:         &id,
+		Kind:       &kind,
+		Properties: &armconsumption.LegacyUsageDetailProperties{},
+	}
+}
+
+// forecastResult returns a forecast QueryResult with one actual cost row.
+func forecastResult() armcostmanagement.QueryResult {
+	return armcostmanagement.QueryResult{
+		Properties: &armcostmanagement.QueryProperties{
+			Columns: []*armcostmanagement.QueryColumn{
+				column("Cost", "Number"),
+				column("UsageDate", "Number"),
+				column("CostStatus", "String"),
+				column("Currency", "String"),
+			},
+			Rows: [][]any{{float64(1), float64(20261001), "Actual", "USD"}},
+		},
+	}
+}
+
+// closingReporter is a reporter that is closed after accepting limit events.
+type closingReporter struct {
+	mbtest.CapturingReporterV2
+	limit int
+}
+
+func (r *closingReporter) Event(event mb.Event) bool {
+	if len(r.GetEvents()) >= r.limit {
+		return false
+	}
+	return r.CapturingReporterV2.Event(event)
+}
+
+func TestFetch(t *testing.T) {
+	pages := [][]armconsumption.UsageDetailClassification{
+		{legacyUsageDetail("a"), legacyUsageDetail("b")},
+		{legacyUsageDetail("c")},
+	}
+
+	newMetricSet := func(t *testing.T, m *MockService) *MetricSet {
+		logger := logptest.NewTestingLogger(t, "")
+		client := NewMockClient(logger)
+		client.Config = azure.Config{SubscriptionId: "sub", BillingUsageLookback: 24 * time.Hour, BillingForecastWindow: 30 * 24 * time.Hour}
+		client.BillingService = m
+		return &MetricSet{client: client, log: logger}
+	}
+
+	countUsage := func(events []mb.Event) (usage, forecast int) {
+		for _, e := range events {
+			if ok, _ := e.MetricSetFields.HasKey("billing_period_id"); ok {
+				usage++
+			} else {
+				forecast++
+			}
+		}
+		return usage, forecast
+	}
+
+	t.Run("publishes every page and the forecast", func(t *testing.T) {
+		m := &MockService{}
+		m.On("GetUsageDetails", "subscriptions/sub", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(pages, nil)
+		m.On("GetForecast", "subscriptions/sub", mock.Anything, mock.Anything).Return(forecastResult(), nil)
+		reporter := &mbtest.CapturingReporterV2{}
+
+		err := newMetricSet(t, m).Fetch(reporter)
+		assert.NoError(t, err, "no error is expected")
+		usage, forecast := countUsage(reporter.GetEvents())
+		assert.Equal(t, 3, usage, "all usage rows of all pages must be published")
+		assert.Equal(t, 1, forecast, "the forecast must be published")
+
+		fetchIDs := map[any]struct{}{}
+		for _, e := range reporter.GetEvents() {
+			id, _ := e.MetricSetFields.GetValue("fetch_id")
+			fetchIDs[id] = struct{}{}
+		}
+		assert.Len(t, fetchIDs, 1, "every event of the fetch must share one fetch_id")
+		m.AssertExpectations(t)
+	})
+
+	t.Run("keeps published pages and the forecast when a later page fails", func(t *testing.T) {
+		m := &MockService{}
+		m.On("GetUsageDetails", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(pages, errors.New("429 too many requests"))
+		m.On("GetForecast", mock.Anything, mock.Anything, mock.Anything).Return(forecastResult(), nil)
+		reporter := &mbtest.CapturingReporterV2{}
+
+		err := newMetricSet(t, m).Fetch(reporter)
+		assert.ErrorContains(t, err, "429 too many requests", "the page error must be returned")
+		usage, forecast := countUsage(reporter.GetEvents())
+		assert.Equal(t, 3, usage, "pages read before the error must be published")
+		assert.Equal(t, 1, forecast, "the forecast must be published despite the usage details error")
+		m.AssertExpectations(t)
+	})
+
+	t.Run("keeps usage details when the forecast fails", func(t *testing.T) {
+		m := &MockService{}
+		m.On("GetUsageDetails", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(pages, nil)
+		m.On("GetForecast", mock.Anything, mock.Anything, mock.Anything).Return(armcostmanagement.QueryResult{}, errors.New("forecast unavailable"))
+		reporter := &mbtest.CapturingReporterV2{}
+
+		err := newMetricSet(t, m).Fetch(reporter)
+		assert.ErrorContains(t, err, "forecast unavailable", "the forecast error must be returned")
+		usage, forecast := countUsage(reporter.GetEvents())
+		assert.Equal(t, 3, usage, "usage rows must be published despite the forecast error")
+		assert.Equal(t, 0, forecast, "no forecast event is expected")
+		m.AssertExpectations(t)
+	})
+
+	t.Run("stops when the reporter is closed", func(t *testing.T) {
+		m := &MockService{}
+		m.On("GetUsageDetails", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(pages, nil)
+		reporter := &closingReporter{limit: 1}
+
+		err := newMetricSet(t, m).Fetch(reporter)
+		assert.NoError(t, err, "a closed reporter is not an error")
+		assert.Len(t, reporter.GetEvents(), 1, "no event is expected after the reporter is closed")
+		m.AssertNotCalled(t, "GetForecast", mock.Anything, mock.Anything, mock.Anything)
+		m.AssertExpectations(t)
 	})
 }

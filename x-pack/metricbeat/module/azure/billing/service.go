@@ -34,7 +34,8 @@ type Service interface {
 		metricType armconsumption.Metrictype,
 		startDate string,
 		endDate string,
-	) (armconsumption.UsageDetailsListResult, error)
+		onPage func(page []armconsumption.UsageDetailClassification) bool,
+	) error
 }
 
 // UsageService is a thin wrapper to the Usage Details API and the Forecast API from the Azure SDK for Go.
@@ -149,7 +150,11 @@ func (service *UsageService) GetForecast(
 	return queryResult.QueryResult, nil
 }
 
-// GetUsageDetails fetches the usage details for the given filters.
+// GetUsageDetails fetches the usage details for the given filters and passes
+// each page to onPage as soon as it arrives. It does not keep pages after
+// onPage returns, so memory use depends on the page size and not on the number
+// of usage rows in the scope and time range. Paging stops when onPage returns
+// false.
 func (service *UsageService) GetUsageDetails(
 	scope string,
 	expand string,
@@ -157,7 +162,8 @@ func (service *UsageService) GetUsageDetails(
 	metrictype armconsumption.Metrictype,
 	startDate string,
 	endDate string,
-) (armconsumption.UsageDetailsListResult, error) {
+	onPage func(page []armconsumption.UsageDetailClassification) bool,
+) error {
 	pager := service.usageDetailsClient.NewListPager(scope, &armconsumption.UsageDetailsClientListOptions{
 		Expand:    &expand,
 		Filter:    &filter,
@@ -166,16 +172,16 @@ func (service *UsageService) GetUsageDetails(
 		EndDate:   &endDate,
 	})
 
-	usageDetails := armconsumption.UsageDetailsListResult{}
-
 	for pager.More() {
 		nextPage, err := pager.NextPage(service.context)
 		if err != nil {
-			return armconsumption.UsageDetailsListResult{}, err
+			return err
 		}
 
-		usageDetails.Value = append(usageDetails.Value, nextPage.Value...)
+		if !onPage(nextPage.Value) {
+			return nil
+		}
 	}
 
-	return usageDetails, nil
+	return nil
 }

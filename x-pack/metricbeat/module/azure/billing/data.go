@@ -22,134 +22,124 @@ import (
 	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
-// EventsMapping maps the usage details and forecast data to a list of metricbeat events to
-// send to Elasticsearch.
-func EventsMapping(
-	subscriptionId string,
-	results Usage,
+// UsageDetailsEvents maps one page of usage details to metricbeat events.
+//
+// Rows in an unsupported format are skipped, and an error reporting how many
+// were skipped is returned along with the events of the other rows.
+func UsageDetailsEvents(
+	usageDetails []armconsumption.UsageDetailClassification,
+	scope string,
 	timeOpts TimeIntervalOptions,
 	fetch FetchContext,
-	logger *logp.Logger,
 ) ([]mb.Event, error) {
-	events := make([]mb.Event, 0, len(results.UsageDetails))
+	events := make([]mb.Event, 0, len(usageDetails))
+	unsupported := 0
 
-	//
-	// Usage Details
-	//
+	for _, ud := range usageDetails {
+		// All events of a fetch share its timestamp, so that they can be
+		// grouped back into the fetch they came from.
+		event := mb.Event{Timestamp: fetch.Time}
 
-	if len(results.UsageDetails) > 0 {
-		for _, ud := range results.UsageDetails {
-			// All events of a fetch share its timestamp, so that they can be
-			// grouped back into the fetch they came from.
-			event := mb.Event{Timestamp: fetch.Time}
-
-			// shared fields
-			event.RootFields = mapstr.M{
-				"cloud.provider": "azure",
-			}
-
-			switch usageDetails := ud.(type) {
-			case *armconsumption.LegacyUsageDetail:
-				//
-				// legacy data format
-				//
-
-				legacy := usageDetails
-
-				event.ModuleFields = mapstr.M{
-					"subscription_id":   legacy.Properties.SubscriptionID,
-					"subscription_name": legacy.Properties.SubscriptionName,
-					"resource": mapstr.M{
-						"name":  legacy.Properties.ResourceName,
-						"type":  legacy.Properties.ConsumedService,
-						"group": legacy.Properties.ResourceGroup,
-					},
-				}
-				if len(legacy.Tags) > 0 {
-					_, _ = event.ModuleFields.Put("resource.tags", legacy.Tags)
-				}
-
-				event.MetricSetFields = mapstr.M{
-					// original fields
-					"billing_period_id": legacy.ID,
-					"product":           legacy.Properties.Product,
-					"pretax_cost":       legacy.Properties.Cost,
-					"currency":          legacy.Properties.BillingCurrency,
-					"department_name":   legacy.Properties.InvoiceSection,
-					"account_name":      legacy.Properties.BillingAccountName,
-					"usage_start":       timeOpts.usageStart,
-					"usage_end":         timeOpts.usageEnd,
-
-					// additional fields
-					"usage_date": legacy.Properties.Date, // Date for the usage record.
-					"account_id": legacy.Properties.BillingAccountID,
-					"unit_price": legacy.Properties.UnitPrice,
-					"quantity":   legacy.Properties.Quantity,
-				}
-				_, _ = event.RootFields.Put("cloud.region", legacy.Properties.ResourceLocation)
-				_, _ = event.RootFields.Put("cloud.instance.name", legacy.Properties.ResourceName)
-				_, _ = event.RootFields.Put("cloud.instance.id", legacy.Properties.ResourceID)
-			case *armconsumption.ModernUsageDetail:
-				//
-				// modern data format
-				//
-
-				modern := usageDetails
-
-				event.ModuleFields = mapstr.M{
-					"subscription_id":   modern.Properties.SubscriptionGUID,
-					"subscription_name": modern.Properties.SubscriptionName,
-					"resource": mapstr.M{
-						"name":  getResourceNameFromPath(*modern.Properties.InstanceName),
-						"type":  modern.Properties.ConsumedService,
-						"group": strings.ToLower(*modern.Properties.ResourceGroup),
-					},
-				}
-				if len(modern.Tags) > 0 {
-					_, _ = event.ModuleFields.Put("resource.tags", modern.Tags)
-				}
-
-				event.MetricSetFields = mapstr.M{
-					// original fields
-					"billing_period_id": modern.ID,
-					"product":           modern.Properties.Product,
-					"pretax_cost":       modern.Properties.CostInBillingCurrency,
-					"currency":          modern.Properties.BillingCurrencyCode,
-					"department_name":   modern.Properties.InvoiceSectionName,
-					"account_name":      modern.Properties.BillingAccountName,
-					"usage_start":       timeOpts.usageStart,
-					"usage_end":         timeOpts.usageEnd,
-
-					// additional fields
-					"usage_date": modern.Properties.Date, // Date for the usage record.
-					"account_id": modern.Properties.BillingAccountID,
-					"unit_price": modern.Properties.UnitPrice,
-					"quantity":   modern.Properties.Quantity,
-				}
-				_, _ = event.RootFields.Put("cloud.region", modern.Properties.ResourceLocation)
-			default:
-				return events, errors.New("unsupported usage details format: not legacy nor modern")
-			}
-
-			// Fetch identity and the scope the data was queried for, shared by
-			// every event of the run.
-			_, _ = event.MetricSetFields.Put("fetch_id", fetch.ID)
-			_, _ = event.MetricSetFields.Put("scope", results.Scope)
-
-			events = append(events, event)
+		// shared fields
+		event.RootFields = mapstr.M{
+			"cloud.provider": "azure",
 		}
+
+		switch usageDetails := ud.(type) {
+		case *armconsumption.LegacyUsageDetail:
+			//
+			// legacy data format
+			//
+
+			legacy := usageDetails
+
+			event.ModuleFields = mapstr.M{
+				"subscription_id":   legacy.Properties.SubscriptionID,
+				"subscription_name": legacy.Properties.SubscriptionName,
+				"resource": mapstr.M{
+					"name":  legacy.Properties.ResourceName,
+					"type":  legacy.Properties.ConsumedService,
+					"group": legacy.Properties.ResourceGroup,
+				},
+			}
+			if len(legacy.Tags) > 0 {
+				_, _ = event.ModuleFields.Put("resource.tags", legacy.Tags)
+			}
+
+			event.MetricSetFields = mapstr.M{
+				// original fields
+				"billing_period_id": legacy.ID,
+				"product":           legacy.Properties.Product,
+				"pretax_cost":       legacy.Properties.Cost,
+				"currency":          legacy.Properties.BillingCurrency,
+				"department_name":   legacy.Properties.InvoiceSection,
+				"account_name":      legacy.Properties.BillingAccountName,
+				"usage_start":       timeOpts.usageStart,
+				"usage_end":         timeOpts.usageEnd,
+
+				// additional fields
+				"usage_date": legacy.Properties.Date, // Date for the usage record.
+				"account_id": legacy.Properties.BillingAccountID,
+				"unit_price": legacy.Properties.UnitPrice,
+				"quantity":   legacy.Properties.Quantity,
+			}
+			_, _ = event.RootFields.Put("cloud.region", legacy.Properties.ResourceLocation)
+			_, _ = event.RootFields.Put("cloud.instance.name", legacy.Properties.ResourceName)
+			_, _ = event.RootFields.Put("cloud.instance.id", legacy.Properties.ResourceID)
+		case *armconsumption.ModernUsageDetail:
+			//
+			// modern data format
+			//
+
+			modern := usageDetails
+
+			event.ModuleFields = mapstr.M{
+				"subscription_id":   modern.Properties.SubscriptionGUID,
+				"subscription_name": modern.Properties.SubscriptionName,
+				"resource": mapstr.M{
+					"name":  getResourceNameFromPath(*modern.Properties.InstanceName),
+					"type":  modern.Properties.ConsumedService,
+					"group": strings.ToLower(*modern.Properties.ResourceGroup),
+				},
+			}
+			if len(modern.Tags) > 0 {
+				_, _ = event.ModuleFields.Put("resource.tags", modern.Tags)
+			}
+
+			event.MetricSetFields = mapstr.M{
+				// original fields
+				"billing_period_id": modern.ID,
+				"product":           modern.Properties.Product,
+				"pretax_cost":       modern.Properties.CostInBillingCurrency,
+				"currency":          modern.Properties.BillingCurrencyCode,
+				"department_name":   modern.Properties.InvoiceSectionName,
+				"account_name":      modern.Properties.BillingAccountName,
+				"usage_start":       timeOpts.usageStart,
+				"usage_end":         timeOpts.usageEnd,
+
+				// additional fields
+				"usage_date": modern.Properties.Date, // Date for the usage record.
+				"account_id": modern.Properties.BillingAccountID,
+				"unit_price": modern.Properties.UnitPrice,
+				"quantity":   modern.Properties.Quantity,
+			}
+			_, _ = event.RootFields.Put("cloud.region", modern.Properties.ResourceLocation)
+		default:
+			unsupported++
+			continue
+		}
+
+		// Fetch identity and the scope the data was queried for, shared by
+		// every event of the run.
+		_, _ = event.MetricSetFields.Put("fetch_id", fetch.ID)
+		_, _ = event.MetricSetFields.Put("scope", scope)
+
+		events = append(events, event)
 	}
 
-	//
-	// Forecasts
-	//
-
-	forecastsEvents, err := getEventsFromQueryResult(results.Forecasts, subscriptionId, results.Scope, fetch, logger)
-	if err != nil {
-		return events, err
+	if unsupported > 0 {
+		return events, fmt.Errorf("skipped %d usage details in an unsupported format: not legacy nor modern", unsupported)
 	}
-
-	events = append(events, forecastsEvents...)
 
 	return events, nil
 }

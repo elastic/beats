@@ -84,11 +84,6 @@ func TestEventMapping(t *testing.T) {
 		},
 	}
 
-	var usage = Usage{
-		UsageDetails: []armconsumption.UsageDetailClassification{legacy},
-		Forecasts:    forecastQueryResult,
-	}
-
 	//
 	// Run the tests
 	//
@@ -101,11 +96,14 @@ func TestEventMapping(t *testing.T) {
 		forecastEnd:   forecastEnd,
 	}
 
-	usage.Scope = "/providers/Microsoft.Billing/departments/123"
+	scope := "/providers/Microsoft.Billing/departments/123"
 	fetch := FetchContext{ID: "fetch-1", Time: time.Date(2026, 10, 5, 0, 6, 10, 0, time.UTC)}
 
-	events, err := EventsMapping("sub", usage, opts, fetch, logger)
+	events, err := UsageDetailsEvents([]armconsumption.UsageDetailClassification{legacy}, scope, opts, fetch)
 	assert.NoError(t, err)
+	forecastEvents, err := getEventsFromQueryResult(forecastQueryResult, "sub", scope, fetch, logger)
+	assert.NoError(t, err)
+	events = append(events, forecastEvents...)
 	assert.Len(t, events, 3)
 
 	//
@@ -164,6 +162,19 @@ func TestEventMapping(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestUsageDetailsEventsSkipsUnsupportedRows(t *testing.T) {
+	fetch := FetchContext{ID: "fetch-1", Time: time.Date(2026, 10, 5, 0, 6, 10, 0, time.UTC)}
+	page := []armconsumption.UsageDetailClassification{
+		legacyUsageDetail("a"),
+		&armconsumption.UsageDetail{}, // neither legacy nor modern
+		legacyUsageDetail("b"),
+	}
+
+	events, err := UsageDetailsEvents(page, "subscriptions/sub", TimeIntervalOptions{}, fetch)
+	assert.EqualError(t, err, "skipped 1 usage details in an unsupported format: not legacy nor modern", "the skipped row must be reported")
+	assert.Len(t, events, 2, "the supported rows must still be mapped")
 }
 
 func TestGetEventsFromQueryResult(t *testing.T) {
