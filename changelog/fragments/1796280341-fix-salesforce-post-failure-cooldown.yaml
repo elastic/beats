@@ -1,0 +1,5 @@
+kind: bug-fix
+summary: Make Filebeat Salesforce input post-failure tick suppression immune to timer jitter.
+component: filebeat
+pr: https://github.com/elastic/beats/pull/55092
+issue: https://github.com/elastic/beats/issues/52448
