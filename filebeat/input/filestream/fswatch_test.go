@@ -42,7 +42,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zapcore"
 
-	inputfile "github.com/elastic/beats/v7/filebeat/input/file"
 	loginp "github.com/elastic/beats/v7/filebeat/input/filestream/internal/input-logfile"
 	"github.com/elastic/beats/v7/libbeat/common/file"
 	"github.com/elastic/beats/v7/libbeat/common/match"
@@ -3170,63 +3169,6 @@ func TestGetIngestTarget(t *testing.T) {
 			"walk must skip symlinked baseDir when symlinks are disabled",
 		)
 	})
-}
-
-// TODO: move it to filebeat/input/file
-func TestEvalSymlinkPath(t *testing.T) {
-	base := t.TempDir()
-	regularFile := filepath.Join(base, "sub", "app.log")
-	require.NoError(
-		t,
-		os.MkdirAll(filepath.Dir(regularFile), 0o700),
-		"must create parent directory",
-	)
-	require.NoError(
-		t,
-		os.WriteFile(regularFile, []byte("log"), 0o600),
-		"must write regular file",
-	)
-
-	resolved, isSymlink, err := inputfile.EvalSymlinkPath(regularFile)
-	require.NoError(t, err, "EvalSymlinkPath must succeed on regular file")
-	assert.False(
-		t,
-		isSymlink,
-		"regular file under t.TempDir must not be flagged as symlink",
-	)
-	assert.Equal(
-		t,
-		regularFile,
-		resolved,
-		"non-symlink path must be returned unchanged",
-	)
-
-	symlinkDir := filepath.Join(base, "link")
-	require.NoError(
-		t,
-		os.Symlink(filepath.Dir(regularFile), symlinkDir),
-		"must create directory symlink",
-	)
-	viaSymlinkDir := filepath.Join(symlinkDir, "app.log")
-	resolved, isSymlink, err = inputfile.EvalSymlinkPath(viaSymlinkDir)
-	require.NoError(
-		t,
-		err,
-		"EvalSymlinkPath must succeed on file inside symlinked directory",
-	)
-	assert.True(
-		t,
-		isSymlink,
-		"file under symlinked directory must be flagged as symlink",
-	)
-	expectedResolved, err := filepath.EvalSymlinks(regularFile)
-	require.NoError(t, err, "EvalSymlinks must succeed on regular file")
-	assert.Equal(
-		t,
-		expectedResolved,
-		resolved,
-		"resolved path must match symlink target",
-	)
 }
 
 func TestToFileDescriptor_TooSmallFile_NoFileOpen(t *testing.T) {

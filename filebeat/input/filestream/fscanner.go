@@ -985,8 +985,7 @@ func (s *fileScanner) getIngestTarget(filename string, dirIsSymlink ...bool) (it
 
 		it.originalFilename, err = filepath.EvalSymlinks(it.filename)
 		if err != nil {
-			s.log.Debugf("finding path to original file has failed %s: %+v", it.filename, err)
-			it.originalFilename = it.filename
+			return it, fmt.Errorf("failed to resolve symlink %q: %w", it.filename, err)
 		}
 
 		if s.isFileExcluded(it.originalFilename) {

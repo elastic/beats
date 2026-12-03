@@ -1,0 +1,83 @@
+// Licensed to Elasticsearch B.V. under one or more contributor
+// license agreements. See the NOTICE file distributed with
+// this work for additional information regarding copyright
+// ownership. Elasticsearch B.V. licenses this file to you under
+// the Apache License, Version 2.0 (the "License"); you may
+// not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+package file
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestEvalSymlinkPath(t *testing.T) {
+	base := t.TempDir()
+	regularFile := filepath.Join(base, "sub", "app.log")
+	require.NoError(
+		t,
+		os.MkdirAll(filepath.Dir(regularFile), 0o700),
+		"must create parent directory",
+	)
+	require.NoError(
+		t,
+		os.WriteFile(regularFile, []byte("log"), 0o600),
+		"must write regular file",
+	)
+
+	resolved, isSymlink, err := EvalSymlinkPath(regularFile)
+	require.NoError(t, err, "EvalSymlinkPath must succeed on regular file")
+	assert.False(
+		t,
+		isSymlink,
+		"regular file under t.TempDir must not be flagged as symlink",
+	)
+	assert.Equal(
+		t,
+		regularFile,
+		resolved,
+		"non-symlink path must be returned unchanged",
+	)
+
+	symlinkDir := filepath.Join(base, "link")
+	require.NoError(
+		t,
+		os.Symlink(filepath.Dir(regularFile), symlinkDir),
+		"must create directory symlink",
+	)
+	viaSymlinkDir := filepath.Join(symlinkDir, "app.log")
+	resolved, isSymlink, err = EvalSymlinkPath(viaSymlinkDir)
+	require.NoError(
+		t,
+		err,
+		"EvalSymlinkPath must succeed on file inside symlinked directory",
+	)
+	assert.True(
+		t,
+		isSymlink,
+		"file under symlinked directory must be flagged as symlink",
+	)
+	expectedResolved, err := filepath.EvalSymlinks(regularFile)
+	require.NoError(t, err, "EvalSymlinks must succeed on regular file")
+	assert.Equal(
+		t,
+		expectedResolved,
+		resolved,
+		"resolved path must match symlink target",
+	)
+}
