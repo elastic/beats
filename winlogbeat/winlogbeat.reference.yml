@@ -30,8 +30,8 @@
 # dictionaries.
 #
 # The supported keys are name, id, xml_query, tags, fields, fields_under_root,
-# forwarded, ignore_older, level, event_id, provider, include_xml, and 
-# ignore_missing_channel.
+# forwarded, ignore_older, level, event_id, provider, include_xml,
+# ignore_missing_channel, and start_position.
 # The xml_query key requires an id and must not be used with the name,
 # ignore_older, level, event_id, or provider keys. Please visit the
 # documentation for the complete details of each option. Query filters in
@@ -336,7 +336,7 @@ output.elasticsearch:
 
   # Array of hosts to connect to.
   # Scheme and port can be left out and will be set to the default (http and 9200)
-  # In case you specify and additional path, the scheme is required: http://localhost:9200/path
+  # In case you specify an additional path, the scheme is required: http://localhost:9200/path
   # IPv6 addresses should always be defined as: https://[2001:db8::1]:9200
   hosts: ["localhost:9200"]
 
@@ -1282,7 +1282,7 @@ setup.kibana:
 
   # Kibana Host
   # Scheme and port can be left out and will be set to the default (http and 5601)
-  # In case you specify and additional path, the scheme is required: http://localhost:5601/path
+  # In case you specify an additional path, the scheme is required: http://localhost:5601/path
   # IPv6 addresses should always be defined as: https://[2001:db8::1]:5601
   #host: "localhost:5601"
 
@@ -1438,7 +1438,7 @@ logging.files:
 # sensitive information) together with other log messages, a different
 # log file, only for log entries containing raw events, is used. It will
 # use the same level, selectors and all other configurations from the
-# default logger, but it will have it's own file configuration.
+# default logger, but it will have its own file configuration.
 #
 # Having a different log file for raw events also prevents event data
 # from drowning out the regular log files.

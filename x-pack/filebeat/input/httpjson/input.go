@@ -11,9 +11,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -31,16 +33,15 @@ import (
 	"github.com/elastic/beats/v7/libbeat/feature"
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/libbeat/statestore"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/monitoring"
+	"github.com/elastic/beats/v7/pkg/transport"
+	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/internal/httplog"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/internal/httpmon"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/internal/private"
 	"github.com/elastic/beats/v7/x-pack/libbeat/common/aws"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/monitoring"
-	"github.com/elastic/elastic-agent-libs/transport"
-	"github.com/elastic/elastic-agent-libs/transport/httpcommon"
-	"github.com/elastic/go-concert/ctxtool"
 	"github.com/elastic/go-concert/timed"
 )
 
@@ -104,7 +105,7 @@ func (r redact) MarshalLogObject(enc zapcore.ObjectEncoder) error {
 }
 
 // mapstrM is a non-mutating version of mapstr.M.
-// See https://github.com/elastic/elastic-agent-libs/issues/232.
+// See https://github.com/elastic/beats/v7/pkg/issues/232.
 type mapstrM mapstr.M
 
 // MarshalLogObject implements the zapcore.ObjectMarshaler interface and allows
@@ -175,7 +176,7 @@ func run(ctx v2.Context, cfg config, pub inputcursor.Publisher, crsr *inputcurso
 	ctx.UpdateStatus(status.Configuring, "")
 
 	log := ctx.Logger.With("input_url", cfg.Request.URL)
-	stdCtx := ctxtool.FromCanceller(ctx.Cancelation)
+	stdCtx := ctx.Cancelation
 
 	if cfg.Request.Tracer != nil {
 		resolved, err := httplog.ResolveTraceFilename(ctx.Agent.Paths, inputName, ctx.IDWithoutName, cfg.Request.Tracer.Filename)
@@ -304,7 +305,7 @@ func newHTTPClient(ctx context.Context, authCfg *authConfig, requestCfg *request
 	)
 	switch {
 	case authCfg.AWS.IsEnabled():
-		client, err = newNetHTTPClient(ctx, requestCfg, log, reg)
+		client, err = newNetHTTPClient(ctx, requestCfg, authCfg.sensitiveHeaders(), log, reg)
 		if err != nil {
 			log.Errorw("creation of initial http client failed", "error", err)
 			return nil, err
@@ -318,7 +319,7 @@ func newHTTPClient(ctx context.Context, authCfg *authConfig, requestCfg *request
 		}
 		client.Transport = tr
 	case authCfg.File.isEnabled():
-		client, err = newNetHTTPClient(ctx, requestCfg, log, reg)
+		client, err = newNetHTTPClient(ctx, requestCfg, authCfg.sensitiveHeaders(), log, reg)
 		if err != nil {
 			return nil, err
 		}
@@ -330,7 +331,7 @@ func newHTTPClient(ctx context.Context, authCfg *authConfig, requestCfg *request
 	case authCfg.OAuth2.isEnabled():
 		client = authCfg.OAuth2.prepared
 		if client == nil {
-			client, err = newNetHTTPClient(ctx, requestCfg, log, reg)
+			client, err = newNetHTTPClient(ctx, requestCfg, authCfg.sensitiveHeaders(), log, reg)
 			if err != nil {
 				return nil, err
 			}
@@ -341,7 +342,7 @@ func newHTTPClient(ctx context.Context, authCfg *authConfig, requestCfg *request
 			authCfg.OAuth2.prepared = client
 		}
 	default:
-		client, err = newNetHTTPClient(ctx, requestCfg, log, reg)
+		client, err = newNetHTTPClient(ctx, requestCfg, authCfg.sensitiveHeaders(), log, reg)
 		if err != nil {
 			return nil, err
 		}
@@ -369,7 +370,7 @@ func newHTTPClient(ctx context.Context, authCfg *authConfig, requestCfg *request
 	return &httpClient{client: client, limiter: limiter}, nil
 }
 
-func newNetHTTPClient(ctx context.Context, cfg *requestConfig, log *logp.Logger, reg *monitoring.Registry) (*http.Client, error) {
+func newNetHTTPClient(ctx context.Context, cfg *requestConfig, sensitive []string, log *logp.Logger, reg *monitoring.Registry) (*http.Client, error) {
 	netHTTPClient, err := cfg.Transport.Client(clientOptions(cfg.URL.URL, cfg.KeepAlive.settings(), log)...)
 	if err != nil {
 		return nil, err
@@ -390,7 +391,7 @@ func newNetHTTPClient(ctx context.Context, cfg *requestConfig, log *logp.Logger,
 		traceLogger := zap.New(core)
 
 		maxBodyLen := cfg.Tracer.MaxSize * 1e6 / 10 // 10% of file max
-		netHTTPClient.Transport = httplog.NewLoggingRoundTripper(netHTTPClient.Transport, traceLogger, maxBodyLen, []string{"Authorization"}, log)
+		netHTTPClient.Transport = httplog.NewLoggingRoundTripper(netHTTPClient.Transport, traceLogger, maxBodyLen, sensitive, log)
 	} else if cfg.Tracer != nil {
 		// We have a trace log name, but we are not enabled,
 		// so remove all trace logs we own.
@@ -471,11 +472,11 @@ func checkRedirect(config *requestConfig, log *logp.Logger) func(*http.Request, 
 
 		prev := via[len(via)-1] // previous request to get headers from
 
-		log.Debugf("http client: forwarding headers from previous request: %#v", prev.Header)
+		log.Debugf("http client: forwarding headers from previous request: %v", slices.Sorted(maps.Keys(prev.Header)))
 		req.Header = prev.Header.Clone() //nolint:gosec // G119: sensitive headers are removed below for cross-origin redirects via config.RedirectSensitiveHeaders
 
 		if req.URL.Host != prev.URL.Host || (prev.URL.Scheme == "https" && req.URL.Scheme == "http") {
-			for _, k := range config.RedirectSensitiveHeaders {
+			for _, k := range sensitiveHeaders(config.RedirectSensitiveHeaders) {
 				log.Debugf("http client: cross-origin redirect to %s: removing sensitive header %s", req.URL.Host, k)
 				req.Header.Del(k)
 			}
@@ -488,6 +489,22 @@ func checkRedirect(config *requestConfig, log *logp.Logger) func(*http.Request, 
 
 		return nil
 	}
+}
+
+// defaultSensitiveHeaders are removed on cross-origin redirects when
+// redirect.sensitive_headers is not configured. The default is applied here
+// rather than in defaultConfig because go-ucfg merges a configured list into
+// a default list element by element, so a configured list could not replace
+// the defaults and an empty list could not disable them.
+var defaultSensitiveHeaders = []string{"Authorization", "Proxy-Authorization", "Cookie"}
+
+// sensitiveHeaders returns the configured headers, or the defaults if the
+// option is unset. An empty, non-nil list disables stripping.
+func sensitiveHeaders(configured []string) []string {
+	if configured == nil {
+		return defaultSensitiveHeaders
+	}
+	return configured
 }
 
 func makeEvent(body mapstr.M) (beat.Event, error) {

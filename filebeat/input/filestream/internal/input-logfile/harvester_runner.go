@@ -25,11 +25,13 @@ import (
 	"sync"
 	"time"
 
+	"go.uber.org/zap"
+
 	inputv2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/management/status"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 // pollGracePeriod bounds how long an input's poll chain waits for one due source
@@ -90,6 +92,11 @@ type sourceState struct {
 	publisher *cursorPublisher
 	ctx       inputv2.Context
 	cancel    context.CancelFunc
+
+	// closedOffset is what finish reports to the observer for a source whose
+	// session failed to open, if hasClosedOffset is set.
+	closedOffset    int64
+	hasClosedOffset bool
 
 	// Runner bookkeeping, guarded by harvesterRunner.mu.
 	status         sourceStatus
@@ -420,11 +427,9 @@ func (g *harvesterRunner) setup(state *sourceState) error {
 	session, err := g.harvester.OpenSession(state.ctx, src, id, state.cursor, g.metrics)
 	if err != nil {
 		// Unnotified, the watcher never emits another event for an unchanged
-		// file, so a transient open failure (fd exhaustion) strands it. Notify
-		// before releasing the resource, while the cursor is still readable.
-		if offset, ok := cursorOffset(state.ctx.Logger, state.cursor); ok {
-			g.notifyObserver(state, offset)
-		}
+		// file, so a transient open failure (fd exhaustion) strands it. Read the
+		// offset before releasing the resource, while the cursor is still readable.
+		state.closedOffset, state.hasClosedOffset = cursorOffset(state.ctx.Logger, state.cursor)
 		_ = client.Close()
 		releaseResource(resource)
 		state.resource = nil
@@ -496,7 +501,7 @@ func (g *harvesterRunner) enqueue(ctx inputv2.Context, src Source) {
 	// for propagation.
 	hctx, cancel := context.WithCancel(context.Background())
 	ctx.Cancelation = hctx
-	ctx.Logger = ctx.Logger.With("source_file", src.LogPath())
+	ctx.Logger = ctx.Logger.WithLazy(zap.String("source_file", src.LogPath()))
 
 	state := &sourceState{
 		runner: g,
@@ -785,12 +790,10 @@ func (g *harvesterRunner) finish(state *sourceState) {
 	wasSetUp := state.setUp
 	g.mu.Unlock()
 
-	if state.session != nil {
-		g.notifyObserver(state, state.session.Offset())
-	}
-
 	log := state.ctx.Logger
+	offset, notify := state.closedOffset, state.hasClosedOffset
 	if state.session != nil {
+		offset, notify = state.session.Offset(), true
 		log.Debug("Closing reader of filestream")
 		_ = state.session.Close()
 	}
@@ -824,7 +827,9 @@ func (g *harvesterRunner) finish(state *sourceState) {
 
 	// Remove the source from the runner only after its resources are released,
 	// so anything that observes the removal (Restart's <-done wait, hasID) sees a
-	// fully torn-down source rather than one still closing its session. Releasing
+	// fully torn-down source rather than one still closing its session. The
+	// observer is told only after the removal too, because a Start prompted by
+	// the notification ignores a source that is still registered. Releasing
 	// the slot here (after the fd is closed) and promoting the next queued source
 	// keeps the open-files count at or below harvesterLimit at all times.
 	g.mu.Lock()
@@ -838,6 +843,10 @@ func (g *harvesterRunner) finish(state *sourceState) {
 		}
 	}
 	g.mu.Unlock()
+
+	if notify {
+		g.notifyObserver(state, offset)
+	}
 
 	close(state.done)
 

@@ -4,7 +4,7 @@ mapped_pages:
   - https://www.elastic.co/guide/en/beats/filebeat/current/filebeat-input-cel.html
 sub:
   mito_docs: https://pkg.go.dev/github.com/elastic/mito
-  mito_version: v1.28.0
+  mito_version: v1.29.0
 applies_to:
   stack: ga 8.6.0
   serverless: ga
@@ -25,6 +25,7 @@ This input supports:
     * {applies_to}`stack: ga 9.3.0` File
     * OAuth2
     * {applies_to}`stack: ga 9.3.0` AWS
+    * {applies_to}`stack: ga 9.5+` JWT
 
 * Retrieval at a configurable interval
 * Pagination
@@ -173,7 +174,7 @@ filebeat.inputs:
 - type: cel
   resource.url: https://example.com/api/export
   program: |
-    bytes(state.url.get(state.header).Body).as(body,
+    bytes(get(state.url).Body).as(body,
       body.stream_gzip().decode_json_stream_lazy().emit(e, e, state.cursor).as(r,
         has(r.error) ?
           {"events": [{"error": r.error}]}
@@ -189,6 +190,28 @@ filebeat.inputs:
 
 When emit encounters an error, the result map contains an `"error"` key. The example above checks for this with `has(r.error)` and returns an error object instead of advancing the cursor. This prevents the input from skipping past data that was not fully processed.
 
+
+### Example: Read a compressed tar archive
+
+```{applies_to}
+stack: ga 9.7+
+```
+
+Read every record in a tar archive of bzip2-compressed NDJSON files, where the archive is itself bzip2-compressed:
+
+```yaml
+filebeat.inputs:
+- type: cel
+  resource.url: https://example.com/api/archive.tar.bz2
+  program: |
+    bytes(get(state.url).Body).as(body,
+      body.stream_bzip2().stream_tar().stream_bzip2().decode_json_stream_lazy().emit(e, e).as(r,
+        {"events": []}
+      )
+    )
+```
+
+Use `stream_tar(<index>)` instead of `stream_tar()` to read a single entry. The index is zero-based and counts only regular files. Reading an entry reads and discards everything before it in the archive, so use the form without an index to process several entries. Entries are joined without a separator, so each one should be self-delimiting, as individually compressed files are.
 
 ## CEL extension libraries [_cel_extension_libraries]
 
@@ -240,6 +263,8 @@ As noted above the `cel` input provides functions, macros, and global variables 
 
 * [File]({{mito_docs}}@{{mito_version}}/lib#File) — the file extension is initialized with MIME handlers for "application/gzip", ["application/x-ndjson"]({{mito_docs}}@{{mito_version}}/lib#NDJSON), ["application/zip"]({{mito_docs}}@{{mito_version}}/lib#Zip), ["text/csv; header=absent"]({{mito_docs}}@{{mito_version}}/lib#CSVNoHeader), and ["text/csv; header=present"]({{mito_docs}}@{{mito_version}}/lib#CSVHeader).
 
+    {applies_to}`stack: ga 9.7+` The file extension also has MIME handlers for "application/x-bzip2" and ["application/x-tar"]({{mito_docs}}@{{mito_version}}/lib#Tar).
+
     * [Dir]({{mito_docs}}@{{mito_version}}/lib#hdr-Dir-File)
     * [File]({{mito_docs}}@{{mito_version}}/lib#hdr-File-File)
 
@@ -276,6 +301,8 @@ As noted above the `cel` input provides functions, macros, and global variables 
     * [Rate Limit]({{mito_docs}}@{{mito_version}}/lib#hdr-Rate_Limit-Limit)
 
 * [MIME]({{mito_docs}}@{{mito_version}}/lib#MIME) — the MIME extension is initialized with MIME handlers for "application/gzip", ["application/x-ndjson"]({{mito_docs}}@{{mito_version}}/lib#NDJSON), ["application/zip"]({{mito_docs}}@{{mito_version}}/lib#Zip), ["text/csv; header=absent"]({{mito_docs}}@{{mito_version}}/lib#CSVNoHeader), and ["text/csv; header=present"]({{mito_docs}}@{{mito_version}}/lib#CSVHeader).
+
+    {applies_to}`stack: ga 9.7+` The MIME extension also has MIME handlers for "application/x-bzip2" and ["application/x-tar"]({{mito_docs}}@{{mito_version}}/lib#Tar).
 
     * [MIME]({{mito_docs}}@{{mito_version}}/lib#hdr-MIME-MIME)
 
@@ -320,7 +347,11 @@ As noted above the `cel` input provides functions, macros, and global variables 
 
 * [Stream]({{mito_docs}}@{{mito_version}}/lib#Stream) — stream producers wrap decompression readers around in-memory bytes, returning an opaque stream value for use with lazy decode functions. {applies_to}`stack: ga 9.5+`
 
+    {applies_to}`stack: ga 9.7+` `stream_bzip2`, `stream_gzip`, and `stream_tar` also accept another stream as their receiver, so you can chain them. For example, you can decompress an archive, then read the files inside it.
+
+    * [stream_bzip2]({{mito_docs}}@{{mito_version}}/lib#hdr-stream_bzip2-Stream) {applies_to}`stack: ga 9.7+`
     * [stream_gzip]({{mito_docs}}@{{mito_version}}/lib#hdr-stream_gzip-Stream)
+    * [stream_tar]({{mito_docs}}@{{mito_version}}/lib#hdr-stream_tar-Stream) — the contents of one entry, selected by a zero-based index that counts only regular files, or of all regular file entries joined together. {applies_to}`stack: ga 9.7+`
     * [stream_zip]({{mito_docs}}@{{mito_version}}/lib#hdr-stream_zip-Stream)
 
 * [CSV]({{mito_docs}}@{{mito_version}}/lib#CSV) — lazy CSV stream decoders that produce rows on demand from a stream, bytes, or string value. {applies_to}`stack: ga 9.5+`
@@ -350,8 +381,9 @@ Additionally, it supports authentication via:
 * file-based headers {applies_to}`stack: ga 9.3+`
 * token authentication {applies_to}`stack: ga 9.1+`
 * AWS Authentication {applies_to}`stack: ga 9.3+`
+* JWT authentication {applies_to}`stack: ga 9.5+`
 
-As described in Mito's [HTTP]({{mito_docs}}@{{mito_version}}/lib#HTTP) documentation, configuration for Basic Authentication or token authentication will only affect direct HEAD, GET and POST method calls, not explicity constructed requests run with `.do_request()`. Configuration for Digest Authentication, file-based headers or OAuth2 will be used for all requests made from CEL.
+As described in Mito's [HTTP]({{mito_docs}}@{{mito_version}}/lib#HTTP) documentation, configuration for Basic Authentication or token authentication will only affect direct HEAD, GET and POST method calls, not explicity constructed requests run with `.do_request()`. Configuration for Digest Authentication, file-based headers, OAuth2 or JWT authentication will be used for all requests made from CEL.
 
 Example configurations with authentication:
 
@@ -616,7 +648,7 @@ filebeat.inputs:
 stack: ga 8.9.0
 ```
 
-XML documents may require additional type information to enable correct parsing and ingestion. This information can be provided as an XML Schema Definitions (XSD) for XML documents using the `xsd` option. The key under which the XSD information is provided is accessed via the `decode_xml` CEL extension.
+XML documents may require additional type information to enable correct parsing and ingestion. This information can be provided as an XML Schema Definition (XSD) for XML documents using the `xsd` option. The key under which the XSD information is provided is accessed via the `decode_xml` CEL extension.
 
 ```yaml
 filebeat.inputs:
@@ -1021,6 +1053,208 @@ The Demonstrating Proof-of-Possession private key PEM block for your Okta authen
 
 
 
+### `auth.jwt.enabled` [_auth_jwt_enabled]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+When set to `false`, disables the JWT authentication configuration. Default: `true`.
+
+::::{note}
+JWT authentication settings are disabled if either `enabled` is set to `false` or the `auth.jwt` section is missing. Only one kind of authentication can be enabled.
+::::
+
+
+### `auth.jwt.mode` [_auth_jwt_mode]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+How the signed JWT is used. Required. One of:
+
+* `direct`: the JWT is sent as the bearer token (`Authorization: Bearer <jwt>`). No token request is made. This is how Snowflake key-pair authentication works.
+* `grant`: the JWT is exchanged for an access token at `auth.jwt.token_url` using the OAuth2 JWT bearer grant (`grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`). This is how DocuSign and Box work.
+* `client_assertion`: the JWT authenticates the client to `auth.jwt.token_url`, which is asked for a token with the client credentials grant (`client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer`). This is how Okta service apps work.
+
+The access token or JWT is refreshed when it expires.
+
+In `grant` and `client_assertion` modes the first token is requested when the input starts, and the input fails to start if the request fails.
+
+The `iat` and `exp` claims of each JWT come from the clock of the host that runs Filebeat. In `grant` and `client_assertion` modes, if the token endpoint rejects the assertion with `invalid_grant` and its response has a `Date` header, the request is retried once with the time from that header, if that time is no more than 24 hours away from the local clock. If it is further away, the original error is returned. Nothing else corrects for a clock that differs from the server's: in `direct` mode, and when a server reports a bad assertion in another way, JWTs signed on a host with a clock that is too far out are rejected.
+
+::::{note}
+In `grant` and `client_assertion` modes, the token request and response bodies are written to the request trace log when `resource.tracer` is enabled. They contain the signed assertion, `client.secret` if it is set, and the access token.
+::::
+
+
+### `auth.jwt.private_key` [_auth_jwt_private_key]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+The private key used to sign the JWT, in PEM form. Required. These forms are supported:
+
+* PKCS#8, plain (`BEGIN PRIVATE KEY`) or encrypted (`BEGIN ENCRYPTED PRIVATE KEY`).
+* PKCS#1 RSA (`BEGIN RSA PRIVATE KEY`), as generated by DocuSign. It must not be encrypted.
+* SEC 1 elliptic curve (`BEGIN EC PRIVATE KEY`). It must not be encrypted.
+
+The older PEM encryption (a `Proc-Type: 4,ENCRYPTED` header) is not supported. To use such a key, convert it to encrypted PKCS#8, for example with `openssl pkcs8 -topk8 -v2 aes256`.
+
+The key is parsed when the input starts, so a bad key or passphrase is reported at startup.
+
+
+### `auth.jwt.passphrase` [_auth_jwt_passphrase]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+The passphrase for decrypting `auth.jwt.private_key` when it is an encrypted PKCS#8 key. Leave empty for unencrypted keys.
+
+
+### `auth.jwt.algorithm` [_auth_jwt_algorithm]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+The signing algorithm. One of `RS256`, `RS384`, `RS512`, `ES256`, `ES384` or `ES512`. The key must be of the matching type. Default: `RS256`.
+
+
+### `auth.jwt.key_id` [_auth_jwt_key_id]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+If set, added to the JWT header as the `kid` value.
+
+
+### `auth.jwt.lifetime` [_auth_jwt_lifetime]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+The time between the `iat` and `exp` claims of each JWT. In `direct` mode the default is `59m`, just under the one hour maximum that Snowflake accepts. In the other modes the JWT is used once to get a token, and the default is `45s`, just under the 60 second maximum that Box accepts.
+
+
+### `auth.jwt.jti` [_auth_jwt_jti]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+If `true`, a random `jti` claim is added to each JWT. Default: `false`.
+
+
+### `auth.jwt.claims` [_auth_jwt_claims]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+The claims of the JWT, as a map. `claims.iss` is required and must be a non-empty string. `iat`, `exp` and `jti` are set automatically and must not be included. In `grant` and `client_assertion` modes `aud` defaults to `auth.jwt.token_url`.
+
+Top-level string values may contain the placeholder `%{public_key_sha256}`, which is replaced by the fingerprint of the public key in the form `SHA256:<base64>`. Placeholders in nested values are not expanded.
+
+Claim names cannot contain `.`, because the configuration treats a dot as a path separator.
+
+The placeholder uses `%{...}` rather than `${...}` because the configuration interpolates `${...}` itself.
+
+For example, for Snowflake key-pair authentication:
+
+```yaml
+auth.jwt:
+  mode: direct
+  private_key: ${SNOWFLAKE_PRIVATE_KEY}
+  passphrase: ${SNOWFLAKE_PASSPHRASE}
+  claims:
+    iss: MYORG-MYACCOUNT.MYUSER.%{public_key_sha256}
+    sub: MYORG-MYACCOUNT.MYUSER
+```
+
+The account and user names must be in upper case. For the account identifier, `.` must be replaced with `-`, and an account locator must not include the region. The user name is the `LOGIN_NAME` of the Snowflake user, not its `NAME`, and it can contain periods. Snowflake can reject a token that has another value for the user with the general error `390144`, "JWT token is invalid".
+
+Snowflake's REST API rejects a request that has no `Accept` header, with error `391902`, and the input does not add one. Set it with `resource.headers`. Snowflake infers the type of the token, so the `X-Snowflake-Authorization-Token-Type` header is optional, but it can be sent in the same way:
+
+```yaml
+resource.headers:
+  Accept:
+    - application/json
+  X-Snowflake-Authorization-Token-Type:
+    - KEYPAIR_JWT
+```
+
+For DocuSign:
+
+```yaml
+auth.jwt:
+  mode: grant
+  token_url: https://account.docusign.com/oauth/token
+  private_key: ${DOCUSIGN_PRIVATE_KEY}
+  claims:
+    iss: <integration key>
+    sub: <user ID>
+    aud: account.docusign.com
+    scope: signature impersonation
+```
+
+For the DocuSign developer environment, use `https://account-d.docusign.com/oauth/token` as the `token_url` and `account-d.docusign.com` as `aud`.
+
+
+### `auth.jwt.token_url` [_auth_jwt_token_url]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+The token endpoint. Required in `grant` and `client_assertion` modes, and not allowed in `direct` mode.
+
+
+### `auth.jwt.client.id` [_auth_jwt_client_id]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+If set, sent as `client_id` in the token request. Not allowed in `direct` mode.
+
+
+### `auth.jwt.client.secret` [_auth_jwt_client_secret]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+If set, sent as `client_secret` in the token request. Not allowed in `direct` mode.
+
+::::{note}
+The secret is sent in the request body, so it is written to the request trace log when `resource.tracer` is enabled.
+::::
+
+
+### `auth.jwt.scopes` [_auth_jwt_scopes]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+The scopes to request, sent as the `scope` parameter. Only allowed in `client_assertion` mode. In `grant` mode, use a `scope` claim.
+
+
+### `auth.jwt.endpoint_params` [_auth_jwt_endpoint_params]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+Additional parameters sent in the token request. Not allowed in `direct` mode. The parameters set by the mode, such as `grant_type` and `assertion`, and `client_id` and `client_secret`, cannot be used.
+
+
 ### `auth.token.enabled` [_auth_token_enabled]
 
 When set to `false`, disables the token authentication configuration. Default: `true`.
@@ -1164,6 +1398,14 @@ stack: beta 9.4.0
 
 OpenTelemetry tracing is activated using OTel-standard environment variables. You can use input settings to override the default span attribute redaction behavior.
 
+To turn off trace export for this input, set the `BEATS_OTEL_TRACES_DISABLE` environment variable. This variable is specific to {{beats}} and isn't part of the OTel specification. It takes a comma-separated list of input names, matched exactly and case-sensitively. For this input, include `cel`:
+
+```sh
+export BEATS_OTEL_TRACES_DISABLE="cel"
+```
+
+When the input's name is in that list, the input doesn't create a span exporter and doesn't export spans, even if `OTEL_TRACES_EXPORTER` is set. The other tracing variables are still read, so an invalid value, such as an unsupported exporter name or a malformed `OTEL_EXPORTER_OTLP_HEADERS` value, still causes the input to fail. Spans are still created, and trace and span IDs still appear in logs. Leaving the variable unset, empty, or without `cel` in it keeps the behavior described above.
+
 By default, the value of an HTTP header or query string parameter will be redacted in span attributes if its name contains a word that suggests sensitive data and its full name isn't in a list of known-safe names.
 
 The following settings can override the default behavior for specific full names.
@@ -1272,6 +1514,15 @@ The minimum time to wait before a retry is attempted. Default: `1s`.
 The maximum time to wait before a retry is attempted. Default: `60s`.
 
 
+### `resource.redirect.follow` [_resource_redirect_follow]
+
+```{applies_to}
+stack: ga 9.6.0
+```
+
+When set to `false` redirects are not followed and the redirect response is returned to the CEL program, which can then read its status code and `Location` header. Default: `true`.
+
+
 ### `resource.redirect.forward_headers` [_resource_redirect_forward_headers]
 
 When set to `true` request headers are forwarded in case of a redirect. Headers listed in `redirect.sensitive_headers` are removed automatically on cross-origin or HTTPS-to-HTTP redirects. Default: `false`.
@@ -1322,6 +1573,14 @@ The maximum burst size. Burst is the maximum number of resource requests that ca
 It is possible to log HTTP requests and responses in a CEL program to a local file-system for debugging configurations. This option is enabled by setting `resource.tracer.enabled` to true and setting the `resource.tracer.filename` value. Additional options are available to tune log rotation behavior. To delete existing logs, set `resource.tracer.enabled` to false without unsetting the filename option.
 
 Enabling this option compromises security and should only be used for debugging.
+
+#### Credential masking [_resource_tracer_masking]
+```{applies_to}
+stack: ga 9.7+
+```
+
+::::{include} /reference/_snippets/filebeat-request-tracer-masking.md
+::::
 
 
 ### `resource.tracer.filename` [_resource_tracer_filename]

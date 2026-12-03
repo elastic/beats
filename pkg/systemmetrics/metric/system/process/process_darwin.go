@@ -26,7 +26,9 @@ package process
 #include <mach/mach_init.h>
 #include <mach/mach_host.h>
 #include <mach/host_info.h>
+#include <mach/mach_time.h>
 #include <libproc.h>
+#include <sys/resource.h>
 #include <mach/processor_info.h>
 #include <mach/vm_map.h>
 */
@@ -44,9 +46,9 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/opt"
 	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/resolve"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/opt"
 )
 
 // GetSelfPid is the darwin implementation; see the linux version in
@@ -144,16 +146,37 @@ func GetInfoForPid(_ resolve.Resolver, pid int) (ProcState, error) {
 	status.Memory.Size = opt.UintWith(uint64(info.ptinfo.pti_virtual_size))
 	status.Memory.Rss.Bytes = opt.UintWith(uint64(info.ptinfo.pti_resident_size))
 
-	status.CPU.User.Ticks = opt.UintWith(uint64(info.ptinfo.pti_total_user) / uint64(time.Millisecond))
-	status.CPU.System.Ticks = opt.UintWith(uint64(info.ptinfo.pti_total_system) / uint64(time.Millisecond))
+	status.CPU.User.Ticks = opt.UintWith(machTimeToMs(uint64(info.ptinfo.pti_total_user)))
+	status.CPU.System.Ticks = opt.UintWith(machTimeToMs(uint64(info.ptinfo.pti_total_system)))
 	status.CPU.Total.Ticks = opt.UintWith(opt.SumOptUint(status.CPU.User.Ticks, status.CPU.System.Ticks))
 	status.CPU.StartTime = unixTimeMsToTime((uint64(info.pbsd.pbi_start_tvsec) * 1000) + (uint64(info.pbsd.pbi_start_tvusec) / 1000))
 
 	return status, nil
 }
 
+// machTimebase converts Mach absolute-time units to nanoseconds. The ratio is
+// 1/1 on Intel but 125/3 on Apple Silicon.
+var machTimebase = func() C.mach_timebase_info_data_t {
+	var tb C.mach_timebase_info_data_t
+	if C.mach_timebase_info(&tb) != C.KERN_SUCCESS || tb.denom == 0 {
+		return C.mach_timebase_info_data_t{numer: 1, denom: 1}
+	}
+	return tb
+}()
+
+// machTimeToMs converts proc_taskinfo CPU times, which are in Mach
+// absolute-time units rather than nanoseconds, to milliseconds.
+func machTimeToMs(units uint64) uint64 {
+	ns := units * uint64(machTimebase.numer) / uint64(machTimebase.denom)
+	return ns / uint64(time.Millisecond)
+}
+
 // FillPidMetrics is the darwin implementation
 func FillPidMetrics(_ resolve.Resolver, pid int, state ProcState, filter func(string) bool) (ProcState, error) {
+	// error of getting the footprint shouldn't prevent collection of other data
+	if footprint, err := getPhysFootprint(pid); err == nil {
+		state.Memory.Footprint = opt.UintWith(footprint)
+	}
 
 	args, exe, env, err := getProcArgs(pid, filter)
 	if err != nil {
@@ -167,6 +190,19 @@ func FillPidMetrics(_ resolve.Resolver, pid int, state ProcState, filter func(st
 	}
 
 	return state, nil
+}
+
+// getPhysFootprint returns the physical memory footprint of the process, the
+// value top(1) reports as MEM and Activity Monitor as Memory.
+func getPhysFootprint(pid int) (uint64, error) {
+	var info C.struct_rusage_info_v0
+	// The buffer argument is declared as rusage_info_t* (void**), but the
+	// kernel writes the struct into the memory it points to.
+	n, err := C.proc_pid_rusage(C.int(pid), C.RUSAGE_INFO_V0, (*C.rusage_info_t)(unsafe.Pointer(&info)))
+	if n != 0 {
+		return 0, fmt.Errorf("proc_pid_rusage failed for pid %d: %w", pid, err)
+	}
+	return uint64(info.ri_phys_footprint), nil
 }
 
 func getProcArgs(pid int, filter func(string) bool) ([]string, string, mapstr.M, error) {

@@ -7,9 +7,13 @@ package cluster_settings
 import (
 	"fmt"
 	"maps"
+	"math"
 	"slices"
+	"strconv"
+	"strings"
 
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 
 	"github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_es/events"
 
@@ -97,6 +101,7 @@ var (
 			"rebalance": c.Dict("rebalance", s.Schema{
 				"enable": c.Str("enable", s.IgnoreAllErrors),
 			}, c.DictOptional),
+			"use_adaptive_replica_selection": c.Str("use_adaptive_replica_selection", s.IgnoreAllErrors),
 		}, c.DictOptional),
 		"blocks": c.Dict("blocks", s.Schema{
 			"read_only":              c.Str("read_only", s.IgnoreAllErrors),
@@ -105,18 +110,28 @@ var (
 		}, c.DictOptional),
 	}, c.DictOptional)
 
+	serverlessSchema = c.Dict("serverless", s.Schema{
+		"search": c.Dict("search", s.Schema{
+			"boost_window":     c.Str("boost_window", s.IgnoreAllErrors),
+			"search_power_max": c.Str("search_power_max", s.IgnoreAllErrors),
+			"search_power_min": c.Str("search_power_min", s.IgnoreAllErrors),
+			"min_search_vcu":   c.Ifc("min_search_vcu", s.Optional),
+			"low_watermark": c.Dict("low_watermark", s.Schema{
+				"data_size": c.Ifc("data_size", s.Optional),
+			}, c.DictOptional),
+			"high_watermark": c.Dict("high_watermark", s.Schema{
+				"data_size":             c.Ifc("data_size", s.Optional),
+				"hysteresis_percentage": c.Ifc("hysteresis_percentage", s.Optional),
+			}, c.DictOptional),
+		}, c.DictOptional),
+	}, c.DictOptional)
+
 	schema = s.Schema{
 		"defaults": c.Dict("defaults", s.Schema{
 			"path": c.Dict("path", s.Schema{
 				"data": c.Ifc("data", s.Optional),
 			}, c.DictOptional),
-			"serverless": c.Dict("serverless", s.Schema{
-				"search": c.Dict("search", s.Schema{
-					"boost_window":     c.Str("boost_window", s.IgnoreAllErrors),
-					"search_power_max": c.Str("search_power_max", s.IgnoreAllErrors),
-					"search_power_min": c.Str("search_power_min", s.IgnoreAllErrors),
-				}, c.DictOptional),
-			}, c.DictOptional),
+			"serverless": serverlessSchema,
 			"discovery":  discoverySchema,
 			"processors": c.Str("processors", s.IgnoreAllErrors),
 			"cluster":    clusterSchema,
@@ -172,13 +187,7 @@ var (
 			"action": actionSchema,
 		}, c.DictRequired),
 		"persistent": c.Dict("persistent", s.Schema{
-			"serverless": c.Dict("serverless", s.Schema{
-				"search": c.Dict("search", s.Schema{
-					"boost_window":     c.Str("boost_window", s.IgnoreAllErrors),
-					"search_power_max": c.Str("search_power_max", s.IgnoreAllErrors),
-					"search_power_min": c.Str("search_power_min", s.IgnoreAllErrors),
-				}, c.DictOptional),
-			}, c.DictOptional),
+			"serverless": serverlessSchema,
 			"discovery":  discoverySchema,
 			"processors": c.Str("processors", s.IgnoreAllErrors),
 			"cluster":    clusterSchema,
@@ -213,13 +222,7 @@ var (
 			"action": actionSchema,
 		}, c.DictOptional),
 		"transient": c.Dict("transient", s.Schema{
-			"serverless": c.Dict("serverless", s.Schema{
-				"search": c.Dict("search", s.Schema{
-					"boost_window":     c.Str("boost_window", s.IgnoreAllErrors),
-					"search_power_max": c.Str("search_power_max", s.IgnoreAllErrors),
-					"search_power_min": c.Str("search_power_min", s.IgnoreAllErrors),
-				}, c.DictOptional),
-			}, c.DictOptional),
+			"serverless": serverlessSchema,
 			"discovery":  discoverySchema,
 			"processors": c.Str("processors", s.IgnoreAllErrors),
 			"cluster":    clusterSchema,
@@ -273,6 +276,146 @@ func flattenSettings(metricSetFields mapstr.M) mapstr.M {
 	}
 
 	return result
+}
+
+const (
+	kilobyte = 1024
+	megabyte = 1024 * kilobyte
+	gigabyte = 1024 * megabyte
+	terabyte = 1024 * gigabyte
+	petabyte = 1024 * terabyte
+)
+
+// byteUnits are the units Elasticsearch accepts in a byte size setting.
+var byteUnits = []struct {
+	suffix string
+	bytes  int64
+}{
+	{"pb", petabyte},
+	{"tb", terabyte},
+	{"gb", gigabyte},
+	{"mb", megabyte},
+	{"kb", kilobyte},
+	{"p", petabyte},
+	{"t", terabyte},
+	{"g", gigabyte},
+	{"m", megabyte},
+	{"k", kilobyte},
+	{"b", 1},
+}
+
+func parseWholeNumber(text string) (int64, bool) {
+	number, err := strconv.ParseInt(text, 10, 64)
+
+	return number, err == nil
+}
+
+// parseHysteresisPercentage reads a whole number between 50 and 100, the range Elasticsearch accepts
+// for the high watermark hysteresis.
+func parseHysteresisPercentage(text string) (int64, bool) {
+	number, ok := parseWholeNumber(text)
+	if !ok || number < 50 || number > 100 {
+		return 0, false
+	}
+
+	return number, true
+}
+
+func parseByteSize(text string) (int64, bool) {
+	text = strings.TrimSpace(strings.ToLower(text))
+
+	if text == "0" {
+		return 0, true
+	}
+
+	for _, unit := range byteUnits {
+		number, found := strings.CutSuffix(text, unit.suffix)
+		if !found {
+			continue
+		}
+
+		return scaleByteSize(strings.TrimSpace(number), unit.bytes)
+	}
+
+	return 0, false
+}
+
+func scaleByteSize(number string, unit int64) (int64, bool) {
+	if value, ok := parseWholeNumber(number); ok {
+		if value > math.MaxInt64/unit || value < math.MinInt64/unit {
+			return 0, false
+		}
+
+		return value * unit, true
+	}
+
+	if unit == 1 {
+		return 0, false
+	}
+
+	value, err := strconv.ParseFloat(number, 64)
+	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0, false
+	}
+
+	// Elasticsearch rejects negative decimals, and rounding one up would turn it into a zero-byte cap
+	if value < 0 {
+		return 0, false
+	}
+
+	// Elasticsearch rounds fractional sizes up to whole bytes (1.1kb is 1127 bytes)
+	scaled := math.Ceil(value * float64(unit))
+	// float64(math.MaxInt64) rounds up to 2^63, which does not fit, hence >=
+	if scaled >= math.MaxInt64 || scaled <= math.MinInt64 {
+		return 0, false
+	}
+
+	return int64(scaled), true
+}
+
+// normalizeNumber replaces the string setting at key with the number parse reads from it. The
+// setting is removed when it is not a valid number, and when it is negative (e.g. `-1b`, which
+// Elasticsearch uses for "disabled"), so a higher scope can hide a lower scope value.
+func normalizeNumber(logger *logp.Logger, flattened mapstr.M, key string, parse func(string) (int64, bool)) {
+	raw, err := flattened.GetValue(key)
+	if err != nil {
+		return
+	}
+
+	text, ok := raw.(string)
+	if !ok {
+		logger.Warnf("Dropping cluster setting %s: expected a string, got %T", key, raw)
+		_ = flattened.Delete(key)
+		return
+	}
+
+	number, ok := parse(text)
+	if !ok {
+		logger.Warnf("Dropping cluster setting %s: cannot parse %q", key, text)
+		_ = flattened.Delete(key)
+		return
+	}
+
+	// negative values are the expected "disabled" state, so they are not worth a log line
+	if number < 0 {
+		_ = flattened.Delete(key)
+		return
+	}
+
+	_, _ = flattened.Put(key, number)
+}
+
+// removeEmptyWatermarks drops the watermark objects left empty once all their settings were omitted, so a
+// cluster without watermarks does not report empty objects. A high watermark that still holds the
+// hysteresis percentage is kept.
+func removeEmptyWatermarks(flattened mapstr.M) {
+	for _, key := range []string{"serverless.search.low_watermark", "serverless.search.high_watermark"} {
+		if watermark, err := flattened.GetValue(key); err == nil {
+			if fields, ok := watermark.(mapstr.M); ok && len(fields) == 0 {
+				_ = flattened.Delete(key)
+			}
+		}
+	}
 }
 
 // collectArchivedSettings returns the names of the settings Elasticsearch has archived, gathered
@@ -334,7 +477,7 @@ func joinSettingName(prefix string, key string) string {
 	return prefix + "." + key
 }
 
-func eventsMapping(r mb.ReporterV2, info *utils.ClusterInfo, settings *map[string]any) error {
+func eventsMapping(logger *logp.Logger, r mb.ReporterV2, info *utils.ClusterInfo, settings *map[string]any) error {
 	metricSetFields, err := schema.Apply(*settings)
 
 	if err != nil {
@@ -345,6 +488,11 @@ func eventsMapping(r mb.ReporterV2, info *utils.ClusterInfo, settings *map[strin
 
 	// Flatten settings with precedence: transient > persistent > defaults
 	flattenedSettings := flattenSettings(metricSetFields)
+	normalizeNumber(logger, flattenedSettings, "serverless.search.min_search_vcu", parseWholeNumber)
+	normalizeNumber(logger, flattenedSettings, "serverless.search.low_watermark.data_size", parseByteSize)
+	normalizeNumber(logger, flattenedSettings, "serverless.search.high_watermark.data_size", parseByteSize)
+	normalizeNumber(logger, flattenedSettings, "serverless.search.high_watermark.hysteresis_percentage", parseHysteresisPercentage)
+	removeEmptyWatermarks(flattenedSettings)
 
 	// archived settings are collected outside the schema and are not subject to that precedence:
 	// they are reported as a single, scope-independent list of names
