@@ -107,6 +107,7 @@ type winEventLog struct {
 	channelName string                   // Name of the channel from which to read.
 	file        bool                     // Reading from file rather than channel.
 	maxRead     int                      // Maximum number returned in one Read.
+	batchSize   int                      // Number of handles to request from EvtNext. Kept across resets.
 	lastRead    checkpoint.EventLogState // Record number of the last read event.
 	log         *logp.Logger
 
@@ -141,6 +142,7 @@ func newWinEventLog(options *conf.C, logger *logp.Logger) (EventLog, error) {
 		id:          id,
 		channelName: c.Name,
 		maxRead:     c.BatchReadSize,
+		batchSize:   c.BatchReadSize,
 		log:         logger.Named("wineventlog").With("id", id),
 	}
 
@@ -245,7 +247,7 @@ func (l *winEventLog) Open(state checkpoint.EventLogState, metricsRegistry *moni
 		win.WithSubscriptionFactory(func() (handle win.EvtHandle, err error) {
 			return l.open(l.lastRead)
 		}),
-		win.WithBatchSize(l.maxRead))
+		win.WithBatchSize(l.batchSize))
 	return err
 }
 
@@ -349,6 +351,13 @@ func (l *winEventLog) openChannel(bookmark win.Bookmark) (win.EvtHandle, error) 
 		errors.Is(err, win.ERROR_EVT_QUERY_RESULT_INVALID_POSITION) {
 		// The bookmarked event was not found, we retry the subscription from the start.
 		incrementMetric(readErrors, err)
+		// Records between the bookmark and the oldest record that is still in
+		// the channel cannot be read. Gap detection does not report them
+		// because the checkpoint is cleared below.
+		l.log.Warnw("Bookmarked event not found, restarting at the oldest record. Events after the bookmark may be lost.",
+			"channel", l.channelName,
+			"last_record_id", l.lastRead.RecordNumber,
+			"error", err)
 		// Clear persisted checkpoint fields before restarting at oldest so stale
 		// state does not produce synthetic gap checks on the next records.
 		l.resetLastRead()
@@ -600,6 +609,10 @@ func (l *winEventLog) Reset() error {
 	if l.iterator == nil {
 		return nil
 	}
+	// The iterator reduces its batch size after RPC_S_INVALID_BOUND. Keep
+	// that size for the next iterator so it does not fail in the same way.
+	// The size is not raised again until the input restarts.
+	l.batchSize = l.iterator.BatchSize()
 	err := l.iterator.Close()
 	l.iterator = nil
 	return err
