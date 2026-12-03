@@ -1398,6 +1398,14 @@ stack: beta 9.4.0
 
 OpenTelemetry tracing is activated using OTel-standard environment variables. You can use input settings to override the default span attribute redaction behavior.
 
+To turn off trace export for this input, set the `BEATS_OTEL_TRACES_DISABLE` environment variable. This variable is specific to {{beats}} and isn't part of the OTel specification. It takes a comma-separated list of input names, matched exactly and case-sensitively. For this input, include `cel`:
+
+```sh
+export BEATS_OTEL_TRACES_DISABLE="cel"
+```
+
+When the input's name is in that list, the input doesn't create a span exporter and doesn't export spans, even if `OTEL_TRACES_EXPORTER` is set. The other tracing variables are still read, so an invalid value, such as an unsupported exporter name or a malformed `OTEL_EXPORTER_OTLP_HEADERS` value, still causes the input to fail. Spans are still created, and trace and span IDs still appear in logs. Leaving the variable unset, empty, or without `cel` in it keeps the behavior described above.
+
 By default, the value of an HTTP header or query string parameter will be redacted in span attributes if its name contains a word that suggests sensitive data and its full name isn't in a list of known-safe names.
 
 The following settings can override the default behavior for specific full names.
