@@ -22,10 +22,12 @@ package mach
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -73,6 +75,13 @@ var (
 
 func load() (*machFuncs, error) {
 	loadOnce.Do(func() {
+		// purego.RegisterLibFunc panics when a symbol cannot be resolved; report
+		// that as an error so a metrics collection failure cannot crash the process.
+		defer func() {
+			if r := recover(); r != nil {
+				loadErr = fmt.Errorf("resolving Mach functions from %s: %v", libSystemPath, r)
+			}
+		}()
 		lib, err := purego.Dlopen(libSystemPath, purego.RTLD_LAZY|purego.RTLD_GLOBAL)
 		if err != nil {
 			loadErr = fmt.Errorf("loading %s: %w", libSystemPath, err)
@@ -84,7 +93,10 @@ func load() (*machFuncs, error) {
 		// mach_host_self takes a new port reference on every call; fetch it once.
 		funcs.host = funcs.hostSelf()
 	})
-	return &funcs, loadErr
+	if loadErr != nil {
+		return nil, loadErr
+	}
+	return &funcs, nil
 }
 
 // HostVMStatistics returns the system-wide virtual memory page counts.
@@ -102,15 +114,32 @@ func HostVMStatistics() (VMStatistics, error) {
 }
 
 // TimebaseInfo returns the Mach absolute-time to nanosecond ratio. The ratio is
-// 1/1 on Intel but 125/3 on Apple Silicon. It falls back to 1/1 on error.
-func TimebaseInfo() Timebase {
+// 1/1 on Intel but 125/3 on Apple Silicon.
+func TimebaseInfo() (Timebase, error) {
 	f, err := load()
 	if err != nil {
-		return Timebase{Numer: 1, Denom: 1}
+		return Timebase{}, err
 	}
 	var tb Timebase
-	if f.timebaseInfo(&tb) != kernSuccess || tb.Denom == 0 {
-		return Timebase{Numer: 1, Denom: 1}
+	if status := f.timebaseInfo(&tb); status != kernSuccess || tb.Denom == 0 {
+		return Timebase{}, fmt.Errorf("mach_timebase_info=%d denom=%d", status, tb.Denom)
 	}
-	return tb
+	return tb, nil
+}
+
+// FallbackTimebase returns a best-effort timebase for when TimebaseInfo fails.
+// Intel Macs use 1/1 and Apple Silicon 125/3. A native arm64 process is on
+// Apple Silicon, and an amd64 one is too when running under Rosetta.
+func FallbackTimebase() Timebase {
+	// sysctl.proc_translated is 1 under Rosetta; the error is ignored because
+	// the sysctl does not exist on Intel Macs.
+	translated, _ := unix.SysctlUint32("sysctl.proc_translated")
+	return fallbackTimebase(runtime.GOARCH, translated == 1)
+}
+
+func fallbackTimebase(goarch string, translated bool) Timebase {
+	if goarch == "arm64" || translated {
+		return Timebase{Numer: 125, Denom: 3}
+	}
+	return Timebase{Numer: 1, Denom: 1}
 }

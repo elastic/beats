@@ -24,6 +24,8 @@ import (
 	"syscall"
 	"unsafe"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/elastic/beats/v7/pkg/opt"
 	"github.com/elastic/beats/v7/pkg/systemmetrics/internal/mach"
 	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/resolve"
@@ -49,8 +51,10 @@ func get(_ resolve.Resolver) (Memory, error) {
 		return Memory{}, fmt.Errorf("error getting VM info: %w", err)
 	}
 
-	kern := uint64(vmstat.InactiveCount) << 12
-	free := uint64(vmstat.FreeCount) << 12
+	// host_statistics reports counts in kernel pages, which are 16 KiB on Apple Silicon.
+	pageSize := uint64(unix.Getpagesize())
+	kern := uint64(vmstat.InactiveCount) * pageSize
+	free := uint64(vmstat.FreeCount) * pageSize
 
 	mem.Free = opt.UintWith(free)
 	mem.Used.Bytes = opt.UintWith(total - free)

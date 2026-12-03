@@ -1,0 +1,60 @@
+// Licensed to Elasticsearch B.V. under one or more contributor
+// license agreements. See the NOTICE file distributed with
+// this work for additional information regarding copyright
+// ownership. Elasticsearch B.V. licenses this file to you under
+// the Apache License, Version 2.0 (the "License"); you may
+// not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+package mach
+
+import (
+	"testing"
+	"unsafe"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestVMStatisticsDataSize(t *testing.T) {
+	// Must match sizeof(vm_statistics_data_t), which host_statistics fills in.
+	assert.Equal(t, uintptr(hostVMInfoCount*4), unsafe.Sizeof(vmStatisticsData{}),
+		"vmStatisticsData must be HOST_VM_INFO_COUNT integers")
+}
+
+func TestHostVMStatistics(t *testing.T) {
+	stats, err := HostVMStatistics()
+	require.NoError(t, err, "HostVMStatistics failed")
+	assert.NotZero(t, stats.FreeCount, "expected some free pages")
+	assert.NotZero(t, stats.ActiveCount, "expected some active pages")
+	assert.NotZero(t, stats.WireCount, "expected some wired pages")
+}
+
+func TestTimebaseInfo(t *testing.T) {
+	tb, err := TimebaseInfo()
+	require.NoError(t, err, "TimebaseInfo failed")
+	assert.NotZero(t, tb.Numer, "numerator must be set")
+	assert.NotZero(t, tb.Denom, "denominator must be set")
+}
+
+func TestFallbackTimebase(t *testing.T) {
+	apple := Timebase{Numer: 125, Denom: 3}
+	intel := Timebase{Numer: 1, Denom: 1}
+	assert.Equal(t, apple, fallbackTimebase("arm64", false), "native arm64")
+	assert.Equal(t, apple, fallbackTimebase("amd64", true), "amd64 under Rosetta")
+	assert.Equal(t, intel, fallbackTimebase("amd64", false), "native amd64")
+
+	// On a working system the fallback must agree with the real value.
+	tb, err := TimebaseInfo()
+	require.NoError(t, err, "TimebaseInfo failed")
+	assert.Equal(t, tb, FallbackTimebase(), "fallback should match the real timebase on this machine")
+}

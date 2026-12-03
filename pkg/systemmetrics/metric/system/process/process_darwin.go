@@ -28,10 +28,12 @@ import (
 	"os"
 	"os/user"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
 
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/pkg/opt"
 	"github.com/elastic/beats/v7/pkg/systemmetrics/internal/mach"
@@ -138,12 +140,20 @@ func GetInfoForPid(_ resolve.Resolver, pid int) (ProcState, error) {
 
 // machTimebase converts Mach absolute-time units to nanoseconds. The ratio is
 // 1/1 on Intel but 125/3 on Apple Silicon.
-var machTimebase = mach.TimebaseInfo()
+var machTimebase = sync.OnceValue(func() mach.Timebase {
+	tb, err := mach.TimebaseInfo()
+	if err != nil {
+		logp.NewLogger("process").Warnf("Reading the Mach timebase failed, process CPU times may be wrong: %v", err)
+		return mach.FallbackTimebase()
+	}
+	return tb
+})
 
 // machTimeToMs converts proc_taskinfo CPU times, which are in Mach
 // absolute-time units rather than nanoseconds, to milliseconds.
 func machTimeToMs(units uint64) uint64 {
-	ns := units * uint64(machTimebase.Numer) / uint64(machTimebase.Denom)
+	tb := machTimebase()
+	ns := units * uint64(tb.Numer) / uint64(tb.Denom)
 	return ns / uint64(time.Millisecond)
 }
 
