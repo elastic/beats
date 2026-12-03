@@ -113,120 +113,68 @@ func TestInputFileExclude(t *testing.T) {
 func TestGetFiles_Symlinks(t *testing.T) {
 	logger := logp.NewNopLogger()
 
-	t.Run("directory symlink skipped when symlinks disabled", func(t *testing.T) {
-		baseDir := t.TempDir()
-		targetDir := t.TempDir()
+	baseDir := t.TempDir()
+	regularFile := filepath.Join(baseDir, "sub", "app.log")
+	require.NoError(t, os.MkdirAll(filepath.Dir(regularFile), 0o700))
+	require.NoError(t, os.WriteFile(regularFile, []byte("normal"), 0o600))
 
-		regularFile := filepath.Join(baseDir, "regular.log")
-		require.NoError(t, os.WriteFile(regularFile, []byte("normal"), 0o600))
+	targetDir := filepath.Join(t.TempDir(), "excluded_logs")
+	require.NoError(t, os.MkdirAll(targetDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(targetDir, "app2.log"), []byte("target"), 0o600))
 
-		linkedFile := filepath.Join(targetDir, "linked.log")
-		require.NoError(t, os.WriteFile(linkedFile, []byte("linked"), 0o600))
+	symlinkDir := filepath.Join(baseDir, "symlink")
+	require.NoError(t, os.Symlink(targetDir, symlinkDir))
 
-		symlinkDir := filepath.Join(baseDir, "symlink")
-		require.NoError(t, os.Symlink(targetDir, symlinkDir))
+	symlinkBase := filepath.Join(t.TempDir(), "logs")
+	require.NoError(t, os.Symlink(baseDir, symlinkBase))
 
-		p := Input{
-			logger: logger,
-			config: config{
-				Paths:         []string{filepath.Join(baseDir, "**", "*.log")},
-				RecursiveGlob: true,
-				Symlinks:      false,
+	resolvedTargetDir, err := filepath.EvalSymlinks(targetDir)
+	require.NoError(t, err)
+	prefixPattern := "^" + regexp.QuoteMeta(resolvedTargetDir+string(filepath.Separator))
+
+	testCases := map[string]struct {
+		paths    []string
+		symlinks bool
+		excluded []match.Matcher
+		want     []string
+	}{
+		"directory symlinks skipped when symlinks disabled": {
+			paths: []string{
+				filepath.Join(baseDir, "**", "*.log"),
+				filepath.Join(symlinkBase, "**", "*.log"),
 			},
-		}
-		require.NoError(t, p.config.resolveRecursiveGlobs(logger))
-		require.NoError(t, p.config.normalizeGlobPatterns())
+			symlinks: false,
+			want:     []string{regularFile},
+		},
+		"directory symlink honours exclude_files on target path": {
+			paths:    []string{filepath.Join(baseDir, "**", "*.log")},
+			symlinks: true,
+			excluded: []match.Matcher{match.MustCompile(prefixPattern)},
+			want:     []string{regularFile},
+		},
+	}
 
-		got := p.getFiles()
-		assert.Contains(
-			t,
-			got,
-			regularFile,
-			"regular file inside base directory must be returned",
-		)
-		assert.NotContains(
-			t,
-			got,
-			filepath.Join(symlinkDir, "linked.log"),
-			"file under symlinked directory must not be returned when symlinks are disabled",
-		)
-	})
-
-	t.Run("directory symlink honours exclude_files on target path", func(t *testing.T) {
-		baseDir := t.TempDir()
-		regularFile := filepath.Join(baseDir, "sub", "app.log")
-		require.NoError(t, os.MkdirAll(filepath.Dir(regularFile), 0o700))
-		require.NoError(t, os.WriteFile(regularFile, []byte("normal"), 0o600))
-
-		excludedTargetDir := filepath.Join(t.TempDir(), "excluded_logs")
-		require.NoError(t, os.MkdirAll(excludedTargetDir, 0o700))
-		targetFile := filepath.Join(excludedTargetDir, "app2.log")
-		require.NoError(t, os.WriteFile(targetFile, []byte("target"), 0o600))
-
-		symlinkDir := filepath.Join(baseDir, "symlink")
-		require.NoError(t, os.Symlink(excludedTargetDir, symlinkDir))
-
-		resolvedTargetDir, err := filepath.EvalSymlinks(excludedTargetDir)
-		require.NoError(t, err)
-		prefixPattern := "^" + regexp.QuoteMeta(resolvedTargetDir+string(filepath.Separator))
-
-		p := Input{
-			logger: logger,
-			config: config{
-				Paths:         []string{filepath.Join(baseDir, "**", "*.log")},
-				RecursiveGlob: true,
-				Symlinks:      true,
-				ExcludeFiles: []match.Matcher{
-					match.MustCompile(prefixPattern),
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			p := Input{
+				logger: logger,
+				config: config{
+					Paths:         tc.paths,
+					RecursiveGlob: true,
+					Symlinks:      tc.symlinks,
+					ExcludeFiles:  tc.excluded,
 				},
-			},
-		}
-		require.NoError(t, p.config.resolveRecursiveGlobs(logger))
-		require.NoError(t, p.config.normalizeGlobPatterns())
+			}
+			require.NoError(t, p.config.resolveRecursiveGlobs(logger))
+			require.NoError(t, p.config.normalizeGlobPatterns())
 
-		got := p.getFiles()
-		assert.Contains(
-			t,
-			got,
-			regularFile,
-			"regular file inside baseDir must be returned",
-		)
-		assert.NotContains(
-			t,
-			got,
-			filepath.Join(symlinkDir, "app2.log"),
-			"regular leaf file under symlinked directory matching excluded target prefix must be filtered out",
-		)
-	})
-
-	t.Run("symlinked baseDir skipped when symlinks disabled", func(t *testing.T) {
-		realBase := t.TempDir()
-		symlinkParent := t.TempDir()
-		symlinkBase := filepath.Join(symlinkParent, "logs")
-		require.NoError(t, os.Symlink(realBase, symlinkBase))
-
-		subFile := filepath.Join(realBase, "sub", "app.log")
-		require.NoError(t, os.MkdirAll(filepath.Dir(subFile), 0o700))
-		require.NoError(t, os.WriteFile(subFile, []byte("log line"), 0o600))
-
-		p := Input{
-			logger: logger,
-			config: config{
-				Paths:         []string{filepath.Join(symlinkBase, "**", "*.log")},
-				RecursiveGlob: true,
-				Symlinks:      false,
-			},
-		}
-		require.NoError(t, p.config.resolveRecursiveGlobs(logger))
-		require.NoError(t, p.config.normalizeGlobPatterns())
-
-		got := p.getFiles()
-		assert.Empty(
-			t,
-			got,
-			"file under symlinked baseDir must not be returned when symlinks are disabled",
-		)
-	})
+			got := p.getFiles()
+			assert.Len(t, got, len(tc.want), "unexpected number of matched files")
+			for _, w := range tc.want {
+				assert.Contains(t, got, w, "expected file must be returned")
+			}
+		})
+	}
 }
 
 var cleanInactiveTests = []struct {
