@@ -3416,11 +3416,15 @@ func newFakeTicker() *fakeTicker {
 	}
 }
 
+// factory always returns this ticker. Tests that use it enable one monitoring
+// method; enabling both would alias EventLogFile and Object onto one channel.
 func (f *fakeTicker) factory(_ time.Duration) intervalTicker {
 	f.once.Do(func() { close(f.created) })
 	return f
 }
 
+// Chan is not stable. A stopped ticker, or one holding a stale tick, is received
+// on queued; live ticks use ch. run evaluates tickChan on every select.
 func (f *fakeTicker) Chan() <-chan time.Time {
 	f.mu.Lock()
 	defer f.mu.Unlock()
