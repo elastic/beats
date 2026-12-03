@@ -413,7 +413,7 @@ func openLog(t testing.TB, state *checkpoint.EventLogState, config map[string]in
 // openLogWithLogger is openLog with a given logger, for tests that check the
 // log output. newWinEventLog takes no logger on this branch, so the logger of
 // the reader is replaced before Open. A nil logger keeps the default one.
-func openLogWithLogger(t testing.TB, logger *logp.Logger, state *checkpoint.EventLogState, config map[string]interface{}) EventLog {
+func openLogWithLogger(t testing.TB, logger *logp.Logger, state *checkpoint.EventLogState, config map[string]any) EventLog {
 	cfg, err := conf.NewConfigFrom(config)
 	if err != nil {
 		t.Fatal(err)
