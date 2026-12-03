@@ -35,6 +35,11 @@ import (
 	"golang.org/x/sys/windows/svc/eventlog"
 
 	conf "github.com/elastic/beats/v7/pkg/config"
+<<<<<<< HEAD
+=======
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+>>>>>>> 93c5ab9 (winlogbeat/eventlog: log stale bookmark recovery and reduce recovery delays (#55050))
 	"github.com/elastic/beats/v7/pkg/monitoring"
 	"github.com/elastic/beats/v7/winlogbeat/checkpoint"
 	"github.com/elastic/beats/v7/winlogbeat/sys/wineventlog"
@@ -311,6 +316,38 @@ func testWindowsEventLog(t *testing.T, includeXML bool) {
 	})
 }
 
+// TestResetKeepsReducedBatchSize checks that the batch size of the iterator is
+// given to the next iterator after Reset. The reduction of the size after
+// RPC_S_INVALID_BOUND is tested in the wineventlog package.
+func TestResetKeepsReducedBatchSize(t *testing.T) {
+	writer, teardown := createLog(t)
+	defer teardown()
+	safeWriteEvent(t, writer, 1, "event")
+
+	log := openLog(t, nil, map[string]any{"name": providerName, "batch_read_size": 10})
+	defer log.Close()
+	l, ok := log.(*winEventLog)
+	require.True(t, ok, "the test needs the winEventLog implementation")
+
+	// Replace the iterator with one that has a smaller batch size, as it has
+	// after a recovery from RPC_S_INVALID_BOUND.
+	require.NoError(t, l.iterator.Close(), "closing the first iterator must succeed")
+	var err error
+	l.iterator, err = wineventlog.NewEventIterator(
+		l.log,
+		wineventlog.WithSubscriptionFactory(func() (wineventlog.EvtHandle, error) {
+			return l.open(l.lastRead)
+		}),
+		wineventlog.WithBatchSize(2))
+	require.NoError(t, err, "creating the iterator with a smaller batch size must succeed")
+
+	require.NoError(t, l.Reset(), "reset must succeed")
+	assert.Equal(t, 2, l.batchSize, "Reset must keep the batch size of the iterator")
+
+	require.NoError(t, l.Open(l.Checkpoint(), nil), "reopen must succeed")
+	assert.Equal(t, 2, l.iterator.BatchSize(), "the iterator after Reset must start at the kept batch size")
+}
+
 // ---- Utility Functions -----
 
 // createLog creates a new event log and returns a handle for writing events
@@ -374,13 +411,27 @@ func setLogSize(t testing.TB, provider string, sizeBytes int) {
 	}
 }
 
+<<<<<<< HEAD
 func openLog(t testing.TB, state *checkpoint.EventLogState, config map[string]interface{}) EventLog {
+=======
+func openLog(t testing.TB, state *checkpoint.EventLogState, config map[string]any) EventLog {
+	return openLogWithLogger(t, logptest.NewTestingLogger(t, ""), state, config)
+}
+
+// openLogWithLogger is openLog with a given logger, for tests that check the
+// log output.
+func openLogWithLogger(t testing.TB, logger *logp.Logger, state *checkpoint.EventLogState, config map[string]any) EventLog {
+>>>>>>> 93c5ab9 (winlogbeat/eventlog: log stale bookmark recovery and reduce recovery delays (#55050))
 	cfg, err := conf.NewConfigFrom(config)
 	if err != nil {
 		t.Fatal(err)
 	}
 
+<<<<<<< HEAD
 	log, err := newWinEventLog(cfg)
+=======
+	log, err := newWinEventLog(cfg, logger)
+>>>>>>> 93c5ab9 (winlogbeat/eventlog: log stale bookmark recovery and reduce recovery delays (#55050))
 	if err != nil {
 		t.Fatal(err)
 	}
