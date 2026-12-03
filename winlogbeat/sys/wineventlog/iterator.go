@@ -173,24 +173,16 @@ func (itr *EventIterator) moreHandles() bool {
 					return false
 				}
 
-<<<<<<< HEAD
 				// Reduce batch size and try again.
 				batchSize = batchSize / 2
-=======
-				// Reduce batch size only for RPC_S_INVALID_BOUND and try again.
-				if errors.Is(nextErr, windows.RPC_S_INVALID_BOUND) {
-					if batchSize <= 1 {
-						itr.lastErr = fmt.Errorf("failed in EvtNext after exhausting batch-size recovery: %w", nextErr)
-						return false
-					}
-					batchSize = batchSize / 2
+				if batchSize > 0 {
 					// Keep the smaller size for later calls. While the events
 					// are too large for the configured size, a start at that
 					// size fails again and recreates the subscription on each
-					// call.
+					// call. A size of zero is not kept, because the iterator
+					// would then never call EvtNext again.
 					itr.batchSize = batchSize
 				}
->>>>>>> 93c5ab9 (winlogbeat/eventlog: log stale bookmark recovery and reduce recovery delays (#55050))
 				continue
 			} else {
 				itr.lastErr = fmt.Errorf("failed in EvtNext (try reducing the batch size or providing a subscription factory for automatic recovery): %w", err)
