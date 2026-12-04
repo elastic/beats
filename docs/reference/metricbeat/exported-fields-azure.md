@@ -329,9 +329,15 @@ billing and usage details
 
 
 **`azure.billing.fetch_id`** {applies_to}`stack: ga 9.6.0`
-:   Unique ID (UUID) generated each time the metricset collects billing data. All usage detail and forecast events from the same collection share this ID and the same `@timestamp`. The metricset re-fetches whole days on every collection, so use this field to keep only the events from the most recent collection for a given day.
+:   Unique ID (UUID) generated each time the metricset collects billing data. All usage detail and forecast events from the same collection share this ID and the same `@timestamp`. The metricset re-fetches whole days on every collection, so use this field to keep only the events from the most recent complete collection for a given day. Usage details are published page by page as they are read, so a collection that fails part way can have published only part of its usage details. A collection is complete when it has an event with `azure.billing.usage_complete` set to `true`.
 
     type: keyword
+
+
+**`azure.billing.usage_complete`** {applies_to}`stack: ga 9.6.0`
+:   Set to `true` on an event published once all usage details of a collection were read and published. Use it with `azure.billing.fetch_id` to skip collections that failed part way. A collection that skipped usage detail rows, in an unsupported format or without properties, is not marked complete. The number of skipped rows is reported in the `error.message` of a separate error event, which does not carry `azure.billing.fetch_id`. The event also carries `azure.billing.usage_start` and `azure.billing.usage_end`, the days the collection covers, so that a complete collection without usage rows for a day still shows that it covered that day.
+
+    type: boolean
 
 
 **`azure.billing.scope`** {applies_to}`stack: ga 9.6.0`

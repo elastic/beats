@@ -25,16 +25,6 @@ type Client struct {
 	Log            *logp.Logger
 }
 
-// Usage contains the usage details and forecast values.
-type Usage struct {
-	// Scope is the Azure scope the data was queried for: "subscriptions/{id}",
-	// "/providers/Microsoft.Billing/departments/{id}", or
-	// "/providers/Microsoft.Billing/billingAccounts/{id}".
-	Scope        string
-	UsageDetails []armconsumption.UsageDetailClassification
-	Forecasts    armcostmanagement.QueryResult
-}
-
 // NewClient builds a new client for the azure billing service
 func NewClient(config azure.Config, logger *logp.Logger) (*Client, error) {
 	usageService, err := NewService(config, logger)
@@ -49,25 +39,26 @@ func NewClient(config azure.Config, logger *logp.Logger) (*Client, error) {
 	return client, nil
 }
 
-// GetMetrics returns the usage detail and forecast values.
-func (client *Client) GetMetrics(timeOpts TimeIntervalOptions) (Usage, error) {
-	var usage Usage
-
-	//
-	// Establish the requested scope
-	//
-
-	scope := fmt.Sprintf("subscriptions/%s", client.Config.SubscriptionId)
+// Scope returns the Azure scope the billing data is queried for:
+// "subscriptions/{id}", "/providers/Microsoft.Billing/departments/{id}", or
+// "/providers/Microsoft.Billing/billingAccounts/{id}".
+func (client *Client) Scope() string {
 	if client.Config.BillingScopeDepartment != "" {
-		scope = fmt.Sprintf("/providers/Microsoft.Billing/departments/%s", client.Config.BillingScopeDepartment)
-	} else if client.Config.BillingScopeAccountId != "" {
-		scope = fmt.Sprintf("/providers/Microsoft.Billing/billingAccounts/%s", client.Config.BillingScopeAccountId)
+		return fmt.Sprintf("/providers/Microsoft.Billing/departments/%s", client.Config.BillingScopeDepartment)
 	}
-	usage.Scope = scope
+	if client.Config.BillingScopeAccountId != "" {
+		return fmt.Sprintf("/providers/Microsoft.Billing/billingAccounts/%s", client.Config.BillingScopeAccountId)
+	}
+	return fmt.Sprintf("subscriptions/%s", client.Config.SubscriptionId)
+}
 
-	//
-	// Fetch the usage details
-	//
+// GetUsageDetails fetches the usage details of the usage interval and passes
+// each page to onPage as it arrives. Paging stops when onPage returns false.
+//
+// Pages are not accumulated: a large scope or lookback can hold hundreds of
+// thousands of usage rows, more than fits in memory at once.
+func (client *Client) GetUsageDetails(timeOpts TimeIntervalOptions, onPage func(page []armconsumption.UsageDetailClassification) bool) error {
+	scope := client.Scope()
 
 	client.Log.
 		With("billing.scope", scope).
@@ -81,23 +72,25 @@ func (client *Client) GetMetrics(timeOpts TimeIntervalOptions) (Usage, error) {
 		timeOpts.usageEnd.Format(time.RFC3339Nano),
 	)
 
-	result, err := client.BillingService.GetUsageDetails(
+	err := client.BillingService.GetUsageDetails(
 		scope,
 		"properties/meterDetails",
 		filter,
 		armconsumption.MetrictypeActualCostMetricType,
 		timeOpts.usageStart.Format("2006-01-02"), // startDate
 		timeOpts.usageEnd.Format("2006-01-02"),   // endDate
+		onPage,
 	)
 	if err != nil {
-		return usage, fmt.Errorf("retrieving usage details failed in client: %w", err)
+		return fmt.Errorf("retrieving usage details failed in client: %w", err)
 	}
 
-	usage.UsageDetails = append(usage.UsageDetails, result.Value...)
+	return nil
+}
 
-	//
-	// Fetch the Forecast
-	//
+// GetForecast fetches the actual and forecast costs of the forecast interval.
+func (client *Client) GetForecast(timeOpts TimeIntervalOptions) (armcostmanagement.QueryResult, error) {
+	scope := client.Scope()
 
 	client.Log.
 		With("billing.scope", scope).
@@ -107,10 +100,8 @@ func (client *Client) GetMetrics(timeOpts TimeIntervalOptions) (Usage, error) {
 
 	queryResult, err := client.BillingService.GetForecast(scope, timeOpts.forecastStart, timeOpts.forecastEnd)
 	if err != nil {
-		return usage, fmt.Errorf("retrieving forecast - forecast costs failed in client: %w", err)
+		return armcostmanagement.QueryResult{}, fmt.Errorf("retrieving forecast - forecast costs failed in client: %w", err)
 	}
 
-	usage.Forecasts = queryResult
-
-	return usage, nil
+	return queryResult, nil
 }

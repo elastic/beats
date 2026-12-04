@@ -42,7 +42,10 @@ func (service *MockService) GetForecast(
 	return args.Get(0).(armcostmanagement.QueryResult), args.Error(1)
 }
 
-// GetUsageDetails is a mock function for the billing service
+// GetUsageDetails is a mock function for the billing service. The mocked call
+// returns the pages to deliver ([][]armconsumption.UsageDetailClassification)
+// and the error to return once they are delivered, which simulates a failure on
+// a later page.
 func (service *MockService) GetUsageDetails(
 	scope string,
 	expand string,
@@ -50,7 +53,14 @@ func (service *MockService) GetUsageDetails(
 	metricType armconsumption.Metrictype,
 	startDate string,
 	endDate string,
-) (armconsumption.UsageDetailsListResult, error) {
+	onPage func(page []armconsumption.UsageDetailClassification) bool,
+) error {
 	args := service.Called(scope, expand, filter, metricType, startDate, endDate)
-	return args.Get(0).(armconsumption.UsageDetailsListResult), args.Error(1)
+	pages, _ := args.Get(0).([][]armconsumption.UsageDetailClassification)
+	for _, page := range pages {
+		if !onPage(page) {
+			return nil
+		}
+	}
+	return args.Error(1)
 }
