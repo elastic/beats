@@ -10,8 +10,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
-	"path/filepath"
 	"runtime/debug"
 	"time"
 
@@ -19,10 +17,10 @@ import (
 
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/beat"
-	"github.com/elastic/beats/v7/libbeat/features"
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/libbeat/statestore"
 	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 	"github.com/elastic/beats/v7/pkg/paths"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/internal/kvstore"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider"
@@ -49,12 +47,22 @@ type minimalStateInput struct {
 	logger *logp.Logger
 	store  statestore.States
 	path   *paths.Path
+
+	// useESStore selects the Elasticsearch state store from store in
+	// place of the local bbolt store.
+	useESStore bool
+	// storeReadyTimeout is how long a sync waits for the Elasticsearch
+	// state store to become ready. Zero means defaultStoreReadyTimeout.
+	storeReadyTimeout time.Duration
 }
 
 var _ v2.Input = (*minimalStateInput)(nil)
 
+// Name returns the input's name with its provider, as the legacy inputs
+// are named. Filebeat labels the input's metrics with it, so dashboards
+// find both implementations the same way.
 func (n *minimalStateInput) Name() string {
-	return Name
+	return Name + "-" + n.providerName
 }
 
 func (n *minimalStateInput) Test(_ v2.TestContext) error {
@@ -95,11 +103,21 @@ func (n *minimalStateInput) Run(runCtx v2.Context, connector beat.PipelineConnec
 
 	syncer, err := n.newSyncer(runCtx, log)
 	if err != nil {
+		if errors.Is(err, context.Canceled) && runCtx.Cancelation.Err() != nil {
+			return nil // The input stopped while waiting for the store.
+		}
 		return err
 	}
 	defer syncer.close()
 
 	slogger := slogLogger(log)
+	reg := runCtx.MetricsRegistry
+	if reg == nil {
+		// Inputs run by Filebeat always have a registry, but tests may
+		// not, and NewSyncMetrics panics without one.
+		reg = monitoring.NewRegistry()
+	}
+	metrics := provider.NewSyncMetrics(reg, log)
 
 	syncTimer := time.NewTimer(0) // fire immediately on first run
 	incrTimer := time.NewTimer(n.incrSyncInterval)
@@ -113,7 +131,7 @@ func (n *minimalStateInput) Run(runCtx v2.Context, connector beat.PipelineConnec
 	// an incomplete one skipped is only collected again by a full sync, so
 	// only a successful full sync clears it, as it clears the other two.
 	var fullErr, incrErr, incrIncomplete error
-	retry := retryBackoff{initial: n.incrSyncInterval, max: n.fullSyncInterval}
+	retry := provider.RetryBackoff{Initial: n.incrSyncInterval, Max: n.fullSyncInterval}
 
 	runCtx.UpdateStatus(status.Running, "")
 	for {
@@ -125,12 +143,23 @@ func (n *minimalStateInput) Run(runCtx v2.Context, connector beat.PipelineConnec
 			return nil
 
 		case <-syncTimer.C:
-			err := recoverSync(runCtx, log, syncer, n.provider, client, slogger, true)
+			start := time.Now()
+			err := provider.RecoverSync(runCtx, log, func() error {
+				return syncer.runSync(runCtx, n.provider, client, slogger, true)
+			})
+			// As in the legacy providers, an interrupted sync counts as
+			// an error. So does an incomplete one, which leaves the input
+			// degraded.
+			metrics.SyncTotal.Inc()
+			metrics.SyncProcessingTime.Update(time.Since(start).Nanoseconds())
+			if err != nil {
+				metrics.SyncError.Inc()
+			}
 			wait := n.fullSyncInterval
 			switch {
 			case err == nil:
 				fullErr, incrErr, incrIncomplete = nil, nil, nil
-				retry.reset()
+				retry.Reset()
 			case provider.SyncInterrupted(runCtx, err):
 				log.Infow(provider.SyncInterruptedMsg, "error", err)
 				continue // The input is stopping.
@@ -139,11 +168,11 @@ func (n *minimalStateInput) Run(runCtx v2.Context, connector beat.PipelineConnec
 				// collected again by the next full sync, so don't retry early.
 				log.Warnw("Incomplete full sync", "error", err)
 				fullErr = err
-				retry.reset()
+				retry.Reset()
 			default:
 				log.Errorw("Error running full sync", "error", err)
 				fullErr = err
-				wait = retry.failed()
+				wait = retry.Failed()
 			}
 			updateSyncStatus(runCtx, fullErr, incrErr, incrIncomplete, "Successful full sync")
 			syncTimer.Reset(wait)
@@ -158,7 +187,15 @@ func (n *minimalStateInput) Run(runCtx v2.Context, connector beat.PipelineConnec
 			incrTimer.Reset(n.incrSyncInterval)
 
 		case <-incrTimer.C:
-			err := recoverSync(runCtx, log, syncer, n.provider, client, slogger, false)
+			start := time.Now()
+			err := provider.RecoverSync(runCtx, log, func() error {
+				return syncer.runSync(runCtx, n.provider, client, slogger, false)
+			})
+			metrics.UpdateTotal.Inc()
+			metrics.UpdateProcessingTime.Update(time.Since(start).Nanoseconds())
+			if err != nil {
+				metrics.UpdateError.Inc()
+			}
 			switch {
 			case err == nil:
 				incrErr = nil
@@ -177,42 +214,6 @@ func (n *minimalStateInput) Run(runCtx v2.Context, connector beat.PipelineConnec
 			log.Debugf("Next incremental sync expected at: %v", time.Now().Add(n.incrSyncInterval))
 		}
 	}
-}
-
-// retryBackoff tracks the wait before retrying a failed full sync. It starts
-// at initial and doubles after each further failure, up to max.
-type retryBackoff struct {
-	initial, max time.Duration
-	next         time.Duration // zero means initial
-}
-
-// failed returns the wait before the next retry, and doubles the wait
-// for the retry after it.
-func (b *retryBackoff) failed() time.Duration {
-	if b.next == 0 {
-		b.next = b.initial
-	}
-	wait := min(b.next, b.max)
-	b.next = min(2*b.next, b.max)
-	return wait
-}
-
-// reset restarts the backoff after a successful full sync.
-func (b *retryBackoff) reset() {
-	b.next = 0
-}
-
-// recoverSync runs a single sync with s. A panic during the sync is
-// logged with its stack and returned as an error, so that one failed
-// sync does not stop the input.
-func recoverSync(runCtx v2.Context, log *logp.Logger, s syncer, p entcollect.Provider, client beat.Client, slogger *slog.Logger, full bool) (err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			log.Errorf("Minimal input %s sync panic: %+v\n%s", runCtx.ID, r, debug.Stack())
-			err = fmt.Errorf("sync panic: %+v", r)
-		}
-	}()
-	return s.runSync(runCtx, p, client, slogger, full)
 }
 
 // incomplete reports whether err is an *entcollect.IncompleteError: the
@@ -261,7 +262,7 @@ type syncer interface {
 }
 
 func (n *minimalStateInput) newSyncer(runCtx v2.Context, log *logp.Logger) (syncer, error) {
-	if features.IsElasticsearchStateStoreEnabledForInput(Name) {
+	if n.useESStore {
 		if n.store == nil {
 			return nil, errors.New("ES state store enabled but no statestore was injected")
 		}
@@ -277,12 +278,7 @@ type bboltSyncer struct {
 }
 
 func (n *minimalStateInput) newBBoltSyncer(runCtx v2.Context, log *logp.Logger) (*bboltSyncer, error) {
-	dataDir := n.path.Resolve(paths.Data, "kvstore")
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return nil, fmt.Errorf("kvstore: unable to make data directory: %w", err)
-	}
-	filename := filepath.Join(dataDir, runCtx.ID+".db")
-	store, err := kvstore.NewStore(log, filename, 0o600)
+	store, err := kvstore.OpenInputStore(runCtx, n.path, log)
 	if err != nil {
 		return nil, err
 	}
@@ -343,7 +339,8 @@ func (s *bboltSyncer) close() {
 // deployments. No transactional atomicity — entcollect.Buffer
 // provides application-level batching.
 type esSyncer struct {
-	store *statestore.Store
+	store        *statestore.Store
+	readyTimeout time.Duration // Zero means defaultStoreReadyTimeout.
 }
 
 func (n *minimalStateInput) newESSyncer(runCtx v2.Context, log *logp.Logger) (*esSyncer, error) {
@@ -352,11 +349,15 @@ func (n *minimalStateInput) newESSyncer(runCtx v2.Context, log *logp.Logger) (*e
 		return nil, fmt.Errorf("unable to open ES state store: %w", err)
 	}
 	log.Info("Using Elasticsearch-backed state store")
-	return &esSyncer{store: s}, nil
+	return &esSyncer{store: s, readyTimeout: n.storeReadyTimeout}, nil
 }
 
 func (s *esSyncer) runSync(runCtx v2.Context, provider entcollect.Provider, client beat.Client, slogger *slog.Logger, full bool) error {
 	ctx := runCtx.Cancelation
+
+	if err := waitStoreReady(ctx, s.store, s.readyTimeout); err != nil {
+		return err
+	}
 
 	es := kvstore.NewStateStoreAdapter(s.store)
 	buf := entcollect.NewBuffer(es)
@@ -390,6 +391,34 @@ func (s *esSyncer) runSync(runCtx v2.Context, provider entcollect.Provider, clie
 	}
 	return err // The sync's IncompleteError, if any.
 }
+
+// waitStoreReady waits for store to become ready, for at most timeout, or
+// defaultStoreReadyTimeout if timeout is zero. If ctx is done first, the
+// error wraps ctx's error.
+func waitStoreReady(ctx context.Context, store *statestore.Store, timeout time.Duration) error {
+	if timeout <= 0 {
+		timeout = defaultStoreReadyTimeout
+	}
+	readyCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	err := store.WaitReady(readyCtx)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil:
+		return fmt.Errorf("elasticsearch state store not ready after %v: it has not received an Elasticsearch output configuration or has not finished connecting", timeout)
+	default:
+		return fmt.Errorf("elasticsearch state store not ready: %w", err)
+	}
+}
+
+// defaultStoreReadyTimeout is how long a sync waits for the Elasticsearch
+// state store to become ready before it fails. The store is not ready until
+// Filebeat receives an Elasticsearch output configuration and has tried to
+// connect with it, which may never happen. Store operations wait for that
+// without regard to the input's context, so without this wait the sync
+// could hang and the input could not be stopped or report the problem.
+const defaultStoreReadyTimeout = 30 * time.Second
 
 func (s *esSyncer) close() {
 	s.store.Close()

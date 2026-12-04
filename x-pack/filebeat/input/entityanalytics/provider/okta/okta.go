@@ -9,7 +9,6 @@ package okta
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -63,8 +62,7 @@ type oktaInput struct {
 	client *http.Client
 	lim    *okta.RateLimiter
 
-	metrics *inputMetrics
-	logger  *logp.Logger
+	logger *logp.Logger
 }
 
 // New creates a new instance of an Okta identity provider.
@@ -102,15 +100,10 @@ func (*oktaInput) Test(v2.TestContext) error { return nil }
 func (p *oktaInput) Run(inputCtx v2.Context, store *kvstore.Store, client beat.Client) error {
 	inputCtx.UpdateStatus(status.Starting, "")
 	p.logger = inputCtx.Logger.With("provider", Name, "domain", p.cfg.OktaDomain)
-	p.metrics = newMetrics(inputCtx.MetricsRegistry, p.logger)
+	metrics := provider.NewSyncMetrics(inputCtx.MetricsRegistry, p.logger)
 
 	lastSyncTime, _ := getLastSync(store)
-	syncWaitTime := time.Until(lastSyncTime.Add(p.cfg.SyncInterval))
 	lastUpdateTime, _ := getLastUpdate(store)
-	updateWaitTime := time.Until(lastUpdateTime.Add(p.cfg.UpdateInterval))
-
-	syncTimer := time.NewTimer(syncWaitTime)
-	updateTimer := time.NewTimer(updateWaitTime)
 
 	// Allow a single fetch operation to obtain limits from the API.
 	p.lim = okta.NewRateLimiter(p.cfg.LimitWindow, p.cfg.LimitFixed)
@@ -129,65 +122,21 @@ func (p *oktaInput) Run(inputCtx v2.Context, store *kvstore.Store, client beat.C
 		return err
 	}
 
-	inputCtx.UpdateStatus(status.Running, "")
-	for {
-		select {
-		case <-inputCtx.Cancelation.Done():
-			if !errors.Is(inputCtx.Cancelation.Err(), context.Canceled) {
-				err := inputCtx.Cancelation.Err()
-				inputCtx.UpdateStatus(status.Stopping, err.Error())
-				return err
-			}
-			inputCtx.UpdateStatus(status.Stopping, "Deadline passed")
-			return nil
-		case <-syncTimer.C:
-			start := time.Now()
-			if err := p.runFullSync(inputCtx, store, client); err != nil {
-				if provider.SyncInterrupted(inputCtx, err) {
-					p.logger.Infow(provider.SyncInterruptedMsg, "error", err)
-				} else {
-					msg := "Error running full sync"
-					p.logger.Errorw(msg, "error", err)
-					inputCtx.UpdateStatus(status.Degraded, fmt.Sprintf("%s: %v", msg, err))
-				}
-				p.metrics.syncError.Inc()
-			} else {
-				inputCtx.UpdateStatus(status.Running, "Successful full sync")
-			}
-			p.metrics.syncTotal.Inc()
-			p.metrics.syncProcessingTime.Update(time.Since(start).Nanoseconds())
-
-			syncTimer.Reset(p.cfg.SyncInterval)
-			p.logger.Debugf("Next sync expected at: %v", time.Now().Add(p.cfg.SyncInterval))
-
-			// Reset the update timer and wait the configured interval. If the
-			// update timer has already fired, then drain the timer's channel
-			// before resetting.
-			if !updateTimer.Stop() {
-				<-updateTimer.C
-			}
-			updateTimer.Reset(p.cfg.UpdateInterval)
-			p.logger.Debugf("Next update expected at: %v", time.Now().Add(p.cfg.UpdateInterval))
-		case <-updateTimer.C:
-			start := time.Now()
-			if err := p.runIncrementalUpdate(inputCtx, store, client); err != nil {
-				if provider.SyncInterrupted(inputCtx, err) {
-					p.logger.Infow(provider.SyncInterruptedMsg, "error", err)
-				} else {
-					msg := "Error running incremental update"
-					p.logger.Errorw(msg, "error", err)
-					inputCtx.UpdateStatus(status.Degraded, fmt.Sprintf("%s: %v", msg, err))
-				}
-				p.metrics.updateError.Inc()
-			} else {
-				inputCtx.UpdateStatus(status.Running, "Successful incremental update")
-			}
-			p.metrics.updateTotal.Inc()
-			p.metrics.updateProcessingTime.Update(time.Since(start).Nanoseconds())
-			updateTimer.Reset(p.cfg.UpdateInterval)
-			p.logger.Debugf("Next update expected at: %v", time.Now().Add(p.cfg.UpdateInterval))
-		}
+	loop := provider.SyncLoop{
+		Logger:         p.logger,
+		Metrics:        metrics,
+		SyncInterval:   p.cfg.SyncInterval,
+		UpdateInterval: p.cfg.UpdateInterval,
+		LastSync:       lastSyncTime,
+		LastUpdate:     lastUpdateTime,
+		FullSync: func() error {
+			return p.runFullSync(inputCtx, store, client)
+		},
+		IncrementalUpdate: func() error {
+			return p.runIncrementalUpdate(inputCtx, store, client)
+		},
 	}
+	return loop.Run(inputCtx)
 }
 
 func newClient(ctx context.Context, cfg conf, log *logp.Logger) (*http.Client, error) {
