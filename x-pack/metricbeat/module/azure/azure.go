@@ -184,9 +184,9 @@ func fetch(m *MetricSet, report mb.ReporterV2) error {
 	}
 
 	if len(m.Client.ResourceConfigurations.Metrics) == 0 {
-		// error message is previously logged in the InitResources,
-		// no error event should be created
-		return nil
+		// Return an error so the metricset health reflects that nothing
+		// can be collected with the current configuration.
+		return fmt.Errorf("no resources were found based on all the configurations options entered")
 	}
 
 	// Group metric definitions by cloud resource ID.
@@ -195,9 +195,18 @@ func fetch(m *MetricSet, report mb.ReporterV2) error {
 	// metric values for each cloud resource in one API call.
 	metricsByResourceId := groupMetricsDefinitionsByResourceId(m.Client.ResourceConfigurations.Metrics)
 
+	var failed int
+	var firstErr error
 	for _, metricsDefinition := range metricsByResourceId {
 		// Fetch metric values for each resource.
-		metricValues := m.Client.GetMetricValues(referenceTime, metricsDefinition, report)
+		metricValues, err := m.Client.GetMetricValues(referenceTime, metricsDefinition, report)
+		if err != nil {
+			// The error is already logged and reported per resource.
+			failed++
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
 
 		// Turns metric values into events and sends them to Elasticsearch.
 		if err := m.Client.MapToEvents(metricValues, report); err != nil {
@@ -205,7 +214,21 @@ func fetch(m *MetricSet, report mb.ReporterV2) error {
 		}
 	}
 
-	return nil
+	return metricValuesError(failed, len(metricsByResourceId), firstErr)
+}
+
+// metricValuesError summarizes the failed metric value calls of one fetch, so the
+// metricset health reflects them: degraded when every resource failed, running
+// with a message when only some did.
+func metricValuesError(failed, total int, firstErr error) error {
+	if failed == 0 {
+		return nil
+	}
+	err := fmt.Errorf("failed to collect metric values for %d of %d resources, first error: %w", failed, total, firstErr)
+	if failed < total {
+		return mb.PartialMetricsError{Err: err}
+	}
+	return err
 }
 
 // fetchBatch uses concurrency to collect metric definitions of requested resources,

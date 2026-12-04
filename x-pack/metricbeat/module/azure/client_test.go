@@ -92,7 +92,8 @@ func TestGetMetricValues(t *testing.T) {
 		client.AzureMonitorService = m
 		mr := MockReporterV2{}
 		mr.On("Error", mock.Anything).Return(true)
-		metrics := client.GetMetricValues(referenceTime, client.ResourceConfigurations.Metrics, &mr)
+		metrics, err := client.GetMetricValues(referenceTime, client.ResourceConfigurations.Metrics, &mr)
+		assert.ErrorContains(t, err, "invalid parameters or no metrics found")
 		assert.Empty(t, metrics)
 		assert.Empty(t, client.ResourceConfigurations.Metrics[0].Values)
 		m.AssertExpectations(t)
@@ -115,7 +116,8 @@ func TestGetMetricValues(t *testing.T) {
 		client.AzureMonitorService = m
 		mr := MockReporterV2{}
 		mr.On("Error", mock.Anything).Return(true)
-		metricValues := client.GetMetricValues(referenceTime, client.ResourceConfigurations.Metrics, &mr)
+		metricValues, err := client.GetMetricValues(referenceTime, client.ResourceConfigurations.Metrics, &mr)
+		assert.ErrorContains(t, err, "invalid parameters or no metrics found")
 		assert.Empty(t, metricValues)
 		assert.Empty(t, client.ResourceConfigurations.Metrics[0].Values)
 		m.AssertExpectations(t)
@@ -172,7 +174,8 @@ func TestGetMetricValues(t *testing.T) {
 		client.AzureMonitorService = m
 		mr := MockReporterV2{}
 
-		metricValues := client.GetMetricValues(referenceTime, client.ResourceConfigurations.Metrics, &mr)
+		metricValues, err := client.GetMetricValues(referenceTime, client.ResourceConfigurations.Metrics, &mr)
+		require.NoError(t, err)
 
 		require.Len(t, metricValues, 1)
 		require.Len(t, metricValues[0].Values, 1)
@@ -255,7 +258,8 @@ func TestGetMetricValues(t *testing.T) {
 		client.AzureMonitorService = m
 		mr := MockReporterV2{}
 
-		metricValues := client.GetMetricValues(referenceTime, client.ResourceConfigurations.Metrics, &mr)
+		metricValues, err := client.GetMetricValues(referenceTime, client.ResourceConfigurations.Metrics, &mr)
+		require.NoError(t, err)
 
 		require.Len(t, metricValues, 3)
 
