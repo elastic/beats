@@ -125,13 +125,19 @@ func (inp *filestream) OpenSession(
 	if fi, err := f.Stat(); err == nil {
 		s.harvesterState.PinOSState(file.GetOSState(fi))
 	}
-	resolved, err := filepath.EvalSymlinks(fs.newPath)
-	if err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("cannot eval symlink of %q: %w", fs.newPath, err)
+	// Only resolve the path when deletion is enabled, since resolvedPath is used
+	// solely by canDeleteFile to verify the target has not changed before
+	// removal. If resolution fails (for example, the file was rotated or unlinked
+	// right after open), keep harvesting the open handle and disable deletion for
+	// this session.
+	if inp.deleterConfig.Enabled {
+		resolved, err := filepath.EvalSymlinks(fs.newPath)
+		if err != nil {
+			log.Warnf("cannot resolve path %q for deletion; disabling delete for this session: %v", fs.newPath, err)
+		} else {
+			s.resolvedPath = resolved
+		}
 	}
-
-	s.resolvedPath = resolved
 
 	if truncated {
 		s.state.Offset = 0
@@ -212,7 +218,7 @@ func (s *harvestSession) ReadSlice(
 				// EOF only reaches here for closeable files (close_eof, GZIP,
 				// archived); tailing files yield via ErrWouldBlock instead.
 				s.log.Debugf("EOF has been reached. Closing. Path='%s'", s.src.newPath)
-				if s.inp.deleterConfig.Enabled {
+				if s.canDelete() {
 					if derr := s.deleteFile(ctx); derr != nil {
 						return loginp.SliceDone,
 							fmt.Errorf("cannot remove file '%s': %w", s.src.newPath, derr)
@@ -351,7 +357,7 @@ func (s *harvestSession) Poll() loginp.PollResult {
 
 	if closer.Inactive > 0 && time.Since(s.lastData) > closer.Inactive {
 		s.log.Debugf("File is inactive. Closing. Path='%s'", s.src.newPath)
-		if s.inp.deleterConfig.Enabled {
+		if s.canDelete() {
 			// Hand the file to a worker to run the (possibly blocking) delete
 			// rather than deleting on the waker goroutine.
 			s.pendingDelete = true
@@ -376,7 +382,14 @@ func (s *harvestSession) TrackSource(current loginp.Source) {
 // Offset returns the current read offset.
 func (s *harvestSession) Offset() int64 { return s.state.Offset }
 
+func (s *harvestSession) canDelete() bool {
+	return s.inp.deleterConfig.Enabled && s.resolvedPath != ""
+}
+
 func (s *harvestSession) deleteFile(ctx input.Context) error {
+	if s.resolvedPath == "" {
+		return nil
+	}
 	openFi, err := s.file.Stat()
 	if err != nil {
 		return fmt.Errorf("cannot stat open file '%s': %w", s.src.newPath, err)
