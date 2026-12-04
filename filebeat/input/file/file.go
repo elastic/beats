@@ -20,7 +20,6 @@ package file
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 
 	"github.com/elastic/beats/v7/pkg/logp"
 )
@@ -58,7 +57,7 @@ func EvalSymlinkPath(path string) (string, bool, error) {
 func hasSymlinkComponent(path string) (bool, error) {
 	volLen := len(filepath.VolumeName(path))
 	for cur := filepath.Clean(path); len(cur) > volLen; {
-		if runtime.GOOS == "darwin" && (cur == "/var" || cur == "/tmp" || cur == "/etc") {
+		if IsExemptSystemSymlink(cur) {
 			break
 		}
 		fi, err := os.Lstat(cur)

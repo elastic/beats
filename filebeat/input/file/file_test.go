@@ -20,6 +20,7 @@ package file
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -80,4 +81,37 @@ func TestEvalSymlinkPath(t *testing.T) {
 		resolved,
 		"resolved path must match symlink target",
 	)
+}
+
+func TestIsExemptSystemSymlink(t *testing.T) {
+	isDarwin := runtime.GOOS == "darwin"
+
+	testCases := []struct {
+		name string
+		path string
+		want bool
+	}{
+		{name: "/var", path: "/var", want: isDarwin},
+		{name: "/tmp", path: "/tmp", want: isDarwin},
+		{name: "/etc", path: "/etc", want: isDarwin},
+		{name: "/var with trailing slash", path: "/var/", want: isDarwin},
+		{name: "child under /var", path: "/var/log", want: false},
+		{name: "/private/var", path: "/private/var", want: false},
+		{name: "/usr", path: "/usr", want: false},
+		{name: "root", path: "/", want: false},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(
+				t,
+				tc.want,
+				IsExemptSystemSymlink(tc.path),
+				"IsExemptSystemSymlink(%q) must return %t on %s",
+				tc.path,
+				tc.want,
+				runtime.GOOS,
+			)
+		})
+	}
 }

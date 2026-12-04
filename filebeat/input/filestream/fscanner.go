@@ -153,6 +153,10 @@ type fileScanner struct {
 	dirCache       *dirCache
 	dirCacheMaxAge time.Duration
 
+	// isExemptSymlinkFn reports whether a clean directory path is an exempt
+	// system symlink. Default file.IsExemptSystemSymlink.
+	isExemptSymlinkFn func(string) bool
+
 	// Everything below exists only to avoid per-file allocations
 
 	hasher       hash.Hash
@@ -172,13 +176,14 @@ func newFileScanner(logger *logp.Logger, paths []string, config fileScannerConfi
 // dc=nil means directory reads go directly to the OS without caching.
 func newFileScannerWithCache(logger *logp.Logger, paths []string, config fileScannerConfig, compression string, dc *dirCache, maxAge time.Duration) (*fileScanner, error) {
 	s := fileScanner{
-		paths:          paths,
-		cfg:            config,
-		log:            logger.Named("scanner"),
-		hasher:         sha256.New(),
-		compression:    compression,
-		dirCache:       dc,
-		dirCacheMaxAge: maxAge,
+		paths:             paths,
+		cfg:               config,
+		log:               logger.Named("scanner"),
+		hasher:            sha256.New(),
+		compression:       compression,
+		dirCache:          dc,
+		dirCacheMaxAge:    maxAge,
+		isExemptSymlinkFn: file.IsExemptSystemSymlink,
 	}
 
 	if s.cfg.Fingerprint.Enabled {
@@ -727,14 +732,10 @@ func (s *fileScanner) walk(g *walkGroup, sink walkSink) {
 			isDir := e.IsDir()
 			isSymlink := e.Type()&os.ModeSymlink != 0
 
-			// skip symlinks if they're disabled
-			if !s.cfg.Symlinks && isSymlink {
-				continue
-			}
-
 			if !isDir && !isSymlink {
 				continue
 			}
+
 			// Keep the patterns whose next component matches this directory name;
 			// none matching means nothing below this directory can ever match.
 			var childAlive []walkPattern
@@ -746,7 +747,15 @@ func (s *fileScanner) walk(g *walkGroup, sink walkSink) {
 			if len(childAlive) == 0 {
 				continue
 			}
+
 			full := filepath.Join(dir, e.Name())
+			exemptSymlink := isSymlink && s.isExemptSymlinkFn(full)
+
+			// skip symlinks if they're disabled
+			if !s.cfg.Symlinks && isSymlink && !exemptSymlink {
+				continue
+			}
+
 			if !isDir {
 				// Resolve the symlink to decide whether to descend.
 				info, statErr := os.Stat(full)
@@ -759,7 +768,7 @@ func (s *fileScanner) walk(g *walkGroup, sink walkSink) {
 				isDir = info.IsDir()
 			}
 			if isDir {
-				rec(full, childDepth, dirIsSymlink || isSymlink, childAlive)
+				rec(full, childDepth, dirIsSymlink || (isSymlink && !exemptSymlink), childAlive)
 			}
 		}
 	}
