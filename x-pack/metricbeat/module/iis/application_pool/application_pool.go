@@ -11,6 +11,7 @@ import (
 
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/numcpu"
 )
 
 // init registers the MetricSet with the central registry as soon as the program
@@ -76,7 +77,12 @@ func (m *MetricSet) Fetch(report mb.ReporterV2) error {
 		return fmt.Errorf("failed reading counters: %w", err)
 	}
 
+	cpuCount := numcpu.NumCPUWithLogger(m.log)
 	for _, event := range events {
+<<<<<<< HEAD
+=======
+		event.MetricSetFields.Put("host.cpu.count", cpuCount)
+>>>>>>> 8a1683b (metricbeat, fix Windows cpu counting (#55010))
 		isOpen := report.Event(event)
 		if !isOpen {
 			break
