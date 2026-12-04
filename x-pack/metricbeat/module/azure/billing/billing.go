@@ -148,6 +148,14 @@ func (m *MetricSet) Fetch(report mb.ReporterV2) error {
 	if !reporterOpen {
 		return nil
 	}
+	// Mark the usage details of this fetch as complete, so that a consumer
+	// keeping only the most recent fetch of a day can skip a fetch that failed
+	// part way, or was killed, and fall back to an earlier complete one.
+	if err == nil {
+		if !report.Event(usageCompleteEvent(m.client.Config.SubscriptionId, scope, fetch)) {
+			return nil
+		}
+	}
 
 	forecastEvents := 0
 	forecast, err := m.client.GetForecast(timeIntervalOptions)
@@ -173,7 +181,14 @@ func (m *MetricSet) Fetch(report mb.ReporterV2) error {
 		With("billing.forecast.events", forecastEvents).
 		Infow("Finished fetching billing data")
 
-	return errors.Join(errs...)
+	err = errors.Join(errs...)
+	if err != nil && usageEvents+forecastEvents > 0 {
+		// Some data was published: report the error without marking the
+		// metricset as failing, so that a forecast that keeps failing does not
+		// turn the module Degraded while usage details keep arriving.
+		return mb.PartialMetricsError{Err: err}
+	}
+	return err
 }
 
 // usageIntervalFrom returns the start/end times (UTC) of the usage period given the

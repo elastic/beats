@@ -157,6 +157,25 @@ func getResourceNameFromPath(path string) string {
 	return parts[len(parts)-1]
 }
 
+// usageCompleteEvent returns the event marking that every page of usage
+// details of the fetch was read and published.
+func usageCompleteEvent(subscriptionID string, scope string, fetch FetchContext) mb.Event {
+	return mb.Event{
+		RootFields: mapstr.M{
+			"cloud.provider": "azure",
+		},
+		ModuleFields: mapstr.M{
+			"subscription_id": subscriptionID,
+		},
+		MetricSetFields: mapstr.M{
+			"usage_complete": true,
+			"fetch_id":       fetch.ID,
+			"scope":          scope,
+		},
+		Timestamp: fetch.Time,
+	}
+}
+
 // getEventsFromQueryResult returns the events from the QueryResult obtained Cost Management API.
 //
 // Here's what you'll find in the QueryResult:

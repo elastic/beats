@@ -140,15 +140,17 @@ func TestFetch(t *testing.T) {
 		return &MetricSet{client: client, log: logger}
 	}
 
-	countUsage := func(events []mb.Event) (usage, forecast int) {
+	countUsage := func(events []mb.Event) (usage, forecast, complete int) {
 		for _, e := range events {
 			if ok, _ := e.MetricSetFields.HasKey("billing_period_id"); ok {
 				usage++
+			} else if ok, _ := e.MetricSetFields.HasKey("usage_complete"); ok {
+				complete++
 			} else {
 				forecast++
 			}
 		}
-		return usage, forecast
+		return usage, forecast, complete
 	}
 
 	t.Run("publishes every page and the forecast", func(t *testing.T) {
@@ -159,9 +161,10 @@ func TestFetch(t *testing.T) {
 
 		err := newMetricSet(t, m).Fetch(reporter)
 		assert.NoError(t, err, "no error is expected")
-		usage, forecast := countUsage(reporter.GetEvents())
+		usage, forecast, complete := countUsage(reporter.GetEvents())
 		assert.Equal(t, 3, usage, "all usage rows of all pages must be published")
 		assert.Equal(t, 1, forecast, "the forecast must be published")
+		assert.Equal(t, 1, complete, "the fetch must be marked complete")
 
 		fetchIDs := map[any]struct{}{}
 		for _, e := range reporter.GetEvents() {
@@ -180,9 +183,11 @@ func TestFetch(t *testing.T) {
 
 		err := newMetricSet(t, m).Fetch(reporter)
 		assert.ErrorContains(t, err, "429 too many requests", "the page error must be returned")
-		usage, forecast := countUsage(reporter.GetEvents())
+		assert.ErrorAs(t, err, &mb.PartialMetricsError{}, "an error after publishing data must be a partial error")
+		usage, forecast, complete := countUsage(reporter.GetEvents())
 		assert.Equal(t, 3, usage, "pages read before the error must be published")
 		assert.Equal(t, 1, forecast, "the forecast must be published despite the usage details error")
+		assert.Equal(t, 0, complete, "a fetch that failed part way must not be marked complete")
 		m.AssertExpectations(t)
 	})
 
@@ -194,9 +199,24 @@ func TestFetch(t *testing.T) {
 
 		err := newMetricSet(t, m).Fetch(reporter)
 		assert.ErrorContains(t, err, "forecast unavailable", "the forecast error must be returned")
-		usage, forecast := countUsage(reporter.GetEvents())
+		assert.ErrorAs(t, err, &mb.PartialMetricsError{}, "an error after publishing data must be a partial error")
+		usage, forecast, complete := countUsage(reporter.GetEvents())
 		assert.Equal(t, 3, usage, "usage rows must be published despite the forecast error")
 		assert.Equal(t, 0, forecast, "no forecast event is expected")
+		assert.Equal(t, 1, complete, "a forecast error must not make the usage details incomplete")
+		m.AssertExpectations(t)
+	})
+
+	t.Run("returns a plain error when nothing is published", func(t *testing.T) {
+		m := &MockService{}
+		m.On("GetUsageDetails", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil, errors.New("unauthorized"))
+		m.On("GetForecast", mock.Anything, mock.Anything, mock.Anything).Return(armcostmanagement.QueryResult{}, errors.New("unauthorized"))
+		reporter := &mbtest.CapturingReporterV2{}
+
+		err := newMetricSet(t, m).Fetch(reporter)
+		assert.ErrorContains(t, err, "unauthorized", "the error must be returned")
+		assert.NotErrorAs(t, err, &mb.PartialMetricsError{}, "a fetch that published nothing must not be a partial error")
+		assert.Empty(t, reporter.GetEvents(), "no event is expected")
 		m.AssertExpectations(t)
 	})
 
