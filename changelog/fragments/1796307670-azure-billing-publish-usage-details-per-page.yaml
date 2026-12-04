@@ -27,8 +27,9 @@ description: |
   error on a later page or in the forecast request no longer discards the data
   that was already read. Once all usage details of a collection are published, an
   event with `azure.billing.usage_complete: true` marks the collection complete,
-  so that collections that failed part way can be told apart. A collection that
-  published some data before failing no longer marks the metricset as degraded.
+  so that collections that failed part way, or skipped rows in an unsupported
+  format, can be told apart. A collection that published some usage details
+  before failing no longer marks the metricset as degraded.
 
 # REQUIRED for breaking-change, deprecation, known-issue
 # impact:

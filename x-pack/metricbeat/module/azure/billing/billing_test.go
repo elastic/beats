@@ -220,6 +220,70 @@ func TestFetch(t *testing.T) {
 		m.AssertExpectations(t)
 	})
 
+	t.Run("returns a plain error when only the forecast is published", func(t *testing.T) {
+		m := &MockService{}
+		m.On("GetUsageDetails", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil, errors.New("403 forbidden"))
+		m.On("GetForecast", mock.Anything, mock.Anything, mock.Anything).Return(forecastResult(), nil)
+		reporter := &mbtest.CapturingReporterV2{}
+
+		err := newMetricSet(t, m).Fetch(reporter)
+		assert.ErrorContains(t, err, "403 forbidden", "the usage details error must be returned")
+		assert.NotErrorAs(t, err, &mb.PartialMetricsError{}, "usage details that fail entirely must not be hidden by the forecast")
+		usage, forecast, complete := countUsage(reporter.GetEvents())
+		assert.Equal(t, 0, usage, "no usage row is expected")
+		assert.Equal(t, 1, forecast, "the forecast must be published")
+		assert.Equal(t, 0, complete, "a failed fetch must not be marked complete")
+		m.AssertExpectations(t)
+	})
+
+	t.Run("returns a partial error when an empty usage fetch is complete", func(t *testing.T) {
+		m := &MockService{}
+		m.On("GetUsageDetails", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return([][]armconsumption.UsageDetailClassification{{}}, nil)
+		m.On("GetForecast", mock.Anything, mock.Anything, mock.Anything).Return(armcostmanagement.QueryResult{}, errors.New("forecast unavailable"))
+		reporter := &mbtest.CapturingReporterV2{}
+
+		err := newMetricSet(t, m).Fetch(reporter)
+		assert.ErrorAs(t, err, &mb.PartialMetricsError{}, "a complete usage fetch must make a forecast error partial")
+		_, _, complete := countUsage(reporter.GetEvents())
+		assert.Equal(t, 1, complete, "an empty usage fetch must be marked complete")
+		m.AssertExpectations(t)
+	})
+
+	t.Run("does not mark a fetch with skipped rows complete", func(t *testing.T) {
+		unsupportedPages := [][]armconsumption.UsageDetailClassification{
+			{legacyUsageDetail("a"), &armconsumption.UsageDetail{}},
+		}
+		m := &MockService{}
+		m.On("GetUsageDetails", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(unsupportedPages, nil)
+		m.On("GetForecast", mock.Anything, mock.Anything, mock.Anything).Return(forecastResult(), nil)
+		reporter := &mbtest.CapturingReporterV2{}
+
+		err := newMetricSet(t, m).Fetch(reporter)
+		assert.ErrorContains(t, err, "skipped 1 usage details", "the skipped row must be reported")
+		assert.ErrorAs(t, err, &mb.PartialMetricsError{}, "published usage rows must make the error partial")
+		usage, _, complete := countUsage(reporter.GetEvents())
+		assert.Equal(t, 1, usage, "the supported row must be published")
+		assert.Equal(t, 0, complete, "a fetch with skipped rows must not be marked complete")
+		m.AssertExpectations(t)
+	})
+
+	t.Run("returns a plain error when every row is skipped", func(t *testing.T) {
+		unsupportedPages := [][]armconsumption.UsageDetailClassification{
+			{&armconsumption.UsageDetail{}},
+		}
+		m := &MockService{}
+		m.On("GetUsageDetails", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(unsupportedPages, nil)
+		m.On("GetForecast", mock.Anything, mock.Anything, mock.Anything).Return(forecastResult(), nil)
+		reporter := &mbtest.CapturingReporterV2{}
+
+		err := newMetricSet(t, m).Fetch(reporter)
+		assert.NotErrorAs(t, err, &mb.PartialMetricsError{}, "a fetch that mapped no usage row must not be a partial error")
+		usage, _, complete := countUsage(reporter.GetEvents())
+		assert.Equal(t, 0, usage, "no usage row is expected")
+		assert.Equal(t, 0, complete, "a fetch with skipped rows must not be marked complete")
+		m.AssertExpectations(t)
+	})
+
 	t.Run("stops when the reporter is closed", func(t *testing.T) {
 		m := &MockService{}
 		m.On("GetUsageDetails", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(pages, nil)

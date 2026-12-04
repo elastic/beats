@@ -122,11 +122,13 @@ func (m *MetricSet) Fetch(report mb.ReporterV2) error {
 	var errs []error
 	reporterOpen := true
 	usageRows, usageEvents := 0, 0
+	usageRowsSkipped := false
 	err = m.client.GetUsageDetails(timeIntervalOptions, func(page []armconsumption.UsageDetailClassification) bool {
 		usageRows += len(page)
 		events, err := UsageDetailsEvents(page, scope, timeIntervalOptions, fetch)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("error mapping usage details: %w", err))
+			usageRowsSkipped = true
 		}
 		for _, event := range events {
 			if !report.Event(event) {
@@ -150,8 +152,11 @@ func (m *MetricSet) Fetch(report mb.ReporterV2) error {
 	}
 	// Mark the usage details of this fetch as complete, so that a consumer
 	// keeping only the most recent fetch of a day can skip a fetch that failed
-	// part way, or was killed, and fall back to an earlier complete one.
-	if err == nil {
+	// part way, or was killed, and fall back to an earlier complete one. A
+	// fetch that skipped rows it could not map is not complete either: marking
+	// it so would let it replace an earlier collection holding those rows.
+	usageComplete := err == nil && !usageRowsSkipped
+	if usageComplete {
 		if !report.Event(usageCompleteEvent(m.client.Config.SubscriptionId, scope, fetch)) {
 			return nil
 		}
@@ -182,10 +187,12 @@ func (m *MetricSet) Fetch(report mb.ReporterV2) error {
 		Infow("Finished fetching billing data")
 
 	err = errors.Join(errs...)
-	if err != nil && usageEvents+forecastEvents > 0 {
-		// Some data was published: report the error without marking the
+	if err != nil && (usageEvents > 0 || usageComplete) {
+		// Usage details were collected: report the error without marking the
 		// metricset as failing, so that a forecast that keeps failing does not
-		// turn the module Degraded while usage details keep arriving.
+		// turn the module Degraded while usage details keep arriving. Forecast
+		// events alone do not count, so that usage details that keep failing
+		// still turn the module Degraded.
 		return mb.PartialMetricsError{Err: err}
 	}
 	return err
