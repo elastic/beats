@@ -413,7 +413,7 @@ func (st *scanState) process(filename string, orderIndex int, dirIsSymlink bool)
 		}
 
 		st.metrics.FilesNoIngestTarget++
-		if it.symlink && isMissing(err) {
+		if it.leafSymlink && isMissing(err) {
 			// A dangling symlink stays listed indefinitely, so holding its state
 			// would defer the delete forever.
 			return
@@ -923,6 +923,7 @@ type ingestTarget struct {
 	filename         string
 	originalFilename string
 	symlink          bool
+	leafSymlink      bool
 	info             commonfile.ExtendedFileInfo
 }
 
@@ -955,6 +956,7 @@ func (s *fileScanner) getIngestTarget(filename string, dirIsSymlink ...bool) (it
 
 	it.info = commonfile.ExtendFileInfo(info)
 	it.symlink = symlink
+	it.leafSymlink = symlink
 
 	if !it.symlink {
 		if len(dirIsSymlink) > 0 {
