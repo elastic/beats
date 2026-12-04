@@ -387,6 +387,42 @@ func TestReadKeepsReducedBatchSize(t *testing.T) {
 	}
 }
 
+// TestReadKeepsReducedBatchSizeAfterEmptyRead checks that the wineventlog
+// reader keeps the reduced batch size when the read after the recovery from
+// an RPC_S_INVALID_BOUND error finds no events.
+func TestReadKeepsReducedBatchSizeAfterEmptyRead(t *testing.T) {
+	_, teardown := createLog(t)
+	defer teardown()
+
+	log := openLog(t, winEventLogAPIName, nil, map[string]any{
+		"name":            providerName,
+		"batch_read_size": 10,
+	})
+	defer log.Close()
+
+	l, ok := log.(*winEventLog)
+	require.True(t, ok, "the wineventlog API must give a *winEventLog")
+
+	// The configured size fails. Each smaller size finds no events.
+	var boundErrors int
+	l.evtHandles = func(_ wineventlog.EvtHandle, maxHandles int) ([]wineventlog.EvtHandle, error) {
+		if maxHandles > 5 {
+			boundErrors++
+			return nil, wineventlog.RPC_S_INVALID_BOUND
+		}
+		return nil, wineventlog.ERROR_NO_MORE_ITEMS
+	}
+
+	for range 3 {
+		records, err := log.Read()
+		require.NoError(t, err, "an empty read must not be an error")
+		require.Empty(t, records, "the mock gives no events")
+	}
+
+	assert.Equal(t, 5, l.maxRead, "the reader must keep the reduced batch size after an empty read")
+	assert.Equal(t, 1, boundErrors, "only the first read must get RPC_S_INVALID_BOUND")
+}
+
 func TestWindows2025IgnoresFilters(t *testing.T) {
 	os, err := windows.OperatingSystem()
 	if err != nil {

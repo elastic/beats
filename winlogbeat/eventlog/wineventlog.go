@@ -454,14 +454,19 @@ func (l *winEventLog) openChannel(bookmark win.EvtHandle) error {
 
 func (l *winEventLog) Read() ([]Record, error) {
 	handles, maxRead, err := l.eventHandles(l.maxRead)
-	if err != nil || len(handles) == 0 {
+	if err != nil {
 		return nil, err
 	}
 	// Keep the batch size that eventHandles reduced after an
 	// RPC_S_INVALID_BOUND error. If not, each later Read starts at the
-	// configured size, fails again, and opens the subscription again. The
-	// size is not raised again until the input restarts.
+	// configured size, fails again, and opens the subscription again. Do
+	// this also when there are no handles, because the read after the
+	// recovery can find no events. The size is not raised again until the
+	// input restarts.
 	l.maxRead = maxRead
+	if len(handles) == 0 {
+		return nil, nil
+	}
 
 	//nolint:prealloc // Avoid unnecessary preallocation for each reader every second when event log is inactive.
 	var records []Record
