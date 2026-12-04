@@ -306,11 +306,11 @@ func TestRedact(t *testing.T) {
 				"auth": map[string]any{
 					"headers": []any{
 						map[string]any{
-							"key":   REDACTED,
+							"key":   "Authorization",
 							"value": REDACTED,
 						},
 						map[string]any{
-							"key":   REDACTED,
+							"key":   "X-Custom",
 							"value": "harmless",
 						},
 					},
