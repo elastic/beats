@@ -22,6 +22,7 @@ package tlscommon
 import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
@@ -98,6 +99,8 @@ func isCertAllowedFIPS(cert *x509.Certificate) bool {
 		name := k.Curve.Params().Name
 		return name == "P-256" || name == "P-384" || name == "P-521"
 	case ed25519.PublicKey:
+		return true
+	case *mldsa.PublicKey:
 		return true
 	default:
 		return false
