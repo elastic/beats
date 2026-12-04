@@ -99,8 +99,8 @@ func TestEventMapping(t *testing.T) {
 	scope := "/providers/Microsoft.Billing/departments/123"
 	fetch := FetchContext{ID: "fetch-1", Time: time.Date(2026, 10, 5, 0, 6, 10, 0, time.UTC)}
 
-	events, err := UsageDetailsEvents([]armconsumption.UsageDetailClassification{legacy}, scope, opts, fetch)
-	assert.NoError(t, err)
+	events, skipped := UsageDetailsEvents([]armconsumption.UsageDetailClassification{legacy}, scope, opts, fetch)
+	assert.NoError(t, skipped.Err(), "no usage row must be skipped")
 	forecastEvents, err := getEventsFromQueryResult(forecastQueryResult, "sub", scope, fetch, logger)
 	assert.NoError(t, err)
 	events = append(events, forecastEvents...)
@@ -172,8 +172,8 @@ func TestUsageDetailsEventsSkipsUnsupportedRows(t *testing.T) {
 		legacyUsageDetail("b"),
 	}
 
-	events, err := UsageDetailsEvents(page, "subscriptions/sub", TimeIntervalOptions{}, fetch)
-	assert.EqualError(t, err, "skipped 1 usage details in an unsupported format: not legacy nor modern", "the skipped row must be reported")
+	events, skipped := UsageDetailsEvents(page, "subscriptions/sub", TimeIntervalOptions{}, fetch)
+	assert.EqualError(t, skipped.Err(), "skipped 1 usage details in an unsupported format: not legacy nor modern", "the skipped row must be reported")
 	assert.Len(t, events, 2, "the supported rows must still be mapped")
 }
 
@@ -189,11 +189,11 @@ func TestUsageDetailsEventsHandlesMissingFields(t *testing.T) {
 	}
 
 	var events []mb.Event
-	var err error
+	var skipped SkippedUsageDetails
 	assert.NotPanics(t, func() {
-		events, err = UsageDetailsEvents(page, "subscriptions/sub", TimeIntervalOptions{}, fetch)
+		events, skipped = UsageDetailsEvents(page, "subscriptions/sub", TimeIntervalOptions{}, fetch)
 	}, "rows with missing fields must not panic")
-	assert.EqualError(t, err, "skipped 2 usage details without properties", "rows without properties must be reported as skipped")
+	assert.EqualError(t, skipped.Err(), "skipped 2 usage details without properties", "rows without properties must be reported as skipped")
 	if assert.Len(t, events, 1, "the modern row with properties must be mapped") {
 		ok, _ := events[0].ModuleFields.HasKey("resource.name")
 		assert.False(t, ok, "a missing instance name must leave resource.name out")

@@ -71,7 +71,7 @@
       version:
         ga: 9.6.0
       description: >
-        Set to `true` on an event published once all usage details of a collection were read and published. Use it with `azure.billing.fetch_id` to skip collections that failed part way. A collection that skipped usage detail rows, in an unsupported format or without properties, is not marked complete; the skipped rows are reported in `error.message`.
+        Set to `true` on an event published once all usage details of a collection were read and published. Use it with `azure.billing.fetch_id` to skip collections that failed part way. A collection that skipped usage detail rows, in an unsupported format or without properties, is not marked complete. The number of skipped rows is reported in the `error.message` of a separate error event, which does not carry `azure.billing.fetch_id`. The event also carries `azure.billing.usage_start` and `azure.billing.usage_end`, the days the collection covers, so that a complete collection without usage rows for a day still shows that it covered that day.
     - name: scope
       type: keyword
       version:

@@ -24,17 +24,16 @@ import (
 
 // UsageDetailsEvents maps one page of usage details to metricbeat events.
 //
-// Rows in an unsupported format or without properties are skipped, and an
-// error reporting how many were skipped is returned along with the events of
-// the other rows.
+// Rows in an unsupported format or without properties are skipped, and counted
+// in the returned SkippedUsageDetails along with the events of the other rows.
 func UsageDetailsEvents(
 	usageDetails []armconsumption.UsageDetailClassification,
 	scope string,
 	timeOpts TimeIntervalOptions,
 	fetch FetchContext,
-) ([]mb.Event, error) {
+) ([]mb.Event, SkippedUsageDetails) {
 	events := make([]mb.Event, 0, len(usageDetails))
-	unsupported, noProperties := 0, 0
+	var skipped SkippedUsageDetails
 
 	for _, ud := range usageDetails {
 		// All events of a fetch share its timestamp, so that they can be
@@ -54,7 +53,7 @@ func UsageDetailsEvents(
 
 			legacy := usageDetails
 			if legacy.Properties == nil {
-				noProperties++
+				skipped.NoProperties++
 				continue
 			}
 
@@ -98,7 +97,7 @@ func UsageDetailsEvents(
 
 			modern := usageDetails
 			if modern.Properties == nil {
-				noProperties++
+				skipped.NoProperties++
 				continue
 			}
 
@@ -141,7 +140,7 @@ func UsageDetailsEvents(
 			}
 			_, _ = event.RootFields.Put("cloud.region", modern.Properties.ResourceLocation)
 		default:
-			unsupported++
+			skipped.Unsupported++
 			continue
 		}
 
@@ -153,15 +152,35 @@ func UsageDetailsEvents(
 		events = append(events, event)
 	}
 
-	var errs []error
-	if unsupported > 0 {
-		errs = append(errs, fmt.Errorf("skipped %d usage details in an unsupported format: not legacy nor modern", unsupported))
-	}
-	if noProperties > 0 {
-		errs = append(errs, fmt.Errorf("skipped %d usage details without properties", noProperties))
-	}
+	return events, skipped
+}
 
-	return events, errors.Join(errs...)
+// SkippedUsageDetails counts the usage detail rows that could not be mapped to
+// events. Counts are added up across pages, so that a fetch reports one error
+// however many pages hold skipped rows.
+type SkippedUsageDetails struct {
+	// Unsupported counts rows neither in the legacy nor the modern format.
+	Unsupported int
+	// NoProperties counts rows without properties.
+	NoProperties int
+}
+
+// Add adds the counts of other to s.
+func (s *SkippedUsageDetails) Add(other SkippedUsageDetails) {
+	s.Unsupported += other.Unsupported
+	s.NoProperties += other.NoProperties
+}
+
+// Err returns an error reporting the skipped rows, or nil if none were skipped.
+func (s SkippedUsageDetails) Err() error {
+	var errs []error
+	if s.Unsupported > 0 {
+		errs = append(errs, fmt.Errorf("skipped %d usage details in an unsupported format: not legacy nor modern", s.Unsupported))
+	}
+	if s.NoProperties > 0 {
+		errs = append(errs, fmt.Errorf("skipped %d usage details without properties", s.NoProperties))
+	}
+	return errors.Join(errs...)
 }
 
 // getResourceNameFromPath returns the resource name by picking the last part from a `/` separated resource path.
@@ -178,8 +197,10 @@ func getResourceNameFromPath(path string) string {
 }
 
 // usageCompleteEvent returns the event marking that every page of usage
-// details of the fetch was read and published.
-func usageCompleteEvent(subscriptionID string, scope string, fetch FetchContext) mb.Event {
+// details of the fetch was read and published. It carries the usage interval,
+// so that a complete fetch without usage rows for a day still shows that it
+// covered that day.
+func usageCompleteEvent(subscriptionID string, scope string, timeOpts TimeIntervalOptions, fetch FetchContext) mb.Event {
 	return mb.Event{
 		RootFields: mapstr.M{
 			"cloud.provider": "azure",
@@ -189,6 +210,8 @@ func usageCompleteEvent(subscriptionID string, scope string, fetch FetchContext)
 		},
 		MetricSetFields: mapstr.M{
 			"usage_complete": true,
+			"usage_start":    timeOpts.usageStart,
+			"usage_end":      timeOpts.usageEnd,
 			"fetch_id":       fetch.ID,
 			"scope":          scope,
 		},

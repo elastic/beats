@@ -172,6 +172,16 @@ func TestFetch(t *testing.T) {
 			fetchIDs[id] = struct{}{}
 		}
 		assert.Len(t, fetchIDs, 1, "every event of the fetch must share one fetch_id")
+
+		for _, e := range reporter.GetEvents() {
+			if ok, _ := e.MetricSetFields.HasKey("usage_complete"); !ok {
+				continue
+			}
+			start, _ := e.MetricSetFields.GetValue("usage_start")
+			end, _ := e.MetricSetFields.GetValue("usage_end")
+			assert.IsType(t, time.Time{}, start, "the complete marker must carry the usage start")
+			assert.IsType(t, time.Time{}, end, "the complete marker must carry the usage end")
+		}
 		m.AssertExpectations(t)
 	})
 
@@ -183,7 +193,7 @@ func TestFetch(t *testing.T) {
 
 		err := newMetricSet(t, m).Fetch(reporter)
 		assert.ErrorContains(t, err, "429 too many requests", "the page error must be returned")
-		assert.ErrorAs(t, err, &mb.PartialMetricsError{}, "an error after publishing data must be a partial error")
+		assert.NotErrorAs(t, err, &mb.PartialMetricsError{}, "a failed page must not be a partial error, so that a pager that keeps failing turns the module Degraded")
 		usage, forecast, complete := countUsage(reporter.GetEvents())
 		assert.Equal(t, 3, usage, "pages read before the error must be published")
 		assert.Equal(t, 1, forecast, "the forecast must be published despite the usage details error")
@@ -264,6 +274,23 @@ func TestFetch(t *testing.T) {
 		usage, _, complete := countUsage(reporter.GetEvents())
 		assert.Equal(t, 1, usage, "the supported row must be published")
 		assert.Equal(t, 0, complete, "a fetch with skipped rows must not be marked complete")
+		m.AssertExpectations(t)
+	})
+
+	t.Run("reports rows skipped across pages in one error", func(t *testing.T) {
+		unsupportedPages := [][]armconsumption.UsageDetailClassification{
+			{legacyUsageDetail("a"), &armconsumption.UsageDetail{}},
+			{legacyUsageDetail("b"), &armconsumption.UsageDetail{}},
+			{&armconsumption.UsageDetail{}},
+		}
+		m := &MockService{}
+		m.On("GetUsageDetails", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(unsupportedPages, nil)
+		m.On("GetForecast", mock.Anything, mock.Anything, mock.Anything).Return(forecastResult(), nil)
+		reporter := &mbtest.CapturingReporterV2{}
+
+		err := newMetricSet(t, m).Fetch(reporter)
+		assert.ErrorAs(t, err, &mb.PartialMetricsError{}, "published usage rows must make the error partial")
+		assert.EqualError(t, err, "error mapping usage details: skipped 3 usage details in an unsupported format: not legacy nor modern", "skipped rows of every page must be added up in one error")
 		m.AssertExpectations(t)
 	})
 

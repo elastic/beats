@@ -122,14 +122,11 @@ func (m *MetricSet) Fetch(report mb.ReporterV2) error {
 	var errs []error
 	reporterOpen := true
 	usageRows, usageEvents := 0, 0
-	usageRowsSkipped := false
-	err = m.client.GetUsageDetails(timeIntervalOptions, func(page []armconsumption.UsageDetailClassification) bool {
+	var skipped SkippedUsageDetails
+	usageErr := m.client.GetUsageDetails(timeIntervalOptions, func(page []armconsumption.UsageDetailClassification) bool {
 		usageRows += len(page)
-		events, err := UsageDetailsEvents(page, scope, timeIntervalOptions, fetch)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("error mapping usage details: %w", err))
-			usageRowsSkipped = true
-		}
+		events, pageSkipped := UsageDetailsEvents(page, scope, timeIntervalOptions, fetch)
+		skipped.Add(pageSkipped)
 		for _, event := range events {
 			if !report.Event(event) {
 				reporterOpen = false
@@ -144,8 +141,12 @@ func (m *MetricSet) Fetch(report mb.ReporterV2) error {
 			Debugw("Published usage details page")
 		return true
 	})
-	if err != nil {
-		errs = append(errs, fmt.Errorf("error retrieving usage information: %w", err))
+	skippedErr := skipped.Err()
+	if skippedErr != nil {
+		errs = append(errs, fmt.Errorf("error mapping usage details: %w", skippedErr))
+	}
+	if usageErr != nil {
+		errs = append(errs, fmt.Errorf("error retrieving usage information: %w", usageErr))
 	}
 	if !reporterOpen {
 		return nil
@@ -155,9 +156,9 @@ func (m *MetricSet) Fetch(report mb.ReporterV2) error {
 	// part way, or was killed, and fall back to an earlier complete one. A
 	// fetch that skipped rows it could not map is not complete either: marking
 	// it so would let it replace an earlier collection holding those rows.
-	usageComplete := err == nil && !usageRowsSkipped
+	usageComplete := usageErr == nil && skippedErr == nil
 	if usageComplete {
-		if !report.Event(usageCompleteEvent(m.client.Config.SubscriptionId, scope, fetch)) {
+		if !report.Event(usageCompleteEvent(m.client.Config.SubscriptionId, scope, timeIntervalOptions, fetch)) {
 			return nil
 		}
 	}
@@ -187,12 +188,14 @@ func (m *MetricSet) Fetch(report mb.ReporterV2) error {
 		Infow("Finished fetching billing data")
 
 	err = errors.Join(errs...)
-	if err != nil && (usageEvents > 0 || usageComplete) {
-		// Usage details were collected: report the error without marking the
-		// metricset as failing, so that a forecast that keeps failing does not
-		// turn the module Degraded while usage details keep arriving. Forecast
-		// events alone do not count, so that usage details that keep failing
-		// still turn the module Degraded.
+	if err != nil && usageErr == nil && (usageEvents > 0 || usageComplete) {
+		// Every page of usage details was read: report the error without
+		// marking the metricset as failing, so that a forecast that keeps
+		// failing does not turn the module Degraded while usage details keep
+		// arriving. A failed page is not partial even when earlier pages were
+		// published, so that a pager that keeps failing part way, and never
+		// completes a collection, still turns the module Degraded. Forecast
+		// events alone do not count either.
 		return mb.PartialMetricsError{Err: err}
 	}
 	return err
