@@ -120,7 +120,7 @@ func redactMap[K comparable](obj map[K]any, ro *redactOptions) {
 		// detect if the obj has entries of the form:
 		// - name: Authorization
 		//   value: Bearer SecretValue
-		if keyString, ok := any(key).(string); ok && strings.ToLower(keyString) == "name" {
+		if keyString, ok := any(key).(string); ok && strings.ToLower(keyString) == "name" || strings.ToLower(keyString) == "key" {
 			if isSensitiveKey(val, ro) {
 				for vk := range obj {
 					if vs, ok := any(vk).(string); ok && strings.ToLower(vs) == "value" {
