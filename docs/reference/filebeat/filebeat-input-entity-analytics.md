@@ -28,6 +28,12 @@ The following identity providers are supported:
 
 The `entity-analytics` input supports the following configuration options plus the [Common options](#filebeat-input-entity-analytics-common-options) described later.
 
+### `id` [_id_entity_analytics]
+
+A unique identifier for the input. Unless the state is stored in Elasticsearch, each input keeps its state in a file named after its ID, `kvstore/<id>.db` under the Filebeat data directory, so two inputs with the same `id` share a state file.
+
+From 9.5.8 and 9.6.1, if another input holds the file, an input waits about 10 seconds for it and then fails with an error that names the file and the ID. In earlier versions, the input waits for the file indefinitely.
+
 
 ### `provider` [_provider_2]
 
@@ -52,6 +58,8 @@ If a full synchronization fails, it is retried after `update_interval`. The wait
 * After a failed incremental synchronization, it stays degraded until a later synchronization of either kind succeeds.
 
 {applies_to}`stack: preview 9.5.8+` The input also reports a degraded status when a synchronization is incomplete: it finishes but could not collect some data, for example when some Okta enrichment requests still fail after retrying. Its changes are kept, and the missing data is collected again by the next full synchronization, so the status stays degraded until a full synchronization succeeds, and an incomplete full synchronization is not retried early.
+
+For every provider, the input reports the same [metrics](#_metrics_6) as the legacy implementation, with the same `input` value, for example `entity-analytics-okta`. A synchronization that fails or is incomplete is counted in `sync_error` or `update_error`.
 
 Defaults to `false`. The Okta, Microsoft Entra ID and Active Directory integration packages set this to `true` by default.
 
@@ -353,7 +361,7 @@ The `activedirectory` provider supports the following configuration:
 
 #### `ad_url` [_ad_url]
 
-The Active Directory server URL. Field is required.
+The Active Directory server URL. Field is required. Use an `ldaps://` URL to connect over TLS. An `ldap://` URL sends the bind, including the password, unencrypted.
 
 
 #### `ad_base_dn` [_ad_base_dn]
@@ -386,6 +394,14 @@ The number of records to request from the Active Directory server for each page,
 #### `ad_password` [_ad_password]
 
 The client’s password, used for authentication. Field is required.
+
+
+#### `ssl` [_ad_ssl]
+
+The TLS settings for the connection to Active Directory, such as the certificate authorities to trust. Refer to [SSL](/reference/filebeat/configuration-ssl.md) for the options. They are used only with an `ldaps://` `ad_url`.
+
+From 9.5.8 and 9.6.1, enabling `ssl` with an `ldap://` `ad_url` is a configuration error. In 9.6.0 and in versions before 9.5.8, the settings are ignored, and the bind is sent unencrypted.
+
 
 #### `dataset` [_ad_dataset]
 
@@ -841,6 +857,14 @@ It is possible to log HTTP requests and responses to the EntraID API to a local 
 
 Enabling this option compromises security and should only be used for debugging.
 
+#### Credential masking [_tracer_masking_entraid]
+```{applies_to}
+stack: ga 9.7+
+```
+
+::::{include} /reference/_snippets/filebeat-request-tracer-masking.md
+::::
+
 
 ### `tracer.filename` [_tracer_filename]
 
@@ -1023,6 +1047,14 @@ The maximum number of redirects to follow for a request. Defaults to `10`.
 It is possible to log HTTP requests and responses to the Jamf API to a local file-system for debugging configurations. This option is enabled by setting `tracer.enabled` to true and setting the `tracer.filename` value. Additional options are available to tune log rotation behavior. To delete existing logs, set `tracer.enabled` to false without unsetting the filename option.
 
 Enabling this option compromises security and should only be used for debugging.
+
+#### Credential masking [_tracer_masking_jamf]
+```{applies_to}
+stack: ga 9.7+
+```
+
+::::{include} /reference/_snippets/filebeat-request-tracer-masking.md
+::::
 
 
 ### `tracer.filename` [_tracer_filename_2]
@@ -1535,6 +1567,14 @@ The maximum number of redirects to follow for a request. Defaults to `10`.
 It is possible to log HTTP requests and responses to the Okta API to a local file-system for debugging configurations. This option is enabled by setting `tracer.enabled` to true and setting the `tracer.filename` value. Additional options are available to tune log rotation behavior. To delete existing logs, set `tracer.enabled` to false without unsetting the filename option.
 
 Enabling this option compromises security and should only be used for debugging.
+
+##### Credential masking [_tracer_masking_okta]
+```{applies_to}
+stack: ga 9.7+
+```
+
+::::{include} /reference/_snippets/filebeat-request-tracer-masking.md
+::::
 
 
 #### `tracer.filename` [_tracer_filename_3]
