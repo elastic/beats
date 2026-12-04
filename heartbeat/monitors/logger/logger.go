@@ -159,10 +159,6 @@ func extractNetworkInfo(event *beat.Event, monitorType string) NetworkInfo {
 // logger of the beat/receiver that owns the monitor. A package-level cached
 // logger can't be used: in receiver mode several receivers share a process.
 func LogRun(log *logp.Logger, event *beat.Event) {
-	if log == nil {
-		log = logp.L() //nolint:forbidigo // intentional fallback when the caller has no logger
-	}
-
 	monitor, err := extractRunInfo(event)
 	if err != nil {
 		log.Error(fmt.Errorf("error gathering information to log event: %w", err))
