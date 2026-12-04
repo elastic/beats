@@ -118,17 +118,15 @@ func redactMap[K comparable](obj map[K]any, ro *redactOptions) {
 	headerExpansions := make([]headerExpansion, 0)
 	for key, val := range obj {
 		// detect if the obj has entries of the form:
-		// - name: Authorization or key: Authorization
+		// - name: Authorization
 		//   value: Bearer SecretValue
-		if keyString, ok := any(key).(string); ok && (strings.ToLower(keyString) == "name" || strings.ToLower(keyString) == "key") {
-			if _, isString := val.(string); isString {
-				if valueKey, found := findValueKey(obj); found {
-					if isSensitiveKey(val, ro) {
-						obj[valueKey] = REDACTED
+		if keyString, ok := any(key).(string); ok && strings.ToLower(keyString) == "name" || strings.ToLower(keyString) == "key" {
+			if isSensitiveKey(val, ro) {
+				for vk := range obj {
+					if vs, ok := any(vk).(string); ok && strings.ToLower(vs) == "value" {
+						obj[vk] = REDACTED
+						break
 					}
-					// The field holds a header name, not a secret. Without a
-					// sibling "value" (e.g. ssl.key) it is redacted below.
-					continue
 				}
 			}
 		}
@@ -287,25 +285,6 @@ func parseHeaderPairs(val string) []headerPair {
 		pairs = append(pairs, headerPair{name: seg[:idx], value: seg[idx+1:]})
 	}
 	return pairs
-}
-
-// findValueKey returns the key of obj's "value" field, matched
-// case-insensitively. For example, given the following map:
-//
-//	{
-//		"key": "Authorization",
-//		"value": "Bearer my-secret",
-//	}
-//
-// it will return "value", true.
-func findValueKey[K comparable](obj map[K]any) (K, bool) {
-	for k := range obj {
-		if s, ok := any(k).(string); ok && strings.ToLower(s) == "value" {
-			return k, true
-		}
-	}
-	var zero K
-	return zero, false
 }
 
 func isSensitiveKey[K comparable](key K, ro *redactOptions) bool {
