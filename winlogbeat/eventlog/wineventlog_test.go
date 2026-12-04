@@ -31,10 +31,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap/zapcore"
 	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc/eventlog"
 
 	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 	"github.com/elastic/beats/v7/pkg/monitoring"
 	"github.com/elastic/beats/v7/winlogbeat/checkpoint"
 	"github.com/elastic/beats/v7/winlogbeat/sys/wineventlog"
@@ -377,6 +379,80 @@ func TestWindows2025IgnoresFilters(t *testing.T) {
 		}
 		log.Close()
 	}
+}
+
+// TestStaleBookmarkRecoveryIsLogged checks that the wineventlog-raw reader
+// logs a warning when the bookmarked record is not in the channel, and that it
+// then reads from the oldest record.
+func TestStaleBookmarkRecoveryIsLogged(t *testing.T) {
+	writer, teardown := createLog(t)
+	defer teardown()
+	safeWriteEvent(t, writer, 1, "backlog")
+
+	// A bookmark for a record that does not exist triggers recovery, which
+	// subscribes from the oldest record.
+	stale := checkpoint.EventLogState{
+		Bookmark:     "<BookmarkList><Bookmark Channel='" + providerName + "' RecordId='1000' IsCurrent='true'/></BookmarkList>",
+		RecordNumber: 1000,
+	}
+
+	cfg, err := conf.NewConfigFrom(map[string]any{
+		"name":           providerName,
+		"no_more_events": "stop",
+	})
+	require.NoError(t, err, "the config must be valid")
+	log, err := newWinEventLogRaw(cfg)
+	require.NoError(t, err, "creating the reader must succeed")
+	l, ok := log.(*winEventLogRaw)
+	require.True(t, ok, "the test needs the winEventLogRaw implementation")
+
+	// newWinEventLogRaw takes no logger, so the logger of the reader is
+	// replaced before Open.
+	logger, logs := logptest.NewTestingLoggerWithObserver(t, "")
+	l.log = logger
+	require.NoError(t, log.Open(stale, monitoring.NewRegistry()), "open with a stale bookmark must succeed")
+	defer log.Close()
+
+	warnings := logs.FilterMessageSnippet("Bookmarked event not found").All()
+	require.Len(t, warnings, 1, "recovery must log one warning")
+	assert.Equal(t, zapcore.WarnLevel, warnings[0].Level, "recovery must be logged at warn level")
+	assert.Equal(t, uint64(1000), warnings[0].ContextMap()["last_record_id"], "the warning must have the record ID of the stale checkpoint")
+
+	records, err := log.Read()
+	assert.ErrorIs(t, err, io.EOF, "read should drain the channel")
+	assert.Len(t, records, 1, "the backlog must be read from the oldest record")
+}
+
+// TestResetKeepsReducedBatchSize checks that the batch size of the iterator is
+// given to the next iterator after Reset. The reduction of the size after
+// RPC_S_INVALID_BOUND is tested in the wineventlog package. On this branch
+// only the wineventlog-raw reader uses the iterator.
+func TestResetKeepsReducedBatchSize(t *testing.T) {
+	writer, teardown := createLog(t)
+	defer teardown()
+	safeWriteEvent(t, writer, 1, "event")
+
+	log := openLog(t, winEventLogRawAPIName, nil, map[string]any{"name": providerName, "batch_read_size": 10})
+	defer log.Close()
+	l, ok := log.(*winEventLogRaw)
+	require.True(t, ok, "the test needs the winEventLogRaw implementation")
+
+	// Replace the iterator with one that has a smaller batch size, as it has
+	// after a recovery from RPC_S_INVALID_BOUND.
+	require.NoError(t, l.iterator.Close(), "closing the first iterator must succeed")
+	var err error
+	l.iterator, err = wineventlog.NewEventIterator(
+		wineventlog.WithSubscriptionFactory(func() (wineventlog.EvtHandle, error) {
+			return l.open(l.lastRead)
+		}),
+		wineventlog.WithBatchSize(2))
+	require.NoError(t, err, "creating the iterator with a smaller batch size must succeed")
+
+	require.NoError(t, l.Reset(), "reset must succeed")
+	assert.Equal(t, 2, l.batchSize, "Reset must keep the batch size of the iterator")
+
+	require.NoError(t, l.Open(l.lastRead, nil), "reopen must succeed")
+	assert.Equal(t, 2, l.iterator.BatchSize(), "the iterator after Reset must start at the kept batch size")
 }
 
 // ---- Utility Functions -----

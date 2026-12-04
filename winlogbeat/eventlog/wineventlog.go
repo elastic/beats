@@ -352,7 +352,7 @@ func (l *winEventLog) Open(state checkpoint.EventLogState, metricsRegistry *moni
 	if l.file {
 		return l.openFile(state, bookmark)
 	}
-	return l.openChannel(bookmark)
+	return l.openChannel(state, bookmark)
 }
 
 func (l *winEventLog) openFile(state checkpoint.EventLogState, bookmark win.EvtHandle) error {
@@ -396,7 +396,7 @@ func (l *winEventLog) openFile(state checkpoint.EventLogState, bookmark win.EvtH
 	return nil
 }
 
-func (l *winEventLog) openChannel(bookmark win.EvtHandle) error {
+func (l *winEventLog) openChannel(state checkpoint.EventLogState, bookmark win.EvtHandle) error {
 	// Using a pull subscription to receive events. See:
 	// https://msdn.microsoft.com/en-us/library/windows/desktop/aa385771(v=vs.85).aspx#pull
 	signalEvent, err := windows.CreateEvent(nil, 0, 0, nil)
@@ -434,6 +434,13 @@ func (l *winEventLog) openChannel(bookmark win.EvtHandle) error {
 		// The bookmarked event was not found, we retry the subscription from the start.
 		l.metrics.logError(err)
 		incrementMetric(readErrors, err)
+		// Records between the bookmark and the oldest record that is still in
+		// the channel cannot be read. Log this at warn level, with the record
+		// ID of the bookmark. The runner reopens with the checkpoint it got at
+		// start, so this ID can be older than the last record that was read.
+		logp.Warn("%s Bookmarked event not found, restarting at the oldest record. "+
+			"Events after the bookmark may be lost. channel=%s last_record_id=%d error=%v",
+			l.logPrefix, l.channelName, state.RecordNumber, err)
 		subscriptionHandle, err = win.Subscribe(0, signalEvent, "", l.query, 0, win.EvtSubscribeStartAtOldestRecord)
 	}
 
