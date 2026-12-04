@@ -447,7 +447,7 @@ You can use this setting to avoid indexing old log lines when you run Filebeat o
 
 The `symlinks` option allows Filebeat to harvest symlinks in addition to regular files. When harvesting symlinks, Filebeat opens and reads the original file even though it reports the path of the symlink.
 
-{applies_to}`stack: ga 9.6.1+` When `symlinks` is disabled (`false`), Filebeat skips symlinked directories when scanning configured paths. In versions earlier than 9.6.1, Filebeat followed symlinked directories even when `symlinks` was disabled.
+{applies_to}`stack: ga 9.6.1+` When `symlinks` is disabled (`false`), Filebeat skips symlinked directories when scanning configured paths, except for the default macOS top-level symlinks `/var`, `/tmp`, and `/etc`. In versions earlier than 9.6.1, Filebeat followed symlinked directories even when `symlinks` was disabled.
 
 When you configure a symlink for harvesting, make sure the original path is excluded. If a single input is configured to harvest both the symlink and the original file, Filebeat will detect the problem and only process the first file it finds. However, if two different inputs are configured (one to read the symlink and the other the original path), both paths will be harvested, causing Filebeat to send duplicate data and the inputs to overwrite each other’s state.
 
