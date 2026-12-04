@@ -15,7 +15,9 @@ This metricset is available on:
 :   This option controls what CPU metrics are reported. The value is a list and three metric types are supported - `percentages`, `normalized_percentages`, and `ticks`. The default value is `cpu.metrics: [percentages]`.
 
 **`use_performance_counters`**
-:   This option enables the use of performance counters to collect data for the CPU/core metricset. It is only effective on Windows. You should use this option if running beats on machins with more than 64 cores. The default value is `use_performance_counters: true`
+:   This option enables the use of performance counters to collect data for the CPU/core metricset. It is only effective on Windows. The default value is `false`.
+
+    {applies_to}`stack: ga 9.0-9.4` You should use this option if running Beats on machines with more than 64 cores.
 
     ```yaml
     metricbeat.modules:
