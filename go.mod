@@ -103,7 +103,7 @@ require (
 	github.com/elastic/go-ucfg v0.9.2
 	github.com/elastic/go-windows v1.0.2
 	github.com/elastic/gokrb5/v8 v8.0.0-20251105095404-23cc45e6a102
-	github.com/elastic/gosigar v0.14.4
+	github.com/elastic/gosigar v0.14.5-0.20261124213408-549d0c417291
 	github.com/elastic/lumberjack v0.0.0-20260715013204-c5b60bbeaaab
 	github.com/elastic/mito v1.28.2
 	github.com/elastic/mock-es v0.0.0-20250530054253-8c3b6053f9b6
