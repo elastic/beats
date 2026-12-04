@@ -287,9 +287,7 @@ func (s *fileScanner) GetFiles(opts loginp.FileScanOptions) loginp.ScanResults {
 		if fi.Mode()&os.ModeSymlink == 0 {
 			_, dirIsSymlink, err = file.EvalSymlinkPath(filepath.Dir(lit))
 			if err != nil {
-				if isObservationError(err) {
-					st.recordUnobservable(lit)
-				}
+				st.recordPathError(lit, err)
 				continue
 			}
 		}
