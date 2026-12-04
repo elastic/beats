@@ -18,8 +18,10 @@
 package statestore
 
 import (
+	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -34,6 +36,47 @@ func TestStore_Close(t *testing.T) {
 	t.Run("fails if store has been closed", func(t *testing.T) {
 		assert.Error(t, makeClosedTestStore(t).Close())
 	})
+}
+
+func TestStore_WaitReady(t *testing.T) {
+	t.Run("fails_if_store_has_been_closed", func(t *testing.T) {
+		store := makeClosedTestStore(t)
+		assertClosed(t, store.WaitReady(t.Context()))
+	})
+	t.Run("ready_if_backend_does_not_wait", func(t *testing.T) {
+		store := makeTestStore(t, nil)
+		defer store.Close()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		assert.NoError(t, store.WaitReady(ctx), "a backend without WaitReady is always ready")
+	})
+	t.Run("backend_waits_with_ctx", func(t *testing.T) {
+		ms := newMockStore()
+		ms.OnClose().Return(nil)
+		mr := newMockRegistry()
+		mr.OnAccess("test").Once().Return(&notReadyStore{ms}, nil)
+		store, err := NewRegistry(mr).Get("test")
+		require.NoError(t, err, "opening store")
+		defer store.Close()
+
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+		defer cancel()
+		err = store.WaitReady(ctx)
+		assert.ErrorIs(t, err, context.DeadlineExceeded, "WaitReady should return the backend's error")
+		var opErr *ErrorOperation
+		assert.ErrorAs(t, err, &opErr, "WaitReady should report the failed operation")
+	})
+}
+
+// notReadyStore is a backend store that never becomes ready.
+type notReadyStore struct {
+	*mockStore
+}
+
+func (*notReadyStore) WaitReady(ctx context.Context) error {
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 func TestStore_Has(t *testing.T) {
