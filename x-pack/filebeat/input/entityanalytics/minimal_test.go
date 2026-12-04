@@ -27,12 +27,15 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/libbeat/statestore"
+	"github.com/elastic/beats/v7/libbeat/statestore/backend/es"
 	"github.com/elastic/beats/v7/libbeat/statestore/storetest"
 	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/logp/logptest"
 	"github.com/elastic/beats/v7/pkg/monitoring"
 	"github.com/elastic/beats/v7/pkg/paths"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/internal/kvstore"
+	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider"
 	"github.com/elastic/entcollect"
 )
 
@@ -429,6 +432,136 @@ func TestMinimalInput_RunSync_IncompleteCommits(t *testing.T) {
 			}
 		})
 	}
+}
+
+// notReadyMsg is the error from waitStoreReady when the store is not ready
+// after 50ms.
+const notReadyMsg = "elasticsearch state store not ready after 50ms: it has not received an Elasticsearch output configuration or has not finished connecting"
+
+func TestWaitStoreReady(t *testing.T) {
+	t.Parallel()
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	tests := []struct {
+		name    string
+		ctx     context.Context
+		timeout time.Duration
+		wantIs  error  // The error the result must match, if any.
+		wantMsg string // Text the error must contain, if any.
+	}{
+		{name: "timeout", ctx: t.Context(), timeout: 50 * time.Millisecond, wantMsg: notReadyMsg},
+		{name: "canceled", ctx: canceled, timeout: time.Hour, wantIs: context.Canceled},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := waitStoreReady(test.ctx, newUnreadyESStore(t), test.timeout)
+			if err == nil {
+				t.Fatal("waitStoreReady = nil; want error")
+			}
+			if test.wantIs != nil && !errors.Is(err, test.wantIs) {
+				t.Errorf("waitStoreReady = %v; want %v", err, test.wantIs)
+			}
+			if !strings.Contains(err.Error(), test.wantMsg) {
+				t.Errorf("waitStoreReady = %v; want message containing %q", err, test.wantMsg)
+			}
+		})
+	}
+}
+
+func TestESSyncer_RunSyncStoreNotReady(t *testing.T) {
+	t.Parallel()
+
+	var called atomic.Bool
+	prov := &fakeProvider{
+		fullFunc: func(ctx context.Context, s entcollect.Store, pub entcollect.Publisher, log *slog.Logger) error {
+			called.Store(true)
+			var cursor string
+			return s.Get("cursor", &cursor)
+		},
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(50*time.Millisecond, cancel)
+	log := logptest.NewTestingLogger(t, "test")
+	runCtx := v2.Context{
+		Logger:      log,
+		ID:          "test-not-ready",
+		Cancelation: ctx,
+	}
+	s := &esSyncer{store: newUnreadyESStore(t)}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- s.runSync(runCtx, prov, &ackingClient{inner: &fakeClient{}}, slogLogger(log), true)
+	}()
+	select {
+	case err := <-done:
+		if !provider.SyncInterrupted(runCtx, err) {
+			t.Errorf("runSync = %v; want an interrupted sync", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("runSync did not return after the input was stopped")
+	}
+	if called.Load() {
+		t.Error("the provider was called before the store was ready")
+	}
+}
+
+func TestMinimalInput_RunStoreNotReady(t *testing.T) {
+	t.Parallel()
+
+	var called atomic.Bool
+	prov := &fakeProvider{
+		fullFunc: func(ctx context.Context, s entcollect.Store, pub entcollect.Publisher, log *slog.Logger) error {
+			called.Store(true)
+			return nil
+		},
+	}
+	mi := newTestMinimalInput(t, prov, time.Hour, time.Hour)
+	mi.useESStore = true
+	mi.store = singleStates{store: newUnreadyESStore(t)}
+	mi.storeReadyTimeout = 50 * time.Millisecond
+
+	want := statusUpdate{status: status.Degraded, msg: "Error running full sync: " + notReadyMsg}
+	updates := runUntil(t, mi, func(updates []statusUpdate) bool {
+		return slices.Contains(updates, want)
+	})
+	if !slices.Contains(updates, want) {
+		t.Errorf("status updates = %v; want %v", updates, want)
+	}
+	if called.Load() {
+		t.Error("the provider was called before the store was ready")
+	}
+}
+
+// singleStates is a statestore.States that provides one store for every
+// input.
+type singleStates struct {
+	store *statestore.Store
+}
+
+func (s singleStates) StoreKey(string, string) string                     { return "test" }
+func (s singleStates) StoreFor(string, string) (*statestore.Store, error) { return s.store, nil }
+func (s singleStates) CleanupInterval() time.Duration                     { return 0 }
+
+// newUnreadyESStore returns a store on the Elasticsearch backend that never
+// becomes ready, because it never receives an output configuration.
+func newUnreadyESStore(t *testing.T) *statestore.Store {
+	t.Helper()
+	// The store's goroutine can log after the test ends, so it must not
+	// log to t.
+	reg := statestore.NewRegistry(es.New(t.Context(), logp.NewNopLogger(), es.NewNotifier(), beat.Info{}))
+	t.Cleanup(func() { reg.Close() })
+	store, err := reg.Get("test")
+	if err != nil {
+		t.Fatalf("registry Get: %v", err)
+	}
+	t.Cleanup(func() { store.Close() })
+	return store
 }
 
 func TestMinimalInput_RunCancelation(t *testing.T) {
