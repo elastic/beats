@@ -24,8 +24,9 @@ import (
 
 // UsageDetailsEvents maps one page of usage details to metricbeat events.
 //
-// Rows in an unsupported format are skipped, and an error reporting how many
-// were skipped is returned along with the events of the other rows.
+// Rows in an unsupported format or without properties are skipped, and an
+// error reporting how many were skipped is returned along with the events of
+// the other rows.
 func UsageDetailsEvents(
 	usageDetails []armconsumption.UsageDetailClassification,
 	scope string,
@@ -33,7 +34,7 @@ func UsageDetailsEvents(
 	fetch FetchContext,
 ) ([]mb.Event, error) {
 	events := make([]mb.Event, 0, len(usageDetails))
-	unsupported := 0
+	unsupported, noProperties := 0, 0
 
 	for _, ud := range usageDetails {
 		// All events of a fetch share its timestamp, so that they can be
@@ -52,6 +53,10 @@ func UsageDetailsEvents(
 			//
 
 			legacy := usageDetails
+			if legacy.Properties == nil {
+				noProperties++
+				continue
+			}
 
 			event.ModuleFields = mapstr.M{
 				"subscription_id":   legacy.Properties.SubscriptionID,
@@ -92,15 +97,26 @@ func UsageDetailsEvents(
 			//
 
 			modern := usageDetails
+			if modern.Properties == nil {
+				noProperties++
+				continue
+			}
 
+			// Some rows, such as marketplace or reservation charges, have no
+			// instance name or resource group: leave those fields out.
+			resource := mapstr.M{
+				"type": modern.Properties.ConsumedService,
+			}
+			if modern.Properties.InstanceName != nil {
+				resource["name"] = getResourceNameFromPath(*modern.Properties.InstanceName)
+			}
+			if modern.Properties.ResourceGroup != nil {
+				resource["group"] = strings.ToLower(*modern.Properties.ResourceGroup)
+			}
 			event.ModuleFields = mapstr.M{
 				"subscription_id":   modern.Properties.SubscriptionGUID,
 				"subscription_name": modern.Properties.SubscriptionName,
-				"resource": mapstr.M{
-					"name":  getResourceNameFromPath(*modern.Properties.InstanceName),
-					"type":  modern.Properties.ConsumedService,
-					"group": strings.ToLower(*modern.Properties.ResourceGroup),
-				},
+				"resource":          resource,
 			}
 			if len(modern.Tags) > 0 {
 				_, _ = event.ModuleFields.Put("resource.tags", modern.Tags)
@@ -137,11 +153,15 @@ func UsageDetailsEvents(
 		events = append(events, event)
 	}
 
+	var errs []error
 	if unsupported > 0 {
-		return events, fmt.Errorf("skipped %d usage details in an unsupported format: not legacy nor modern", unsupported)
+		errs = append(errs, fmt.Errorf("skipped %d usage details in an unsupported format: not legacy nor modern", unsupported))
+	}
+	if noProperties > 0 {
+		errs = append(errs, fmt.Errorf("skipped %d usage details without properties", noProperties))
 	}
 
-	return events, nil
+	return events, errors.Join(errs...)
 }
 
 // getResourceNameFromPath returns the resource name by picking the last part from a `/` separated resource path.

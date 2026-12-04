@@ -177,6 +177,31 @@ func TestUsageDetailsEventsSkipsUnsupportedRows(t *testing.T) {
 	assert.Len(t, events, 2, "the supported rows must still be mapped")
 }
 
+func TestUsageDetailsEventsHandlesMissingFields(t *testing.T) {
+	fetch := FetchContext{ID: "fetch-1", Time: time.Date(2026, 10, 5, 0, 6, 10, 0, time.UTC)}
+	modernKind := armconsumption.UsageDetailsKindModern
+	legacyKind := armconsumption.UsageDetailsKindLegacy
+	page := []armconsumption.UsageDetailClassification{
+		// modern row without instance name nor resource group, e.g. a marketplace charge
+		&armconsumption.ModernUsageDetail{Kind: &modernKind, Properties: &armconsumption.ModernUsageDetailProperties{}},
+		&armconsumption.ModernUsageDetail{Kind: &modernKind},
+		&armconsumption.LegacyUsageDetail{Kind: &legacyKind},
+	}
+
+	var events []mb.Event
+	var err error
+	assert.NotPanics(t, func() {
+		events, err = UsageDetailsEvents(page, "subscriptions/sub", TimeIntervalOptions{}, fetch)
+	}, "rows with missing fields must not panic")
+	assert.EqualError(t, err, "skipped 2 usage details without properties", "rows without properties must be reported as skipped")
+	if assert.Len(t, events, 1, "the modern row with properties must be mapped") {
+		ok, _ := events[0].ModuleFields.HasKey("resource.name")
+		assert.False(t, ok, "a missing instance name must leave resource.name out")
+		ok, _ = events[0].ModuleFields.HasKey("resource.group")
+		assert.False(t, ok, "a missing resource group must leave resource.group out")
+	}
+}
+
 func TestGetEventsFromQueryResult(t *testing.T) {
 	logger := logptest.NewTestingLogger(t, "TestGetEventsFromQueryResult")
 	subscriptionID := "sub"

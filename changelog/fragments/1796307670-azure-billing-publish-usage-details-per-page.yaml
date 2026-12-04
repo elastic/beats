@@ -30,6 +30,8 @@ description: |
   so that collections that failed part way, or skipped rows in an unsupported
   format, can be told apart. A collection that published some usage details
   before failing no longer marks the metricset as degraded.
+  Modern usage rows without an instance name or resource group no longer crash
+  Metricbeat, and rows without properties are skipped and reported.
 
 # REQUIRED for breaking-change, deprecation, known-issue
 # impact:

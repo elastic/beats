@@ -335,7 +335,7 @@ billing and usage details
 
 
 **`azure.billing.usage_complete`** {applies_to}`stack: ga 9.6.0`
-:   Set to `true` on an event published once all usage details of a collection were read and published. Use it with `azure.billing.fetch_id` to skip collections that failed part way. A collection that skipped usage detail rows in an unsupported format is not marked complete; the skipped rows are reported in `error.message`.
+:   Set to `true` on an event published once all usage details of a collection were read and published. Use it with `azure.billing.fetch_id` to skip collections that failed part way. A collection that skipped usage detail rows, in an unsupported format or without properties, is not marked complete; the skipped rows are reported in `error.message`.
 
     type: boolean
 
