@@ -9,6 +9,7 @@ import (
 
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/feature"
+	"github.com/elastic/beats/v7/libbeat/features"
 	"github.com/elastic/beats/v7/libbeat/statestore"
 	"github.com/elastic/beats/v7/pkg/config"
 	"github.com/elastic/beats/v7/pkg/logp"
@@ -101,6 +102,7 @@ func (m *manager) createMinimalStateInput(cfg *config.C, c *conf) (v2.Input, err
 		logger:           m.logger,
 		store:            m.store,
 		path:             m.path,
+		useESStore:       features.IsElasticsearchStateStoreEnabledForInput(Name),
 	}
 	if ms.Client != nil {
 		in.transport = ms.Client.Transport

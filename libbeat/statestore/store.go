@@ -18,6 +18,7 @@
 package statestore
 
 import (
+	"context"
 	"sync/atomic"
 	"time"
 
@@ -92,6 +93,30 @@ func (s *Store) Close() error {
 
 	s.active.Wait()
 	return s.shared.Release()
+}
+
+// WaitReady blocks until the store's backend is ready to serve operations,
+// ctx is done, or the backend fails to become ready. It returns at once if
+// the backend does not implement [backend.ReadyWaiter], and returns an
+// error if the store has been closed. Operations on a backend that is not
+// ready block until it is, without regard to any context, so a caller that
+// must stay responsive, such as an input that may be stopped, calls
+// WaitReady with its own context first.
+func (s *Store) WaitReady(ctx context.Context) error {
+	const operation = "store/wait-ready"
+	if err := s.active.Add(1); err != nil {
+		return &ErrorClosed{operation: operation, name: s.shared.name}
+	}
+	defer s.active.Done()
+
+	w, ok := s.shared.backend.(backend.ReadyWaiter)
+	if !ok {
+		return nil
+	}
+	if err := w.WaitReady(ctx); err != nil {
+		return &ErrorOperation{name: s.shared.name, operation: operation, cause: err}
+	}
+	return nil
 }
 
 // Has checks if the given key exists.
