@@ -4,6 +4,8 @@
     The value of one OPC UA node, read in one request together with the other
     configured nodes.
   release: beta
+  version:
+    beta: 9.7.0
   fields:
     - name: id
       type: keyword

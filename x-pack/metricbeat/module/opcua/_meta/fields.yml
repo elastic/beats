@@ -3,6 +3,8 @@
   description: >
     OPC UA module
   release: beta
+  version:
+    beta: 9.7.0
   fields:
     - name: opcua
       type: group

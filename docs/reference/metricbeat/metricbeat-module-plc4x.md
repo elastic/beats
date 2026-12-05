@@ -2,7 +2,7 @@
 mapped_pages:
   - https://www.elastic.co/guide/en/beats/metricbeat/current/metricbeat-module-plc4x.html
 applies_to:
-  stack: beta
+  stack: beta 9.7.0
   serverless: beta
 ---
 
@@ -56,4 +56,4 @@ metricbeat.modules:
 
 The following metricsets are available:
 
-* [tag](/reference/metricbeat/metricbeat-metricset-plc4x-tag.md)  {applies_to}`stack: beta`
+* [tag](/reference/metricbeat/metricbeat-metricset-plc4x-tag.md)  {applies_to}`stack: beta 9.7.0`

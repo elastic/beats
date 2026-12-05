@@ -2,7 +2,7 @@
 mapped_pages:
   - https://www.elastic.co/guide/en/beats/metricbeat/current/exported-fields-opcua.html
 applies_to:
-  stack: beta
+  stack: beta 9.7.0
   serverless: beta
 ---
 
@@ -19,7 +19,7 @@ Values read from OPC UA servers.
 ## node [_node]
 
 ```{applies_to}
-stack: beta
+stack: beta 9.7.0
 ```
 
 The value of one OPC UA node, read in one request together with the other configured nodes.

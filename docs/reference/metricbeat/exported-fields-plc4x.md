@@ -2,7 +2,7 @@
 mapped_pages:
   - https://www.elastic.co/guide/en/beats/metricbeat/current/exported-fields-plc4x.html
 applies_to:
-  stack: beta
+  stack: beta 9.7.0
   serverless: beta
 ---
 
@@ -19,7 +19,7 @@ Values read from PLCs with Apache PLC4X.
 ## tag [_tag]
 
 ```{applies_to}
-stack: beta
+stack: beta 9.7.0
 ```
 
 The value of one PLC tag.

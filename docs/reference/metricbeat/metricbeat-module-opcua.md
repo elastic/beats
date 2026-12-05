@@ -2,7 +2,7 @@
 mapped_pages:
   - https://www.elastic.co/guide/en/beats/metricbeat/current/metricbeat-module-opcua.html
 applies_to:
-  stack: beta
+  stack: beta 9.7.0
   serverless: beta
 ---
 
@@ -75,4 +75,4 @@ metricbeat.modules:
 
 The following metricsets are available:
 
-* [node](/reference/metricbeat/metricbeat-metricset-opcua-node.md)  {applies_to}`stack: beta`
+* [node](/reference/metricbeat/metricbeat-metricset-opcua-node.md)  {applies_to}`stack: beta 9.7.0`

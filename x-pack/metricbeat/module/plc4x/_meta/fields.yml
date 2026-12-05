@@ -3,6 +3,8 @@
   description: >
     PLC4X module
   release: beta
+  version:
+    beta: 9.7.0
   fields:
     - name: plc4x
       type: group

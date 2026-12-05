@@ -3,6 +3,8 @@
   description: >
     The value of one PLC tag.
   release: beta
+  version:
+    beta: 9.7.0
   fields:
     - name: address
       type: keyword
