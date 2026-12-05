@@ -116,6 +116,15 @@ func TestReceiverWithControlProtocol(t *testing.T) {
 		return names
 	}
 
+	// Monitors publish as soon as they run. Their state loader must not hold
+	// their events back: a receiver taking its monitors over the control protocol
+	// gets a state loader that is deferred for 15s unless something installs one,
+	// and nothing installs an Elasticsearch loader here. The bound is loose enough
+	// for slow CI, but well below that 15s so the wait coming back fails the test.
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		assert.NotEmpty(c, sink.AllLogs(), "no monitor events yet")
+	}, 10*time.Second, 50*time.Millisecond, "the first monitor event should not wait for the deferred monitor state loader")
+
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		names := monitorNames()
 		assert.True(c, names["monitor-a"], "no events from monitor-a")
@@ -357,39 +366,6 @@ func inputStatus(evt *componentstatus.Event, id string) (string, string) {
 	status, _ := input.Map().Get("status")
 	msg, _ := input.Map().Get("error")
 	return status.Str(), msg.Str()
-}
-
-// hostWithExtension is a collectorHost with a diagnostics extension.
-type hostWithExtension struct {
-	collectorHost
-	ext component.Component
-}
-
-func (h *hostWithExtension) GetExtensions() map[component.ID]component.Component {
-	return map[component.ID]component.Component{component.MustNewID("elastic_diagnostics"): h.ext}
-}
-
-// fakeDiagnosticExtension records the diagnostic hooks registered with it.
-type fakeDiagnosticExtension struct {
-	component.StartFunc
-	component.ShutdownFunc
-
-	mx    sync.Mutex
-	hooks map[string]func() []byte
-}
-
-func (e *fakeDiagnosticExtension) RegisterDiagnosticHook(_ string, _ string, filename string, _ string, hook func() []byte) {
-	e.mx.Lock()
-	defer e.mx.Unlock()
-	e.hooks[filename] = hook
-}
-
-func (e *fakeDiagnosticExtension) run(t *testing.T, filename string) string {
-	e.mx.Lock()
-	hook, ok := e.hooks[filename]
-	e.mx.Unlock()
-	require.True(t, ok, "no diagnostic hook for %s", filename)
-	return string(hook())
 }
 
 func startTCPTarget(t *testing.T) string {
