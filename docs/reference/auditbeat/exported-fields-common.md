@@ -74,7 +74,7 @@ The SELinux identity of the file.
     example: s0
 
 
-**`file.selinux.category`**
+**`file.selinux.category`** {applies_to}`stack: ga 9.5+`
 :   The object's SELinux category or compartments.
 
     type: keyword
