@@ -7,9 +7,11 @@
 package billing
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/consumption/armconsumption"
 	"github.com/gofrs/uuid/v5"
 
 	"github.com/elastic/beats/v7/metricbeat/mb"
@@ -69,8 +71,9 @@ type TimeIntervalOptions struct {
 }
 
 // FetchContext identifies one run of the metricset. Every event produced by the
-// run carries the same ID and timestamp, so a consumer can tell a complete fetch
-// apart from earlier fetches of the same days and keep only the most recent one.
+// run carries the same ID and timestamp, so a consumer can tell a fetch apart
+// from earlier fetches of the same days and keep only the most recent one. A
+// run that fails part way can have published only some of its usage details.
 // This matters because the metricset re-fetches whole days on every run, and the
 // Usage Details API does not give individual rows a unique identifier.
 type FetchContext struct {
@@ -109,24 +112,93 @@ func (m *MetricSet) Fetch(report mb.ReporterV2) error {
 		With("billing.fetch_id", fetch.ID).
 		Infow("Fetching billing data")
 
-	results, err := m.client.GetMetrics(timeIntervalOptions)
-	if err != nil {
-		return fmt.Errorf("error retrieving usage information: %w", err)
-	}
+	scope := m.client.Scope()
 
-	events, err := EventsMapping(m.client.Config.SubscriptionId, results, timeIntervalOptions, fetch, m.log)
-	if err != nil {
-		return fmt.Errorf("error mapping events: %w", err)
+	// Usage details are published page by page, as they arrive, so that memory
+	// use depends on the page size rather than on the number of usage rows in
+	// the scope and lookback. An error on a later page therefore leaves the
+	// earlier pages published. The forecast is fetched even when the usage
+	// details fail, and the other way around.
+	var errs []error
+	reporterOpen := true
+	usageRows, usageEvents := 0, 0
+	var skipped SkippedUsageDetails
+	usageErr := m.client.GetUsageDetails(timeIntervalOptions, func(page []armconsumption.UsageDetailClassification) bool {
+		usageRows += len(page)
+		events, pageSkipped := UsageDetailsEvents(page, scope, timeIntervalOptions, fetch)
+		skipped.Add(pageSkipped)
+		for _, event := range events {
+			if !report.Event(event) {
+				reporterOpen = false
+				return false
+			}
+			usageEvents++
+		}
+		m.log.
+			With("billing.fetch_id", fetch.ID).
+			With("billing.usage.page_rows", len(page)).
+			With("billing.usage.rows", usageRows).
+			Debugw("Published usage details page")
+		return true
+	})
+	skippedErr := skipped.Err()
+	if skippedErr != nil {
+		errs = append(errs, fmt.Errorf("error mapping usage details: %w", skippedErr))
 	}
-
-	for _, event := range events {
-		isOpen := report.Event(event)
-		if !isOpen {
-			break
+	if usageErr != nil {
+		errs = append(errs, fmt.Errorf("error retrieving usage information: %w", usageErr))
+	}
+	if !reporterOpen {
+		return nil
+	}
+	// Mark the usage details of this fetch as complete, so that a consumer
+	// keeping only the most recent fetch of a day can skip a fetch that failed
+	// part way, or was killed, and fall back to an earlier complete one. A
+	// fetch that skipped rows it could not map is not complete either: marking
+	// it so would let it replace an earlier collection holding those rows.
+	usageComplete := usageErr == nil && skippedErr == nil
+	if usageComplete {
+		if !report.Event(usageCompleteEvent(m.client.Config.SubscriptionId, scope, timeIntervalOptions, fetch)) {
+			return nil
 		}
 	}
 
-	return nil
+	forecastEvents := 0
+	forecast, err := m.client.GetForecast(timeIntervalOptions)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("error retrieving forecast information: %w", err))
+	} else {
+		events, err := getEventsFromQueryResult(forecast, m.client.Config.SubscriptionId, scope, fetch, m.log)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("error mapping forecast: %w", err))
+		}
+		for _, event := range events {
+			if !report.Event(event) {
+				return nil
+			}
+			forecastEvents++
+		}
+	}
+
+	m.log.
+		With("billing.fetch_id", fetch.ID).
+		With("billing.usage.rows", usageRows).
+		With("billing.usage.events", usageEvents).
+		With("billing.forecast.events", forecastEvents).
+		Infow("Finished fetching billing data")
+
+	err = errors.Join(errs...)
+	if err != nil && usageErr == nil && (usageEvents > 0 || usageComplete) {
+		// Every page of usage details was read: report the error without
+		// marking the metricset as failing, so that a forecast that keeps
+		// failing does not turn the module Degraded while usage details keep
+		// arriving. A failed page is not partial even when earlier pages were
+		// published, so that a pager that keeps failing part way, and never
+		// completes a collection, still turns the module Degraded. Forecast
+		// events alone do not count either.
+		return mb.PartialMetricsError{Err: err}
+	}
+	return err
 }
 
 // usageIntervalFrom returns the start/end times (UTC) of the usage period given the

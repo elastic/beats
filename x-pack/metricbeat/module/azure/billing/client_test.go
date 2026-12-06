@@ -35,33 +35,47 @@ func TestClient(t *testing.T) {
 		forecastEnd:   forecastEnd,
 	}
 
-	t.Run("return error not valid query", func(t *testing.T) {
+	t.Run("forecast error", func(t *testing.T) {
 		client := NewMockClient(logptest.NewTestingLogger(t, ""))
 		client.Config = config
 		m := &MockService{}
 		m.On("GetForecast", mock.Anything, mock.Anything, mock.Anything).Return(armcostmanagement.QueryResult{}, errors.New("invalid query"))
-		m.On("GetUsageDetails", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(armconsumption.UsageDetailsListResult{}, nil)
 		client.BillingService = m
-		_, err := client.GetMetrics(opts)
-		assert.Error(t, err)
-		//assert.NotNil(t, usage.Forecasts)
-		//assert.True(t, usage.Forecasts.Rows == nil)
-		//assert.Equal(t, len(*usage.Forecasts.Rows), 0)
+		_, err := client.GetForecast(opts)
+		assert.ErrorContains(t, err, "invalid query", "the forecast error must be returned")
 		m.AssertExpectations(t)
 	})
-	t.Run("return results", func(t *testing.T) {
+
+	t.Run("usage details pages are passed on one at a time", func(t *testing.T) {
 		client := NewMockClient(logptest.NewTestingLogger(t, ""))
 		client.Config = config
 		m := &MockService{}
-		forecasts := armcostmanagement.QueryResult{}
-		m.On("GetForecast", mock.Anything, mock.Anything, mock.Anything).Return(forecasts, nil)
-		m.On("GetUsageDetails", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(armconsumption.UsageDetailsListResult{}, nil)
+		pages := [][]armconsumption.UsageDetailClassification{
+			{legacyUsageDetail("a"), legacyUsageDetail("b")},
+			{legacyUsageDetail("c")},
+		}
+		m.On("GetUsageDetails", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(pages, nil)
 		client.BillingService = m
-		_, err := client.GetMetrics(opts)
-		assert.NoError(t, err)
-		//assert.NotNil(t, usage.Forecasts.Rows)
-		//assert.Equal(t, len(*usage.Forecasts.Rows), 2)
-		// assert.Equal(t, len(results.ForecastCosts), 2)
+
+		var got []int
+		err := client.GetUsageDetails(opts, func(page []armconsumption.UsageDetailClassification) bool {
+			got = append(got, len(page))
+			return true
+		})
+		assert.NoError(t, err, "no error is expected")
+		assert.Equal(t, []int{2, 1}, got, "each page must be passed on separately")
+		m.AssertExpectations(t)
+	})
+
+	t.Run("usage details error", func(t *testing.T) {
+		client := NewMockClient(logptest.NewTestingLogger(t, ""))
+		client.Config = config
+		m := &MockService{}
+		m.On("GetUsageDetails", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil, errors.New("throttled"))
+		client.BillingService = m
+
+		err := client.GetUsageDetails(opts, func([]armconsumption.UsageDetailClassification) bool { return true })
+		assert.ErrorContains(t, err, "throttled", "the usage details error must be returned")
 		m.AssertExpectations(t)
 	})
 }
@@ -87,13 +101,14 @@ func TestClientUsesRangeFilterForUsageDetails(t *testing.T) {
 		armconsumption.MetrictypeActualCostMetricType,
 		"2026-07-19",
 		"2026-07-21",
-	).Return(armconsumption.UsageDetailsListResult{}, nil)
+	).Return(nil, nil)
 	m.On("GetForecast", "subscriptions/sub", opts.forecastStart, opts.forecastEnd).Return(armcostmanagement.QueryResult{}, nil)
 	client.BillingService = m
 
-	usage, err := client.GetMetrics(opts)
-	assert.NoError(t, err)
-	assert.Equal(t, "subscriptions/sub", usage.Scope)
+	err := client.GetUsageDetails(opts, func([]armconsumption.UsageDetailClassification) bool { return true })
+	assert.NoError(t, err, "no error is expected")
+	_, err = client.GetForecast(opts)
+	assert.NoError(t, err, "no error is expected")
 	m.AssertExpectations(t)
 }
 
@@ -119,13 +134,15 @@ func TestClientReportsQueriedScope(t *testing.T) {
 			client := NewMockClient(logptest.NewTestingLogger(t, ""))
 			client.Config = tc.config
 			m := &MockService{}
-			m.On("GetUsageDetails", tc.scope, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(armconsumption.UsageDetailsListResult{}, nil)
+			m.On("GetUsageDetails", tc.scope, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil, nil)
 			m.On("GetForecast", tc.scope, mock.Anything, mock.Anything).Return(armcostmanagement.QueryResult{}, nil)
 			client.BillingService = m
 
-			usage, err := client.GetMetrics(opts)
-			assert.NoError(t, err)
-			assert.Equal(t, tc.scope, usage.Scope)
+			assert.Equal(t, tc.scope, client.Scope(), "unexpected scope")
+			err := client.GetUsageDetails(opts, func([]armconsumption.UsageDetailClassification) bool { return true })
+			assert.NoError(t, err, "no error is expected")
+			_, err = client.GetForecast(opts)
+			assert.NoError(t, err, "no error is expected")
 			m.AssertExpectations(t)
 		})
 	}
