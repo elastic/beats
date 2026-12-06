@@ -68,6 +68,12 @@ func (c authConfig) sensitiveHeaders() []string {
 
 // secrets returns the secret values in the authentication configuration, so
 // that the request tracer can mask them.
+//
+// Signing keys (the Okta JWK private key and the Google credentials and JWT
+// JSON) are left out. They sign locally, so only the signed result is sent,
+// in fields that the tracer masks by name, such as client_assertion and
+// assertion. The client secret in a Google credentials file is masked by name
+// in the same way.
 func (c authConfig) secrets() []string {
 	var s []string
 	if c.Basic != nil {
