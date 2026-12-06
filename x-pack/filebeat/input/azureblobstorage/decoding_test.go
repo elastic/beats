@@ -176,11 +176,7 @@ type pub struct {
 	cursors []any // Non-nil cursors, one for each checkpoint save.
 }
 
-<<<<<<< HEAD
-func (p *pub) Publish(e beat.Event, _cursor interface{}) error {
-=======
 func (p *pub) Publish(e beat.Event, cursor any) error {
->>>>>>> 91d7b5e (x-pack/filebeat/input/azureblobstorage: limit size of blobs read by decoding codecs (#54938))
 	p.t.Logf("%v\n", e.Fields)
 	p.events = append(p.events, e)
 	if cursor != nil {
@@ -302,9 +298,8 @@ func sameError(a, b error) bool {
 	}
 }
 
-<<<<<<< HEAD
 func ptr[T any](v T) *T { return &v }
-=======
+
 func TestDecodingMaxDecodeBytes(t *testing.T) {
 	log := logptest.NewTestingLogger(t, "")
 
@@ -608,4 +603,3 @@ func TestMaxDecodeBytesConfig(t *testing.T) {
 		})
 	}
 }
->>>>>>> 91d7b5e (x-pack/filebeat/input/azureblobstorage: limit size of blobs read by decoding codecs (#54938))
