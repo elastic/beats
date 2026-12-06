@@ -49,6 +49,11 @@
         type: keyword
         example: s0
         description: The object's SELinux level.
+      - name: category
+        type: keyword
+        version:
+          ga: 9.5+
+        description: The object's SELinux category or compartments.
 
   - name: user
     type: group
