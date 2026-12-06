@@ -1,0 +1,12 @@
+kind: bug-fix
+summary: Report Azure module collection failures in the metricset health status
+description: |
+  The metric metricsets of the `azure` module (`monitor`, `compute_vm`, `storage`
+  and the others) reported a healthy status when no resources matched the
+  configuration or when the Azure Monitor metrics requests failed. They now report
+  a degraded status when no resources are found or every resource fails, and a
+  running status with a message when only some resources fail. Requests to the
+  Azure APIs also time out after 60 seconds per attempt instead of waiting
+  forever on a stalled connection.
+component: metricbeat
+issue: https://github.com/elastic/beats/issues/55078
