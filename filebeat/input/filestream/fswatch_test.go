@@ -30,7 +30,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
-	"runtime"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -42,6 +42,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zapcore"
 
+	inputfile "github.com/elastic/beats/v7/filebeat/input/file"
 	loginp "github.com/elastic/beats/v7/filebeat/input/filestream/internal/input-logfile"
 	"github.com/elastic/beats/v7/libbeat/common/file"
 	"github.com/elastic/beats/v7/libbeat/common/match"
@@ -1695,7 +1696,11 @@ func TestScannerWalkMatchesGlob(t *testing.T) {
 				mkfile(t, filepath.Join(real, "nested/y.json"))
 				require.NoError(t, os.Symlink(real, filepath.Join(dir, "link")))
 				return []string{filepath.Join(dir, "**", "*.json")},
-					fileScannerConfig{RecursiveGlob: true, Fingerprint: noFingerprint}
+					fileScannerConfig{
+						RecursiveGlob: true,
+						Symlinks:      true,
+						Fingerprint:   noFingerprint,
+					}
 			},
 			extra: func(t *testing.T, dir string, files map[string]loginp.FileDescriptor) {
 				assert.Contains(t, files, filepath.Join(dir, "link", "x.json"),
@@ -1708,7 +1713,11 @@ func TestScannerWalkMatchesGlob(t *testing.T) {
 				mkfile(t, filepath.Join(dir, "a.json"))
 				require.NoError(t, os.Symlink(dir, filepath.Join(dir, "loop")))
 				return []string{filepath.Join(dir, "**", "*.json")},
-					fileScannerConfig{RecursiveGlob: true, Fingerprint: noFingerprint}
+					fileScannerConfig{
+						RecursiveGlob: true,
+						Symlinks:      true,
+						Fingerprint:   noFingerprint,
+					}
 			},
 		},
 		{
@@ -1754,7 +1763,11 @@ func TestScannerWalkMatchesGlob(t *testing.T) {
 				require.NoError(t, os.Symlink(
 					filepath.Join(dir, "areal/deep"), filepath.Join(dir, "zlink")))
 				return []string{filepath.Join(dir, "**", "*.json")},
-					fileScannerConfig{RecursiveGlob: true, Fingerprint: noFingerprint}
+					fileScannerConfig{
+						RecursiveGlob: true,
+						Symlinks:      true,
+						Fingerprint:   noFingerprint,
+					}
 			},
 			extra: func(t *testing.T, dir string, files map[string]loginp.FileDescriptor) {
 				assert.Len(t, files, 1)
@@ -1778,7 +1791,11 @@ func TestScannerWalkMatchesGlob(t *testing.T) {
 						filepath.Join(dir, "b", "**", "*.log"),
 						filepath.Join(dir, "a", "**", "*.log"),
 					},
-					fileScannerConfig{RecursiveGlob: true, Fingerprint: noFingerprint}
+					fileScannerConfig{
+						RecursiveGlob: true,
+						Symlinks:      true,
+						Fingerprint:   noFingerprint,
+					}
 			},
 			extra: func(t *testing.T, dir string, files map[string]loginp.FileDescriptor) {
 				assert.Len(t, files, 1)
@@ -1825,14 +1842,8 @@ func TestScannerWalkMatchesGlob(t *testing.T) {
 					fileScannerConfig{Symlinks: true, Fingerprint: noFingerprint}
 			},
 			extra: func(t *testing.T, dir string, files map[string]loginp.FileDescriptor) {
-				// Walker/oracle parity is asserted above on every OS. Whether the
-				// symlink-to-dir survives getIngestTarget is platform specific: it
-				// drops targets with Size()==0, which a directory reports on Windows
-				// but not Unix. So Unix keeps it like a file; Windows filters it out.
-				if runtime.GOOS != "windows" {
-					assert.Contains(t, files, filepath.Join(dir, "linkdir"),
-						"a symlink resolving to a directory is matched like a file by filepath.Glob")
-				}
+				assert.NotContains(t, files, filepath.Join(dir, "linkdir"),
+					"a symlink resolving to a directory is rejected by getIngestTarget")
 				assert.NotContains(t, files, filepath.Join(dir, "targetdir"),
 					"a plain directory is rejected by getIngestTarget")
 			},
@@ -2122,11 +2133,18 @@ func TestBuildWalkGroups(t *testing.T) {
 // collectingSink records the entries a walk matches and ignores the rest.
 type collectingSink struct {
 	matched      []string
+	dirIsSymlink map[string]bool
 	unobservable []string
 	vanished     []string
 }
 
-func (c *collectingSink) process(filename string, _ int) { c.matched = append(c.matched, filename) }
+func (c *collectingSink) process(filename string, _ int, dirIsSymlink bool) {
+	c.matched = append(c.matched, filename)
+	if c.dirIsSymlink == nil {
+		c.dirIsSymlink = map[string]bool{}
+	}
+	c.dirIsSymlink[filename] = dirIsSymlink
+}
 func (c *collectingSink) recordUnobservable(prefix string) {
 	c.unobservable = append(c.unobservable, prefix)
 }
@@ -2139,8 +2157,13 @@ func TestWalk(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o770))
 		require.NoError(t, os.WriteFile(path, []byte("data"), 0o660))
 	}
-	collect := func(patterns ...string) []string {
-		s := &fileScanner{log: logger, paths: patterns}
+	collect := func(symlinks bool, patterns ...string) []string {
+		s := &fileScanner{
+			log:               logger,
+			paths:             patterns,
+			cfg:               fileScannerConfig{Symlinks: symlinks},
+			isExemptSymlinkFn: inputfile.IsExemptSystemSymlink,
+		}
 		s.buildWalkGroups()
 		sink := &collectingSink{}
 		for _, g := range s.walkGroups {
@@ -2155,23 +2178,44 @@ func TestWalk(t *testing.T) {
 		mkfile(t, filepath.Join(base, "sub", "b.log"))         // depth 2
 		mkfile(t, filepath.Join(base, "sub", "deep", "c.log")) // depth 3: beyond maxDepth
 
-		got := collect(filepath.Join(base, "*.log"), filepath.Join(base, "*", "*.log"))
+		got := collect(false, filepath.Join(base, "*.log"), filepath.Join(base, "*", "*.log"))
 		assert.ElementsMatch(t, []string{
 			filepath.Join(base, "a.log"),
 			filepath.Join(base, "sub", "b.log"),
 		}, got)
 	})
 
-	t.Run("follows symlinked directories", func(t *testing.T) {
+	t.Run("follows symlinked directories when symlinks enabled", func(t *testing.T) {
 		base := t.TempDir()
 		mkfile(t, filepath.Join(base, "real", "x.log"))
 		require.NoError(t, os.Symlink(filepath.Join(base, "real"), filepath.Join(base, "link")))
 
-		got := collect(filepath.Join(base, "*", "*.log"))
-		assert.ElementsMatch(t, []string{
-			filepath.Join(base, "real", "x.log"),
-			filepath.Join(base, "link", "x.log"),
-		}, got)
+		got := collect(true, filepath.Join(base, "*", "*.log"))
+		assert.ElementsMatch(
+			t,
+			[]string{
+				filepath.Join(base, "real", "x.log"),
+				filepath.Join(base, "link", "x.log"),
+			},
+			got,
+			"symlinked directories must be traversed when symlinks are enabled",
+		)
+	})
+
+	t.Run("skips symlinked directories when symlinks disabled", func(t *testing.T) {
+		base := t.TempDir()
+		mkfile(t, filepath.Join(base, "real", "x.log"))
+		require.NoError(t, os.Symlink(filepath.Join(base, "real"), filepath.Join(base, "link")))
+
+		got := collect(false, filepath.Join(base, "*", "*.log"))
+		assert.ElementsMatch(
+			t,
+			[]string{
+				filepath.Join(base, "real", "x.log"),
+			},
+			got,
+			"symlinked directories must not be traversed when symlinks are disabled",
+		)
 	})
 
 	t.Run("yields broken symlinks like glob", func(t *testing.T) {
@@ -2179,7 +2223,7 @@ func TestWalk(t *testing.T) {
 		mkfile(t, filepath.Join(base, "a.log"))
 		require.NoError(t, os.Symlink(filepath.Join(base, "missing"), filepath.Join(base, "broken.log")))
 
-		got := collect(filepath.Join(base, "*.log"))
+		got := collect(false, filepath.Join(base, "*.log"))
 		// filepath.Glob does not stat entries at the last pattern component, so a
 		// broken symlink is returned and later rejected by getIngestTarget.
 		assert.ElementsMatch(t, []string{
@@ -2194,7 +2238,7 @@ func TestWalk(t *testing.T) {
 		require.NoError(t, os.Mkdir(filepath.Join(base, "targetdir"), 0o770))
 		require.NoError(t, os.Symlink(filepath.Join(base, "targetdir"), filepath.Join(base, "linkdir")))
 
-		got := collect(filepath.Join(base, "*"))
+		got := collect(false, filepath.Join(base, "*"))
 		assert.ElementsMatch(t, []string{
 			filepath.Join(base, "f.log"),
 			filepath.Join(base, "linkdir"),
@@ -2208,7 +2252,7 @@ func TestWalk(t *testing.T) {
 		mkfile(t, filepath.Join(base, "x", "other", "g.log"))
 		mkfile(t, filepath.Join(base, "y", "app", "h.log"))
 
-		got := collect(filepath.Join(base, "*", "app", "*.log"))
+		got := collect(false, filepath.Join(base, "*", "app", "*.log"))
 		// Only files under the literal "app" component can match; subtrees such
 		// as x/other must not contribute matches (and are not descended into).
 		assert.ElementsMatch(t, []string{
@@ -2219,8 +2263,88 @@ func TestWalk(t *testing.T) {
 
 	t.Run("missing root yields nothing", func(t *testing.T) {
 		base := t.TempDir()
-		got := collect(filepath.Join(base, "does-not-exist", "*.log"))
+		got := collect(false, filepath.Join(base, "does-not-exist", "*.log"))
 		assert.Empty(t, got)
+	})
+
+	t.Run("follows exempt system symlinked directories without propagating dirIsSymlink", func(t *testing.T) {
+		base := t.TempDir()
+		realExempt := t.TempDir()
+		realNested := t.TempDir()
+		realLink := t.TempDir()
+
+		mkfile(t, filepath.Join(realExempt, "sub", "a.log"))
+		mkfile(t, filepath.Join(realNested, "n.log"))
+		mkfile(t, filepath.Join(realLink, "sub", "b.log"))
+
+		exemptDir := filepath.Join(base, "exempt")
+		require.NoError(t, os.Symlink(realExempt, exemptDir), "must create exempt symlink")
+		require.NoError(
+			t,
+			os.Symlink(realNested, filepath.Join(realExempt, "nested")),
+			"must create nested symlink",
+		)
+		require.NoError(
+			t,
+			os.Symlink(realLink, filepath.Join(base, "link")),
+			"must create non-exempt symlink",
+		)
+
+		pattern := filepath.Join(base, "*", "*", "*.log")
+		exemptFile := filepath.Join(exemptDir, "sub", "a.log")
+		nestedFile := filepath.Join(exemptDir, "nested", "n.log")
+		linkedFile := filepath.Join(base, "link", "sub", "b.log")
+
+		walkWith := func(symlinks bool) *collectingSink {
+			s := &fileScanner{
+				log:               logger,
+				paths:             []string{pattern},
+				cfg:               fileScannerConfig{Symlinks: symlinks},
+				isExemptSymlinkFn: func(p string) bool { return p == exemptDir },
+			}
+			s.buildWalkGroups()
+			sink := &collectingSink{}
+			for _, g := range s.walkGroups {
+				s.walk(g, sink)
+			}
+			return sink
+		}
+
+		disabledSink := walkWith(false)
+		assert.ElementsMatch(
+			t,
+			[]string{exemptFile},
+			disabledSink.matched,
+			"exempt symlink must be traversed while non-exempt symlinks are skipped when disabled",
+		)
+		assert.False(
+			t,
+			disabledSink.dirIsSymlink[exemptFile],
+			"exempt symlink must not propagate dirIsSymlink when symlinks are disabled",
+		)
+
+		enabledSink := walkWith(true)
+		assert.ElementsMatch(
+			t,
+			[]string{exemptFile, nestedFile, linkedFile},
+			enabledSink.matched,
+			"all symlinked directories must be traversed when symlinks are enabled",
+		)
+		assert.False(
+			t,
+			enabledSink.dirIsSymlink[exemptFile],
+			"exempt symlink must not propagate dirIsSymlink when symlinks are enabled",
+		)
+		assert.True(
+			t,
+			enabledSink.dirIsSymlink[nestedFile],
+			"nested non-exempt symlink inside exempt directory must propagate dirIsSymlink",
+		)
+		assert.True(
+			t,
+			enabledSink.dirIsSymlink[linkedFile],
+			"non-exempt symlink must propagate dirIsSymlink",
+		)
 	})
 }
 
@@ -3018,6 +3142,196 @@ func TestGetIngestTarget(t *testing.T) {
 
 		_, err = s.getIngestTarget(link)
 		require.ErrorIs(t, err, errFileEmpty)
+	})
+
+	t.Run("directory symlink honours include_files and exclude_files on target path", func(t *testing.T) {
+		baseDir := t.TempDir()
+		regularFile := filepath.Join(baseDir, "sub", "app.log")
+		require.NoError(t, os.MkdirAll(filepath.Dir(regularFile), 0o700))
+		require.NoError(t, os.WriteFile(regularFile, []byte("normal"), 0o600))
+
+		targetDir := filepath.Join(t.TempDir(), "target_logs")
+		require.NoError(t, os.MkdirAll(targetDir, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(targetDir, "included.log"), []byte("included"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(targetDir, "other.log"), []byte("other"), 0o600))
+
+		symlinkDir := filepath.Join(baseDir, "symlink")
+		require.NoError(t, os.Symlink(targetDir, symlinkDir))
+
+		resolvedTargetDir, err := filepath.EvalSymlinks(targetDir)
+		require.NoError(t, err)
+		prefixPattern := "^" + regexp.QuoteMeta(resolvedTargetDir+string(filepath.Separator))
+
+		testCases := map[string]struct {
+			included []match.Matcher
+			excluded []match.Matcher
+			want     []string
+		}{
+			"include_files matches resolved target file": {
+				included: []match.Matcher{
+					match.MustCompile(regexp.QuoteMeta(symlinkDir)),
+					match.MustCompile(regexp.QuoteMeta(filepath.Join(resolvedTargetDir, "included.log"))),
+				},
+				want: []string{filepath.Join(symlinkDir, "included.log")},
+			},
+			"exclude_files matches resolved target directory prefix": {
+				excluded: []match.Matcher{
+					match.MustCompile(prefixPattern),
+				},
+				want: []string{regularFile},
+			},
+		}
+
+		for name, tc := range testCases {
+			t.Run(name, func(t *testing.T) {
+				cfg := fileScannerConfig{
+					RecursiveGlob: true,
+					Symlinks:      true,
+					IncludedFiles: tc.included,
+					ExcludedFiles: tc.excluded,
+					Fingerprint:   fingerprintConfig{Enabled: false},
+				}
+				s, err := newFileScanner(
+					logp.NewNopLogger(),
+					[]string{filepath.Join(baseDir, "**", "*.log")},
+					cfg,
+					CompressionNone,
+				)
+				require.NoError(t, err)
+
+				got := slices.Collect(maps.Keys(s.GetFiles(loginp.FileScanOptions{}).Files))
+				assert.ElementsMatch(
+					t,
+					tc.want,
+					got,
+					"matched files must honour include/exclude rules on resolved target path",
+				)
+			})
+		}
+	})
+
+	t.Run("symlinked baseDir is treated as symlink", func(t *testing.T) {
+		realBase := t.TempDir()
+		symlinkParent := t.TempDir()
+		symlinkBase := filepath.Join(symlinkParent, "logs")
+		require.NoError(t, os.Symlink(realBase, symlinkBase))
+
+		subFile := filepath.Join(realBase, "sub", "app.log")
+		require.NoError(t, os.MkdirAll(filepath.Dir(subFile), 0o700))
+		require.NoError(t, os.WriteFile(subFile, []byte("log line"), 0o600))
+
+		cfg := fileScannerConfig{
+			RecursiveGlob: true,
+			Symlinks:      true,
+			Fingerprint:   fingerprintConfig{Enabled: false},
+		}
+		s, err := newFileScanner(
+			logp.NewNopLogger(),
+			[]string{filepath.Join(symlinkBase, "**", "*.log")},
+			cfg,
+			CompressionNone,
+		)
+		require.NoError(t, err)
+
+		expectedPath := filepath.Join(symlinkBase, "sub", "app.log")
+		it, err := s.getIngestTarget(expectedPath)
+		require.NoError(t, err, "getIngestTarget must succeed when symlinks are enabled")
+		assert.True(
+			t,
+			it.symlink,
+			"file under symlinked baseDir must be flagged as symlink",
+		)
+
+		s.cfg.Symlinks = false
+		_, err = s.getIngestTarget(expectedPath)
+		assert.ErrorContains(
+			t,
+			err,
+			"is a symlink and they're disabled",
+			"file under symlinked baseDir must be rejected when symlinks are disabled",
+		)
+		assert.Empty(
+			t,
+			s.GetFiles(loginp.FileScanOptions{}).Files,
+			"walk must skip symlinked baseDir when symlinks are disabled",
+		)
+	})
+
+	t.Run("exempt symlink encountered during wildcard descent", func(t *testing.T) {
+		base := t.TempDir()
+		realExempt := t.TempDir()
+		realOther := t.TempDir()
+
+		exemptTarget := filepath.Join(realExempt, "log", "app.log")
+		require.NoError(
+			t,
+			os.MkdirAll(filepath.Dir(exemptTarget), 0o700),
+			"must create exempt target dir",
+		)
+		require.NoError(
+			t,
+			os.WriteFile(exemptTarget, []byte("exempt"), 0o600),
+			"must write exempt target file",
+		)
+
+		otherTarget := filepath.Join(realOther, "log", "other.log")
+		require.NoError(
+			t,
+			os.MkdirAll(filepath.Dir(otherTarget), 0o700),
+			"must create non-exempt target dir",
+		)
+		require.NoError(
+			t,
+			os.WriteFile(otherTarget, []byte("other"), 0o600),
+			"must write non-exempt target file",
+		)
+
+		exemptDir := filepath.Join(base, "var")
+		otherDir := filepath.Join(base, "vlink")
+		require.NoError(t, os.Symlink(realExempt, exemptDir), "must create exempt symlink")
+		require.NoError(t, os.Symlink(realOther, otherDir), "must create non-exempt symlink")
+
+		pattern := filepath.Join(base, "v*", "log", "*.log")
+		exemptFile := filepath.Join(exemptDir, "log", "app.log")
+
+		t.Run("symlinks disabled ingests exempt symlink and skips non-exempt symlink", func(t *testing.T) {
+			cfg := fileScannerConfig{
+				Symlinks:    false,
+				Fingerprint: fingerprintConfig{Enabled: false},
+			}
+			s, err := newFileScanner(logp.NewNopLogger(), []string{pattern}, cfg, CompressionNone)
+			require.NoError(t, err, "newFileScanner must succeed")
+			s.isExemptSymlinkFn = func(p string) bool { return p == exemptDir }
+
+			got := slices.Collect(maps.Keys(s.GetFiles(loginp.FileScanOptions{}).Files))
+			assert.ElementsMatch(
+				t,
+				[]string{exemptFile},
+				got,
+				"wildcard descent must ingest files under exempt symlink when symlinks are disabled",
+			)
+		})
+
+		t.Run("symlinks enabled does not require include_files to match resolved target of exempt symlink", func(t *testing.T) {
+			cfg := fileScannerConfig{
+				Symlinks: true,
+				IncludedFiles: []match.Matcher{
+					match.MustCompile("^" + regexp.QuoteMeta(base+string(filepath.Separator))),
+				},
+				Fingerprint: fingerprintConfig{Enabled: false},
+			}
+			s, err := newFileScanner(logp.NewNopLogger(), []string{pattern}, cfg, CompressionNone)
+			require.NoError(t, err, "newFileScanner must succeed")
+			s.isExemptSymlinkFn = func(p string) bool { return p == exemptDir }
+
+			got := slices.Collect(maps.Keys(s.GetFiles(loginp.FileScanOptions{}).Files))
+			assert.ElementsMatch(
+				t,
+				[]string{exemptFile},
+				got,
+				"exempt symlink must not propagate dirIsSymlink into resolved-path include_files check",
+			)
+		})
 	})
 }
 
