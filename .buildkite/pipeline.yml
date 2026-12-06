@@ -248,6 +248,8 @@ steps:
         - winlogbeat/**
         - x-pack/winlogbeat/**
         - .buildkite/x-pack/pipeline.xpack.winlogbeat.yml
+        # Winlogbeat runs on the Filebeat beater and its winlog input
+        - filebeat/**
         # Shared x-pack dependencies
         - x-pack/libbeat/**
         # Shared OSS dependencies
@@ -500,6 +502,8 @@ steps:
         # Beat-specific paths
         - winlogbeat/**
         - .buildkite/winlogbeat/**
+        # Winlogbeat runs on the Filebeat beater and its winlog input
+        - filebeat/**
         # Shared OSS dependencies
         - .go-version
         - go.mod
