@@ -59,7 +59,11 @@ If a full synchronization fails, it is retried after `update_interval`. The wait
 * After a failed full synchronization, the status stays degraded until a full synchronization succeeds.
 * After a failed incremental synchronization, it stays degraded until a later synchronization of either kind succeeds.
 
-{applies_to}`stack: preview 9.5.8+` The input also reports a degraded status when a synchronization is incomplete: it finishes but could not collect some data, for example when some Okta enrichment requests still fail after retrying. Its changes are kept, and the missing data is collected again by the next full synchronization, so the status stays degraded until a full synchronization succeeds, and an incomplete full synchronization is not retried early.
+{applies_to}`stack: preview 9.5.8+` The input also reports a degraded status when a synchronization is incomplete: it finishes but could not collect some data, for example when some Okta or Azure Active Directory enrichment requests still fail after retrying. Its changes are kept, and the missing data is collected again by the next full synchronization, so the status stays degraded until a full synchronization succeeds, and an incomplete full synchronization is not retried early.
+
+{applies_to}`stack: preview 9.5.8+` The Active Directory, Jamf and Okta providers find deletions by comparing the entities that a full synchronization lists with those that the previous one listed. So that a listing that comes back empty by mistake, for example because of a malformed response, isn't reported as the deletion of every entity, a full synchronization that lists no users, or no devices, where the previous one listed more than one, doesn't report deletions of that kind. For Active Directory and Okta, the changes to the other kind are kept and the synchronization is incomplete. For Jamf, the synchronization fails. The input reports a degraded status until a full synchronization lists entities of that kind again.
+
+If every entity of a kind really was removed, they are therefore never reported as deleted. To remove them on purpose, remove all but one, let a full synchronization run, and then remove the last one: a kind with a single entity is allowed to come back empty. To start again from empty state instead, stop Filebeat, delete the input's state file (refer to [`id`](#_id_entity_analytics)), and start Filebeat again. The next full synchronization reports every entity as discovered and reports no deletions.
 
 For every provider, the input reports the same [metrics](#_metrics_6) as the legacy implementation, with the same `input` value, for example `entity-analytics-okta`. A synchronization that fails or is incomplete is counted in `sync_error` or `update_error`.
 
@@ -385,6 +389,19 @@ The set of directory attributes to request from the Active Directory server when
 
 The set of directory attributes to request from the Active Directory server when collecting group data. If not set, all group attributes are requested. If set, only listed attributes are requested, including `distinguishedDomain` and `whenChanged`. Note that the Active Directory attribute names are used.
 
+{applies_to}`stack: preview 9.5.8+` When `use_minimal_state` is `true`, the `member` attribute is removed from the groups in user and device documents unless `group_attributes` lists it or [`preserve_group_member_list`](#_preserve_group_member_list) is `true`.
+
+
+#### `preserve_group_member_list` [_preserve_group_member_list]
+
+```{applies_to}
+stack: preview 9.5.8+
+```
+
+When set to `true`, the groups in user and device documents keep their `member` attribute, which lists the distinguished name of every member of the group. Defaults to `false`, which removes it, because in a large directory it makes every document very large. Active Directory returns at most 1500 values of an attribute by default, and the provider doesn't request the rest, so a larger group keeps only its first 1500 members, in an attribute named, for example, `member;range=0-1499`.
+
+This option is used only when `use_minimal_state` is `true`. In earlier patch releases of 9.5 and 9.6, the `member` attribute is always kept.
+
 
 #### `ad_paging_size` [_ad_paging_size]
 
@@ -418,6 +435,8 @@ stack: preview 9.4+
 When set to `true`, the provider will also report groups that have no direct members. Each empty group is published as a separate document with `event.action` set to one of `group-discovered`, `group-modified`, or `group-deleted`. The group's attributes are available under `activedirectory.group` and the group's distinguished name is set in `group.id`. Defaults to `false`.
 
 This is useful for identifying legacy or unused groups in Active Directory that may need cleanup or that represent a security risk.
+
+{applies_to}`stack: preview 9.5.8+` When `use_minimal_state` is `true` and `ad_base_dn` starts with a `CN` component, empty groups are searched for in the same scope as users and devices: if the base DN names a group, the search finds the empty groups in the container above it that are nested members of that group, and otherwise it searches under the base DN. In earlier patch releases of 9.5 and 9.6, the search covers the whole container above the base DN, so the first full synchronization after an upgrade reports the empty groups outside the new scope as deleted.
 
 #### `sync_interval` [_sync_interval]
 
@@ -797,10 +816,14 @@ Override the default [user query selections](https://learn.microsoft.com/en-us/g
 
 Override the default [group query selections](https://learn.microsoft.com/en-us/graph/api/group-get?view=graph-rest-1.0&tabs=http#optional-query-parameters). This is a list of optional query parameters. The default is `["displayName", "members"]`.
 
+{applies_to}`stack: preview 9.5.8+` When `use_minimal_state` is `true`, the default is `["id", "displayName", "createdDateTime"]`. If you set this option, include `createdDateTime`. Microsoft Graph returns a 404 response for the members of a group that was deleted during a synchronization, and also for a new group that it hasn't replicated yet. Either way the group is left out of users' and devices' groups, and the provider uses `createdDateTime` to tell the two apart: for a group created less than an hour ago, the synchronization is incomplete, and the group is collected again by the next full synchronization. Without `createdDateTime`, the synchronization isn't reported as incomplete.
+
 
 #### `select.devices` [_select_devices]
 
 Override the default [device query selections](https://learn.microsoft.com/en-us/graph/api/device-get?view=graph-rest-1.0&tabs=http#optional-query-parameters). This is a list of optional query parameters. The default is `["accountEnabled", "deviceId", "displayName", "operatingSystem", "operatingSystemVersion", "physicalIds", "extensionAttributes", "alternativeSecurityIds"]`.
+
+{applies_to}`stack: preview 9.5.8+` When `use_minimal_state` is `true`, the default is `["id", "accountEnabled", "deviceId", "displayName", "operatingSystem", "operatingSystemVersion", "physicalIds", "extensionAttributes", "alternativeSecurityIds", "registrationDateTime"]`. If you set this option, include `registrationDateTime`, which the provider uses in the same way as a group's `createdDateTime` (refer to [`select.groups`](#_select_groups)) when Microsoft Graph returns a 404 response for a device's owners.
 
 
 #### `expand.users` [_expand_users]
@@ -845,6 +868,8 @@ When `"mfa"` is included, the provider calls the [`/reports/authenticationMethod
 When `"sign_in_activity"` is included, the provider calls `/users?$select=id,signInActivity` on each full synchronization and on incremental updates that include at least one user identity change, then merges the last sign-in timestamps into each matching user document under the `azure_ad.signInActivity` field. The `signInActivity` property cannot be requested via the `/users/delta` endpoint because Microsoft Graph stores it outside the main directory data store. This separate non-delta call is therefore required. This also requires the `AuditLog.Read.All` application permission.
 
 Both enrichments are **best-effort**: they are skipped on no-op incremental updates (cycles where no user identity deltas occurred) and will not themselves trigger user update events.
+
+{applies_to}`stack: preview 9.5.8+` When `use_minimal_state` is `true`, a synchronization in which an enrichment request still fails after retrying, for example because the application lacks the `AuditLog.Read.All` permission, is incomplete (refer to [`use_minimal_state`](#_use_minimal_state)). If the permission is missing, every synchronization is incomplete.
 
 Both values can be specified together:
 
@@ -1655,7 +1680,13 @@ EntraID APIs may return 429 (Too Many Requests) with `Retry-After` headers. Thro
 stack: preview 9.5.8+
 ```
 
-The Okta provider retries a request that fails with a server error, a 429 (Too Many Requests) response, a timeout, or an empty or unreadable response, up to five attempts with increasing waits. For a 429 response, it waits as long as the `Retry-After` header says, up to 30 minutes. Requests that enrich individual users share a limit of 20 retries in any five minutes. When an enrichment request still fails, the user is published without that enrichment and the synchronization is incomplete (see [`use_minimal_state`](#_use_minimal_state)).
+The Okta provider retries a request that fails with a server error, a 429 (Too Many Requests) response, a timeout, or an empty or unreadable response, up to five attempts with increasing waits. For a 429 response, it waits as long as the `Retry-After` header says, up to 30 minutes. Requests that enrich individual users share a limit of 20 retries in any five minutes. When an enrichment request still fails, the user is published without that enrichment and the synchronization is incomplete (see [`use_minimal_state`](#_use_minimal_state)). OAuth2 token requests are retried in the same way, except that a 4xx response other than 429, for example for wrong credentials, isn't retried, and token requests share a limit of 10 retries in any five minutes.
+
+The Azure Active Directory provider retries Microsoft Graph and token requests in the same way, with waits of 1, 2, 4 and 8 seconds between attempts. After a 401 (Unauthorized) response, it gets a new token and tries the request once more. Requests for the owners of each device share a limit of 20 retries in any five minutes. When an MFA, sign-in activity or device owner request still fails, the user or device is published without that data and the synchronization is incomplete.
+
+The Jamf provider retries token and computer requests in the same way. Each attempt gets a new token if the current one is about to expire, because a long wait after a 429 response can outlast a Jamf token.
+
+None of these providers retries a request that fails certificate verification or that is redirected in a loop.
 
 The Active Directory provider stops waiting for an LDAP request after three minutes, and stops in-flight requests when the input stops.
 
