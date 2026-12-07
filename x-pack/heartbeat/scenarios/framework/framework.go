@@ -19,10 +19,10 @@ import (
 	"github.com/gofrs/uuid/v5"
 	"github.com/stretchr/testify/require"
 
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 
 	hbconfig "github.com/elastic/beats/v7/heartbeat/config"
 	"github.com/elastic/beats/v7/heartbeat/monitors"
@@ -161,14 +161,8 @@ func (sdb *ScenarioDB) Init() {
 	sdb.initOnce.Do(func() {
 		var prunedList []Scenario
 		icmpCapable := os.Getenv("ELASTIC_ICMP_CAPABLE") == "true"
-		// apiJourney ships only in unreleased @elastic/synthetics, so api
-		// scenarios need an explicitly installed capable agent to run.
-		apiCapable := os.Getenv("ELASTIC_SYNTHETICS_API_CAPABLE") == "true"
 		for _, s := range sdb.All {
 			if s.Type == "icmp" && !icmpCapable {
-				continue
-			}
-			if s.Type == "api" && !apiCapable {
 				continue
 			}
 			prunedList = append(prunedList, s)

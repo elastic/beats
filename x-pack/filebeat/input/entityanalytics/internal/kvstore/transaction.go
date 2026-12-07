@@ -18,6 +18,9 @@ var (
 	ErrBucketNotFound = errors.New("kvstore: bucket not found")
 	// ErrKeyNotFound is an error indicating a key was not found.
 	ErrKeyNotFound = errors.New("kvstore: key not found")
+	// ErrLocked is wrapped by the error NewStore returns when the store's
+	// file stays locked by another Store, in this process or another.
+	ErrLocked = errors.New("kvstore: database is locked by another input or process")
 )
 
 // Transaction represents a transaction on the key/value store. In the case of

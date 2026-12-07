@@ -22,15 +22,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"syscall"
+	"time"
 	"unsafe"
 
 	xsyswindows "golang.org/x/sys/windows"
 
+	"github.com/elastic/beats/v7/pkg/opt"
 	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/resolve"
-	"github.com/elastic/elastic-agent-libs/opt"
-	gowindows "github.com/elastic/go-windows"
 	"github.com/elastic/gosigar/sys/windows"
 )
 
@@ -405,16 +404,22 @@ func getProcCredName(pid int) (string, error) {
 }
 
 func getIdleProcessTime() (float64, float64, error) {
-	idle, kernel, user, err := gowindows.GetSystemTimes()
+	cpus, err := windows.NtQuerySystemProcessorPerformanceInformation()
 	if err != nil {
 		return 0, 0, toNonFatal(err)
 	}
 
-	// Average by cpu because GetSystemTimes returns summation of across all cpus
-	numCpus := float64(runtime.NumCPU())
-	idleTime := float64(idle) / numCpus
-	kernelTime := float64(kernel) / numCpus
-	userTime := float64(user) / numCpus
+	var idleMs, kernelMs, userMs uint64
+	for _, cpu := range cpus {
+		idleMs += uint64(cpu.IdleTime / time.Millisecond)     //nolint:gosec // G115 — CPU time values are non-negative
+		kernelMs += uint64(cpu.KernelTime / time.Millisecond) //nolint:gosec // G115 — CPU time values are non-negative
+		userMs += uint64(cpu.UserTime / time.Millisecond)     //nolint:gosec // G115 — CPU time values are non-negative
+	}
+
+	numCpus := float64(len(cpus))
+	idleTime := float64(idleMs) * 1e6 / numCpus
+	kernelTime := float64(kernelMs) * 1e6 / numCpus
+	userTime := float64(userMs) * 1e6 / numCpus
 	// Calculate total CPU time, averaged by cpu
 	totalTime := idleTime + kernelTime + userTime
 	return totalTime, idleTime, nil

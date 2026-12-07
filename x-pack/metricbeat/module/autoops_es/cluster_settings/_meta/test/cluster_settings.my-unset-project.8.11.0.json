@@ -23,7 +23,14 @@
         },
         "serverless": {
             "search": {
-                "min_search_vcu": "-1"
+                "min_search_vcu": "-1",
+                "low_watermark": {
+                    "data_size": "-1b"
+                },
+                "high_watermark": {
+                    "data_size": "-1b",
+                    "hysteresis_percentage": "95"
+                }
             }
         }
     }
