@@ -121,12 +121,6 @@ type CacheConfig struct {
 
 // cacheSettings define the caching behavior for an individual cache.
 type cacheSettings struct {
-<<<<<<< HEAD
-=======
-	// Enabled controls whether the cache is used.
-	Enabled bool `config:"enabled"`
-
->>>>>>> e314a7b (libbeat/processors/dns: apply success_cache and failure_cache settings (#53857))
 	// TTL value for items in cache. Not used for success because we use TTL
 	// from the DNS record.
 	TTL time.Duration `config:"ttl"`

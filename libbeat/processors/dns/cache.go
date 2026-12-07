@@ -155,10 +155,6 @@ func newLookupCache(reg *monitoring.Registry, conf CacheConfig, resolver resolve
 
 	c := &lookupCache{
 		success: &successCache{
-<<<<<<< HEAD
-=======
-			enabled:       conf.SuccessCache.Enabled,
->>>>>>> e314a7b (libbeat/processors/dns: apply success_cache and failure_cache settings (#53857))
 			data:          make(map[string]successRecord, conf.SuccessCache.InitialCapacity),
 			maxSize:       conf.SuccessCache.MaxCapacity,
 			minSuccessTTL: conf.SuccessCache.MinTTL,

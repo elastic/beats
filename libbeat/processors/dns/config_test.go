@@ -31,12 +31,10 @@ func TestCacheConfigUnpack(t *testing.T) {
 	cfg, err := conf.NewConfigFrom(`
 type: A
 success_cache:
-  enabled: false
   capacity.initial: 10
   capacity.max: 20
   min_ttl: 10m
 failure_cache:
-  enabled: false
   capacity.initial: 5
   capacity.max: 15
   ttl: 30s
@@ -47,13 +45,11 @@ failure_cache:
 	require.NoError(t, cfg.Unpack(&c), "unpacking the test config")
 
 	assert.Equal(t, cacheSettings{
-		Enabled:         false,
 		MinTTL:          10 * time.Minute,
 		InitialCapacity: 10,
 		MaxCapacity:     20,
 	}, c.SuccessCache, "success_cache settings were not applied")
 	assert.Equal(t, cacheSettings{
-		Enabled:         false,
 		MinTTL:          time.Minute,
 		TTL:             30 * time.Second,
 		InitialCapacity: 5,
