@@ -2083,6 +2083,9 @@ func TestGetIngestTarget(t *testing.T) {
 
 		pattern := filepath.Join(base, "v*", "log", "*.log")
 		exemptFile := filepath.Join(exemptDir, "log", "app.log")
+		isExempt := func(p string) bool {
+			return p == exemptDir || inputfile.IsExemptSystemSymlink(p)
+		}
 
 		t.Run("symlinks disabled ingests exempt symlink and skips non-exempt symlink", func(t *testing.T) {
 			cfg := fileScannerConfig{
@@ -2091,7 +2094,7 @@ func TestGetIngestTarget(t *testing.T) {
 			}
 			s, err := newFileScanner(logp.NewNopLogger(), []string{pattern}, cfg, CompressionNone)
 			require.NoError(t, err, "newFileScanner must succeed")
-			s.isExemptSymlinkFn = func(p string) bool { return p == exemptDir }
+			s.isExemptSymlinkFn = isExempt
 
 			files, _ := s.GetFiles(loginp.FileScanOptions{})
 			got := slices.Collect(maps.Keys(files))
@@ -2113,7 +2116,7 @@ func TestGetIngestTarget(t *testing.T) {
 			}
 			s, err := newFileScanner(logp.NewNopLogger(), []string{pattern}, cfg, CompressionNone)
 			require.NoError(t, err, "newFileScanner must succeed")
-			s.isExemptSymlinkFn = func(p string) bool { return p == exemptDir }
+			s.isExemptSymlinkFn = isExempt
 
 			files, _ := s.GetFiles(loginp.FileScanOptions{})
 			got := slices.Collect(maps.Keys(files))
