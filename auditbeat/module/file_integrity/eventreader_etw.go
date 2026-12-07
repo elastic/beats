@@ -279,6 +279,7 @@ func (r *etwReader) Start(done <-chan struct{}) (<-chan Event, error) {
 		defer r.fileInfoCache.Purge()
 
 		<-r.done
+		close(r.stopC)
 
 		// Stop the ETW session, which flushes buffers and causes StartConsumer to exit.
 		if err := r.etwSession.StopSession(); err != nil {
@@ -287,7 +288,6 @@ func (r *etwReader) Start(done <-chan struct{}) (<-chan Event, error) {
 			r.log.Debug("ETW session stopped")
 		}
 
-		close(r.stopC)
 		// Wait for the main consumer loop and all in-flight events to finish processing.
 		r.inflightWG.Wait()
 		flushWg.Wait()
@@ -409,6 +409,12 @@ func (r *etwReader) getEventPath(etwEvent *etw.RenderedEtwEvent) string {
 func (r *etwReader) sendEvent(op *etwOp, cancel <-chan struct{}) {
 	if op == nil || op.action == None {
 		return
+	}
+
+	select {
+	case <-cancel:
+		return
+	default:
 	}
 
 	start := time.Now()

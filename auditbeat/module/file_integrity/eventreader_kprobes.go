@@ -160,6 +160,12 @@ func (r kProbesReader) nextEvent(done <-chan struct{}) *Event {
 		select {
 		case <-done:
 			return nil
+		default:
+		}
+
+		select {
+		case <-done:
+			return nil
 
 		case event := <-r.watcher.EventChannel():
 			if event.Path == "" || r.config.IsExcludedPath(event.Path) ||
