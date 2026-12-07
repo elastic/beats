@@ -118,9 +118,11 @@ func redactMap[K comparable](obj map[K]any, ro *redactOptions) {
 	headerExpansions := make([]headerExpansion, 0)
 	for key, val := range obj {
 		// detect if the obj has entries of the form:
-		// - name: Authorization
+		// - name|key: Authorization
 		//   value: Bearer SecretValue
-		if keyString, ok := any(key).(string); ok && strings.ToLower(keyString) == "name" || strings.ToLower(keyString) == "key" {
+		keyString, isStringKey := any(key).(string)
+		lowerKey := strings.ToLower(keyString)
+		if isStringKey && (lowerKey == "name" || lowerKey == "key") {
 			if isSensitiveKey(val, ro) {
 				for vk := range obj {
 					if vs, ok := any(vk).(string); ok && strings.ToLower(vs) == "value" {
@@ -128,6 +130,11 @@ func redactMap[K comparable](obj map[K]any, ro *redactOptions) {
 						break
 					}
 				}
+			}
+			// The "key" field holds the header name, not a secret, so it must not
+			// be redacted just because "key" is a sensitive field name.
+			if _, isStringVal := val.(string); lowerKey == "key" && isStringVal && hasValueKey(obj) {
+				continue
 			}
 		}
 		if val != nil {
@@ -290,6 +297,17 @@ func parseHeaderPairs(val string) []headerPair {
 func isSensitiveKey[K comparable](key K, ro *redactOptions) bool {
 	keyString, ok := any(key).(string)
 	return ok && redactKey(keyString, ro)
+}
+
+// hasValueKey reports whether obj has a "value" entry. Only an exact,
+// lowercase match is checked so that the lookup stays O(1).
+func hasValueKey[K comparable](obj map[K]any) bool {
+	vk, ok := any("value").(K)
+	if !ok {
+		return false
+	}
+	_, found := obj[vk]
+	return found
 }
 
 func redactKey(k string, ro *redactOptions) bool {
