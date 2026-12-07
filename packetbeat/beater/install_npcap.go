@@ -35,8 +35,9 @@ import (
 
 const installTimeout = 120 * time.Second
 
-// muInstall protects use of npcap.Installer. The only writes to npcap.Installer
-// are here and during init in x-pack/packetbeat/npcap/npcap_windows.go
+// muInstall serializes installNpcap, because its probes load the DLL that the
+// installer unloads. It also guards npcap.Installer, whose only other write is
+// during init in x-pack/packetbeat/npcap/npcap_windows.go.
 var muInstall sync.Mutex
 
 func installNpcap(b *beat.Beat, cfg *conf.C) error {
@@ -46,6 +47,9 @@ func installNpcap(b *beat.Beat, cfg *conf.C) error {
 	if runtime.GOOS != "windows" {
 		return nil
 	}
+
+	muInstall.Lock()
+	defer muInstall.Unlock()
 
 	defer func() {
 		log := b.Info.Logger.Named("npcap")
@@ -82,8 +86,6 @@ func installNpcap(b *beat.Beat, cfg *conf.C) error {
 	ctx, cancel := context.WithTimeout(context.Background(), installTimeout)
 	defer cancel()
 
-	muInstall.Lock()
-	defer muInstall.Unlock()
 	if npcap.Installer == nil {
 		return nil
 	}
