@@ -40,6 +40,7 @@ import (
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/filebeat/testing/gziptest"
 	"github.com/elastic/beats/v7/libbeat/beat"
+	"github.com/elastic/beats/v7/libbeat/common/file"
 	"github.com/elastic/beats/v7/libbeat/reader/readfile/encoding"
 	"github.com/elastic/beats/v7/libbeat/statestore"
 	"github.com/elastic/beats/v7/libbeat/statestore/storetest"
@@ -357,8 +358,8 @@ func TestOpenFile_GZIPNeverTruncated(t *testing.T) {
 			readerConfig:    readerConfig{BufferSize: 32},
 		}
 
-		f, _, truncated, err := inp.openFile(
-			log, tc.path, int64(len(plainData)*2))
+		f, _, _, truncated, err := inp.openFile(
+			log, tc.path, int64(len(plainData)*2), nil)
 		require.NoError(t, err, "unexpected error")
 		f.Close()
 
@@ -666,6 +667,345 @@ func TestFilestream_handleReadError_OtherErrors(t *testing.T) {
 				assert.NoError(t, gotErr, "ErrFileTruncate shouldn't propagate")
 				assert.False(t, shouldContinue, "want shouldContinue == false")
 			})
+		})
+	}
+}
+
+func TestOpenFile_SymlinkAndIdentityChecks(t *testing.T) {
+	log := logp.NewNopLogger()
+
+	plainData := []byte("some plain data\n")
+	plainPath := filepath.Join(t.TempDir(), "plain.txt")
+	require.NoError(t, os.WriteFile(plainPath, plainData, 0o644), "could not save plain file")
+
+	t.Run("rejects symlink when symlinks are disabled", func(t *testing.T) {
+		linkPath := filepath.Join(t.TempDir(), "link.log")
+		require.NoError(t, os.Symlink(plainPath, linkPath))
+
+		inp := filestream{
+			compression:     CompressionNone,
+			encodingFactory: encoding.Plain,
+			readerConfig:    readerConfig{BufferSize: 32},
+			symlinks:        false,
+		}
+
+		f, _, _, _, err := inp.openFile(log, linkPath, 0, nil)
+		assert.Nil(t, f, "file handle must be nil when symlink is rejected")
+		assert.ErrorContains(
+			t,
+			err,
+			"symlinks are disabled",
+			"openFile must reject symlinks when disabled",
+		)
+	})
+
+	t.Run("rejects file when target changed after scan", func(t *testing.T) {
+		otherPath := filepath.Join(t.TempDir(), "other.log")
+		require.NoError(t, os.WriteFile(otherPath, plainData, 0o644))
+		otherFi, err := os.Stat(otherPath)
+		require.NoError(t, err)
+
+		inp := filestream{
+			compression:     CompressionNone,
+			encodingFactory: encoding.Plain,
+			readerConfig:    readerConfig{BufferSize: 32},
+		}
+
+		f, _, _, _, err := inp.openFile(
+			log,
+			plainPath,
+			0,
+			file.ExtendFileInfo(otherFi),
+		)
+		assert.Nil(t, f, "file handle must be nil when identity does not match")
+		assert.ErrorContains(
+			t,
+			err,
+			"changed since it was scanned",
+			"openFile must reject a file whose identity differs from scan time",
+		)
+	})
+}
+
+func TestCanDeleteFile_SymlinkAndIdentityChecks(t *testing.T) {
+	log := logp.NewNopLogger()
+	content := []byte("some log data\n")
+
+	t.Run("allows deletion when file identity and resolved path match", func(t *testing.T) {
+		filePath := filepath.Join(t.TempDir(), "app.log")
+		require.NoError(t, os.WriteFile(filePath, content, 0o644))
+
+		openFi, err := os.Stat(filePath)
+		require.NoError(t, err)
+		resolvedPath, err := filepath.EvalSymlinks(filePath)
+		require.NoError(t, err)
+
+		canDelete, err := canDeleteFile(
+			log,
+			filePath,
+			int64(len(content)),
+			openFi,
+			resolvedPath,
+			os.Stat,
+		)
+		require.NoError(t, err)
+		assert.True(t, canDelete, "canDeleteFile must return true when identity and path match")
+	})
+
+	t.Run("refuses deletion when file was replaced with another file of same size", func(t *testing.T) {
+		dir := t.TempDir()
+		filePath := filepath.Join(dir, "app.log")
+		otherPath := filepath.Join(dir, "other.log")
+		require.NoError(t, os.WriteFile(filePath, content, 0o644))
+		require.NoError(t, os.WriteFile(otherPath, content, 0o644))
+
+		otherFi, err := os.Stat(otherPath)
+		require.NoError(t, err)
+		resolvedPath, err := filepath.EvalSymlinks(filePath)
+		require.NoError(t, err)
+
+		canDelete, err := canDeleteFile(
+			log,
+			filePath,
+			int64(len(content)),
+			otherFi,
+			resolvedPath,
+			os.Stat,
+		)
+		require.NoError(t, err)
+		assert.False(
+			t,
+			canDelete,
+			"canDeleteFile must return false when file identity differs from open file",
+		)
+	})
+
+	t.Run("refuses deletion when parent directory is replaced with symlink", func(t *testing.T) {
+		baseDir := t.TempDir()
+		subDir := filepath.Join(baseDir, "sub")
+		require.NoError(t, os.MkdirAll(subDir, 0o700))
+
+		filePath := filepath.Join(subDir, "app.log")
+		require.NoError(t, os.WriteFile(filePath, content, 0o644))
+
+		openFi, err := os.Stat(filePath)
+		require.NoError(t, err)
+		resolvedPath, err := filepath.EvalSymlinks(filePath)
+		require.NoError(t, err)
+
+		// Rename subDir to targetDir and replace subDir with a symlink to
+		// targetDir so the file keeps the same inode (passing os.SameFile)
+		// while its resolved path changes.
+		targetDir := filepath.Join(baseDir, "target")
+		require.NoError(t, os.Rename(subDir, targetDir))
+		require.NoError(t, os.Symlink(targetDir, subDir))
+
+		canDelete, err := canDeleteFile(
+			log,
+			filePath,
+			int64(len(content)),
+			openFi,
+			resolvedPath,
+			os.Stat,
+		)
+		require.NoError(t, err)
+		assert.False(
+			t,
+			canDelete,
+			"canDeleteFile must return false when resolved path changed via directory symlink",
+		)
+	})
+}
+
+type collectPublisher struct {
+	messages []string
+}
+
+func (p *collectPublisher) Publish(event beat.Event, _ any) error {
+	msg, err := event.Fields.GetValue("message")
+	if err != nil {
+		return err
+	}
+	if s, ok := msg.(string); ok {
+		p.messages = append(p.messages, s)
+	}
+	return nil
+}
+
+func TestFilestream_Run_DeleteResolvedPath(t *testing.T) {
+	logger := logp.NewNopLogger()
+	data := []byte("a\nb\n")
+
+	testCases := map[string]struct {
+		deleteEnabled bool
+		evalErr       error
+		closer        closerConfig
+		wantEval      bool
+		wantRemoved   bool
+	}{
+		"skips path resolution when delete is disabled": {
+			deleteEnabled: false,
+			closer:        closerConfig{Reader: readerCloserConfig{OnEOF: true}},
+			wantEval:      false,
+			wantRemoved:   false,
+		},
+		"resolves path and deletes file when delete is enabled": {
+			deleteEnabled: true,
+			closer:        closerConfig{Reader: readerCloserConfig{OnEOF: true}},
+			wantEval:      true,
+			wantRemoved:   true,
+		},
+		"EOF skips deletion when resolved path is unavailable": {
+			deleteEnabled: true,
+			evalErr:       os.ErrNotExist,
+			closer:        closerConfig{Reader: readerCloserConfig{OnEOF: true}},
+			wantEval:      true,
+			wantRemoved:   false,
+		},
+		"inactive file skips deletion when resolved path is unavailable": {
+			deleteEnabled: true,
+			evalErr:       os.ErrNotExist,
+			closer: closerConfig{
+				OnStateChange: stateChangeCloserConfig{
+					Inactive:      10 * time.Millisecond,
+					CheckInterval: 5 * time.Millisecond,
+				},
+			},
+			wantEval:    true,
+			wantRemoved: false,
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			tempDir := t.TempDir()
+			realDir := filepath.Join(tempDir, "real")
+			require.NoError(t, os.MkdirAll(realDir, 0o700), "must create real dir")
+
+			realTargetFile := filepath.Join(realDir, "target.log")
+			require.NoError(
+				t,
+				os.WriteFile(realTargetFile, data, 0o600),
+				"must write target file",
+			)
+			expectedResolved, err := filepath.EvalSymlinks(realTargetFile)
+			require.NoError(t, err, "must resolve target file")
+
+			linkDir := filepath.Join(tempDir, "link")
+			require.NoError(
+				t,
+				os.Symlink(realDir, linkDir),
+				"must create symlinked dir",
+			)
+
+			path := filepath.Join(linkDir, "target.log")
+			fi, err := os.Stat(path)
+			require.NoError(t, err, "must stat symlinked file")
+
+			readerCfg := defaultReaderConfig()
+			readerCfg.Backoff = backoffConfig{
+				Init: 5 * time.Millisecond,
+				Max:  10 * time.Millisecond,
+			}
+
+			var (
+				evalCalled      bool
+				removeCalled    bool
+				gotResolvedPath string
+			)
+			inp := &filestream{
+				symlinks:        true,
+				readerConfig:    readerCfg,
+				encodingFactory: encoding.Plain,
+				compression:     CompressionNone,
+				closerConfig:    tc.closer,
+				deleterConfig: deleterConfig{
+					Enabled:      tc.deleteEnabled,
+					retryBackoff: 10 * time.Millisecond,
+				},
+				scannerCheckInterval: 10 * time.Millisecond,
+				waitGracePeriodFn: func(
+					ctx v2.Context,
+					log *logp.Logger,
+					cursor loginp.Cursor,
+					p string,
+					gracePeriod, checkInterval time.Duration,
+					openFi os.FileInfo,
+					resolvedPath string,
+					statFn func(string) (os.FileInfo, error),
+				) (bool, error) {
+					gotResolvedPath = resolvedPath
+					return waitGracePeriod(
+						ctx,
+						log,
+						cursor,
+						p,
+						gracePeriod,
+						checkInterval,
+						openFi,
+						resolvedPath,
+						statFn,
+					)
+				},
+				tickFn: time.Tick,
+				removeFn: func(p string) error {
+					removeCalled = true
+					return os.Remove(p)
+				},
+				statFn: os.Stat,
+				evalSymlinksFn: func(p string) (string, error) {
+					evalCalled = true
+					if tc.evalErr != nil {
+						return "", tc.evalErr
+					}
+					return filepath.EvalSymlinks(p)
+				},
+			}
+
+			pub := &collectPublisher{}
+			v2Ctx := v2.Context{
+				ID:          t.Name(),
+				Cancelation: t.Context(),
+				Logger:      logger,
+			}
+			// truncated: true starts reading at offset 0 while keeping the test
+			// cursor offset at len(data) for deleteFile size verification.
+			fs := fileSource{
+				fileID:    "test-file",
+				newPath:   path,
+				truncated: true,
+				desc:      loginp.FileDescriptor{Info: file.ExtendFileInfo(fi)},
+			}
+			cur := loginp.NewCursorForTest(path, int64(len(data)), -1)
+
+			err = inp.Run(v2Ctx, fs, "src-1", cur, pub, newTestMetrics())
+			require.NoError(t, err, "Run must succeed")
+			assert.Equal(
+				t,
+				[]string{"a", "b"},
+				pub.messages,
+				"all lines must be published",
+			)
+			assert.Equal(
+				t,
+				tc.wantEval,
+				evalCalled,
+				"unexpected evalSymlinksFn call state",
+			)
+			assert.Equal(
+				t,
+				tc.wantRemoved,
+				removeCalled,
+				"unexpected removeFn call state",
+			)
+			if tc.wantRemoved {
+				assert.Equal(
+					t,
+					expectedResolved,
+					gotResolvedPath,
+					"resolvedPath passed to waitGracePeriod must match target",
+				)
+			}
 		})
 	}
 }
