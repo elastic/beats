@@ -767,3 +767,64 @@ func TestParsersMultilineAppendedWhileParked(t *testing.T) {
 		"shutting down must flush the incomplete multiline event",
 	)
 }
+
+func TestParsersMultilineIncludeMessageWouldBlock(t *testing.T) {
+	const (
+		multilineTimeout = 200 * time.Millisecond
+		drop1            = "[2015] DROP first\n  dropped cont\n"
+		keep1            = "[2015] KEEP first\n"
+		keepCont         = "  kept cont\n"
+	)
+
+	env := newInputTestingEnvironment(t)
+	testlogName := "test.log"
+	id := uuid.Must(uuid.NewV4()).String()
+	inp := env.mustCreateInput(map[string]any{
+		"id":                                     "fake-ID",
+		"paths":                                  []string{env.abspath(testlogName)},
+		"prospector.scanner.check_interval":      "1ms",
+		"file_identity.native":                   map[string]any{},
+		"prospector.scanner.fingerprint.enabled": false,
+		"backoff":                                map[string]any{"init": "20ms", "max": "50ms"},
+		"parsers": []map[string]any{
+			{
+				"multiline": map[string]any{
+					"type":    "pattern",
+					"pattern": "^\\[",
+					"negate":  true,
+					"match":   "after",
+					"timeout": multilineTimeout.String(),
+				},
+			},
+			{
+				"include_message": map[string]any{
+					"patterns": []string{"KEEP"},
+				},
+			},
+		},
+	})
+
+	total := len(drop1) + len(keep1)
+	env.mustWriteToFile(testlogName, []byte(drop1+keep1))
+
+	ctx, cancelInput := context.WithCancel(t.Context())
+	env.startInput(ctx, id, inp)
+
+	env.WaitLogsContains("End of file reached", 10*time.Second,
+		"harvester must park with keep1 buffered")
+
+	total += len(keepCont)
+	env.mustAppendToFile(testlogName, []byte(keepCont))
+
+	env.waitUntilEventCount(1)
+	env.requireOffsetInRegistry(testlogName, "fake-ID", total)
+	require.Equal(
+		t,
+		[]string{"[2015] KEEP first\n  kept cont"},
+		env.getOutputMessages(),
+		"published event must match filtered multiline message",
+	)
+
+	cancelInput()
+	env.waitUntilInputStops()
+}

@@ -19,6 +19,7 @@ package filter
 
 import (
 	"context"
+	"errors"
 	"io"
 	"time"
 
@@ -46,6 +47,10 @@ type FilterParser struct {
 	logger   *logp.Logger
 	r        reader.Reader
 	matchers []match.Matcher
+
+	// discardedOffset accounts for the bytes of discarded messages across
+	// ErrWouldBlock calls until the next matching message or FlushPending.
+	discardedOffset int
 }
 
 func NewParser(r reader.Reader, c *Config, logger *logp.Logger) *FilterParser {
@@ -59,24 +64,23 @@ func NewParser(r reader.Reader, c *Config, logger *logp.Logger) *FilterParser {
 	}
 }
 
-func (p *FilterParser) Next() (message reader.Message, err error) {
-	// discardedOffset accounts for the bytes of discarded messages. The inputs
-	// need to correctly track the file offset, therefore if only the matching
-	// message size is returned, the offset cannot be correctly updated.
-	var discardedOffset int
-	defer func() {
-		message.Offset = discardedOffset
-	}()
-
+func (p *FilterParser) Next() (reader.Message, error) {
 	for p.ctx.Err() == nil {
-		message, err = p.r.Next()
+		message, err := p.r.Next()
 		if err != nil {
+			if errors.Is(err, reader.ErrWouldBlock) {
+				return reader.Message{}, err
+			}
+			message.Offset += p.discardedOffset
+			p.discardedOffset = 0
 			return message, err
 		}
 		if p.matchAny(message.Content) {
-			return message, err
+			message.Offset += p.discardedOffset
+			p.discardedOffset = 0
+			return message, nil
 		}
-		discardedOffset += message.Bytes
+		p.discardedOffset += message.Bytes + message.Offset
 		if p.logger.IsDebug() {
 			p.logger.Debugf("dropping message because it does not match any of the provided patterns [%v]: %s", p.matchers, message.Content)
 		}
@@ -104,14 +108,18 @@ func (p *FilterParser) FlushPending(timedOut bool) (reader.Message, bool, error)
 		return message, ok, err
 	}
 
+	discarded := p.discardedOffset
+	p.discardedOffset = 0
+
 	if p.matchAny(message.Content) {
+		message.Offset += discarded
 		return message, true, nil
 	}
 
 	if p.logger.IsDebug() {
 		p.logger.Debugf("dropping message because it does not match any of the provided patterns [%v]: %s", p.matchers, message.Content)
 	}
-	return reader.Message{Offset: message.Bytes + message.Offset}, true, nil
+	return reader.Message{Offset: discarded + message.Bytes + message.Offset}, true, nil
 }
 
 func (p *FilterParser) matchAny(text []byte) bool {

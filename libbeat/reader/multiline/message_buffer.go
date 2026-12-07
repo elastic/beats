@@ -126,6 +126,7 @@ func (b *messageBuffer) addLine(m reader.Message) {
 
 	b.last = m.Content
 	b.message.Bytes += m.Bytes
+	b.message.Offset += m.Offset
 	b.message.AddFields(m.Fields)
 	if m.Private != nil {
 		b.privates = append(b.privates, m.Private)
