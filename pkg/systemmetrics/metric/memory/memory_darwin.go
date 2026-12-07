@@ -27,6 +27,7 @@ package memory
 #include <libproc.h>
 #include <mach/processor_info.h>
 #include <mach/vm_map.h>
+#include <mach/vm_page_size.h>
 */
 import "C"
 
@@ -62,8 +63,12 @@ func get(_ resolve.Resolver) (Memory, error) {
 		return Memory{}, fmt.Errorf("error getting VM info")
 	}
 
-	kern := uint64(vmstat.inactive_count) << 12
-	free := uint64(vmstat.free_count) << 12
+	// host_statistics counts kernel pages, which are 16 KiB on Apple Silicon.
+	// vm_kernel_page_size is also right for x86_64 binaries under Rosetta,
+	// where the process page size is 4 KiB.
+	pageSize := uint64(C.vm_kernel_page_size)
+	kern := uint64(vmstat.inactive_count) * pageSize
+	free := uint64(vmstat.free_count) * pageSize
 
 	mem.Free = opt.UintWith(free)
 	mem.Used.Bytes = opt.UintWith(total - free)
