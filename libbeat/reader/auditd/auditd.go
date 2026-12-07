@@ -117,7 +117,7 @@ func (p *parseParser) PendingDeadline() (bool, time.Time) {
 // wrapped reader is parsed exactly like one returned by Next.
 func (p *parseParser) FlushPending(timedOut bool) (reader.Message, bool, error) {
 	msg, ok, err := reader.FlushPending(p.reader, timedOut)
-	if !ok || err != nil {
+	if !ok || err != nil || msg.IsEmpty() {
 		return msg, ok, err
 	}
 	return p.processMessage(msg), true, nil

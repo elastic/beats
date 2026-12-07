@@ -150,7 +150,7 @@ func (r *JSONReader) PendingDeadline() (bool, time.Time) {
 // wrapped reader is decoded exactly like one returned by Next.
 func (r *JSONReader) FlushPending(timedOut bool) (reader.Message, bool, error) {
 	message, ok, err := reader.FlushPending(r.reader, timedOut)
-	if !ok || err != nil {
+	if !ok || err != nil || message.IsEmpty() {
 		return message, ok, err
 	}
 	message, err = r.processMessage(message)
@@ -186,7 +186,7 @@ func (p *JSONParser) Next() (reader.Message, error) {
 // processing as one returned by Next.
 func (p *JSONParser) FlushPending(timedOut bool) (reader.Message, bool, error) {
 	message, ok, err := reader.FlushPending(p.reader, timedOut)
-	if !ok || err != nil {
+	if !ok || err != nil || message.IsEmpty() {
 		return message, ok, err
 	}
 	message, err = p.processMessage(message)
