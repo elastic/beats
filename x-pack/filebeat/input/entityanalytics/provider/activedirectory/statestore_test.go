@@ -14,7 +14,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/internal/kvstore"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider/activedirectory/internal/activedirectory"
 )
@@ -364,7 +364,7 @@ func TestErrIsItemFound(t *testing.T) {
 func testSetupStore(t *testing.T, path string) *kvstore.Store {
 	t.Helper()
 
-	store, err := kvstore.NewStore(logp.L(), path, 0644)
+	store, err := kvstore.NewStore(t.Context(), logptest.NewTestingLogger(t, "test"), path, 0644)
 	if err != nil {
 		t.Fatalf("unexpected error making store: %v", err)
 	}

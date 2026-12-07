@@ -8,7 +8,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"net"
-	"net/url"
 	"time"
 
 	"github.com/elastic/beats/v7/pkg/config"
@@ -92,15 +91,9 @@ func minimalProvider(cfg *config.C, log *logp.Logger) (provider.MinimalState, er
 }
 
 func buildTLS(rawURL string, tc *tlscommon.Config, log *logp.Logger) (*tls.Config, error) {
-	if tc == nil || !tc.IsEnabled() {
-		return nil, nil
-	}
-	u, err := url.Parse(rawURL)
-	if err != nil {
+	u, err := tlsURL(rawURL, tc)
+	if err != nil || u == nil {
 		return nil, err
-	}
-	if u.Scheme != "ldaps" {
-		return nil, nil
 	}
 
 	tlsConfig, err := tlscommon.LoadTLSConfig(tc, log)

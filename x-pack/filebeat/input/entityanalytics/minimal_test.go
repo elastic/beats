@@ -27,11 +27,15 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/libbeat/statestore"
+	"github.com/elastic/beats/v7/libbeat/statestore/backend/es"
 	"github.com/elastic/beats/v7/libbeat/statestore/storetest"
 	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 	"github.com/elastic/beats/v7/pkg/paths"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/internal/kvstore"
+	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider"
 	"github.com/elastic/entcollect"
 )
 
@@ -111,7 +115,7 @@ func TestMinimalInput_RunSync_FullCycle(t *testing.T) {
 	dbFile := filepath.Join(tmpDir, "test.db")
 
 	log := logptest.NewTestingLogger(t, "test")
-	store, err := kvstore.NewStore(log, dbFile, 0o600)
+	store, err := kvstore.NewStore(t.Context(), log, dbFile, 0o600)
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
@@ -185,7 +189,7 @@ func TestMinimalInput_RunSync_ErrorDiscardsBuffer(t *testing.T) {
 	dbFile := filepath.Join(tmpDir, "test-err.db")
 
 	log := logptest.NewTestingLogger(t, "test")
-	store, err := kvstore.NewStore(log, dbFile, 0o600)
+	store, err := kvstore.NewStore(t.Context(), log, dbFile, 0o600)
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
@@ -247,7 +251,7 @@ func TestMinimalInput_RunSync_WaitsForLastACK(t *testing.T) {
 	t.Parallel()
 
 	log := logptest.NewTestingLogger(t, "test")
-	store, err := kvstore.NewStore(log, filepath.Join(t.TempDir(), "test.db"), 0o600)
+	store, err := kvstore.NewStore(t.Context(), log, filepath.Join(t.TempDir(), "test.db"), 0o600)
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
@@ -373,7 +377,7 @@ func TestMinimalInput_RunSync_IncompleteCommits(t *testing.T) {
 		{
 			name: "bbolt",
 			newSyncer: func(t *testing.T) (syncer, func(string, any) error) {
-				store, err := kvstore.NewStore(logptest.NewTestingLogger(t, "test"), filepath.Join(t.TempDir(), "test.db"), 0o600)
+				store, err := kvstore.NewStore(t.Context(), logptest.NewTestingLogger(t, "test"), filepath.Join(t.TempDir(), "test.db"), 0o600)
 				if err != nil {
 					t.Fatalf("NewStore: %v", err)
 				}
@@ -430,6 +434,136 @@ func TestMinimalInput_RunSync_IncompleteCommits(t *testing.T) {
 	}
 }
 
+// notReadyMsg is the error from waitStoreReady when the store is not ready
+// after 50ms.
+const notReadyMsg = "elasticsearch state store not ready after 50ms: it has not received an Elasticsearch output configuration or has not finished connecting"
+
+func TestWaitStoreReady(t *testing.T) {
+	t.Parallel()
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	tests := []struct {
+		name    string
+		ctx     context.Context
+		timeout time.Duration
+		wantIs  error  // The error the result must match, if any.
+		wantMsg string // Text the error must contain, if any.
+	}{
+		{name: "timeout", ctx: t.Context(), timeout: 50 * time.Millisecond, wantMsg: notReadyMsg},
+		{name: "canceled", ctx: canceled, timeout: time.Hour, wantIs: context.Canceled},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := waitStoreReady(test.ctx, newUnreadyESStore(t), test.timeout)
+			if err == nil {
+				t.Fatal("waitStoreReady = nil; want error")
+			}
+			if test.wantIs != nil && !errors.Is(err, test.wantIs) {
+				t.Errorf("waitStoreReady = %v; want %v", err, test.wantIs)
+			}
+			if !strings.Contains(err.Error(), test.wantMsg) {
+				t.Errorf("waitStoreReady = %v; want message containing %q", err, test.wantMsg)
+			}
+		})
+	}
+}
+
+func TestESSyncer_RunSyncStoreNotReady(t *testing.T) {
+	t.Parallel()
+
+	var called atomic.Bool
+	prov := &fakeProvider{
+		fullFunc: func(ctx context.Context, s entcollect.Store, pub entcollect.Publisher, log *slog.Logger) error {
+			called.Store(true)
+			var cursor string
+			return s.Get("cursor", &cursor)
+		},
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(50*time.Millisecond, cancel)
+	log := logptest.NewTestingLogger(t, "test")
+	runCtx := v2.Context{
+		Logger:      log,
+		ID:          "test-not-ready",
+		Cancelation: ctx,
+	}
+	s := &esSyncer{store: newUnreadyESStore(t)}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- s.runSync(runCtx, prov, &ackingClient{inner: &fakeClient{}}, slogLogger(log), true)
+	}()
+	select {
+	case err := <-done:
+		if !provider.SyncInterrupted(runCtx, err) {
+			t.Errorf("runSync = %v; want an interrupted sync", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("runSync did not return after the input was stopped")
+	}
+	if called.Load() {
+		t.Error("the provider was called before the store was ready")
+	}
+}
+
+func TestMinimalInput_RunStoreNotReady(t *testing.T) {
+	t.Parallel()
+
+	var called atomic.Bool
+	prov := &fakeProvider{
+		fullFunc: func(ctx context.Context, s entcollect.Store, pub entcollect.Publisher, log *slog.Logger) error {
+			called.Store(true)
+			return nil
+		},
+	}
+	mi := newTestMinimalInput(t, prov, time.Hour, time.Hour)
+	mi.useESStore = true
+	mi.store = singleStates{store: newUnreadyESStore(t)}
+	mi.storeReadyTimeout = 50 * time.Millisecond
+
+	want := statusUpdate{status: status.Degraded, msg: "Error running full sync: " + notReadyMsg}
+	updates := runUntil(t, mi, func(updates []statusUpdate) bool {
+		return slices.Contains(updates, want)
+	})
+	if !slices.Contains(updates, want) {
+		t.Errorf("status updates = %v; want %v", updates, want)
+	}
+	if called.Load() {
+		t.Error("the provider was called before the store was ready")
+	}
+}
+
+// singleStates is a statestore.States that provides one store for every
+// input.
+type singleStates struct {
+	store *statestore.Store
+}
+
+func (s singleStates) StoreKey(string, string) string                     { return "test" }
+func (s singleStates) StoreFor(string, string) (*statestore.Store, error) { return s.store, nil }
+func (s singleStates) CleanupInterval() time.Duration                     { return 0 }
+
+// newUnreadyESStore returns a store on the Elasticsearch backend that never
+// becomes ready, because it never receives an output configuration.
+func newUnreadyESStore(t *testing.T) *statestore.Store {
+	t.Helper()
+	// The store's goroutine can log after the test ends, so it must not
+	// log to t.
+	reg := statestore.NewRegistry(es.New(t.Context(), logp.NewNopLogger(), es.NewNotifier(), beat.Info{}))
+	t.Cleanup(func() { reg.Close() })
+	store, err := reg.Get("test")
+	if err != nil {
+		t.Fatalf("registry Get: %v", err)
+	}
+	t.Cleanup(func() { store.Close() })
+	return store
+}
+
 func TestMinimalInput_RunCancelation(t *testing.T) {
 	t.Parallel()
 
@@ -473,6 +607,54 @@ func TestMinimalInput_RunCancelation(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run did not return after cancel")
+	}
+}
+
+// TestMinimalInput_RunLockedStore checks that Run stops cleanly, without
+// syncing, when it is cancelled while another input holds its store.
+func TestMinimalInput_RunLockedStore(t *testing.T) {
+	t.Parallel()
+
+	var syncs atomic.Int32
+	prov := &fakeProvider{
+		fullFunc: func(ctx context.Context, s entcollect.Store, pub entcollect.Publisher, log *slog.Logger) error {
+			syncs.Add(1)
+			return nil
+		},
+	}
+	mi := newTestMinimalInput(t, prov, time.Hour, time.Hour)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	runCtx := v2.Context{
+		Logger:      logptest.NewTestingLogger(t, "test"),
+		ID:          "test-locked",
+		Cancelation: ctx,
+	}
+	// Another input with the same ID holds the store.
+	holder, err := kvstore.OpenInputStore(runCtx, mi.path, runCtx.Logger)
+	if err != nil {
+		t.Fatalf("failed to open the store: %v", err)
+	}
+	defer holder.Close()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- mi.Run(runCtx, &fakeConnector{client: &fakeClient{}})
+	}()
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("Run = %v; want nil", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return after cancel while waiting for the store")
+	}
+	if got := syncs.Load(); got != 0 {
+		t.Errorf("got %d syncs; want 0 without the store", got)
 	}
 }
 
@@ -746,6 +928,125 @@ func TestMinimalInput_RunFullSyncClearsIncrementalError(t *testing.T) {
 	}
 }
 
+// TestMinimalInput_RunMetrics checks that full and incremental syncs are
+// counted, that failed and incomplete syncs are counted as errors, and
+// that each sync's time is recorded.
+func TestMinimalInput_RunMetrics(t *testing.T) {
+	t.Parallel()
+
+	// Each sync takes at least this long.
+	const minSyncTime = 2 * time.Millisecond
+
+	for _, test := range []struct {
+		name string
+		// full holds the results of the full syncs. The last must not
+		// be a plain error, so that no full sync is retried before the
+		// test stops the input.
+		full          []error
+		incr          error
+		wantSyncError int64
+	}{
+		{name: "success", full: []error{nil}, wantSyncError: 0},
+		{name: "failed_then_incomplete", full: []error{errors.New("provider failure"), &entcollect.IncompleteError{Err: errors.New("skipped")}}, incr: errors.New("incremental failure"), wantSyncError: 2},
+		{name: "incomplete_incremental", full: []error{nil}, incr: &entcollect.IncompleteError{Err: errors.New("skipped")}, wantSyncError: 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			var calls, incrCalls atomic.Int32
+			prov := &fakeProvider{
+				fullFunc: func(ctx context.Context, s entcollect.Store, pub entcollect.Publisher, log *slog.Logger) error {
+					time.Sleep(minSyncTime)
+					return test.full[calls.Add(1)-1]
+				},
+				incrFunc: func(ctx context.Context, s entcollect.Store, pub entcollect.Publisher, log *slog.Logger) error {
+					time.Sleep(minSyncTime)
+					incrCalls.Add(1)
+					return test.incr
+				},
+			}
+			mi := newTestMinimalInput(t, prov, time.Hour, 20*time.Millisecond)
+			reg := monitoring.NewRegistry()
+
+			// Each sync reports a status after its metrics are updated.
+			runWithMetrics(t, mi, reg, func([]statusUpdate) bool {
+				return int(calls.Load()) == len(test.full) && incrCalls.Load() > 0
+			})
+
+			snap := monitoring.CollectFlatSnapshot(reg, monitoring.Full, false).Ints
+			for _, name := range []string{"sync_processing_time", "update_processing_time"} {
+				if got := snap[name+".histogram.min"]; got < minSyncTime.Nanoseconds() {
+					t.Errorf("%s min = %d; want at least %d, the shortest sync in nanoseconds", name, got, minSyncTime.Nanoseconds())
+				}
+			}
+			wants := map[string]int64{
+				"sync_total":                           int64(len(test.full)),
+				"sync_error":                           test.wantSyncError,
+				"sync_processing_time.histogram.count": int64(len(test.full)),
+			}
+			for name, want := range wants {
+				if got := snap[name]; got != want {
+					t.Errorf("%s = %d; want %d", name, got, want)
+				}
+			}
+			// Every incremental sync fails or is incomplete, or every one
+			// succeeds.
+			updates := snap["update_total"]
+			if updates < 1 {
+				t.Errorf("update_total = %d; want at least 1", updates)
+			}
+			wantUpdateErr := int64(0)
+			if test.incr != nil {
+				wantUpdateErr = updates
+			}
+			if got := snap["update_error"]; got != wantUpdateErr {
+				t.Errorf("update_error = %d; want %d", got, wantUpdateErr)
+			}
+			if got := snap["update_processing_time.histogram.count"]; got != updates {
+				t.Errorf("update_processing_time count = %d; want update_total, %d", got, updates)
+			}
+		})
+	}
+}
+
+// TestMinimalInput_Name checks that minimal-state inputs are named as the
+// legacy inputs are for the same configuration. Filebeat labels an input's
+// metrics with its name, and dashboards select the inputs by that label.
+func TestMinimalInput_Name(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		provider string
+		cfg      string // The provider's required settings.
+	}{
+		{provider: "okta", cfg: "okta_domain: example.okta.com\nokta_token: token"},
+		{provider: "jamf", cfg: "jamf_tenant: example.jamfcloud.com\njamf_username: user\njamf_password: pass"},
+		{provider: "azure-ad", cfg: "tenant_id: tenant\nclient_id: client\nsecret: secret"},
+		{provider: "activedirectory", cfg: "ad_url: ldaps://example.com\nad_base_dn: DC=example,DC=com\nad_user: user\nad_password: pass"},
+	} {
+		t.Run(test.provider, func(t *testing.T) {
+			t.Parallel()
+
+			names := make(map[bool]string)
+			for _, minimal := range []bool{false, true} {
+				yaml := fmt.Sprintf("id: test\nprovider: %s\nuse_minimal_state: %t\n%s", test.provider, minimal, test.cfg)
+				c, err := config.NewConfigWithYAML([]byte(yaml), "")
+				if err != nil {
+					t.Fatalf("making config: %v", err)
+				}
+				inp, err := Plugin(logptest.NewTestingLogger(t, "test"), nil, paths.New()).Manager.Create(c)
+				if err != nil {
+					t.Fatalf("Create(use_minimal_state: %t): %v", minimal, err)
+				}
+				names[minimal] = inp.Name()
+			}
+			if names[true] != names[false] {
+				t.Errorf("minimal-state input name = %q; want %q, the legacy name", names[true], names[false])
+			}
+		})
+	}
+}
+
 func TestDegradedMsg(t *testing.T) {
 	t.Parallel()
 
@@ -784,6 +1085,12 @@ func newTestMinimalInput(t *testing.T, prov entcollect.Provider, full, incr time
 // stops it and returns the updates.
 func runUntil(t *testing.T, mi *minimalStateInput, done func([]statusUpdate) bool) []statusUpdate {
 	t.Helper()
+	return runWithMetrics(t, mi, monitoring.NewRegistry(), done)
+}
+
+// runWithMetrics is runUntil, with reg as the input's metrics registry.
+func runWithMetrics(t *testing.T, mi *minimalStateInput, reg *monitoring.Registry, done func([]statusUpdate) bool) []statusUpdate {
+	t.Helper()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -794,8 +1101,9 @@ func runUntil(t *testing.T, mi *minimalStateInput, done func([]statusUpdate) boo
 			v2.Context{
 				Logger: logptest.NewTestingLogger(t, "test"),
 				// The ID names the store file, so it can't contain a slash.
-				ID:          "test-" + strings.ReplaceAll(t.Name(), "/", "_"),
-				Cancelation: ctx,
+				ID:              "test-" + strings.ReplaceAll(t.Name(), "/", "_"),
+				Cancelation:     ctx,
+				MetricsRegistry: reg,
 			}.WithStatusReporter(reporter),
 			&fakeConnector{client: &ackingClient{inner: &fakeClient{}}},
 		)
