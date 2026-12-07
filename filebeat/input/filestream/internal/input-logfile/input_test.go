@@ -25,7 +25,6 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
-	"github.com/elastic/beats/v7/libbeat/common/acker"
 )
 
 type ackedPrivate int
@@ -36,7 +35,7 @@ const (
 	privateOther
 )
 
-func TestCursorACKHandler(t *testing.T) {
+func TestInputACKHandler(t *testing.T) {
 	cases := []struct {
 		name    string
 		entries []ackedPrivate
@@ -73,16 +72,11 @@ func TestCursorACKHandler(t *testing.T) {
 	}
 }
 
-// publishAndACK publishes one event per entry through the cursor ACK handler,
+// publishAndACK publishes one event per entry through the input's ACK handler,
 // ACKs and executes them, and returns weak pointers to the cursor ops it created.
 func publishAndACK(t *testing.T, store *store, res *resource, entries []ackedPrivate) (beat.EventListener, []weak.Pointer[updateOp]) {
 	ch := newUpdateChan()
-	handle := cursorACKHandler(ch)
-	var got []any
-	listener := acker.EventPrivateReporter(func(acked int, private []any) {
-		handle(acked, private)
-		got = private
-	})
+	listener := newInputACKHandler(ch)
 
 	var ops []*updateOp
 	for i, entry := range entries {
@@ -98,8 +92,6 @@ func publishAndACK(t *testing.T, store *store, res *resource, entries []ackedPri
 		listener.AddEvent(beat.Event{Private: private}, true)
 	}
 	listener.ACKEvents(len(entries))
-
-	assert.Equal(t, make([]any, len(entries)), got, "the handler must clear every ACKed entry")
 
 	var want []scheduledUpdate
 	if len(ops) > 0 {
