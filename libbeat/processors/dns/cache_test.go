@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/pkg/monitoring"
 )
@@ -44,7 +45,7 @@ func (r *stubResolver) Lookup(ip string, _ queryType) (*result, error) {
 func TestCache(t *testing.T) {
 	c, err := newLookupCache(
 		monitoring.NewRegistry(),
-		defaultConfig().cacheConfig,
+		defaultConfig().CacheConfig,
 		&stubResolver{})
 	if err != nil {
 		t.Fatal(err)
@@ -126,3 +127,56 @@ func TestCache(t *testing.T) {
 		assert.EqualValues(t, 4, c.stats.Miss.Get())
 	}
 }
+<<<<<<< HEAD
+=======
+
+func TestDisabledCache(t *testing.T) {
+	config := defaultConfig().CacheConfig
+	config.SuccessCache.Enabled = false
+	config.FailureCache.Enabled = false
+
+	c, err := newLookupCache(
+		monitoring.NewRegistry(),
+		config,
+		&stubResolver{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Initial success query.
+	var r *result
+	r, err = c.Lookup(gatewayIP, typePTR)
+	if assert.NoError(t, err) {
+		assert.EqualValues(t, []string{gatewayName}, r.Data)
+	}
+	r, err = c.Lookup(gatewayIP, typePTR)
+	if assert.NoError(t, err) {
+		assert.EqualValues(t, []string{gatewayName}, r.Data)
+		assert.EqualValues(t, 0, c.stats.Hit.Get())
+		assert.EqualValues(t, 2, c.stats.Miss.Get())
+	}
+}
+
+func TestCacheEnabledSettingsAreIndependent(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		successEnabled bool
+		failureEnabled bool
+	}{
+		{name: "only success cache disabled", successEnabled: false, failureEnabled: true},
+		{name: "only failure cache disabled", successEnabled: true, failureEnabled: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := defaultConfig().CacheConfig
+			config.SuccessCache.Enabled = tc.successEnabled
+			config.FailureCache.Enabled = tc.failureEnabled
+
+			c, err := newLookupCache(monitoring.NewRegistry(), config, &stubResolver{})
+			require.NoError(t, err, "creating the lookup cache")
+
+			assert.Equal(t, tc.successEnabled, c.success.enabled, "success cache must follow success_cache.enabled")
+			assert.Equal(t, tc.failureEnabled, c.failure.enabled, "failure cache must follow failure_cache.enabled")
+		})
+	}
+}
+>>>>>>> e314a7b (libbeat/processors/dns: apply success_cache and failure_cache settings (#53857))
