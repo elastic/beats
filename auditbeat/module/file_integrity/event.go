@@ -392,7 +392,7 @@ func buildMetricbeatEvent(e *Event, existedBefore bool) mb.Event {
 			file["origin"] = info.Origin
 		}
 		if info.SELinux != "" {
-			file["selinux"] = info.SELinux
+			file["selinux"] = selinuxFields(info.SELinux)
 		}
 		if len(info.POSIXACLAccess) != 0 {
 			a, err := aclText(info.POSIXACLAccess)
@@ -454,6 +454,24 @@ func buildMetricbeatEvent(e *Event, existedBefore bool) mb.Event {
 		}
 	}
 	return out
+}
+
+// selinuxFields splits a security.selinux label of the form
+// user:role:domain:level:category into the object described by the file.selinux
+// field mapping. The label is split into at most five parts, so anything after
+// the fifth colon stays in category. This matches go-libaudit's
+// auparse.parseSELinuxContext, which splits the contexts the auditd module
+// reports. Labels with fewer parts populate the leading keys only.
+func selinuxFields(label string) mapstr.M {
+	if label == "" {
+		return nil
+	}
+	keys := [...]string{"user", "role", "domain", "level", "category"}
+	m := make(mapstr.M, len(keys))
+	for i, v := range strings.SplitN(label, ":", len(keys)) {
+		m[keys[i]] = v
+	}
+	return m
 }
 
 func aclText(b []byte) ([]string, error) {
