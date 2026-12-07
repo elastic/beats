@@ -3,19 +3,19 @@
 
 **All**
 
-::::{dropdown} This removes the `enable_krb5_fast` option from top level kafka config. Use `kerberos.enable_krb5_fast` instead.
-% Describe the functionality that changed
+::::{dropdown} Remove the `enable_krb5_fast` option from the top-level Kafka configuration. Use `kerberos.enable_krb5_fast` instead.
+The top-level `enable_krb5_fast` option of the Kafka output was removed. It was kept as a deprecated fallback after the Kerberos FAST setting moved to the shared `kerberos` configuration, and `kerberos.enable_krb5_fast` is the only supported way to set it now.
 
 For more information, check .
 
-% **Impact**<br>_Add a description of the impact_
+**Impact**<br>Beats no longer read `enable_krb5_fast` from the top level of the Kafka output configuration, so the setting has no effect. Kerberos authentication to Kafka no longer uses FAST, which can cause authentication to fail if your Kerberos environment requires it.
 
-% **Action**<br>_Add a description of the what action to take_
+**Action**<br>Remove `enable_krb5_fast` from the top level of your Kafka output configuration and set `kerberos.enable_krb5_fast` in the `kerberos` settings of the output instead, for example `output.kafka.kerberos.enable_krb5_fast: true`.
 ::::
 
 **Filebeat**
 
-::::{dropdown} Deprecate and ignore `prospector.scanner.fingerprint.enabled` in filestream, scanner fingerprinting now follows `file_identity`.
+::::{dropdown} Deprecate and ignore `prospector.scanner.fingerprint.enabled` in the filestream input. Scanner fingerprinting now follows `file_identity`.
 Scanner fingerprinting is now enabled if and only if the `fingerprint`
 file identity (the default when `file_identity` is omitted) is used.
 Previously, setting `prospector.scanner.fingerprint.enabled: false` with
@@ -42,7 +42,7 @@ Inputs that combined a non-fingerprint file identity (`native`, `path`,
 or `inode_marker`) with `prospector.scanner.fingerprint.enabled: true` no
 longer compute fingerprints. Their file identity and registry entries are
 unchanged, but the fingerprinting side effects stop: files smaller than
-the fingerprint size (`offset`&#43;`length`) are now ingested immediately
+the fingerprint size (`offset`+`length`) are now ingested immediately
 instead of being held back, events no longer carry the
 `log.file.fingerprint` field (matching its documentation), files are no
 longer deduplicated or matched across renames by content, and take_over
@@ -61,11 +61,11 @@ identity, for example `file_identity.native: ~`, to disable it.
 
 ::::{dropdown} Remove the experimental `--plugin` flag for loading external Go plugins.
 Removed the experimental `--plugin` flag, which loaded external Go plugins at
-startup. The feature was opt-in, logged an &#34;experimental&#34; warning when used,
+startup. The feature was opt-in, logged an "experimental" warning when used,
 and was never promoted to a stable feature; no plugins were ever shipped.
 
 
-For more information, check [#45840](https://github.com/elastic/beats/pull/45840)[#44903](https://github.com/elastic/beats/issues/44903).
+For more information, check [#51320](https://github.com/elastic/beats/pull/51320) [#44903](https://github.com/elastic/beats/issues/44903).
 
 **Impact**<br>The `--plugin` flag is no longer recognized. Anyone who used it to load their
 own compiled Go plugins can no longer do so.
@@ -78,20 +78,20 @@ experimental and has no replacement.
 
 **Metricbeat**
 
-::::{dropdown} Deprecated system.hostfs setting is removed in favor of `hostfs` setting only.
-% Describe the functionality that changed
+::::{dropdown} Remove the deprecated `system.hostfs` setting. Use the `hostfs` setting instead.
+The `system.hostfs` setting of the `system` and `linux` modules was removed. It was deprecated in favor of the module-level `hostfs` setting. Integrations managed by Elastic Agent already use `hostfs`.
 
 For more information, check [#52238](https://github.com/elastic/beats/pull/52238).
 
-% **Impact**<br>_Add a description of the impact_
+**Impact**<br>Metricbeat no longer reads `system.hostfs`. A module that still sets it falls back to the default root file system (`/`), so a Metricbeat running in a container collects metrics for the container instead of the host.
 
-% **Action**<br>_Add a description of the what action to take_
+**Action**<br>Replace `system.hostfs` with `hostfs` in the configuration of the `system` and `linux` modules.
 ::::
 
-**Metricbeat, libbeat**
+**Metricbeat, Libbeat**
 
 ::::{dropdown} Report cgroup v1 CPU throttling time in microseconds instead of nanoseconds.
-On cgroups v1 the kernel reports cpu.stat&#39;s throttled_time in nanoseconds,
+On cgroups v1 the kernel reports cpu.stat's throttled_time in nanoseconds,
 but the value was stored unconverted in the microsecond field, so
 `system.process.cgroup.cpu.stats.throttled.us` was 1000x too large on v1
 hosts while being correct on v2 hosts. The value is now converted to
