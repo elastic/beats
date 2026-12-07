@@ -26,7 +26,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 const (
@@ -90,11 +90,11 @@ func WithBatchSize(size int) EventIteratorOption {
 
 // NewEventIterator creates an iterator to read event handles from a subscription.
 // The iterator is thread-safe.
-func NewEventIterator(opts ...EventIteratorOption) (*EventIterator, error) {
+func NewEventIterator(logger *logp.Logger, opts ...EventIteratorOption) (*EventIterator, error) {
 	itr := &EventIterator{
 		batchSize: evtNextDefaultHandles,
 		evtNext:   _EvtNext,
-		log:       logp.NewLogger("wineventlog.iterator"),
+		log:       logger.Named("wineventlog.iterator"),
 	}
 
 	for _, opt := range opts {
@@ -114,6 +114,16 @@ func NewEventIterator(opts ...EventIteratorOption) (*EventIterator, error) {
 	}
 
 	return itr, nil
+}
+
+// BatchSize returns the number of handles the iterator requests from EvtNext.
+// It is smaller than the configured size after a recovery from
+// windows.RPC_S_INVALID_BOUND.
+func (itr *EventIterator) BatchSize() int {
+	itr.mutex.Lock()
+	defer itr.mutex.Unlock()
+
+	return int(itr.batchSize)
 }
 
 // Next advances the iterator to the next handle. After Next returns false, the
@@ -186,6 +196,11 @@ func (itr *EventIterator) moreHandles() bool {
 						return false
 					}
 					batchSize = batchSize / 2
+					// Keep the smaller size for later calls. While the events
+					// are too large for the configured size, a start at that
+					// size fails again and recreates the subscription on each
+					// call.
+					itr.batchSize = batchSize
 				}
 				continue
 			} else {

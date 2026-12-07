@@ -8,14 +8,20 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
+
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 
 	"github.com/gofrs/uuid/v5"
 	"github.com/google/go-cmp/cmp"
@@ -437,5 +443,84 @@ func TestArgsExtensionsRequire(t *testing.T) {
 		if strings.HasPrefix(a, "--extensions_require=") {
 			t.Fatalf("expected no extensions_require flag, got: %v", a)
 		}
+	}
+}
+
+// TestArgsKeepsValuesWithSpaces verifies that flags whose values contain a space
+// reach osqueryd. Elastic Agent installs under C:\Program Files on Windows by
+// default, so the data and certs paths there usually contain one.
+func TestArgsKeepsValuesWithSpaces(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "Program Files", "Elastic")
+	data := filepath.Join(dir, "run", "osquery")
+	osq, err := newOsqueryD("/var/run/foobar",
+		WithBinaryPath(dir),
+		WithDataPath(data),
+		WithLogger(logptest.NewTestingLogger(t, "osqueryd_test")))
+	require.NoError(t, err, "create osqueryd runner")
+
+	args := osq.args(Flags{"specified_identifier": "host one"})
+	for _, want := range []string{
+		"--extensions_autoload=" + filepath.Join(data, osqueryAutoload),
+		"--database_path=" + filepath.Join(data, osqueryDb),
+		"--pidfile=" + filepath.Join(data, osqueryPid),
+		"--flagfile=" + filepath.Join(data, osqueryFlagfile),
+		"--tls_server_certs=" + filepath.Join(dir, defaultCertsDir, "certs.pem"),
+		"--specified_identifier=host one",
+	} {
+		assert.Contains(t, args, want, "osqueryd args must keep flags whose values contain a space")
+	}
+}
+
+func TestRunNotifiesExitBeforeLogging(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell helper")
+	}
+	dir := t.TempDir()
+	binary := osquerydPath(dir)
+	require.NoError(t, os.MkdirAll(filepath.Dir(binary), 0750), "create helper directory")
+	require.NoError(t, os.WriteFile(binary, []byte("#!/bin/sh\nexit 78\n"), 0700), "write process helper")
+	logging := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+	core, _ := observer.New(zapcore.DebugLevel)
+	logger, err := logp.ConfigureWithCoreLocal(logp.Config{}, zapcore.RegisterHooks(core, func(entry zapcore.Entry) error {
+		if strings.Contains(entry.Message, "osqueryd process exited with error") {
+			close(logging)
+			<-release
+		}
+		return nil
+	}))
+	require.NoError(t, err, "create blocking exit logger")
+	q, err := newOsqueryD(filepath.Join(dir, "rpc.sock"), WithBinaryPath(dir), WithExtensionPath(binary), WithDataPath(dir), WithLogger(logger))
+	require.NoError(t, err, "create daemon runner")
+	exited := make(chan error, 1)
+	done := make(chan error, 1)
+	go func() { done <- q.Run(t.Context(), nil, func(err error) { exited <- err }) }()
+	select {
+	case <-logging:
+	case <-time.After(5 * time.Second):
+		t.Fatal("process did not reach exit logging")
+	}
+	select {
+	case err := <-exited:
+		var exitError *exec.ExitError
+		require.ErrorAs(t, err, &exitError, "notify with the process error")
+		assert.Equal(t, 78, exitError.ExitCode(), "preserve process exit code")
+	default:
+		t.Fatal("exit callback did not run before blocked logging")
+	}
+	select {
+	case <-done:
+		t.Fatal("Run returned while exit logging was blocked")
+	default:
+	}
+	unblock()
+	select {
+	case err := <-done:
+		require.Error(t, err, "return the process failure after logging")
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not finish after logging was released")
 	}
 }

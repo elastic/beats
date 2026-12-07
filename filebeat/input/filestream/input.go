@@ -18,6 +18,7 @@
 package filestream
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -39,8 +40,8 @@ import (
 	"github.com/elastic/beats/v7/libbeat/reader/readfile"
 	"github.com/elastic/beats/v7/libbeat/reader/readfile/encoding"
 	"github.com/elastic/beats/v7/libbeat/statestore"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 const pluginName = "filestream"
@@ -79,6 +80,9 @@ type filestream struct {
 	// reading a file that never runs dry, so Poll still runs on schedule for a
 	// continuously-busy file.
 	sliceBudget time.Duration
+
+	// harvesterState shares file state with this input's prospector.
+	harvesterState *fileStateTable
 
 	// Function references for testing
 	waitGracePeriodFn func(
@@ -163,7 +167,8 @@ func configure(
 
 	c.TakeOver.LogWarnings(log)
 
-	prospector, err := newProspector(c, log, src, dc)
+	harvesterState := newFileStateTable()
+	prospector, err := newProspector(c, log, src, dc, harvesterState)
 	if err != nil {
 		return nil, nil, fmt.Errorf("cannot create prospector: %w", err)
 	}
@@ -182,9 +187,10 @@ func configure(
 		compression:               c.Compression,
 		includeFileOwnerName:      c.IncludeFileOwnerName,
 		includeFileOwnerGroupName: c.IncludeFileOwnerGroupName,
-		includeFileFingerprint:    c.IncludeFileFingerprint,
+		includeFileFingerprint:    c.IncludeFileFingerprint && c.FileWatcher.Scanner.Fingerprint.Enabled,
 		hasLineFilter:             len(c.Reader.IncludeLines) > 0 || len(c.Reader.ExcludeLines) > 0,
 		deleterConfig:             c.Delete,
+		harvesterState:            harvesterState,
 		waitGracePeriodFn:         waitGracePeriod,
 		tickFn:                    time.Tick,
 		removeFn:                  os.Remove,
@@ -253,7 +259,7 @@ func (inp *filestream) Test(src loginp.Source, ctx input.TestContext) error {
 	}
 	defer f.Close()
 
-	r, _, err := inp.buildPipeline(ctx.Logger, ctx.Cancelation, f, enc, fs, 0)
+	r, _, err := inp.buildPipeline(ctx.Logger, ctx.Cancelation, f, enc, fs, 0, nil)
 	if err != nil {
 		return err
 	}
@@ -445,11 +451,12 @@ func initState(log *logp.Logger, c loginp.Cursor, s fileSource) state {
 // responsible for closing it.
 func (inp *filestream) buildPipeline(
 	log *logp.Logger,
-	canceler input.Canceler,
+	canceler context.Context,
 	f File,
 	encoding encoding.Encoding,
 	fs fileSource,
 	offset int64,
+	h *openFileState,
 ) (reader.Reader, *logFile, error) {
 	log.Debug("newLogFileReader with config.MaxBytes:", inp.readerConfig.MaxBytes)
 
@@ -497,14 +504,11 @@ func (inp *filestream) buildPipeline(
 	var r reader.Reader = encReader
 	r = readfile.NewStripNewline(r, inp.readerConfig.LineTerminator)
 
-	// Only publish the completed SHA-256. A still-growing fingerprint's material
-	// is the raw hex of the file header, not a hash, so publishing it would
-	// expose file content.
-	var fingerprint string
-	if inp.includeFileFingerprint && fs.desc.Fingerprint.Complete() {
-		fingerprint = fs.desc.Fingerprint.Sum
+	var fingerprintFn func() string
+	if inp.includeFileFingerprint {
+		fingerprintFn = h.FingerprintSum
 	}
-	r = readfile.NewFilemeta(r, fs.newPath, fs.desc.Info, inp.includeFileOwnerName, inp.includeFileOwnerGroupName, fingerprint, offset)
+	r = readfile.NewFilemeta(r, fs.newPath, fs.desc.Info, inp.includeFileOwnerName, inp.includeFileOwnerGroupName, fingerprintFn, offset)
 
 	r = inp.parsers.Create(r, log)
 

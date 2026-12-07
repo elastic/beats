@@ -49,7 +49,7 @@ filebeat.inputs:
 ```
 1. {applies_to}`stack: ga 9.1.0`
 
-**Explanation :** This `configuration` given above describes a basic blob storage config having two containers named `container_1` and `container_2`. Each of these containers have their own attributes such as `name`, `batch_size` {applies_to}`stack: ga 9.1.0`, `max_workers`, `poll` and `poll_interval`. These attributes have detailed explanations given [below](#supported-attributes). For now lets try to understand how this config works.
+**Explanation :** This `configuration` given above describes a basic blob storage config having two containers named `container_1` and `container_2`. Each of these containers has its own attributes such as `name`, `batch_size` {applies_to}`stack: ga 9.1.0`, `max_workers`, `poll` and `poll_interval`. These attributes have detailed explanations given [below](#supported-attributes). For now let's try to understand how this config works.
 
 For azure blob storage input to identify the files it needs to read and process, it will require the container names to be specified. We can have as many containers as we deem fit. We are also able to configure the attributes `batch_size` {applies_to}`stack: ga 9.1.0`, `max_workers`, `poll` and `poll_interval` at the root level, which will then be applied to all containers which do not specify any of these attributes explicitly.
 
@@ -139,6 +139,7 @@ $$$supported-attributes$$$
 16. [path_prefix](#attrib-path_prefix) {applies_to}`stack: ga 9.1.4+`
 17. [custom_properties](#attrib-custom-properties) {applies_to}`stack: ga 9.1.0+`
 18. [retry](#attrib-retry) {applies_to}`stack: ga 9.3+`
+19. [max_decode_bytes](#attrib-max-decode-bytes-azureblobstorage) {applies_to}`stack: ga 9.5+`
 
 ## `account_name` [attrib-account-name]
 
@@ -314,9 +315,41 @@ An example config is shown below:
 ```
 
 
+## `max_decode_bytes` [attrib-max-decode-bytes-azureblobstorage]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+The maximum number of bytes that a [`decoding`](#input-azure-blob-storage-decoding) codec reads from a single blob, counted after any gzip decompression. This bounds the memory and processing used for each blob, since codecs may buffer the whole blob in memory. The default is `256MiB`. Setting it to `0` also uses the default. The limit can't be turned off, so increase the value if you need to read larger blobs.
+
+This setting has no effect when no `decoding` codec is configured.
+
+A blob that is larger than the limit fails to decode and is reported as an error. A blob that has failed this way is not marked as processed, so it is read again at each poll until the limit is raised or the blob is removed. With the CSV codec the rows that were read before the limit was reached are published each time. With the parquet codec nothing is published.
+
+This attribute can be specified at the root level of the configuration and at the container level. A container that does not set it uses the root level value, and this does not depend on whether the container sets its own `decoding` options.
+
+```yaml
+filebeat.inputs:
+- type: azure-blob-storage
+  id: my-azureblobstorage-id
+  enabled: true
+  account_name: some_account
+  auth.shared_credentials.account_key: some_key
+  decoding.codec.csv.enabled: true
+  max_decode_bytes: 512MiB
+  containers:
+  - name: container_1
+  - name: container_2
+    max_decode_bytes: 1GiB
+```
+
+In this example `container_1` uses the root level CSV codec and a limit of 512MiB. `container_2` also uses the root level CSV codec, with a limit of 1GiB.
+
+
 ## `file_selectors` [attrib-file_selectors]
 
-If the Azure blob storage container will have blobs that correspond to files that Filebeat shouldn’t process, `file_selectors` can be used to limit the files that are downloaded. This is a list of selectors which are based on a `regex` pattern. The `regex` should match the blob name or should be a part of the blob name (ideally a prefix). The `regex` syntax is the same as used in the Go programming language. Files that don’t match any configured regex won’t be processed.This attribute can be specified both at the root level of the configuration as well at the container level. The container level values will always take priority and override the root level values if both are specified.
+If the Azure blob storage container will have blobs that correspond to files that Filebeat shouldn’t process, `file_selectors` can be used to limit the files that are downloaded. This is a list of selectors which are based on a `regex` pattern. The `regex` should match the blob name or should be a part of the blob name (ideally a prefix). The `regex` syntax is the same as used in the Go programming language. Files that don’t match any configured regex won’t be processed. This attribute can be specified both at the root level of the configuration as well at the container level. The container level values will always take priority and override the root level values if both are specified.
 
 ```yaml
 filebeat.inputs:

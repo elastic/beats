@@ -35,12 +35,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/opt"
 	"github.com/elastic/beats/v7/pkg/systemmetrics/metric"
 	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/cgroup"
+	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/numcpu"
 	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/resolve"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/opt"
 )
 
 func TestProcessEvent(t *testing.T) {
@@ -423,7 +424,7 @@ func TestProcCpuPercentage(t *testing.T) {
 	newState := GetProcCPUPercentage(p1, p2)
 	// GetProcCPUPercentage wil return a number that varies based on the host, due to NumCPU()
 	// So "un-normalize" it, then re-normalized with a constant.
-	cpu := float64(runtime.NumCPU())
+	cpu := float64(numcpu.NumCPUWithLogger(logptest.NewTestingLogger(t, "")))
 	unNormalized := newState.CPU.Total.Norm.Pct.ValueOr(0) * cpu
 	normalizedTest := metric.Round(unNormalized / 48)
 

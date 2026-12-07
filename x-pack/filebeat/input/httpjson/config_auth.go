@@ -56,6 +56,16 @@ func (c authConfig) Validate() error {
 	return nil
 }
 
+// sensitiveHeaders returns the names of the headers that carry credentials, so
+// that the request tracer can mask their values.
+func (c authConfig) sensitiveHeaders() []string {
+	names := []string{"Authorization"}
+	if c.File.isEnabled() {
+		names = append(names, c.File.headerName())
+	}
+	return names
+}
+
 type basicAuthConfig struct {
 	Enabled  *bool  `config:"enabled"`
 	User     string `config:"user"`
@@ -328,7 +338,7 @@ var findDefaultGoogleCredentials = google.FindDefaultCredentialsWithParams
 func (o *oAuth2Config) validateGoogleProvider() error {
 	if o.TokenURL != "" || o.ClientID != "" || o.ClientSecret != nil ||
 		o.AzureTenantID != "" || o.AzureResource != "" || len(o.EndpointParams) != 0 {
-		return errors.New("none of token_url and client credentials can be used, use google.credentials_file, google.jwt_file, google.credentials_json or ADC instead")
+		return errors.New("none of token_url, client credentials, azure_tenant_id, azure_resource or endpoint_params can be used with the google provider; use google.credentials_file, google.jwt_file, google.credentials_json or ADC instead")
 	}
 
 	// credentials_json

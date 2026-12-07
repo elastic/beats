@@ -19,11 +19,13 @@ package config
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
+	"github.com/elastic/beats/v7/packetbeat/procs"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
 
 func TestAgentInputNormalization(t *testing.T) {
@@ -64,6 +66,7 @@ streams:
       buffer_size_mb: 100
     procs:
       enabled: true
+      backend: auto
       monitored:
         - process: postgresql
           cmdline_grep: postgresql
@@ -100,4 +103,37 @@ streams:
 	require.Equal(t, "en1", config.Interfaces[1].Device)
 	require.Equal(t, "en2", config.Interfaces[2].Device)
 	require.Len(t, config.Procs.Monitored, 3)
+	require.Equal(t, procs.BackendAuto, config.Procs.Backend)
+}
+
+func TestMergeProcsConfigBackend(t *testing.T) {
+	for _, tc := range []struct {
+		one, two, want procs.Backend
+	}{
+		{procs.BackendProcfs, procs.BackendProcfs, procs.BackendProcfs},
+		{procs.BackendProcfs, procs.BackendAuto, procs.BackendAuto},
+		{procs.BackendAuto, procs.BackendProcfs, procs.BackendAuto},
+		{procs.BackendAuto, procs.BackendKernelTracing, procs.BackendKernelTracing},
+		{procs.BackendKernelTracing, procs.BackendProcfs, procs.BackendKernelTracing},
+	} {
+		got := mergeProcsConfig(procs.ProcsConfig{Backend: tc.one}, procs.ProcsConfig{Backend: tc.two})
+		require.Equal(t, tc.want, got.Backend, "merge(%s, %s)", tc.one, tc.two)
+	}
+}
+
+func TestMergeProcsConfigMaxProcReadFreq(t *testing.T) {
+	for _, tc := range []struct {
+		one, two, want time.Duration
+	}{
+		{0, 0, 0},
+		{0, 5 * time.Second, 5 * time.Second},
+		{5 * time.Second, time.Second, 5 * time.Second},
+		{0, -1, -1},
+		{-1, 0, -1},
+		{-1, 5 * time.Second, -1},
+		{5 * time.Second, -1, -1},
+	} {
+		got := mergeProcsConfig(procs.ProcsConfig{MaxProcReadFreq: tc.one}, procs.ProcsConfig{MaxProcReadFreq: tc.two})
+		require.Equal(t, tc.want, got.MaxProcReadFreq, "merge(%v, %v)", tc.one, tc.two)
+	}
 }

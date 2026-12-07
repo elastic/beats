@@ -21,12 +21,13 @@ import (
 	"fmt"
 	"sync"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 
 	"github.com/elastic/beats/v7/heartbeat/config"
 	"github.com/elastic/beats/v7/heartbeat/monitors/plugin"
+	"github.com/elastic/beats/v7/heartbeat/monitors/secretstores"
 	"github.com/elastic/beats/v7/heartbeat/monitors/stdfields"
 	"github.com/elastic/beats/v7/heartbeat/monitors/wrappers/monitorstate"
 	"github.com/elastic/beats/v7/heartbeat/scheduler"
@@ -60,6 +61,7 @@ type RunnerFactory struct {
 	logger                *logp.Logger
 	pipelineClientFactory PipelineClientFactory
 	beatLocation          *config.LocationWithID
+	secrets               *secretstores.Resolver
 }
 
 type PipelineClientFactory func(pipeline beat.Pipeline) (beat.Client, error)
@@ -104,6 +106,7 @@ func NewFactory(fp FactoryParams) *RunnerFactory {
 		pipelineClientFactory: fp.PipelineClientFactory,
 		beatLocation:          fp.BeatRunFrom,
 		stateLoader:           fp.StateLoader,
+		secrets:               secretstores.NewResolver(fp.BeatInfo.Logger),
 	}
 }
 
@@ -150,7 +153,20 @@ func (f *RunnerFactory) Create(p beat.Pipeline, c *conf.C) (cfgfile.Runner, erro
 		return NoopRunner{}, nil
 	}
 
-	configEditor, err := newCommonPublishConfigs(*f.info, f.beatLocation, c)
+	// Only monitors with secret stores resolve secret references. Their
+	// pipeline client removes the resolved values from what they publish,
+	// and their logger from what they log, such as job errors.
+	info := *f.info
+	var wrapFactory PluginFactoryWrapper
+	var redactor beat.Processor
+	if c.HasField(secretstores.ConfigKey) {
+		r := secretstores.NewRedactor()
+		wrapFactory = func(pf plugin.PluginFactory) plugin.PluginFactory { return f.secrets.WrapFactory(pf, r) }
+		redactor = r
+		info.Logger = r.Logger(info.Logger)
+	}
+
+	configEditor, err := newCommonPublishConfigs(*f.info, f.beatLocation, c, redactor)
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +221,7 @@ func (f *RunnerFactory) Create(p beat.Pipeline, c *conf.C) (cfgfile.Runner, erro
 		}
 	}
 
-	monitor, err := newMonitor(c, f.pluginsReg, pc, f.addTask, f.stateLoader, *f.info, safeStop)
+	monitor, err := newMonitor(c, f.pluginsReg, pc, f.addTask, f.stateLoader, info, safeStop, wrapFactory)
 	if err != nil {
 		return nil, fmt.Errorf("factory could not create monitor: %w", err)
 	}
@@ -226,6 +242,10 @@ func (f *RunnerFactory) CheckConfig(config *conf.C) error {
 	if !config.Enabled() {
 		return nil
 	}
+	// Validated offline: checking a config never contacts a secret store.
+	if err := f.secrets.Validate(config); err != nil {
+		return err
+	}
 	return checkMonitorConfig(config, plugin.GlobalPluginsReg, *f.info)
 }
 
@@ -242,7 +262,10 @@ func getLocation(beatLocation *config.LocationWithID, sf stdfields.StdMonitorFie
 	return loc
 }
 
-func newCommonPublishConfigs(info beat.Info, beatLocation *config.LocationWithID, cfg *conf.C) (pipetool.ConfigEditor, error) {
+// newCommonPublishConfigs returns the client config of a monitor. redactor,
+// if not nil, runs first: before the processors that set data_stream,
+// event.dataset and the index, so a secret value can't change them.
+func newCommonPublishConfigs(info beat.Info, beatLocation *config.LocationWithID, cfg *conf.C, redactor beat.Processor) (pipetool.ConfigEditor, error) {
 	var settings publishSettings
 	if err := cfg.Unpack(&settings); err != nil {
 		return nil, err
@@ -276,6 +299,9 @@ func newCommonPublishConfigs(info beat.Info, beatLocation *config.LocationWithID
 
 		procs := processors.NewList(info.Logger)
 
+		if redactor != nil {
+			procs.AddProcessor(redactor)
+		}
 		if lst := clientCfg.Processing.Processor; lst != nil {
 			procs.AddProcessor(lst)
 		}

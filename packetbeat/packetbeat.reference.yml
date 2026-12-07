@@ -643,6 +643,23 @@ packetbeat.protocols:
 # This feature works on Linux and Windows.
 packetbeat.procs.enabled: false
 
+# The backend used to resolve connections to processes. The default, procfs,
+# looks sockets up in the OS socket table (/proc on Linux, the IP Helper API
+# on Windows) and can miss short-lived connections whose socket already
+# closed. kernel_tracing tracks socket and process lifecycle with eBPF, so
+# short-lived connections are resolved reliably; it is only available on
+# Linux amd64/arm64 and requires privileges to load eBPF programs. auto uses
+# kernel_tracing when available and falls back to procfs otherwise.
+#packetbeat.procs.backend: procfs
+
+# The minimum time between full scans of process sockets for each
+# transport. On Linux a full scan reads the file descriptors of every process
+# on the host, so a lower value costs more CPU on busy hosts. Lookups that miss
+# within this time return no process. Lookups are always spaced by nine times
+# their own duration, so they take about a tenth of the time; the default (0)
+# adds no fixed minimum. A negative value disables both limits.
+#packetbeat.procs.max_proc_read_freq: 0
+
 # If you want to ignore transactions created by the server on which the shipper
 # is installed you can enable this option. This option is useful to remove
 # duplicates if shippers are installed on multiple servers. Default value is
@@ -928,7 +945,7 @@ output.elasticsearch:
 
   # Array of hosts to connect to.
   # Scheme and port can be left out and will be set to the default (http and 9200)
-  # In case you specify and additional path, the scheme is required: http://localhost:9200/path
+  # In case you specify an additional path, the scheme is required: http://localhost:9200/path
   # IPv6 addresses should always be defined as: https://[2001:db8::1]:9200
   hosts: ["localhost:9200"]
 
@@ -1874,7 +1891,7 @@ setup.kibana:
 
   # Kibana Host
   # Scheme and port can be left out and will be set to the default (http and 5601)
-  # In case you specify and additional path, the scheme is required: http://localhost:5601/path
+  # In case you specify an additional path, the scheme is required: http://localhost:5601/path
   # IPv6 addresses should always be defined as: https://[2001:db8::1]:5601
   #host: "localhost:5601"
 
@@ -2030,7 +2047,7 @@ logging.files:
 # sensitive information) together with other log messages, a different
 # log file, only for log entries containing raw events, is used. It will
 # use the same level, selectors and all other configurations from the
-# default logger, but it will have it's own file configuration.
+# default logger, but it will have its own file configuration.
 #
 # Having a different log file for raw events also prevents event data
 # from drowning out the regular log files.

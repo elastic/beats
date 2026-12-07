@@ -44,12 +44,12 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/autodiscover"
 	"github.com/elastic/beats/v7/pkg/autodiscover/bus"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/keystore"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/paths"
 	"github.com/elastic/beats/v7/x-pack/otel/oteltest"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/keystore"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/paths"
 	"github.com/elastic/go-ucfg"
 )
 
@@ -413,6 +413,80 @@ func TestMultipleReceivers(t *testing.T) {
 					assert.NotEqualf(c, allMetaData[i], allMetaData[j], "meta data files between %v and %v should be different", h1, h2)
 					assert.NotContainsf(c, allRegData[i], allRegData[j], "receiver %v registry should not contain data from %v registry", h1, h2)
 				}
+			}
+		},
+	})
+}
+
+// TestRegistrarLazyStart verifies that a receiver only starts the registrar
+// (and loads its states) when it runs a V1 input, and that each receiver
+// decides on its own.
+func TestRegistrarLazyStart(t *testing.T) {
+	const loadedMsg = "States Loaded from registrar"
+
+	factory := NewFactoryWithSettings(Settings{Home: t.TempDir()})
+
+	newConfig := func(inputType string, ingest string, home string) *Config {
+		input := map[string]any{
+			"type":    inputType,
+			"enabled": true,
+			"id":      "lazy-" + inputType,
+			"paths":   []string{ingest},
+		}
+		if inputType == "filestream" {
+			input["file_identity.native"] = nil
+		} else {
+			input["allow_deprecated_use"] = true
+		}
+		return &Config{
+			Beatconfig: map[string]any{
+				"queue.mem.flush.timeout": "0s",
+				"filebeat": map[string]any{
+					"inputs": []map[string]any{input},
+				},
+				"logging": map[string]any{
+					"level":     "info",
+					"selectors": []string{"*"},
+				},
+				"path.home": home,
+			},
+		}
+	}
+
+	type receiverCase struct {
+		name, inputType, ingest, home string
+		wantLoaded                    int
+	}
+	cases := []receiverCase{
+		{name: "fs", inputType: "filestream", wantLoaded: 0},
+		{name: "log", inputType: "log", wantLoaded: 1},
+	}
+	configs := make([]oteltest.ReceiverConfig, len(cases))
+	for i := range cases {
+		cases[i].ingest = filepath.Join(t.TempDir(), cases[i].name+".log")
+		cases[i].home = t.TempDir()
+		configs[i] = oteltest.ReceiverConfig{
+			Name:    cases[i].name,
+			Beat:    "filebeat",
+			Config:  newConfig(cases[i].inputType, cases[i].ingest, cases[i].home),
+			Factory: factory,
+		}
+	}
+
+	oteltest.CheckReceivers(oteltest.CheckReceiversParams{
+		T:           t,
+		NumRestarts: 1,
+		Receivers:   configs,
+		AssertFunc: func(c *assert.CollectT, logs map[string][]mapstr.M, zapLogs *observer.ObservedLogs) {
+			for _, tc := range cases {
+				writeFile(c, tc.ingest, "A log line")
+				require.NotEmptyf(c, logs[tc.name], "receiver %s does not have any logs", tc.name)
+
+				loaded := zapLogs.
+					FilterMessageSnippet(loadedMsg).
+					FilterField(zap.String("otelcol.component.id", "filebeatreceiver/"+tc.name))
+				assert.Equalf(c, tc.wantLoaded, loaded.Len(),
+					"receiver %s (%s input) should log %q %d time(s)", tc.name, tc.inputType, loadedMsg, tc.wantLoaded)
 			}
 		},
 	})
@@ -917,4 +991,23 @@ func writeFile(t require.TestingT, path string, data string) {
 	defer f.Close()
 	_, err = f.WriteString(data + "\n")
 	require.NoErrorf(t, err, "Could not write %s to file %s", data, path)
+}
+
+func TestComponentLifecycle(t *testing.T) {
+	cfg := &Config{
+		Beatconfig: map[string]any{
+			"filebeat": map[string]any{
+				"inputs": []map[string]any{
+					{
+						"type":    "benchmark",
+						"enabled": true,
+						"message": "test",
+						"count":   1,
+					},
+				},
+			},
+			"path.home": t.TempDir(),
+		},
+	}
+	oteltest.CheckReceiverLifecycle(t, NewFactoryWithSettings(Settings{Home: t.TempDir()}), cfg)
 }

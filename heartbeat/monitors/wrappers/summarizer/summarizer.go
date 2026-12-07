@@ -26,7 +26,7 @@ import (
 	"github.com/elastic/beats/v7/heartbeat/monitors/stdfields"
 	"github.com/elastic/beats/v7/heartbeat/monitors/wrappers/monitorstate"
 	"github.com/elastic/beats/v7/libbeat/beat"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 // Summarizer produces summary events (with summary.* and other asssociated fields).
@@ -150,7 +150,7 @@ func (s *Summarizer) Wrap(j jobs.Job) jobs.Job {
 
 			if !retry {
 				// on final run emits a metric for the service when summary events are complete
-				logger.LogRun(event)
+				logger.LogRun(s.logger, event)
 			} else {
 				// Bump the job summary for the next attempt
 				s.contsRemaining = 1

@@ -21,12 +21,11 @@ import (
 	"github.com/elastic/beats/v7/libbeat/feature"
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/libbeat/reader/etw"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/monitoring"
-	"github.com/elastic/elastic-agent-libs/monitoring/adapter"
-	"github.com/elastic/go-concert/ctxtool"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/monitoring"
+	"github.com/elastic/beats/v7/pkg/monitoring/adapter"
 
 	"github.com/rcrowley/go-metrics"
 	"golang.org/x/sys/windows"
@@ -46,7 +45,7 @@ const (
 // It abstracts the underlying operations needed to work with ETW, allowing for easier
 // testing and decoupling from the Windows-specific ETW API.
 type sessionOperator interface {
-	newSession(config config) (*etw.Session, error)
+	newSession(config config, logger *logp.Logger) (*etw.Session, error)
 	attachToExistingSession(session *etw.Session) error
 	createRealtimeSession(session *etw.Session) error
 	startConsumer(session *etw.Session) error
@@ -56,8 +55,8 @@ type sessionOperator interface {
 
 type realSessionOperator struct{}
 
-func (op *realSessionOperator) newSession(config config) (*etw.Session, error) {
-	return etw.NewSession(convertConfig(config))
+func (op *realSessionOperator) newSession(config config, logger *logp.Logger) (*etw.Session, error) {
+	return etw.NewSession(convertConfig(config), logger)
 }
 
 func (op *realSessionOperator) attachToExistingSession(session *etw.Session) error {
@@ -145,7 +144,7 @@ func (e *etwInput) Run(ctx input.Context, publisher stateless.Publisher) error {
 	}
 
 	// Initialize a new ETW session with the provided configuration
-	e.etwSession, err = e.operator.newSession(e.config)
+	e.etwSession, err = e.operator.newSession(e.config, ctx.Logger)
 	if err != nil {
 		ctx.UpdateStatus(status.Failed, "failed to initialize ETW session: "+errDetail(err))
 		return fmt.Errorf("error initializing ETW session: %w", err)
@@ -167,7 +166,7 @@ func (e *etwInput) Run(ctx input.Context, publisher stateless.Publisher) error {
 	if b == nil {
 		b = backoff.NewEqualJitterBackoff(reconnectInitialBackoff, reconnectMaxBackoff)
 	}
-	cancelCtx := ctxtool.FromCanceller(ctx.Cancelation)
+	cancelCtx := ctx.Cancelation
 
 	// The first pass fails fast so that a bad configuration or missing
 	// privileges surface as Failed with the runner's error log. Once the
@@ -283,6 +282,7 @@ func (e *etwInput) runSession(ctx input.Context, cancelCtx context.Context, firs
 // creating fails with ERROR_ALREADY_EXISTS the input attaches instead, which
 // is also how it picks a session back up after a reconnect races the owner.
 func (e *etwInput) connect() error {
+	var adopted bool // The input wanted its own session but found one with that name.
 	switch e.etwSession.NewSession {
 	case true:
 		createErr := e.operator.createRealtimeSession(e.etwSession)
@@ -298,6 +298,7 @@ func (e *etwInput) connect() error {
 			}
 		}
 		e.log.Debug("session already exists, trying to attach to it")
+		adopted = true
 		fallthrough
 	case false:
 		if err := e.operator.attachToExistingSession(e.etwSession); err != nil {
@@ -307,6 +308,13 @@ func (e *etwInput) connect() error {
 			}
 		}
 		e.log.Debug("attached to existing session")
+	}
+	if adopted && !e.etwSession.Independent() {
+		// A session left over from an earlier run, possibly by an older
+		// version, keeps the logging mode it was created with.
+		e.log.Warnf("attached to existing session %q, which was not created in independent mode: "+
+			"events may be lost when another session enabled for the same provider cannot accept them; "+
+			"stop the session (logman stop %q -ets) and restart the input to recreate it", e.etwSession.Name, e.etwSession.Name)
 	}
 	return nil
 }

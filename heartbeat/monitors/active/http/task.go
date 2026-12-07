@@ -33,13 +33,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 
 	"github.com/elastic/beats/v7/heartbeat/ecserr"
 	"github.com/elastic/beats/v7/heartbeat/monitors/active/dialchain/tlsmeta"
 
-	"github.com/elastic/elastic-agent-libs/transport/httpcommon"
-	"github.com/elastic/elastic-agent-libs/transport/tlscommon"
+	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
+	"github.com/elastic/beats/v7/pkg/transport/tlscommon"
 
 	"github.com/elastic/beats/v7/heartbeat/eventext"
 	"github.com/elastic/beats/v7/heartbeat/look"
@@ -110,6 +111,7 @@ func newHTTPMonitorIPsJob(
 	body []byte,
 	validator multiValidator,
 	userAgent string,
+	logger *logp.Logger,
 ) (jobs.Job, error) {
 
 	var reqFactory requestFactory = func() (*http.Request, error) { return buildRequest(addr, config, enc) }
@@ -119,7 +121,7 @@ func newHTTPMonitorIPsJob(
 		return nil, err
 	}
 
-	pingFactory := createPingFactory(config, port, tls, reqFactory, body, validator, userAgent)
+	pingFactory := createPingFactory(config, port, tls, reqFactory, body, validator, userAgent, logger)
 	job, err := monitors.MakeByHostJob(hostname, config.Mode, monitors.NewStdResolver(), pingFactory)
 
 	return job, err
@@ -133,6 +135,7 @@ func createPingFactory(
 	body []byte,
 	validator multiValidator,
 	userAgent string,
+	logger *logp.Logger,
 ) func(*net.IPAddr) jobs.Job {
 	timeout := config.Transport.Timeout
 
@@ -149,7 +152,7 @@ func createPingFactory(
 		}
 
 		if isTLS {
-			d.AddLayer(dialchain.TLSLayer(tls, timeout))
+			d.AddLayer(dialchain.TLSLayer(tls, timeout, logger))
 		}
 
 		dialer, err := d.Build(event)
@@ -385,7 +388,7 @@ func splitHostnamePort(addr string) (string, uint16, error) {
 	}
 	p, err := strconv.ParseUint(port, 10, 16)
 	if err != nil {
-		return "", 0, fmt.Errorf("'%v' is no valid port number in '%v'", port, u.Host)
+		return "", 0, fmt.Errorf("'%v' is not a valid port number in '%v'", port, u.Host)
 	}
 	return host, uint16(p), nil
 }

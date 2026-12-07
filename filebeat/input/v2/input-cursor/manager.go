@@ -26,8 +26,8 @@ import (
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/filebeat/input/v2/statemanager"
 	"github.com/elastic/beats/v7/libbeat/statestore"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 // globalCache shares cursor stores across the process.
@@ -86,6 +86,13 @@ var (
 	errNoInputRunner      = errors.New("no input runner available")
 )
 
+func (cim *InputManager) defaultCleanTimeout() time.Duration {
+	if cim.DefaultCleanTimeout <= 0 {
+		return 30 * time.Minute
+	}
+	return cim.DefaultCleanTimeout
+}
+
 // cacheKey identifies the cursor store for this input type and ID.
 // The key includes the type because each cursor store loads state for one type.
 func (cim *InputManager) cacheKey(inputID string) string {
@@ -100,9 +107,6 @@ func (cim *InputManager) ensureSetup(inputID string) (string, error) {
 	if cim.closed {
 		cim.mu.Unlock()
 		return "", errors.New("input manager is closed")
-	}
-	if cim.DefaultCleanTimeout <= 0 {
-		cim.DefaultCleanTimeout = 30 * time.Minute
 	}
 	key := cim.cacheKey(inputID)
 	if _, ok := cim.releases[key]; ok {
@@ -169,7 +173,7 @@ func (cim *InputManager) Create(config *conf.C) (v2.Input, error) {
 	settings := struct {
 		ID            string        `config:"id"`
 		CleanInactive time.Duration `config:"clean_inactive"`
-	}{ID: "", CleanInactive: cim.DefaultCleanTimeout}
+	}{ID: "", CleanInactive: cim.defaultCleanTimeout()}
 	if err := config.Unpack(&settings); err != nil {
 		return nil, err
 	}
@@ -225,7 +229,7 @@ func lock(ctx v2.Context, store *store, key string) (*resource, error) {
 	return resource, nil
 }
 
-func lockResource(log *logp.Logger, resource *resource, canceler v2.Canceler) error {
+func lockResource(log *logp.Logger, resource *resource, canceler context.Context) error {
 	if !resource.lock.TryLock() {
 		log.Infof("Resource '%v' currently in use, waiting...", resource.key)
 		err := resource.lock.LockContext(canceler)

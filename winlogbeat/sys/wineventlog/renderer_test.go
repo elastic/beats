@@ -33,8 +33,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/winlogbeat/sys/winevent"
-	"github.com/elastic/elastic-agent-libs/logp"
 )
 
 func TestRenderer(t *testing.T) {
@@ -276,7 +276,7 @@ func BenchmarkRenderer(b *testing.B) {
 	setup := func() (*EventIterator, *Renderer) {
 		log := openLog(b, winlogbeatTestLogName)
 
-		itr, err := NewEventIterator(WithSubscription(log), WithBatchSize(1024))
+		itr, err := NewEventIterator(logp.NewNopLogger(), WithSubscription(log), WithBatchSize(1024))
 		if err != nil {
 			log.Close()
 			b.Fatal(err)
