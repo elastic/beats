@@ -148,7 +148,7 @@ type cacheStats struct {
 }
 
 // newLookupCache returns a new cache.
-func newLookupCache(reg *monitoring.Registry, conf cacheConfig, resolver resolver) (*lookupCache, error) {
+func newLookupCache(reg *monitoring.Registry, conf CacheConfig, resolver resolver) (*lookupCache, error) {
 	if err := conf.Validate(); err != nil {
 		return nil, err
 	}
