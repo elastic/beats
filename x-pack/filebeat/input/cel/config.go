@@ -83,6 +83,15 @@ type config struct {
 	// name and version are expected.
 	Package map[string]string `config:"package"`
 
+	// Actions are requests Elastic Agent can ask the input to make on
+	// demand, with the input's HTTP client, auth and state.
+	Actions []actionConfig `config:"actions"`
+
+	// ActionRequests lets Elastic Agent send complete requests to
+	// resource.url with the "request" action. The input adds its auth to
+	// them; credentials sent with the action are dropped.
+	ActionRequests bool `config:"action_requests"`
+
 	// OTel configuration for which headers and request parameters should be
 	// redacted or unredacted in span attributes.
 	OTelTraceConfig *otel.TraceConfig `config:"otel.trace"`
@@ -158,6 +167,9 @@ func (c config) Validate() error {
 	_, err := regexpsFromConfig(c)
 	if err != nil {
 		return fmt.Errorf("failed to check regular expressions: %w", err)
+	}
+	if _, err := compileActions(c.Actions, c.ActionRequests); err != nil {
+		return fmt.Errorf("failed to check actions: %w", err)
 	}
 	// TODO: Consider just building the program here to avoid this wasted work.
 	var patterns map[string]*regexp.Regexp

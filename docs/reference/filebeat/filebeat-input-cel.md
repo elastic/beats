@@ -1690,6 +1690,39 @@ stack: ga 8.18.0
 This specifies that CEL code evaluation coverage should be recorded and logged in debug logs. This is a developer-only option.
 
 
+### `actions` [cel-actions]
+
+```{applies_to}
+stack: preview 9.7.0
+```
+
+When {{filebeat}} runs under {{agent}}, these are requests that {{agent}} can ask the input to make on demand, through Fleet `INPUT_ACTION` actions with input type `cel`. The request uses the input's HTTP client, auth, and `resource` settings. It is sent once, without retries, and redirects are returned rather than followed. The request URL must use the scheme and host of `resource.url`.
+
+Each action has a `name` and a `request` with `method` (default `GET`), `url`, optional `headers`, and optional `body`. These fields are Go templates with `[[` `]]` delimiters, with these values available: `.url` (`resource.url`), `.state` (`state`, with `secret_state` at `.state.secret`), and `.params` (the parameters sent with the action).
+
+```yaml
+actions:
+  - name: create_issue
+    request:
+      method: POST
+      url: '[[ .url ]]/repos/[[ .params.repo | pathEscape ]]/issues'
+      headers:
+        Authorization: 'Bearer [[ .state.secret.api_key ]]'
+      body: '{"title": [[ json .params.title ]]}'
+```
+
+The action result has the response `status_code`, `headers` as a list of `name`/`value` pairs, `body` as a string of at most 256 KiB, and `truncated`. If the request couldn't be made, the result has an `error` instead.
+
+
+### `action_requests` [cel-action-requests]
+
+```{applies_to}
+stack: preview 9.7.0
+```
+
+When set to `true`, {{agent}} can send a complete request with the `request` action. Its parameters are `method`, `url`, `headers`, and `body`. The URL must use the scheme and host of `resource.url`. The input drops any `Authorization`, `Proxy-Authorization`, and `Cookie` headers sent with the action, and adds the credentials from its own `auth` configuration. The result has the same shape as for `actions`. Default: `false`.
+
+
 ## Metrics [_metrics_5]
 
 This input exposes metrics under the [HTTP monitoring endpoint](/reference/filebeat/http-endpoint.md). These metrics are exposed under the `/inputs` path. They can be used to observe the activity of the input.
