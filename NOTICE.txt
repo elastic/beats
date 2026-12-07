@@ -14707,11 +14707,11 @@ Contents of probable licence file $GOMODCACHE/github.com/elastic/gokrb5/v8@v8.0.
 
 --------------------------------------------------------------------------------
 Dependency : github.com/elastic/gosigar
-Version: v0.14.4
+Version: v0.14.5-0.20261124213408-549d0c417291
 Licence type (autodetected): Apache-2.0
 --------------------------------------------------------------------------------
 
-Contents of probable licence file $GOMODCACHE/github.com/elastic/gosigar@v0.14.4/LICENSE:
+Contents of probable licence file $GOMODCACHE/github.com/elastic/gosigar@v0.14.5-0.20261124213408-549d0c417291/LICENSE:
 
                               Apache License
                         Version 2.0, January 2004

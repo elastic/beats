@@ -6,6 +6,14 @@
     type: group
     description: File attributes.
     fields:
+    - name: posix_acl_access
+      type: keyword
+      description: >
+        The POSIX access control list of the file, rendered as the text form
+        used by getfacl. Each entry is a separate value. Populated only when
+        the file has a system.posix_acl_access extended attribute, which in
+        practice means only on Linux.
+
     - name: elf
       title: ELF Header
       description: These fields contain Linux Executable Linkable Format (ELF) metadata.

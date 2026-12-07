@@ -17,7 +17,6 @@ import (
 
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/beat"
-	"github.com/elastic/beats/v7/libbeat/features"
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/libbeat/statestore"
 	"github.com/elastic/beats/v7/pkg/logp"
@@ -48,6 +47,13 @@ type minimalStateInput struct {
 	logger *logp.Logger
 	store  statestore.States
 	path   *paths.Path
+
+	// useESStore selects the Elasticsearch state store from store in
+	// place of the local bbolt store.
+	useESStore bool
+	// storeReadyTimeout is how long a sync waits for the Elasticsearch
+	// state store to become ready. Zero means defaultStoreReadyTimeout.
+	storeReadyTimeout time.Duration
 }
 
 var _ v2.Input = (*minimalStateInput)(nil)
@@ -256,7 +262,7 @@ type syncer interface {
 }
 
 func (n *minimalStateInput) newSyncer(runCtx v2.Context, log *logp.Logger) (syncer, error) {
-	if features.IsElasticsearchStateStoreEnabledForInput(Name) {
+	if n.useESStore {
 		if n.store == nil {
 			return nil, errors.New("ES state store enabled but no statestore was injected")
 		}
@@ -333,7 +339,8 @@ func (s *bboltSyncer) close() {
 // deployments. No transactional atomicity — entcollect.Buffer
 // provides application-level batching.
 type esSyncer struct {
-	store *statestore.Store
+	store        *statestore.Store
+	readyTimeout time.Duration // Zero means defaultStoreReadyTimeout.
 }
 
 func (n *minimalStateInput) newESSyncer(runCtx v2.Context, log *logp.Logger) (*esSyncer, error) {
@@ -342,11 +349,15 @@ func (n *minimalStateInput) newESSyncer(runCtx v2.Context, log *logp.Logger) (*e
 		return nil, fmt.Errorf("unable to open ES state store: %w", err)
 	}
 	log.Info("Using Elasticsearch-backed state store")
-	return &esSyncer{store: s}, nil
+	return &esSyncer{store: s, readyTimeout: n.storeReadyTimeout}, nil
 }
 
 func (s *esSyncer) runSync(runCtx v2.Context, provider entcollect.Provider, client beat.Client, slogger *slog.Logger, full bool) error {
 	ctx := runCtx.Cancelation
+
+	if err := waitStoreReady(ctx, s.store, s.readyTimeout); err != nil {
+		return err
+	}
 
 	es := kvstore.NewStateStoreAdapter(s.store)
 	buf := entcollect.NewBuffer(es)
@@ -380,6 +391,34 @@ func (s *esSyncer) runSync(runCtx v2.Context, provider entcollect.Provider, clie
 	}
 	return err // The sync's IncompleteError, if any.
 }
+
+// waitStoreReady waits for store to become ready, for at most timeout, or
+// defaultStoreReadyTimeout if timeout is zero. If ctx is done first, the
+// error wraps ctx's error.
+func waitStoreReady(ctx context.Context, store *statestore.Store, timeout time.Duration) error {
+	if timeout <= 0 {
+		timeout = defaultStoreReadyTimeout
+	}
+	readyCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	err := store.WaitReady(readyCtx)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil:
+		return fmt.Errorf("elasticsearch state store not ready after %v: it has not received an Elasticsearch output configuration or has not finished connecting", timeout)
+	default:
+		return fmt.Errorf("elasticsearch state store not ready: %w", err)
+	}
+}
+
+// defaultStoreReadyTimeout is how long a sync waits for the Elasticsearch
+// state store to become ready before it fails. The store is not ready until
+// Filebeat receives an Elasticsearch output configuration and has tried to
+// connect with it, which may never happen. Store operations wait for that
+// without regard to the input's context, so without this wait the sync
+// could hang and the input could not be stopped or report the problem.
+const defaultStoreReadyTimeout = 30 * time.Second
 
 func (s *esSyncer) close() {
 	s.store.Close()
