@@ -2128,262 +2128,149 @@ func TestGetIngestTarget(t *testing.T) {
 }
 
 func TestScannerGlob(t *testing.T) {
-	t.Run("follows symlinked directories when symlinks enabled", func(t *testing.T) {
-		root, err := filepath.EvalSymlinks(t.TempDir())
-		require.NoError(t, err, "failed to resolve temp dir")
-
-		base := filepath.Join(root, "base")
-		plainDir := filepath.Join(base, "plain")
-		err = os.MkdirAll(plainDir, 0755)
-		require.NoError(t, err, "failed to create plain directory")
-
-		realDir := filepath.Join(root, "real")
-		err = os.MkdirAll(realDir, 0755)
-		require.NoError(t, err, "failed to create real directory")
-
-		plainFile := filepath.Join(plainDir, "a.log")
-		err = os.WriteFile(plainFile, []byte("plain\n"), 0644)
-		require.NoError(t, err, "failed to create plain log file")
-
-		err = os.WriteFile(filepath.Join(realDir, "b.log"), []byte("linked\n"), 0644)
-		require.NoError(t, err, "failed to create linked log file")
-
-		linkDir := filepath.Join(base, "linked")
-		err = os.Symlink(realDir, linkDir)
-		require.NoError(t, err, "failed to create symlinked directory")
-
+	mkfile := func(t *testing.T, path string) {
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o770), "must create dir")
+		require.NoError(t, os.WriteFile(path, []byte("data\n"), 0o660), "must write file")
+	}
+	newScanner := func(t *testing.T, symlinks bool) *fileScanner {
 		s, err := newFileScanner(
 			logp.NewNopLogger(),
 			nil,
-			fileScannerConfig{Symlinks: true},
+			fileScannerConfig{Symlinks: symlinks},
 			CompressionNone,
 		)
-		require.NoError(t, err, "failed to create file scanner")
-
-		got, err := s.glob(filepath.Join(base, "*", "*.log"))
+		require.NoError(t, err, "newFileScanner must succeed")
+		return s
+	}
+	runGlob := func(t *testing.T, symlinks bool, pattern string) []globMatch {
+		got, err := newScanner(t, symlinks).glob(pattern)
 		require.NoError(t, err, "glob must succeed")
+		return got
+	}
 
-		want := []globMatch{
-			{path: filepath.Join(linkDir, "b.log"), dirIsSymlink: true},
-			{path: plainFile, dirIsSymlink: false},
-		}
-		assert.ElementsMatch(
-			t,
-			want,
-			got,
-			"glob must follow symlinked directories and flag dirIsSymlink when symlinks enabled",
-		)
-	})
-
-	t.Run("skips symlinked directories without descending when symlinks disabled", func(t *testing.T) {
+	t.Run("symlinked directories honour symlinks setting and skip cycles", func(t *testing.T) {
 		root, err := filepath.EvalSymlinks(t.TempDir())
-		require.NoError(t, err, "failed to resolve temp dir")
+		require.NoError(t, err, "must resolve temp dir")
 
 		base := filepath.Join(root, "base")
-		plainDir := filepath.Join(base, "plain")
-		err = os.MkdirAll(plainDir, 0755)
-		require.NoError(t, err, "failed to create plain directory")
-
-		plainFile := filepath.Join(plainDir, "a.log")
-		err = os.WriteFile(plainFile, []byte("plain\n"), 0644)
-		require.NoError(t, err, "failed to create plain log file")
-
-		realDir := filepath.Join(root, "real")
-		err = os.MkdirAll(realDir, 0755)
-		require.NoError(t, err, "failed to create real directory")
-		err = os.WriteFile(filepath.Join(realDir, "b.log"), []byte("linked\n"), 0644)
-		require.NoError(t, err, "failed to create linked log file")
+		plainFile := filepath.Join(base, "plain", "a.log")
+		mkfile(t, plainFile)
+		mkfile(t, filepath.Join(root, "real", "b.log"))
 
 		linkDir := filepath.Join(base, "linked")
-		err = os.Symlink(realDir, linkDir)
-		require.NoError(t, err, "failed to create symlinked directory")
-
-		// Cyclic symlink pointing back to base should not be traversed.
-		loopDir := filepath.Join(base, "loop")
-		err = os.Symlink(base, loopDir)
 		require.NoError(
 			t,
-			err,
-			"failed to create cyclic directory symlink",
+			os.Symlink(filepath.Join(root, "real"), linkDir),
+			"must link real dir",
+		)
+		require.NoError(
+			t,
+			os.Symlink(base, filepath.Join(base, "loop")),
+			"must link cyclic dir",
 		)
 
-		s, err := newFileScanner(
-			logp.NewNopLogger(),
-			nil,
-			fileScannerConfig{Symlinks: false},
-			CompressionNone,
+		assert.ElementsMatch(
+			t,
+			[]globMatch{
+				{path: filepath.Join(linkDir, "b.log"), dirIsSymlink: true},
+				{path: plainFile, dirIsSymlink: false},
+			},
+			runGlob(t, true, filepath.Join(base, "*", "*.log")),
+			"glob must follow symlinked directories and flag dirIsSymlink when enabled",
 		)
-		require.NoError(t, err, "failed to create file scanner")
-
-		got, err := s.glob(filepath.Join(base, "*", "*.log"))
-		require.NoError(t, err, "glob must succeed")
 		assert.Equal(
 			t,
 			[]globMatch{{path: plainFile, dirIsSymlink: false}},
-			got,
-			"glob must return only files in non-symlink directories when symlinks disabled",
-		)
-
-		gotNested, err := s.glob(filepath.Join(base, "*", "*", "*.log"))
-		require.NoError(
-			t,
-			err,
-			"nested glob must succeed without following cycle",
+			runGlob(t, false, filepath.Join(base, "*", "*.log")),
+			"glob must skip symlinked directories when disabled",
 		)
 		assert.Empty(
 			t,
-			gotNested,
-			"cyclic symlink must not be descended when symlinks disabled",
-		)
-
-		gotRoot, err := s.glob(filepath.Join(linkDir, "*.log"))
-		require.NoError(
-			t,
-			err,
-			"glob with symlinked root must not error",
+			runGlob(t, false, filepath.Join(base, "*", "*", "*.log")),
+			"cyclic symlink must not be descended when disabled",
 		)
 		assert.Empty(
 			t,
-			gotRoot,
-			"symlinked glob root must yield no matches when symlinks disabled",
+			runGlob(t, false, filepath.Join(linkDir, "*.log")),
+			"symlinked glob root must yield no matches when disabled",
 		)
 	})
 
 	t.Run("yields broken leaf symlinks and leaf symlinks to directories like filepath.Glob", func(t *testing.T) {
 		root, err := filepath.EvalSymlinks(t.TempDir())
-		require.NoError(t, err, "failed to resolve temp dir")
+		require.NoError(t, err, "must resolve temp dir")
 
 		targetDir := filepath.Join(root, "targetdir")
-		err = os.MkdirAll(targetDir, 0755)
-		require.NoError(t, err, "failed to create target directory")
-		err = os.WriteFile(filepath.Join(targetDir, "nested.log"), []byte("nested\n"), 0644)
-		require.NoError(t, err, "failed to create file in target directory")
+		mkfile(t, filepath.Join(targetDir, "nested.log"))
+		mkfile(t, filepath.Join(root, "regular.log"))
 
 		brokenLink := filepath.Join(root, "broken.log")
-		err = os.Symlink(filepath.Join(root, "nonexistent.log"), brokenLink)
-		require.NoError(t, err, "failed to create broken symlink")
-
+		require.NoError(
+			t,
+			os.Symlink(filepath.Join(root, "missing.log"), brokenLink),
+			"must create broken link",
+		)
 		dirLink := filepath.Join(root, "linkdir")
-		err = os.Symlink(targetDir, dirLink)
-		require.NoError(t, err, "failed to create symlink to directory")
-
-		regularFile := filepath.Join(root, "regular.log")
-		err = os.WriteFile(regularFile, []byte("ok\n"), 0644)
-		require.NoError(t, err, "failed to create regular file")
+		require.NoError(t, os.Symlink(targetDir, dirLink), "must create dir link")
 
 		pattern := filepath.Join(root, "*")
 		wantStd, err := filepath.Glob(pattern)
 		require.NoError(t, err, "filepath.Glob must succeed")
 
 		for _, symlinks := range []bool{false, true} {
-			s, err := newFileScanner(
-				logp.NewNopLogger(),
-				nil,
-				fileScannerConfig{Symlinks: symlinks},
-				CompressionNone,
-			)
-			require.NoError(t, err, "failed to create file scanner")
-
-			got, err := s.glob(pattern)
-			require.NoError(t, err, "glob must succeed")
-
+			got := runGlob(t, symlinks, pattern)
 			gotPaths := make([]string, len(got))
 			for i, m := range got {
 				gotPaths[i] = m.path
 				assert.False(
 					t,
 					m.dirIsSymlink,
-					"leaf symlink in real directory must not set dirIsSymlink",
+					"leaf symlink in real dir must not set dirIsSymlink",
 				)
 			}
-			assert.Equal(
-				t,
-				wantStd,
-				gotPaths,
-				"glob leaf matches must match filepath.Glob output",
-			)
-
-			gotBroken, err := s.glob(brokenLink)
-			require.NoError(
-				t,
-				err,
-				"literal glob on broken symlink must succeed",
-			)
+			assert.Equal(t, wantStd, gotPaths, "glob leaf matches must match filepath.Glob")
 			assert.Equal(
 				t,
 				[]globMatch{{path: brokenLink, dirIsSymlink: false}},
-				gotBroken,
+				runGlob(t, symlinks, brokenLink),
 				"literal glob must yield broken leaf symlink",
-			)
-
-			gotDirLink, err := s.glob(dirLink)
-			require.NoError(
-				t,
-				err,
-				"literal glob on dir symlink must succeed",
 			)
 			assert.Equal(
 				t,
 				[]globMatch{{path: dirLink, dirIsSymlink: false}},
-				gotDirLink,
+				runGlob(t, symlinks, dirLink),
 				"literal glob must yield leaf symlink to directory",
 			)
 		}
 	})
 
-	t.Run("follows exempt symlink without propagating dirIsSymlink while nested non-exempt symlink propagates", func(t *testing.T) {
+	t.Run("follows exempt symlink without propagating dirIsSymlink", func(t *testing.T) {
 		root, err := filepath.EvalSymlinks(t.TempDir())
-		require.NoError(t, err, "failed to resolve temp dir")
+		require.NoError(t, err, "must resolve temp dir")
 
 		base := filepath.Join(root, "base")
-		err = os.MkdirAll(base, 0755)
-		require.NoError(t, err, "failed to create base directory")
-
+		require.NoError(t, os.MkdirAll(base, 0o770), "must create base dir")
 		realExempt := filepath.Join(root, "real_exempt")
-		err = os.MkdirAll(filepath.Join(realExempt, "plain"), 0755)
-		require.NoError(
-			t,
-			err,
-			"failed to create real exempt plain directory",
-		)
-		err = os.WriteFile(
-			filepath.Join(realExempt, "plain", "exempt.log"),
-			[]byte("exempt\n"),
-			0644,
-		)
-		require.NoError(t, err, "failed to create exempt log file")
-
 		realNested := filepath.Join(root, "real_nested")
-		err = os.MkdirAll(realNested, 0755)
+		mkfile(t, filepath.Join(realExempt, "plain", "exempt.log"))
+		mkfile(t, filepath.Join(realNested, "nested.log"))
+
 		require.NoError(
 			t,
-			err,
-			"failed to create real nested directory",
+			os.Symlink(realNested, filepath.Join(realExempt, "nested_link")),
+			"must create nested link",
 		)
-		err = os.WriteFile(
-			filepath.Join(realNested, "nested.log"),
-			[]byte("nested\n"),
-			0644,
-		)
-		require.NoError(t, err, "failed to create nested log file")
-
-		err = os.Symlink(realNested, filepath.Join(realExempt, "nested_link"))
-		require.NoError(
-			t,
-			err,
-			"failed to create nested non-exempt symlink",
-		)
-
 		exemptDir := filepath.Join(base, "var")
-		err = os.Symlink(realExempt, exemptDir)
-		require.NoError(
-			t,
-			err,
-			"failed to create exempt symlink directory",
-		)
+		require.NoError(t, os.Symlink(realExempt, exemptDir), "must create exempt link")
 
-		isExempt := func(p string) bool {
-			return p == exemptDir || inputfile.IsExemptSystemSymlink(p)
+		globExempt := func(symlinks bool, pattern string) []globMatch {
+			s := newScanner(t, symlinks)
+			s.isExemptSymlinkFn = func(p string) bool {
+				return p == exemptDir || inputfile.IsExemptSystemSymlink(p)
+			}
+			got, globErr := s.glob(pattern)
+			require.NoError(t, globErr, "glob must succeed")
+			return got
 		}
 
 		exemptLog := filepath.Join(exemptDir, "plain", "exempt.log")
@@ -2393,159 +2280,62 @@ func TestScannerGlob(t *testing.T) {
 			filepath.Join(base, "v*", "*", "*.log"),
 			filepath.Join(exemptDir, "*", "*.log"),
 		} {
-			sEnabled, err := newFileScanner(
-				logp.NewNopLogger(),
-				nil,
-				fileScannerConfig{Symlinks: true},
-				CompressionNone,
-			)
-			require.NoError(
-				t,
-				err,
-				"failed to create scanner with symlinks enabled",
-			)
-			sEnabled.isExemptSymlinkFn = isExempt
-
-			gotEnabled, err := sEnabled.glob(pattern)
-			require.NoError(
-				t,
-				err,
-				"glob with symlinks enabled must succeed",
-			)
 			assert.ElementsMatch(
 				t,
 				[]globMatch{
 					{path: exemptLog, dirIsSymlink: false},
 					{path: nestedLog, dirIsSymlink: true},
 				},
-				gotEnabled,
-				"exempt symlink must not set dirIsSymlink, while nested non-exempt symlink must",
-			)
-
-			sDisabled, err := newFileScanner(
-				logp.NewNopLogger(),
-				nil,
-				fileScannerConfig{Symlinks: false},
-				CompressionNone,
-			)
-			require.NoError(
-				t,
-				err,
-				"failed to create scanner with symlinks disabled",
-			)
-			sDisabled.isExemptSymlinkFn = isExempt
-
-			gotDisabled, err := sDisabled.glob(pattern)
-			require.NoError(
-				t,
-				err,
-				"glob with symlinks disabled must succeed",
+				globExempt(true, pattern),
+				"exempt symlink must not set dirIsSymlink while nested symlink must",
 			)
 			assert.Equal(
 				t,
 				[]globMatch{{path: exemptLog, dirIsSymlink: false}},
-				gotDisabled,
-				"with symlinks disabled, exempt symlink is traversed and nested non-exempt symlink is skipped",
+				globExempt(false, pattern),
+				"exempt symlink must be traversed and nested symlink skipped when disabled",
 			)
 		}
 	})
 
-	t.Run("missing root yields nothing", func(t *testing.T) {
-		root := t.TempDir()
-		missingPattern := filepath.Join(root, "does-not-exist", "*.log")
+	t.Run("missing root, bad pattern, and consecutive separators", func(t *testing.T) {
+		root, err := filepath.EvalSymlinks(t.TempDir())
+		require.NoError(t, err, "must resolve temp dir")
+
+		logFile := filepath.Join(root, "foobar.log")
+		mkfile(t, logFile)
+		mkfile(t, filepath.Join(root, "foobar", "app.log"))
 
 		for _, symlinks := range []bool{false, true} {
-			s, err := newFileScanner(
-				logp.NewNopLogger(),
-				nil,
-				fileScannerConfig{Symlinks: symlinks},
-				CompressionNone,
-			)
-			require.NoError(t, err, "failed to create file scanner")
-
-			got, err := s.glob(missingPattern)
-			require.NoError(
-				t,
-				err,
-				"missing root must not return an error",
-			)
 			assert.Empty(
 				t,
-				got,
+				runGlob(t, symlinks, filepath.Join(root, "does-not-exist", "*.log")),
 				"missing root must yield no matches",
 			)
 		}
-	})
 
-	t.Run("bad pattern after literal prefix returns filepath.ErrBadPattern", func(t *testing.T) {
-		root, err := filepath.EvalSymlinks(t.TempDir())
-		require.NoError(t, err, "failed to resolve temp dir")
-
-		subDir := filepath.Join(root, "foobar")
-		err = os.Mkdir(subDir, 0755)
-		require.NoError(t, err, "failed to create directory")
-		err = os.WriteFile(filepath.Join(subDir, "app.log"), []byte("ok\n"), 0644)
-		require.NoError(t, err, "failed to create file in subdirectory")
-		err = os.WriteFile(filepath.Join(root, "foobar.log"), []byte("ok\n"), 0644)
-		require.NoError(t, err, "failed to create log file")
-
-		s, err := newFileScanner(
-			logp.NewNopLogger(),
-			nil,
-			fileScannerConfig{Symlinks: false},
-			CompressionNone,
-		)
-		require.NoError(t, err, "failed to create file scanner")
-
+		s := newScanner(t, false)
 		for _, pattern := range []string{
 			filepath.Join(root, "foo*["),
 			filepath.Join(root, "foo*[", "*.log"),
 		} {
 			_, wantErr := filepath.Glob(pattern)
-			got, err := s.glob(pattern)
+			got, globErr := s.glob(pattern)
 			assert.ErrorIs(
 				t,
-				err,
+				globErr,
 				wantErr,
 				"glob error must match filepath.Glob for %q",
 				pattern,
 			)
-			assert.Nil(
-				t,
-				got,
-				"glob must return nil matches on bad pattern %q",
-				pattern,
-			)
+			assert.Nil(t, got, "glob must return nil matches on bad pattern %q", pattern)
 		}
-	})
-
-	t.Run("consecutive path separators are ignored", func(t *testing.T) {
-		root, err := filepath.EvalSymlinks(t.TempDir())
-		require.NoError(t, err, "failed to resolve temp dir")
-
-		logFile := filepath.Join(root, "app.log")
-		err = os.WriteFile(logFile, []byte("ok\n"), 0644)
-		require.NoError(t, err, "failed to create log file")
-
-		s, err := newFileScanner(
-			logp.NewNopLogger(),
-			nil,
-			fileScannerConfig{Symlinks: false},
-			CompressionNone,
-		)
-		require.NoError(t, err, "failed to create file scanner")
 
 		sep := string(filepath.Separator)
-		got, err := s.glob(root + sep + sep + "*.log")
-		require.NoError(
-			t,
-			err,
-			"glob with consecutive separators must succeed",
-		)
 		assert.Equal(
 			t,
 			[]globMatch{{path: logFile, dirIsSymlink: false}},
-			got,
+			runGlob(t, false, root+sep+sep+"*.log"),
 			"consecutive separators must match files identically to single separator",
 		)
 	})
