@@ -9,7 +9,6 @@ package azuread
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -29,7 +28,6 @@ import (
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider/azuread/authenticator/oauth2"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider/azuread/fetcher"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider/azuread/fetcher/graph"
-	"github.com/elastic/go-concert/ctxtool"
 )
 
 func init() {
@@ -55,7 +53,6 @@ type azure struct {
 	cfg  *config.C
 	conf conf
 
-	metrics *inputMetrics
 	logger  *logp.Logger
 	auth    authenticator.Authenticator
 	fetcher fetcher.Fetcher
@@ -88,7 +85,7 @@ func (p *azure) Test(testCtx v2.TestContext) error {
 	p.logger = testCtx.Logger.With("tenant_id", p.conf.TenantID, "provider", Name)
 	p.auth.SetLogger(p.logger)
 
-	ctx := ctxtool.FromCanceller(testCtx.Cancelation)
+	ctx := testCtx.Cancelation
 	if _, err := p.auth.Token(ctx); err != nil {
 		return fmt.Errorf("%s test failed: %w", Name, err)
 	}
@@ -109,81 +106,32 @@ func (p *azure) Run(inputCtx v2.Context, store *kvstore.Store, client beat.Clien
 	}
 	p.auth.SetLogger(p.logger)
 
-	p.fetcher, err = graph.New(ctxtool.FromCanceller(p.ctx.Cancelation), p.ctx.ID, p.cfg, p.Manager.Logger, p.auth, p.ctx.Agent.Paths)
+	p.fetcher, err = graph.New(p.ctx.Cancelation, p.ctx.ID, p.cfg, p.Logger, p.auth, p.ctx.Agent.Paths)
 	if err != nil {
 		return fmt.Errorf("unable to create fetcher: %w", err)
 	}
 	p.fetcher.SetLogger(p.logger)
 
-	p.metrics = newMetrics(inputCtx.MetricsRegistry, inputCtx.Logger)
+	metrics := provider.NewSyncMetrics(inputCtx.MetricsRegistry, inputCtx.Logger)
 
 	lastSyncTime, _ := getLastSync(store)
-	syncWaitTime := time.Until(lastSyncTime.Add(p.conf.SyncInterval))
 	lastUpdateTime, _ := getLastUpdate(store)
-	updateWaitTime := time.Until(lastUpdateTime.Add(p.conf.UpdateInterval))
 
-	syncTimer := time.NewTimer(syncWaitTime)
-	updateTimer := time.NewTimer(updateWaitTime)
-
-	inputCtx.UpdateStatus(status.Running, "")
-	for {
-		select {
-		case <-inputCtx.Cancelation.Done():
-			if !errors.Is(inputCtx.Cancelation.Err(), context.Canceled) {
-				err := inputCtx.Cancelation.Err()
-				inputCtx.UpdateStatus(status.Stopping, err.Error())
-				return err
-			}
-			inputCtx.UpdateStatus(status.Stopping, "Deadline passed")
-			return nil
-		case <-syncTimer.C:
-			start := time.Now()
-			if err := p.runFullSync(inputCtx, store, client); err != nil {
-				if provider.SyncInterrupted(inputCtx, err) {
-					p.logger.Infow(provider.SyncInterruptedMsg, "error", err)
-				} else {
-					msg := "Error running full sync"
-					p.logger.Errorw(msg, "error", err)
-					inputCtx.UpdateStatus(status.Degraded, fmt.Sprintf("%s: %v", msg, err))
-				}
-				p.metrics.syncError.Inc()
-			} else {
-				inputCtx.UpdateStatus(status.Running, "Successful full sync")
-			}
-			p.metrics.syncTotal.Inc()
-			p.metrics.syncProcessingTime.Update(time.Since(start).Nanoseconds())
-
-			syncTimer.Reset(p.conf.SyncInterval)
-			p.logger.Debugf("Next sync expected at: %v", time.Now().Add(p.conf.SyncInterval))
-
-			// Reset the update timer and wait the configured interval. If the
-			// update timer has already fired, then drain the timer's channel
-			// before resetting.
-			if !updateTimer.Stop() {
-				<-updateTimer.C
-			}
-			updateTimer.Reset(p.conf.UpdateInterval)
-			p.logger.Debugf("Next update expected at: %v", time.Now().Add(p.conf.UpdateInterval))
-		case <-updateTimer.C:
-			start := time.Now()
-			if err := p.runIncrementalUpdate(inputCtx, store, client); err != nil {
-				if provider.SyncInterrupted(inputCtx, err) {
-					p.logger.Infow(provider.SyncInterruptedMsg, "error", err)
-				} else {
-					msg := "Error running incremental update"
-					p.logger.Errorw(msg, "error", err)
-					inputCtx.UpdateStatus(status.Degraded, fmt.Sprintf("%s: %v", msg, err))
-				}
-				p.metrics.updateError.Inc()
-			} else {
-				inputCtx.UpdateStatus(status.Running, "Successful incremental update")
-			}
-			p.metrics.updateTotal.Inc()
-			p.metrics.updateProcessingTime.Update(time.Since(start).Nanoseconds())
-			updateTimer.Reset(p.conf.UpdateInterval)
-			p.logger.Debugf("Next update expected at: %v", time.Now().Add(p.conf.UpdateInterval))
-		}
+	loop := provider.SyncLoop{
+		Logger:         p.logger,
+		Metrics:        metrics,
+		SyncInterval:   p.conf.SyncInterval,
+		UpdateInterval: p.conf.UpdateInterval,
+		LastSync:       lastSyncTime,
+		LastUpdate:     lastUpdateTime,
+		FullSync: func() error {
+			return p.runFullSync(inputCtx, store, client)
+		},
+		IncrementalUpdate: func() error {
+			return p.runIncrementalUpdate(inputCtx, store, client)
+		},
 	}
+	return loop.Run(inputCtx)
 }
 
 type noopReporter struct{}
@@ -209,7 +157,7 @@ func (p *azure) runFullSync(inputCtx v2.Context, store *kvstore.Store, client be
 		}
 	}()
 
-	ctx := ctxtool.FromCanceller(inputCtx.Cancelation)
+	ctx := inputCtx.Cancelation
 	p.logger.Debugf("Starting fetch...")
 	if _, _, err = p.doFetch(ctx, state, true); err != nil {
 		return err
@@ -271,7 +219,7 @@ func (p *azure) runIncrementalUpdate(inputCtx v2.Context, store *kvstore.Store, 
 		}
 	}()
 
-	ctx := ctxtool.FromCanceller(inputCtx.Cancelation)
+	ctx := inputCtx.Cancelation
 	updatedUsers, updatedDevices, err := p.doFetch(ctx, state, false)
 	if err != nil {
 		return err

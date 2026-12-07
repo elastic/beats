@@ -5,8 +5,12 @@
 package activedirectory
 
 import (
+	"errors"
 	"testing"
 	"time"
+
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/transport/tlscommon"
 )
 
 var validateTests = []struct {
@@ -43,6 +47,36 @@ var validateTests = []struct {
 		},
 		wantErr: errSyncBeforeUpdate,
 	},
+	{
+		name: "ssl_with_ldap",
+		cfg: func() conf {
+			c := defaultConfig()
+			c.URL = "ldap://dc.example.com"
+			c.TLS = &tlscommon.Config{}
+			return c
+		}(),
+		wantErr: errSSLNeedsLDAPS,
+	},
+	{
+		name: "ssl_with_ldaps",
+		cfg: func() conf {
+			c := defaultConfig()
+			c.URL = "ldaps://dc.example.com"
+			c.TLS = &tlscommon.Config{}
+			return c
+		}(),
+		wantErr: nil,
+	},
+	{
+		name: "ssl_disabled_with_ldap",
+		cfg: func() conf {
+			c := defaultConfig()
+			c.URL = "ldap://dc.example.com"
+			c.TLS = &tlscommon.Config{Enabled: new(false)}
+			return c
+		}(),
+		wantErr: nil,
+	},
 }
 
 func TestConfValidate(t *testing.T) {
@@ -51,6 +85,40 @@ func TestConfValidate(t *testing.T) {
 			err := test.cfg.Validate()
 			if err != test.wantErr {
 				t.Errorf("unexpected error: got:%v want:%v", err, test.wantErr)
+			}
+		})
+	}
+}
+
+// TestConfSSLWithLDAP checks that unpacking a configuration with ssl
+// settings and an ldap:// URL fails, as the legacy provider unpacks it, and
+// that an ssl block that only holds comments, as the Fleet integration's
+// default does, does not.
+func TestConfSSLWithLDAP(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		yaml    string
+		wantErr error
+	}{
+		{name: "ssl", yaml: "ssl:\n  verification_mode: none\n", wantErr: errSSLNeedsLDAPS},
+		{name: "empty_ssl", yaml: "ssl: {}\n", wantErr: errSSLNeedsLDAPS},
+		{name: "fleet_default_ssl", yaml: "ssl:\n  #certificate_authorities:\n  #  - |\n", wantErr: nil},
+		{name: "ssl_disabled", yaml: "ssl:\n  enabled: false\n", wantErr: nil},
+		{name: "no_ssl", yaml: "", wantErr: nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg, err := config.NewConfigWithYAML([]byte(`ad_url: ldap://dc.example.com:389
+ad_base_dn: DC=example,DC=com
+ad_user: cn=admin,dc=example,dc=com
+ad_password: secret
+`+test.yaml), "")
+			if err != nil {
+				t.Fatalf("parse config: %v", err)
+			}
+			c := defaultConfig()
+			err = cfg.Unpack(&c)
+			if !errors.Is(err, test.wantErr) {
+				t.Errorf("Unpack error = %v; want %v", err, test.wantErr)
 			}
 		})
 	}
