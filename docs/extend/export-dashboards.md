@@ -11,9 +11,9 @@ To export all the dashboards for any Elastic Beat or any community Beat, includi
 
 Alternatively, if the scripts above are not available, you can use your Beat binary to export dashboards.
 
-## Exporting from Kibana 7.14 or newer [_exporting_from_kibana_7_14_or_newer]
+## Exporting from Kibana 7.14 or later [_exporting_from_kibana_7_14_or_later]
 
-Both the `export_dashboards.go` script and the Beat binary require Kibana 7.14 or newer. You might need to export a single dashboard or all the dashboards available for a module or Beat.
+Both the `export_dashboards.go` script and the Beat binary require Kibana 7.14 or later. You might need to export a single dashboard or all the dashboards available for a module or Beat.
 
 
 ### Export a single Kibana dashboard [_export_a_single_kibana_dashboard]
@@ -28,9 +28,9 @@ MODULE=redis ID=AV4REOpp5NkDleZmzKkE mage exportDashboard
 ./filebeat export dashboard --id 7fea2930-478e-11e7-b1f0-cb29bac6bf8b --folder module/redis
 ```
 
-This generates a `_meta/kibana/<version>` folder under module/redis for the dashboard, where `<version>` is the major version of Kibana, separating assets into dashboards, searches, visualizations, etc. Each exported file is a JSON and their names are the IDs of the assets.
+This generates a `_meta/kibana/<version>` folder under module/redis for the dashboard, where `<version>` is the major version of Kibana, separating assets into dashboards, searches, visualizations, and so on. Each exported file is a JSON and their names are the IDs of the assets.
 
-The `setup` command of the Beat imports only the assets in `_meta/kibana/7`, so when you export from Kibana 8.0 or newer, move the exported assets into that folder.
+The `setup` command of the Beat imports only the assets in `_meta/kibana/7`, so when you export from Kibana 8.0 or later, move the exported assets into that folder.
 
 ::::{note}
 The dashboard ID is available in the dashboard URL. For example, in case the dashboard URL is `app/kibana#/dashboard/AV4REOpp5NkDleZmzKkE?_g=()&_a=(description:'Overview%2...`, the dashboard ID is `AV4REOpp5NkDleZmzKkE`.

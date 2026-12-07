@@ -94,7 +94,7 @@ In case you are using customized dashboards, you can import them:
 
 ## Import Dashboards for Development [import-dashboards-for-development]
 
-You can make use of the Magefile from the Beat GitHub repository to collect the dashboards of the Beat and its modules into the `build/kibana` directory, and then import them with the `setup` command. If Kibana is running on localhost, then you can run the following commands from the root of the Beat:
+You can use the Magefile from the Beat GitHub repository to collect the dashboards of the Beat and its modules into the `build/kibana` directory, and then import them with the `setup` command. If Kibana is running on localhost, then you can run the following commands from the root of the Beat:
 
 ```shell
 mage build
