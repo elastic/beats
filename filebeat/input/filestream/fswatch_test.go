@@ -49,7 +49,6 @@ import (
 	conf "github.com/elastic/beats/v7/pkg/config"
 	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/logp/logptest"
-	"github.com/elastic/beats/v7/pkg/monitoring"
 	"github.com/elastic/beats/v7/pkg/testing/fs"
 )
 
@@ -201,8 +200,21 @@ func TestUnderAnyPrefix(t *testing.T) {
 	}
 }
 
-func newTestMetrics() *loginp.Metrics {
-	return loginp.NewMetrics(monitoring.NewRegistry(), logp.NewNopLogger())
+// startTestWatcher runs fw in a background goroutine with test-scoped metrics
+// and registers cleanup to stop the watcher and wait for it to exit before
+// metrics cleanup and TempDir removal run.
+func startTestWatcher(t *testing.T, ctx context.Context, cancel context.CancelFunc, fw *testWatcher) <-chan struct{} {
+	metrics := testMetrics(t)
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		fw.Run(ctx, metrics, 0, time.Time{})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-runDone
+	})
+	return runDone
 }
 
 func TestFileWatcher(t *testing.T) {
@@ -226,7 +238,7 @@ scanner:
 	logger := logptest.NewFileLogger(t, filepath.Join("..", "..", "build", "integration-tests"))
 	fw := createWatcherWithConfig(t, logger.Logger, paths, cfgStr)
 
-	go fw.Run(ctx, newTestMetrics(), 0, time.Time{})
+	startTestWatcher(t, ctx, cancel, fw)
 
 	t.Run("detects a new file", func(t *testing.T) {
 		basename := "created.log"
@@ -375,7 +387,7 @@ scanner:
 
 		logger := logptest.NewFileLogger(t, filepath.Join("../", "../", "build", "integration-tests"))
 		fw := createWatcherWithConfig(t, logger.Logger, paths, cfgStr)
-		go fw.Run(ctx, newTestMetrics(), 0, time.Time{})
+		startTestWatcher(t, ctx, cancel, fw)
 
 		basename := "created.log"
 		filename := filepath.Join(dir, basename)
@@ -410,7 +422,7 @@ scanner:
 
 		logger := logptest.NewFileLogger(t, filepath.Join("../", "../", "build", "integration-tests"))
 		fw := createWatcherWithConfig(t, logger.Logger, paths, cfgStr)
-		go fw.Run(ctx, newTestMetrics(), 0, time.Time{})
+		startTestWatcher(t, ctx, cancel, fw)
 
 		basename := "created.log"
 		filename := filepath.Join(dir, basename)
@@ -450,17 +462,7 @@ scanner:
 		defer cancel()
 
 		fw := createWatcherWithConfig(t, logptest.NewTestingLogger(t, ""), paths, cfgStr)
-		// Wait for the watcher goroutine to exit before the subtest returns.
-		// logptest.NewTestingLogger writes via t.Log, which is unsafe to call
-		// after the subtest finishes and triggers a data race in
-		// testing.(*common).destination. The deferred cancel above runs
-		// before t.Cleanup, so this only needs to wait for Run to return.
-		runDone := make(chan struct{})
-		go func() {
-			defer close(runDone)
-			fw.Run(ctx, newTestMetrics(), 0, time.Time{})
-		}()
-		t.Cleanup(func() { <-runDone })
+		startTestWatcher(t, ctx, cancel, fw)
 
 		basename := "created.log"
 		filename := filepath.Join(dir, basename)
@@ -499,7 +501,7 @@ scanner:
 
 		logger := logptest.NewFileLogger(t, filepath.Join("../", "../", "build", "integration-tests"))
 		fw := createWatcherWithConfig(t, logger.Logger, paths, cfgStr)
-		go fw.Run(ctx, newTestMetrics(), 0, time.Time{})
+		startTestWatcher(t, ctx, cancel, fw)
 
 		basename := "created.log"
 		filename := filepath.Join(dir, basename)
@@ -558,15 +560,11 @@ scanner:
 		inMemoryLog, buff := logp.NewInMemoryLocal("", logp.JSONEncoderConfig())
 		fw := createWatcherWithConfig(t, inMemoryLog, paths, cfgStr)
 
-		// Wrap Run so we can wait for the watcher goroutine to exit before
-		// inspecting the in-memory log buffer. The buffer returned by
-		// logp.NewInMemoryLocal is goroutine safe for writes only — reading
-		// it concurrently with watcher logging triggers the race detector.
-		runDone := make(chan struct{})
-		go func() {
-			defer close(runDone)
-			fw.Run(ctx, newTestMetrics(), 0, time.Time{})
-		}()
+		// Wait for the watcher goroutine to exit before inspecting the
+		// in-memory log buffer. The buffer returned by logp.NewInMemoryLocal
+		// is goroutine safe for writes only — reading it concurrently with
+		// watcher logging triggers the race detector.
+		runDone := startTestWatcher(t, ctx, cancel, fw)
 
 		expectedEvents := []loginp.FSEvent{
 			{
@@ -627,7 +625,7 @@ func TestFileWatcherCopyTruncateWithFingerprint(t *testing.T) {
 		// 1. A single file exists
 		initialContent := strings.Repeat("a", 96)
 		require.NoError(t, os.WriteFile(activePath, []byte(initialContent), 0o600), "failed to write initial active file")
-		w.watch(ctx, newTestMetrics(), 0, time.Time{})
+		w.watch(ctx, testMetrics(t), 0, time.Time{})
 
 		initialEvents := drainPendingFSEvents(w.events)
 		requireEventSignatures(t, initialEvents, []loginp.FSEvent{
@@ -642,7 +640,7 @@ func TestFileWatcherCopyTruncateWithFingerprint(t *testing.T) {
 		//   - truncate foo.log and add data (less than previously)
 		copyFile(t, activePath, rotatedPath)
 		require.NoError(t, os.WriteFile(activePath, []byte(strings.Repeat("b", 64)), 0o600), "failed to rewrite active file after rotation")
-		w.watch(ctx, newTestMetrics(), 0, time.Time{})
+		w.watch(ctx, testMetrics(t), 0, time.Time{})
 
 		events := drainPendingFSEvents(w.events)
 		requireEventSignatures(t, events, []loginp.FSEvent{
@@ -663,7 +661,7 @@ func TestFileWatcherCopyTruncateWithFingerprint(t *testing.T) {
 		// 1. A single file exists
 		initialContent := strings.Repeat("c", 96)
 		require.NoError(t, os.WriteFile(activePath, []byte(initialContent), 0o600), "failed to write initial active file")
-		w.watch(ctx, newTestMetrics(), 0, time.Time{})
+		w.watch(ctx, testMetrics(t), 0, time.Time{})
 
 		initialEvents := drainPendingFSEvents(w.events)
 		requireEventSignatures(t, initialEvents, []loginp.FSEvent{
@@ -675,7 +673,7 @@ func TestFileWatcherCopyTruncateWithFingerprint(t *testing.T) {
 
 		// 2. The file is copied: foo.log -> foo.log.1
 		copyFile(t, activePath, rotatedPath)
-		w.watch(ctx, newTestMetrics(), 0, time.Time{})
+		w.watch(ctx, testMetrics(t), 0, time.Time{})
 
 		// Expectation: no file events, because both files are considered the same
 		copyStepEvents := drainPendingFSEvents(w.events)
@@ -684,7 +682,7 @@ func TestFileWatcherCopyTruncateWithFingerprint(t *testing.T) {
 
 		// 3. foo.log is truncated & written to (less data than before).
 		require.NoError(t, os.WriteFile(activePath, []byte(strings.Repeat("d", 64)), 0o600), "failed to truncate and rewrite active file")
-		w.watch(ctx, newTestMetrics(), 0, time.Time{})
+		w.watch(ctx, testMetrics(t), 0, time.Time{})
 
 		// Expectation: 'foo.log' is considered new and 'foo.log.1' is considered a rename
 		truncateStepEvents := drainPendingFSEvents(w.events)
@@ -701,7 +699,7 @@ func TestFileWatcherCopyTruncateWithFingerprint(t *testing.T) {
 		// 1. A single file exists
 		initialContent := strings.Repeat("e", 96)
 		require.NoError(t, os.WriteFile(activePath, []byte(initialContent), 0o600), "failed to write initial active file")
-		w.watch(ctx, newTestMetrics(), 0, time.Time{})
+		w.watch(ctx, testMetrics(t), 0, time.Time{})
 
 		initialEvents := drainPendingFSEvents(w.events)
 		requireEventSignatures(t, initialEvents, []loginp.FSEvent{
@@ -713,7 +711,7 @@ func TestFileWatcherCopyTruncateWithFingerprint(t *testing.T) {
 
 		// 2. The file is copied: foo.log -> foo.log.1
 		copyFile(t, activePath, rotatedPath)
-		w.watch(ctx, newTestMetrics(), 0, time.Time{})
+		w.watch(ctx, testMetrics(t), 0, time.Time{})
 
 		// Expectation: no file events, because both files are considered the same
 		copyStepEvents := drainPendingFSEvents(w.events)
@@ -722,7 +720,7 @@ func TestFileWatcherCopyTruncateWithFingerprint(t *testing.T) {
 
 		// 3. foo.log is truncated (0 bytes)
 		require.NoError(t, os.WriteFile(activePath, nil, 0o600), "failed to truncate active file to empty")
-		w.watch(ctx, newTestMetrics(), 0, time.Time{})
+		w.watch(ctx, testMetrics(t), 0, time.Time{})
 
 		// Expectation: foo.log is considered renamed: foo.log -> foo.log.1
 		// the empty file foo.log is ignored because it is empty
@@ -733,7 +731,7 @@ func TestFileWatcherCopyTruncateWithFingerprint(t *testing.T) {
 
 		// 4. data is added to foo.log
 		require.NoError(t, os.WriteFile(activePath, []byte(strings.Repeat("f", 64)), 0o600), "failed to add new data to active file")
-		w.watch(ctx, newTestMetrics(), 0, time.Time{})
+		w.watch(ctx, testMetrics(t), 0, time.Time{})
 
 		// Expectation: foo.log is discovered as a new file
 		newDataStepEvents := drainPendingFSEvents(w.events)
@@ -1534,7 +1532,7 @@ func TestFileWatcherScanMetricsCountsIgnoredFiles(t *testing.T) {
 scanner:
   fingerprint.enabled: false
 `)
-	metrics := newTestMetrics()
+	metrics := testMetrics(t)
 	baseline := loginp.FileScanMetrics{
 		FilesMatched:        metrics.FilesMatched.Get(),
 		FilesUnique:         metrics.FilesUnique.Get(),
@@ -2405,7 +2403,7 @@ func TestFileWatcherHarvesterMetrics(t *testing.T) {
 	}
 	fw.scanner = &testFileScanner{files: paths}
 
-	metrics := loginp.NewMetrics(monitoring.NewRegistry(), logp.NewNopLogger())
+	metrics := testMetrics(t)
 	// Register some files/offsets, like a harvester would do.
 	completeOffset, cleanupCompleteOffset := metrics.RegisterHarvesterOffset(fw.getFileIdentity(paths["complete"]), 10)
 	nearOffset, _ := metrics.RegisterHarvesterOffset(fw.getFileIdentity(paths["near"]), 5)
@@ -2489,7 +2487,7 @@ func TestFileWatcherRunCleansHarvesterMetricsOnShutdown(t *testing.T) {
 		sourceIdentifier: mustSourceIdentifier("foo-id"),
 	})
 
-	metrics := loginp.NewMetrics(monitoring.NewRegistry(), logp.NewNopLogger())
+	metrics := testMetrics(t)
 	sourceID := fw.getFileIdentity(fd)
 	_, _ = metrics.RegisterHarvesterOffset(sourceID, 100)
 
@@ -2568,7 +2566,7 @@ func TestFileWatcherThrottlesPostponedWarning(t *testing.T) {
 	inMemoryLog, buff := logp.NewInMemoryLocal("", logp.JSONEncoderConfig())
 	w := newStubWatcher(s)
 	w.log = inMemoryLog
-	m := newTestMetrics()
+	m := testMetrics(t)
 	for range s.scans {
 		w.watch(t.Context(), m, 0, time.Time{})
 		drainPendingFSEvents(w.events)
@@ -2597,7 +2595,7 @@ func TestFileWatcherDoesNotWarnForVanishedPaths(t *testing.T) {
 	inMemoryLog, buff := logp.NewInMemoryLocal("", logp.JSONEncoderConfig())
 	w := newStubWatcher(s)
 	w.log = inMemoryLog
-	m := newTestMetrics()
+	m := testMetrics(t)
 	baseline := m.ScanErrors.Get()
 
 	w.watch(t.Context(), m, 0, time.Time{})
@@ -2650,7 +2648,7 @@ func TestFileWatcherPostponesDeletesUnderUnobservablePaths(t *testing.T) {
 			{files: map[string]loginp.FileDescriptor{a: desc(a, 5), b: desc(b, 5)}},                // healthy again
 		}}
 		w := newStubWatcher(s)
-		m := newTestMetrics()
+		m := testMetrics(t)
 		// scan_errors is a shared gauge, so compare against a baseline.
 		base := m.ScanErrors.Get()
 
@@ -2691,7 +2689,7 @@ func TestFileWatcherPostponesDeletesUnderUnobservablePaths(t *testing.T) {
 			{files: map[string]loginp.FileDescriptor{newPath: descFP(newPath)}, unobservable: []string{oldDir}}, // scan2: renamed; old dir unobservable
 		}}
 		w := newStubWatcher(s)
-		m := newTestMetrics()
+		m := testMetrics(t)
 
 		run(w, m) // scan1: create old
 		ev2 := run(w, m)
@@ -2733,7 +2731,7 @@ func TestFileWatcherPostponesDeletesUnderUnobservablePaths(t *testing.T) {
 		}}
 		w := newStubWatcher(s)
 		w.growingFingerprint = true
-		m := newTestMetrics()
+		m := testMetrics(t)
 
 		run(w, m) // scan1: create old (still growing)
 		ev2 := run(w, m)
@@ -2754,7 +2752,7 @@ func TestFileWatcherPostponesDeletesUnderUnobservablePaths(t *testing.T) {
 			{files: map[string]loginp.FileDescriptor{a: desc(a, 5)}}, // B gone, nothing unobservable
 		}}
 		w := newStubWatcher(s)
-		m := newTestMetrics()
+		m := testMetrics(t)
 		run(w, m)
 		ev2 := run(w, m)
 		assert.True(t, has(ev2, loginp.OpDelete, b, ""), "B must be deleted when nothing is unobservable")
@@ -2766,7 +2764,7 @@ func TestFileWatcherPostponesDeletesUnderUnobservablePaths(t *testing.T) {
 			{files: map[string]loginp.FileDescriptor{a: desc(a, 5)}, unobservable: []string{subB}}, // B unobservable, C really gone
 		}}
 		w := newStubWatcher(s)
-		m := newTestMetrics()
+		m := testMetrics(t)
 		run(w, m)
 		ev2 := run(w, m)
 		assert.False(t, has(ev2, loginp.OpDelete, b, ""), "B under an unobservable dir must not be deleted")
@@ -2785,7 +2783,7 @@ func TestFileWatcherPostponesDeletesUnderUnobservablePaths(t *testing.T) {
 			{files: map[string]loginp.FileDescriptor{a: desc(a, 5)}}, // dir readable again, still nothing under it
 		}}
 		w := newStubWatcher(s)
-		m := newTestMetrics()
+		m := testMetrics(t)
 		base := m.ScanErrors.Get()
 
 		ev1 := run(w, m)
@@ -3005,7 +3003,7 @@ func BenchmarkWatchIdle(b *testing.B) {
 						}
 					}()
 
-					metrics := newTestMetrics()
+					metrics := testMetrics(b)
 					// Prime w.prev so the benchmarked scans are pure steady state.
 					fw.watch(ctx, metrics, st.ignoreOlder, time.Time{})
 
@@ -3907,7 +3905,7 @@ func TestFileWatcherScanOnceSuppressesBridgingRawWithoutGrowingEntries(t *testin
 	require.NoError(t, os.WriteFile(filename, []byte(strings.Repeat("b", 1500)), 0o644))
 
 	w := growingFileWatcher(t, []string{filename})
-	m := newTestMetrics()
+	m := testMetrics(t)
 	w.watch(t.Context(), m, 0, time.Time{})
 	events := drainPendingFSEvents(w.events)
 	require.Len(t, events, 1, "first scan must emit one create")
@@ -3927,7 +3925,7 @@ func TestFileWatcherScanOnceAttachesBridgingRawWhenNeeded(t *testing.T) {
 		dir := t.TempDir()
 		filename := filepath.Join(dir, "growing.log")
 		w := growingFileWatcher(t, []string{filename})
-		m := newTestMetrics()
+		m := testMetrics(t)
 
 		require.NoError(t, os.WriteFile(filename, []byte(strings.Repeat("c", 200)), 0o644))
 		w.watch(t.Context(), m, 0, time.Time{})
@@ -3953,7 +3951,7 @@ func TestFileWatcherScanOnceAttachesBridgingRawWhenNeeded(t *testing.T) {
 
 		w := growingFileWatcher(t, []string{filename})
 		w.hasGrowingEntries = func() bool { return true }
-		m := newTestMetrics()
+		m := testMetrics(t)
 		w.watch(t.Context(), m, 0, time.Time{})
 		events := drainPendingFSEvents(w.events)
 		require.Len(t, events, 1)
