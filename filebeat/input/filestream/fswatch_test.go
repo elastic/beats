@@ -42,12 +42,178 @@ import (
 	conf "github.com/elastic/beats/v7/pkg/config"
 	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/logp/logptest"
-	"github.com/elastic/beats/v7/pkg/monitoring"
 	"github.com/elastic/beats/v7/pkg/testing/fs"
 )
 
+<<<<<<< HEAD
 func newTestMetrics() *loginp.Metrics {
 	return loginp.NewMetrics(monitoring.NewRegistry(), logp.NewNopLogger())
+=======
+func TestIsObservationError(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{
+			name: "nil",
+			err:  nil,
+			want: false,
+		},
+		{
+			name: "missing path is a real disappearance",
+			err:  &os.PathError{Op: "stat", Path: "/tmp/missing.log", Err: os.ErrNotExist},
+			want: false,
+		},
+		{
+			name: "not directory means the previous subtree is gone",
+			err:  &os.PathError{Op: "readdir", Path: "/tmp/logs", Err: syscall.ENOTDIR},
+			want: false,
+		},
+		{
+			name: "fd exhaustion is transiently unobservable",
+			err:  &os.PathError{Op: "open", Path: "/tmp/logs", Err: syscall.EMFILE},
+			want: true,
+		},
+		{
+			name: "permission denied is unobservable",
+			err:  &os.PathError{Op: "open", Path: "/tmp/logs", Err: syscall.EACCES},
+			want: true,
+		},
+		{
+			name: "logical scanner rejection is not an observation failure",
+			err:  errFileIgnored,
+			want: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, isObservationError(tc.err), "unexpected observation error classification")
+		})
+	}
+}
+
+func TestUnderAnyPrefix(t *testing.T) {
+	set := func(paths ...string) map[string]struct{} {
+		native := make([]string, len(paths))
+		for i, path := range paths {
+			native[i] = filepath.FromSlash(path)
+		}
+		return pathSet(native)
+	}
+
+	cases := []struct {
+		name     string
+		path     string
+		prefixes map[string]struct{}
+		want     bool
+	}{
+		{
+			name:     "no prefixes never matches",
+			path:     "/a/b/c",
+			prefixes: set(),
+			want:     false,
+		},
+		{
+			name:     "exact directory match",
+			path:     "/a/b",
+			prefixes: set("/a/b"),
+			want:     true,
+		},
+		{
+			name:     "exact file match",
+			path:     "/a/b/app.log",
+			prefixes: set("/a/b/app.log"),
+			want:     true,
+		},
+		{
+			name:     "direct child of an unobservable directory",
+			path:     "/a/b/c",
+			prefixes: set("/a/b"),
+			want:     true,
+		},
+		{
+			name:     "deep descendant of an unobservable directory",
+			path:     "/a/b/c/d/e.log",
+			prefixes: set("/a/b"),
+			want:     true,
+		},
+		{
+			name:     "prefix is a mid-level ancestor",
+			path:     "/a/b/c/d",
+			prefixes: set("/a/b/c"),
+			want:     true,
+		},
+		{
+			name:     "matches one of several prefixes",
+			path:     "/a/b/c",
+			prefixes: set("/x/y", "/a/b", "/z"),
+			want:     true,
+		},
+		{
+			name:     "matches none of several prefixes",
+			path:     "/a/b/c",
+			prefixes: set("/x/y", "/z"),
+			want:     false,
+		},
+		{
+			name:     "sibling directory does not match",
+			path:     "/a/c/f.log",
+			prefixes: set("/a/b"),
+			want:     false,
+		},
+		{
+			name:     "separator-aware: /a/bc is not under /a/b",
+			path:     "/a/bc",
+			prefixes: set("/a/b"),
+			want:     false,
+		},
+		{
+			name:     "separator-aware: /foobar is not under /foo",
+			path:     "/foobar/x",
+			prefixes: set("/foo"),
+			want:     false,
+		},
+		{
+			name:     "path shorter than the prefix does not match",
+			path:     "/a",
+			prefixes: set("/a/b"),
+			want:     false,
+		},
+		{
+			name:     "unrelated path does not match",
+			path:     "/x/y/z",
+			prefixes: set("/a/b"),
+			want:     false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, underAnyPrefix(filepath.FromSlash(tc.path), tc.prefixes),
+				"underAnyPrefix(%q, %v)", filepath.FromSlash(tc.path), tc.prefixes)
+		})
+	}
+}
+
+// startTestWatcher runs fw in a background goroutine with test-scoped metrics
+// and registers cleanup to stop the watcher and wait for it to exit before
+// metrics cleanup and TempDir removal run.
+func startTestWatcher(t *testing.T, ctx context.Context, fw *testWatcher) <-chan struct{} {
+	ctx, cancel := context.WithCancel(ctx)
+	metrics := testMetrics(t)
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		fw.Run(ctx, metrics, 0, time.Time{})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-runDone
+	})
+	return runDone
+>>>>>>> c9036b9 (Clean up global input metrics after each test run (#55182))
 }
 
 func TestFileWatcher(t *testing.T) {
@@ -71,7 +237,7 @@ scanner:
 	logger := logptest.NewFileLogger(t, filepath.Join("..", "..", "build", "integration-tests"))
 	fw := createWatcherWithConfig(t, logger.Logger, paths, cfgStr)
 
-	go fw.Run(ctx, newTestMetrics(), 0, time.Time{})
+	startTestWatcher(t, ctx, fw)
 
 	t.Run("detects a new file", func(t *testing.T) {
 		basename := "created.log"
@@ -220,7 +386,7 @@ scanner:
 
 		logger := logptest.NewFileLogger(t, filepath.Join("../", "../", "build", "integration-tests"))
 		fw := createWatcherWithConfig(t, logger.Logger, paths, cfgStr)
-		go fw.Run(ctx, newTestMetrics(), 0, time.Time{})
+		startTestWatcher(t, ctx, fw)
 
 		basename := "created.log"
 		filename := filepath.Join(dir, basename)
@@ -255,7 +421,7 @@ scanner:
 
 		logger := logptest.NewFileLogger(t, filepath.Join("../", "../", "build", "integration-tests"))
 		fw := createWatcherWithConfig(t, logger.Logger, paths, cfgStr)
-		go fw.Run(ctx, newTestMetrics(), 0, time.Time{})
+		startTestWatcher(t, ctx, fw)
 
 		basename := "created.log"
 		filename := filepath.Join(dir, basename)
@@ -295,17 +461,7 @@ scanner:
 		defer cancel()
 
 		fw := createWatcherWithConfig(t, logptest.NewTestingLogger(t, ""), paths, cfgStr)
-		// Wait for the watcher goroutine to exit before the subtest returns.
-		// logptest.NewTestingLogger writes via t.Log, which is unsafe to call
-		// after the subtest finishes and triggers a data race in
-		// testing.(*common).destination. The deferred cancel above runs
-		// before t.Cleanup, so this only needs to wait for Run to return.
-		runDone := make(chan struct{})
-		go func() {
-			defer close(runDone)
-			fw.Run(ctx, newTestMetrics(), 0, time.Time{})
-		}()
-		t.Cleanup(func() { <-runDone })
+		startTestWatcher(t, ctx, fw)
 
 		basename := "created.log"
 		filename := filepath.Join(dir, basename)
@@ -344,7 +500,7 @@ scanner:
 
 		logger := logptest.NewFileLogger(t, filepath.Join("../", "../", "build", "integration-tests"))
 		fw := createWatcherWithConfig(t, logger.Logger, paths, cfgStr)
-		go fw.Run(ctx, newTestMetrics(), 0, time.Time{})
+		startTestWatcher(t, ctx, fw)
 
 		basename := "created.log"
 		filename := filepath.Join(dir, basename)
@@ -403,15 +559,11 @@ scanner:
 		inMemoryLog, buff := logp.NewInMemoryLocal("", logp.JSONEncoderConfig())
 		fw := createWatcherWithConfig(t, inMemoryLog, paths, cfgStr)
 
-		// Wrap Run so we can wait for the watcher goroutine to exit before
-		// inspecting the in-memory log buffer. The buffer returned by
-		// logp.NewInMemoryLocal is goroutine safe for writes only — reading
-		// it concurrently with watcher logging triggers the race detector.
-		runDone := make(chan struct{})
-		go func() {
-			defer close(runDone)
-			fw.Run(ctx, newTestMetrics(), 0, time.Time{})
-		}()
+		// Wait for the watcher goroutine to exit before inspecting the
+		// in-memory log buffer. The buffer returned by logp.NewInMemoryLocal
+		// is goroutine safe for writes only — reading it concurrently with
+		// watcher logging triggers the race detector.
+		runDone := startTestWatcher(t, ctx, fw)
 
 		expectedEvents := []loginp.FSEvent{
 			{
@@ -472,7 +624,7 @@ func TestFileWatcherCopyTruncateWithFingerprint(t *testing.T) {
 		// 1. A single file exists
 		initialContent := strings.Repeat("a", 96)
 		require.NoError(t, os.WriteFile(activePath, []byte(initialContent), 0o600), "failed to write initial active file")
-		w.watch(ctx, newTestMetrics(), 0, time.Time{})
+		w.watch(ctx, testMetrics(t), 0, time.Time{})
 
 		initialEvents := drainPendingFSEvents(w.events)
 		requireEventSignatures(t, initialEvents, []loginp.FSEvent{
@@ -487,7 +639,7 @@ func TestFileWatcherCopyTruncateWithFingerprint(t *testing.T) {
 		//   - truncate foo.log and add data (less than previously)
 		copyFile(t, activePath, rotatedPath)
 		require.NoError(t, os.WriteFile(activePath, []byte(strings.Repeat("b", 64)), 0o600), "failed to rewrite active file after rotation")
-		w.watch(ctx, newTestMetrics(), 0, time.Time{})
+		w.watch(ctx, testMetrics(t), 0, time.Time{})
 
 		events := drainPendingFSEvents(w.events)
 		requireEventSignatures(t, events, []loginp.FSEvent{
@@ -508,7 +660,7 @@ func TestFileWatcherCopyTruncateWithFingerprint(t *testing.T) {
 		// 1. A single file exists
 		initialContent := strings.Repeat("c", 96)
 		require.NoError(t, os.WriteFile(activePath, []byte(initialContent), 0o600), "failed to write initial active file")
-		w.watch(ctx, newTestMetrics(), 0, time.Time{})
+		w.watch(ctx, testMetrics(t), 0, time.Time{})
 
 		initialEvents := drainPendingFSEvents(w.events)
 		requireEventSignatures(t, initialEvents, []loginp.FSEvent{
@@ -520,7 +672,7 @@ func TestFileWatcherCopyTruncateWithFingerprint(t *testing.T) {
 
 		// 2. The file is copied: foo.log -> foo.log.1
 		copyFile(t, activePath, rotatedPath)
-		w.watch(ctx, newTestMetrics(), 0, time.Time{})
+		w.watch(ctx, testMetrics(t), 0, time.Time{})
 
 		// Expectation: no file events, because both files are considered the same
 		copyStepEvents := drainPendingFSEvents(w.events)
@@ -529,7 +681,7 @@ func TestFileWatcherCopyTruncateWithFingerprint(t *testing.T) {
 
 		// 3. foo.log is truncated & written to (less data than before).
 		require.NoError(t, os.WriteFile(activePath, []byte(strings.Repeat("d", 64)), 0o600), "failed to truncate and rewrite active file")
-		w.watch(ctx, newTestMetrics(), 0, time.Time{})
+		w.watch(ctx, testMetrics(t), 0, time.Time{})
 
 		// Expectation: 'foo.log' is considered new and 'foo.log.1' is considered a rename
 		truncateStepEvents := drainPendingFSEvents(w.events)
@@ -546,7 +698,7 @@ func TestFileWatcherCopyTruncateWithFingerprint(t *testing.T) {
 		// 1. A single file exists
 		initialContent := strings.Repeat("e", 96)
 		require.NoError(t, os.WriteFile(activePath, []byte(initialContent), 0o600), "failed to write initial active file")
-		w.watch(ctx, newTestMetrics(), 0, time.Time{})
+		w.watch(ctx, testMetrics(t), 0, time.Time{})
 
 		initialEvents := drainPendingFSEvents(w.events)
 		requireEventSignatures(t, initialEvents, []loginp.FSEvent{
@@ -558,7 +710,7 @@ func TestFileWatcherCopyTruncateWithFingerprint(t *testing.T) {
 
 		// 2. The file is copied: foo.log -> foo.log.1
 		copyFile(t, activePath, rotatedPath)
-		w.watch(ctx, newTestMetrics(), 0, time.Time{})
+		w.watch(ctx, testMetrics(t), 0, time.Time{})
 
 		// Expectation: no file events, because both files are considered the same
 		copyStepEvents := drainPendingFSEvents(w.events)
@@ -567,7 +719,7 @@ func TestFileWatcherCopyTruncateWithFingerprint(t *testing.T) {
 
 		// 3. foo.log is truncated (0 bytes)
 		require.NoError(t, os.WriteFile(activePath, nil, 0o600), "failed to truncate active file to empty")
-		w.watch(ctx, newTestMetrics(), 0, time.Time{})
+		w.watch(ctx, testMetrics(t), 0, time.Time{})
 
 		// Expectation: foo.log is considered renamed: foo.log -> foo.log.1
 		// the empty file foo.log is ignored because it is empty
@@ -578,7 +730,7 @@ func TestFileWatcherCopyTruncateWithFingerprint(t *testing.T) {
 
 		// 4. data is added to foo.log
 		require.NoError(t, os.WriteFile(activePath, []byte(strings.Repeat("f", 64)), 0o600), "failed to add new data to active file")
-		w.watch(ctx, newTestMetrics(), 0, time.Time{})
+		w.watch(ctx, testMetrics(t), 0, time.Time{})
 
 		// Expectation: foo.log is discovered as a new file
 		newDataStepEvents := drainPendingFSEvents(w.events)
@@ -1378,7 +1530,7 @@ func TestFileWatcherScanMetricsCountsIgnoredFiles(t *testing.T) {
 scanner:
   fingerprint.enabled: false
 `)
-	metrics := newTestMetrics()
+	metrics := testMetrics(t)
 	baseline := loginp.FileScanMetrics{
 		FilesMatched:        metrics.FilesMatched.Get(),
 		FilesUnique:         metrics.FilesUnique.Get(),
@@ -1437,7 +1589,7 @@ func TestFileWatcherHarvesterMetrics(t *testing.T) {
 	}
 	fw.scanner = &testFileScanner{files: paths}
 
-	metrics := loginp.NewMetrics(monitoring.NewRegistry(), logp.NewNopLogger())
+	metrics := testMetrics(t)
 	// Register some files/offsets, like a harvester would do.
 	completeOffset, cleanupCompleteOffset := metrics.RegisterHarvesterOffset(fw.getFileIdentity(paths["complete"]), 10)
 	nearOffset, _ := metrics.RegisterHarvesterOffset(fw.getFileIdentity(paths["near"]), 5)
@@ -1523,7 +1675,7 @@ func TestFileWatcherRunCleansHarvesterMetricsOnShutdown(t *testing.T) {
 		sourceIdentifier: mustSourceIdentifier("foo-id"),
 	}
 
-	metrics := loginp.NewMetrics(monitoring.NewRegistry(), logp.NewNopLogger())
+	metrics := testMetrics(t)
 	sourceID := fw.getFileIdentity(fd)
 	_, _ = metrics.RegisterHarvesterOffset(sourceID, 100)
 
@@ -1536,6 +1688,307 @@ func TestFileWatcherRunCleansHarvesterMetricsOnShutdown(t *testing.T) {
 	assert.EqualValues(t, 0, metrics.FilesIngestedPercentLt95.Get(), "files_ingested_percent_lt_95 after watcher shutdown")
 }
 
+<<<<<<< HEAD
+=======
+// queuedScanner is an FSScanner test double that returns pre-programmed results,
+// one per GetFiles call, so watcher behaviour can be driven scan by scan.
+type queuedScanner struct {
+	scans []scanResult
+	next  int
+}
+
+type scanResult struct {
+	files        map[string]loginp.FileDescriptor
+	unobservable []string
+	vanished     []string
+}
+
+func (q *queuedScanner) GetFiles(loginp.FileScanOptions) loginp.ScanResults {
+	if q.next >= len(q.scans) {
+		return loginp.ScanResults{Files: map[string]loginp.FileDescriptor{}}
+	}
+	r := q.scans[q.next]
+	q.next++
+	return loginp.ScanResults{
+		Files:        r.files,
+		Metrics:      loginp.FileScanMetrics{ScanErrors: int64(len(r.unobservable))},
+		Unobservable: r.unobservable,
+		Vanished:     r.vanished,
+	}
+}
+
+func newStubWatcher(scanner loginp.FSScanner) *testWatcher {
+	return wrapTestWatcher(&fileWatcher{
+		log:              logp.NewNopLogger(),
+		prev:             map[string]loginp.FileDescriptor{},
+		scanner:          scanner,
+		closedHarvesters: map[string]int64{},
+		fileIdentifier:   mustPathIdentifier(false),
+		sourceIdentifier: mustSourceIdentifier("test-id"),
+	})
+}
+
+// TestFileWatcherThrottlesPostponedWarning verifies the "postponing delete
+// detection" warning is throttled: consecutive scans that keep postponing files
+// under an unobservable path must log it at most once per postponedWarnInterval,
+// not once per scan.
+func TestFileWatcherThrottlesPostponedWarning(t *testing.T) {
+	base := t.TempDir()
+	a := filepath.Join(base, "a.log")
+	subB := filepath.Join(base, "sub")
+	b := filepath.Join(subB, "b.log")
+	desc := func(path string) loginp.FileDescriptor {
+		return loginp.FileDescriptor{
+			Filename:    path,
+			Fingerprint: completeFP("fp:" + path),
+			Info:        file.ExtendFileInfo(&testFileInfo{name: filepath.Base(path), size: 5}),
+		}
+	}
+	// One healthy scan so B becomes tracked, then three scans that cannot observe
+	// sub/, so B is postponed every time. Being rapid (well within
+	// postponedWarnInterval) they must produce a single warning.
+	s := &queuedScanner{scans: []scanResult{
+		{files: map[string]loginp.FileDescriptor{a: desc(a), b: desc(b)}},
+		{files: map[string]loginp.FileDescriptor{a: desc(a)}, unobservable: []string{subB}},
+		{files: map[string]loginp.FileDescriptor{a: desc(a)}, unobservable: []string{subB}},
+		{files: map[string]loginp.FileDescriptor{a: desc(a)}, unobservable: []string{subB}},
+	}}
+	inMemoryLog, buff := logp.NewInMemoryLocal("", logp.JSONEncoderConfig())
+	w := newStubWatcher(s)
+	w.log = inMemoryLog
+	m := testMetrics(t)
+	for range s.scans {
+		w.watch(t.Context(), m, 0, time.Time{})
+		drainPendingFSEvents(w.events)
+	}
+
+	assert.Equalf(t, 1, strings.Count(buff.String(), "postponing their"),
+		"the postponed-delete warning must be throttled to once per interval, got logs:\n%s", buff.String())
+}
+
+func TestFileWatcherDoesNotWarnForVanishedPaths(t *testing.T) {
+	base := t.TempDir()
+	a := filepath.Join(base, "a.log")
+	b := filepath.Join(base, "b.log")
+	desc := func(path string) loginp.FileDescriptor {
+		return loginp.FileDescriptor{
+			Filename:    path,
+			Fingerprint: completeFP("fp:" + path),
+			Info:        file.ExtendFileInfo(&testFileInfo{name: filepath.Base(path), size: 5}),
+		}
+	}
+	s := &queuedScanner{scans: []scanResult{
+		{files: map[string]loginp.FileDescriptor{a: desc(a), b: desc(b)}},
+		{files: map[string]loginp.FileDescriptor{a: desc(a)}, vanished: []string{b}},
+		{files: map[string]loginp.FileDescriptor{a: desc(a)}, vanished: []string{b}},
+	}}
+	inMemoryLog, buff := logp.NewInMemoryLocal("", logp.JSONEncoderConfig())
+	w := newStubWatcher(s)
+	w.log = inMemoryLog
+	m := testMetrics(t)
+	baseline := m.ScanErrors.Get()
+
+	w.watch(t.Context(), m, 0, time.Time{})
+	drainPendingFSEvents(w.events)
+	w.watch(t.Context(), m, 0, time.Time{})
+	events := drainPendingFSEvents(w.events)
+
+	assert.Empty(t, events, "a vanished path must not produce a delete event")
+	assert.Contains(t, w.prev, b, "a vanished path must keep its state for the next scan")
+	assert.Equal(t, baseline, m.ScanErrors.Get(), "a vanished path must not raise scan_errors")
+	assert.NotContainsf(t, buff.String(), "postponing their",
+		"an ordinary rename or delete must not warn, got logs:\n%s", buff.String())
+}
+
+// TestFileWatcherPostponesDeletesUnderUnobservablePaths is the watcher half of the
+// fd-exhaustion fix: a previously seen file under a path the scan
+// could not observe must not be reported deleted, otherwise its registry state is
+// wiped and it is re-ingested once the resource frees up.
+func TestFileWatcherPostponesDeletesUnderUnobservablePaths(t *testing.T) {
+	base := t.TempDir()
+	a := filepath.Join(base, "a.log")
+	subB := filepath.Join(base, "sub")
+	b := filepath.Join(subB, "b.log")
+	c := filepath.Join(base, "c.log")
+
+	desc := func(path string, size int64) loginp.FileDescriptor {
+		return loginp.FileDescriptor{
+			Filename:    path,
+			Fingerprint: completeFP("fp:" + path), // stable and unique per path so FileID is well-defined
+			Info:        file.ExtendFileInfo(&testFileInfo{name: filepath.Base(path), size: size}),
+		}
+	}
+	run := func(w *testWatcher, m *loginp.Metrics) []loginp.FSEvent {
+		w.watch(context.Background(), m, 0, time.Time{})
+		return drainPendingFSEvents(w.events)
+	}
+	has := func(events []loginp.FSEvent, op loginp.Operation, oldPath, newPath string) bool {
+		for _, e := range events {
+			if e.Op == op && e.OldPath == oldPath && e.NewPath == newPath {
+				return true
+			}
+		}
+		return false
+	}
+
+	t.Run("postpone, carry forward, resume without re-create", func(t *testing.T) {
+		s := &queuedScanner{scans: []scanResult{
+			{files: map[string]loginp.FileDescriptor{a: desc(a, 5), b: desc(b, 5)}},                // healthy
+			{files: map[string]loginp.FileDescriptor{a: desc(a, 5)}, unobservable: []string{subB}}, // B's dir unobservable
+			{files: map[string]loginp.FileDescriptor{a: desc(a, 5), b: desc(b, 5)}},                // healthy again
+		}}
+		w := newStubWatcher(s)
+		m := testMetrics(t)
+		// scan_errors is a shared gauge, so compare against a baseline.
+		base := m.ScanErrors.Get()
+
+		ev1 := run(w, m)
+		require.True(t, has(ev1, loginp.OpCreate, "", a), "scan1 should create A")
+		require.True(t, has(ev1, loginp.OpCreate, "", b), "scan1 should create B")
+		assert.Equal(t, base, m.ScanErrors.Get(), "healthy scan1 must not raise scan_errors")
+
+		ev2 := run(w, m)
+		assert.False(t, has(ev2, loginp.OpDelete, b, ""), "scan2 must NOT delete B: its directory was unobservable")
+		_, tracked := w.prev[b]
+		assert.True(t, tracked, "scan2 must carry B forward in prev")
+		assert.Equal(t, base+1, m.ScanErrors.Get(), "scan2 must raise scan_errors for the unobservable dir")
+
+		ev3 := run(w, m)
+		assert.False(t, has(ev3, loginp.OpCreate, "", b), "scan3 must NOT re-create B: it stayed tracked")
+		assert.False(t, has(ev3, loginp.OpDelete, b, ""), "scan3 must NOT delete B")
+		assert.Equal(t, base, m.ScanErrors.Get(), "scan3 healthy again must decrement scan_errors back")
+	})
+
+	t.Run("rename out of a now-unobservable directory is a rename, not a re-create", func(t *testing.T) {
+		oldDir := filepath.Join(base, "old")
+		oldPath := filepath.Join(oldDir, "f.log")
+		newPath := filepath.Join(base, "renamed.log")
+
+		// Identical fingerprint at both paths => identical FileID => exact-FileID
+		// rename, regardless of path.
+		descFP := func(path string) loginp.FileDescriptor {
+			return loginp.FileDescriptor{
+				Filename:    path,
+				Fingerprint: completeFP("same-content"),
+				Info:        file.ExtendFileInfo(&testFileInfo{name: filepath.Base(path), size: 5}),
+			}
+		}
+
+		s := &queuedScanner{scans: []scanResult{
+			{files: map[string]loginp.FileDescriptor{oldPath: descFP(oldPath)}},                                 // scan1: track old
+			{files: map[string]loginp.FileDescriptor{newPath: descFP(newPath)}, unobservable: []string{oldDir}}, // scan2: renamed; old dir unobservable
+		}}
+		w := newStubWatcher(s)
+		m := testMetrics(t)
+
+		run(w, m) // scan1: create old
+		ev2 := run(w, m)
+
+		assert.True(t, has(ev2, loginp.OpRename, oldPath, newPath),
+			"renamed file must be a rename even though its old dir was unobservable")
+		assert.False(t, has(ev2, loginp.OpCreate, "", newPath),
+			"renamed file must NOT be re-created from offset 0")
+		_, oldTracked := w.prev[oldPath]
+		assert.False(t, oldTracked, "old path must not linger in prev after the rename")
+		_, newTracked := w.prev[newPath]
+		assert.True(t, newTracked, "new path must be tracked after the rename")
+	})
+
+	t.Run("growing rename+grow out of a now-unobservable directory is a rename, not a re-create", func(t *testing.T) {
+		oldDir := filepath.Join(base, "growing-old")
+		oldPath := filepath.Join(oldDir, "f.log")
+		newPath := filepath.Join(base, "grown.log")
+
+		// Growing mode: scan1 sees a sub-threshold (incomplete) file whose raw
+		// fingerprint is a strict prefix of the completed fingerprint seen at the
+		// new path in scan2 — the same file renamed AND grown across the threshold
+		// in one scan. The exact-FileID pass cannot match it (the identity changes
+		// on crossing the threshold), so it exercises the prefix-match pass.
+		growing := loginp.FileDescriptor{
+			Filename:    oldPath,
+			Fingerprint: loginp.FingerprintID{Raw: "aabb"},
+			Info:        file.ExtendFileInfo(&testFileInfo{name: filepath.Base(oldPath), size: 4}),
+		}
+		grown := loginp.FileDescriptor{
+			Filename:    newPath,
+			Fingerprint: loginp.FingerprintID{Raw: "aabbccdd", Sum: "sum-aabbccdd"},
+			Info:        file.ExtendFileInfo(&testFileInfo{name: filepath.Base(newPath), size: 8}),
+		}
+
+		s := &queuedScanner{scans: []scanResult{
+			{files: map[string]loginp.FileDescriptor{oldPath: growing}},
+			{files: map[string]loginp.FileDescriptor{newPath: grown}, unobservable: []string{oldDir}},
+		}}
+		w := newStubWatcher(s)
+		w.growingFingerprint = true
+		m := testMetrics(t)
+
+		run(w, m) // scan1: create old (still growing)
+		ev2 := run(w, m)
+
+		assert.True(t, has(ev2, loginp.OpRename, oldPath, newPath),
+			"grown+renamed file must be a rename even though its old dir was unobservable")
+		assert.False(t, has(ev2, loginp.OpCreate, "", newPath),
+			"grown+renamed file must NOT be re-created from offset 0")
+		_, oldTracked := w.prev[oldPath]
+		assert.False(t, oldTracked, "old path must not linger in prev after the growing rename")
+		_, newTracked := w.prev[newPath]
+		assert.True(t, newTracked, "new path must be tracked after the growing rename")
+	})
+
+	t.Run("control: genuine disappearance still deletes", func(t *testing.T) {
+		s := &queuedScanner{scans: []scanResult{
+			{files: map[string]loginp.FileDescriptor{a: desc(a, 5), b: desc(b, 5)}},
+			{files: map[string]loginp.FileDescriptor{a: desc(a, 5)}}, // B gone, nothing unobservable
+		}}
+		w := newStubWatcher(s)
+		m := testMetrics(t)
+		run(w, m)
+		ev2 := run(w, m)
+		assert.True(t, has(ev2, loginp.OpDelete, b, ""), "B must be deleted when nothing is unobservable")
+	})
+
+	t.Run("scoping: unobservable subtree does not mask a real delete elsewhere", func(t *testing.T) {
+		s := &queuedScanner{scans: []scanResult{
+			{files: map[string]loginp.FileDescriptor{a: desc(a, 5), b: desc(b, 5), c: desc(c, 5)}},
+			{files: map[string]loginp.FileDescriptor{a: desc(a, 5)}, unobservable: []string{subB}}, // B unobservable, C really gone
+		}}
+		w := newStubWatcher(s)
+		m := testMetrics(t)
+		run(w, m)
+		ev2 := run(w, m)
+		assert.False(t, has(ev2, loginp.OpDelete, b, ""), "B under an unobservable dir must not be deleted")
+		assert.True(t, has(ev2, loginp.OpDelete, c, ""), "C genuinely gone must still be deleted")
+		_, tracked := w.prev[b]
+		assert.True(t, tracked, "B must be carried forward")
+	})
+
+	t.Run("unobservable prefix with nothing tracked under it is a no-op", func(t *testing.T) {
+		// B was never observed (e.g. its directory has been unreadable since the
+		// first scan). The prefix is reported and counted, but there is no prev
+		// entry to protect, so the watcher must neither invent one nor emit any
+		// event for it — and the gauge must still decrement once it clears.
+		s := &queuedScanner{scans: []scanResult{
+			{files: map[string]loginp.FileDescriptor{a: desc(a, 5)}, unobservable: []string{subB}},
+			{files: map[string]loginp.FileDescriptor{a: desc(a, 5)}}, // dir readable again, still nothing under it
+		}}
+		w := newStubWatcher(s)
+		m := testMetrics(t)
+		base := m.ScanErrors.Get()
+
+		ev1 := run(w, m)
+		assert.True(t, has(ev1, loginp.OpCreate, "", a), "A is new")
+		assert.False(t, has(ev1, loginp.OpDelete, b, ""), "nothing tracked under the prefix, so nothing to delete")
+		_, tracked := w.prev[b]
+		assert.False(t, tracked, "a never-seen path must not be conjured into prev")
+		assert.Equal(t, base+1, m.ScanErrors.Get(), "scan_errors still counts a never-observable path")
+
+		run(w, m)
+		assert.Equal(t, base, m.ScanErrors.Get(), "scan_errors must decrement once the path is observable again")
+	})
+}
+
+>>>>>>> c9036b9 (Clean up global input metrics after each test run (#55182))
 func mustSourceIdentifier(inputID string) *loginp.SourceIdentifier {
 	si, err := loginp.NewSourceIdentifier("filestream", inputID)
 	if err != nil {
@@ -1741,7 +2194,7 @@ func BenchmarkWatchIdle(b *testing.B) {
 						}
 					}()
 
-					metrics := newTestMetrics()
+					metrics := testMetrics(b)
 					// Prime w.prev so the benchmarked scans are pure steady state.
 					fw.watch(ctx, metrics, st.ignoreOlder, time.Time{})
 
@@ -2275,3 +2728,241 @@ func parseLogs(buff string) []logEntry {
 
 	return logEntries
 }
+<<<<<<< HEAD
+=======
+
+func TestLiteralEnds(t *testing.T) {
+	tests := map[string][2]string{
+		"pod-*.log":    {"pod-", ".log"},
+		"*.log":        {"", ".log"},
+		"*-abc.log":    {"", "-abc.log"},
+		"app[0-9].log": {"app", ".log"},
+		"x[ab]":        {"x", ""},
+		"exact.log":    {"exact.log", "exact.log"},
+		"a?b":          {"a", "b"},
+	}
+	for comp, want := range tests {
+		assert.Equalf(t, want, [2]string{literalPrefix(comp), literalSuffix(comp)}, "literal ends of %q", comp)
+	}
+}
+
+func TestNewWalkPatternRejectsPatternEqualToRoot(t *testing.T) {
+	// Only reachable on Windows, where a volume root such as `\\?\C:\` contains a
+	// glob metacharacter and is its own directory.
+	_, err := newWalkPattern("/x", "/x", 0)
+	assert.Error(t, err)
+}
+
+// leafPat builds the walkPattern for a single-component glob.
+func leafPat(t *testing.T, comp string) walkPattern {
+	t.Helper()
+	p, err := newWalkPattern("", comp, 0)
+	require.NoError(t, err)
+	return p
+}
+
+func TestLeafCandidates(t *testing.T) {
+	names := []string{"a.log", "pod-0001-x.log", "pod-0002-x.log", "pod-0002-y.log", "z.log"}
+	pat := func(comp string) walkPattern { return leafPat(t, comp) }
+	tests := map[string]struct {
+		exact []walkPattern
+		want  []string
+	}{
+		"one literal prefix selects its block": {
+			exact: []walkPattern{pat("pod-0002-*.log")},
+			want:  []string{"pod-0002-x.log", "pod-0002-y.log"},
+		},
+		"several prefixes select their enclosing span": {
+			exact: []walkPattern{pat("a.*"), pat("pod-0001-*")},
+			want:  []string{"a.log", "pod-0001-x.log"},
+		},
+		"a pattern without prefix keeps every name": {
+			exact: []walkPattern{pat("pod-0001-*"), pat("*.log")},
+			want:  names,
+		},
+		"prefix sorting after every name selects nothing": {
+			exact: []walkPattern{pat("zz-*")},
+			want:  nil,
+		},
+		"prefix with no block selects nothing": {
+			exact: []walkPattern{pat("b-*")},
+			want:  nil,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, leafCandidates(names, tc.exact))
+		})
+	}
+}
+
+// TestLeafPrefilterNeverDropsAMatch pins the guarantee the leaf fast paths rest
+// on: narrowing the names a pattern is matched against, by sorted prefix block
+// and by literal prefix and suffix, must not change which names match nor their
+// relative order.
+func TestLeafPrefilterNeverDropsAMatch(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 2))
+	alphabet := []byte("ab-.")
+	randWord := func(n int) string {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = alphabet[rng.IntN(len(alphabet))]
+		}
+		return string(b)
+	}
+	randPattern := func() string {
+		var sb strings.Builder
+		for range 1 + rng.IntN(4) {
+			switch rng.IntN(5) {
+			case 0:
+				sb.WriteByte('*')
+			case 1:
+				sb.WriteByte('?')
+			case 2:
+				sb.WriteString("[ab]")
+			default:
+				sb.WriteString(randWord(1 + rng.IntN(2)))
+			}
+		}
+		return sb.String()
+	}
+
+	for range 2000 {
+		names := make([]string, 1+rng.IntN(12))
+		for i := range names {
+			names[i] = randWord(1 + rng.IntN(5))
+		}
+		slices.Sort(names)
+
+		exact := make([]walkPattern, 1+rng.IntN(3))
+		for i := range exact {
+			exact[i] = leafPat(t, randPattern())
+		}
+
+		matching := func(names []string) []string {
+			var out []string
+			for _, name := range names {
+				if slices.ContainsFunc(exact, func(p walkPattern) bool { return matchName(p.comps[0], name) }) {
+					out = append(out, name)
+				}
+			}
+			return out
+		}
+		require.Equalf(t, matching(names), matching(leafCandidates(names, exact)),
+			"names=%q patterns=%q", names, exact)
+
+		for _, p := range exact {
+			for _, name := range names {
+				if matchName(p.comps[0], name) {
+					require.Truef(t, strings.HasPrefix(name, p.leafPrefix) && strings.HasSuffix(name, p.leafSuffix),
+						"%q matches %q but its literal ends %q/%q reject it", p.comps[0], name, p.leafPrefix, p.leafSuffix)
+				}
+			}
+		}
+	}
+}
+
+func growingFileWatcher(t *testing.T, paths []string) *testWatcher {
+	t.Helper()
+	cfg := defaultFileWatcherConfig()
+	cfg.Scanner.Fingerprint = fingerprintConfig{
+		Enabled: true,
+		Offset:  0,
+		Length:  1024,
+		Growing: true,
+	}
+	w, err := newTestFileWatcher(
+		logp.NewNopLogger(),
+		paths,
+		cfg,
+		CompressionNone,
+		false,
+		mustPathIdentifier(false),
+		mustSourceIdentifier("bridging-raw-test"),
+	)
+	require.NoError(t, err, "could not create growing file watcher")
+	return w
+}
+
+// TestFileWatcherGetFilesSuppressesBridgingRaw verifies Init/TakeOver enumeration
+// scans never attach the bridging raw header on already-complete files.
+func TestFileWatcherGetFilesSuppressesBridgingRaw(t *testing.T) {
+	dir := t.TempDir()
+	filename := filepath.Join(dir, "complete.log")
+	require.NoError(t, os.WriteFile(filename, []byte(strings.Repeat("a", 1500)), 0o644))
+
+	w := growingFileWatcher(t, []string{filename})
+	res := w.GetFiles(loginp.FileScanOptions{})
+	require.Contains(t, res.Files, filename)
+	fd := res.Files[filename]
+	require.True(t, fd.Fingerprint.Complete(), "file must be complete")
+	assert.Empty(t, fd.Fingerprint.Raw,
+		"fileWatcher.GetFiles must suppress bridging raw on complete files")
+}
+
+// TestFileWatcherScanOnceSuppressesBridgingRawWithoutGrowingEntries verifies the
+// first watch scan omits bridging raw on complete files when neither w.prev nor
+// the prospector short-fingerprint index holds growing entries.
+func TestFileWatcherScanOnceSuppressesBridgingRawWithoutGrowingEntries(t *testing.T) {
+	dir := t.TempDir()
+	filename := filepath.Join(dir, "complete.log")
+	require.NoError(t, os.WriteFile(filename, []byte(strings.Repeat("b", 1500)), 0o644))
+
+	w := growingFileWatcher(t, []string{filename})
+	m := testMetrics(t)
+	w.watch(t.Context(), m, 0, time.Time{})
+	events := drainPendingFSEvents(w.events)
+	require.Len(t, events, 1, "first scan must emit one create")
+	require.Equal(t, loginp.OpCreate, events[0].Op)
+	assert.True(t, events[0].Descriptor.Fingerprint.Complete())
+	assert.Empty(t, events[0].Descriptor.Fingerprint.Raw,
+		"create on a greenfield complete file must not carry bridging raw")
+}
+
+// TestFileWatcherScanOnceAttachesBridgingRawWhenNeeded covers the two cases where
+// bridging raw must still be emitted: a still-growing prev entry, and persisted
+// short fingerprints reported via hasGrowingEntries.
+func TestFileWatcherScanOnceAttachesBridgingRawWhenNeeded(t *testing.T) {
+	const length = 1024
+
+	t.Run("prev still growing", func(t *testing.T) {
+		dir := t.TempDir()
+		filename := filepath.Join(dir, "growing.log")
+		w := growingFileWatcher(t, []string{filename})
+		m := testMetrics(t)
+
+		require.NoError(t, os.WriteFile(filename, []byte(strings.Repeat("c", 200)), 0o644))
+		w.watch(t.Context(), m, 0, time.Time{})
+		drainPendingFSEvents(w.events)
+
+		require.NoError(t, os.WriteFile(filename, []byte(strings.Repeat("c", 1500)), 0o644))
+		w.watch(t.Context(), m, 0, time.Time{})
+		events := drainPendingFSEvents(w.events)
+		require.Len(t, events, 1, "threshold crossing must emit one write")
+		require.Equal(t, loginp.OpWrite, events[0].Op)
+		require.True(t, events[0].Descriptor.Fingerprint.Complete())
+		assert.NotEmpty(t, events[0].Descriptor.Fingerprint.Raw,
+			"crossing scan must carry bridging raw while prev held a growing entry")
+
+		expectedRaw := hex.EncodeToString([]byte(strings.Repeat("c", int(length))))
+		assert.Equal(t, expectedRaw, events[0].Descriptor.Fingerprint.Raw)
+	})
+
+	t.Run("hasGrowingEntries callback", func(t *testing.T) {
+		dir := t.TempDir()
+		filename := filepath.Join(dir, "complete.log")
+		require.NoError(t, os.WriteFile(filename, []byte(strings.Repeat("d", 1500)), 0o644))
+
+		w := growingFileWatcher(t, []string{filename})
+		w.hasGrowingEntries = func() bool { return true }
+		m := testMetrics(t)
+		w.watch(t.Context(), m, 0, time.Time{})
+		events := drainPendingFSEvents(w.events)
+		require.Len(t, events, 1)
+		require.Equal(t, loginp.OpCreate, events[0].Op)
+		require.True(t, events[0].Descriptor.Fingerprint.Complete())
+		assert.NotEmpty(t, events[0].Descriptor.Fingerprint.Raw,
+			"create must carry bridging raw when short fingerprint entries exist in the registry")
+	})
+}
+>>>>>>> c9036b9 (Clean up global input metrics after each test run (#55182))
