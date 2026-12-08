@@ -22,6 +22,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/elastic/go-libaudit/v2"
@@ -36,10 +37,42 @@ type MockNetlinkSendReceiver struct {
 	sent     []syscall.NetlinkMessage
 
 	done chan struct{}
+	// replies holds a token once a status request that asks for no ACK has
+	// been sent, which is what stopReceiver sends. Receive takes it when it
+	// has nothing queued to return.
+	replies chan struct{}
+
+	// kernelClose makes Close behave like close(2) on a socket: it does not
+	// wake a blocked Receive.
+	kernelClose bool
+	// blocked is the number of Receive calls waiting for a message.
+	blocked atomic.Int32
+	// closedUnderReceive is set when Close is called while a Receive waits.
+	closedUnderReceive atomic.Bool
 }
 
 func NewMock() *MockNetlinkSendReceiver {
-	return &MockNetlinkSendReceiver{done: make(chan struct{})}
+	return &MockNetlinkSendReceiver{done: make(chan struct{}), replies: make(chan struct{}, 1)}
+}
+
+// closeLikeKernel makes Close leave a blocked Receive waiting, as close(2)
+// leaves a blocked recvfrom.
+func (n *MockNetlinkSendReceiver) closeLikeKernel() *MockNetlinkSendReceiver {
+	n.kernelClose = true
+	return n
+}
+
+// requestSent notes that msg was sent. Tests queue the replies to the
+// requests they expect. They cannot do that for the status request that
+// stopReceiver sends to wake the reader, so Receive answers that one itself.
+func (n *MockNetlinkSendReceiver) requestSent(msg syscall.NetlinkMessage) {
+	if msg.Header.Type != libaudit.AuditGet || msg.Header.Flags&syscall.NLM_F_ACK != 0 {
+		return
+	}
+	select {
+	case n.replies <- struct{}{}:
+	default:
+	}
 }
 
 func (n *MockNetlinkSendReceiver) returnACK() *MockNetlinkSendReceiver {
@@ -54,6 +87,15 @@ func (n *MockNetlinkSendReceiver) returnReceiveAckWithSeq(seq uint32) *MockNetli
 			Seq:   seq,
 		},
 		Data: make([]byte, 4), // Return code 0 (success).
+	})
+	return n
+}
+
+// returnNACK queues a reply that refuses a request with EPERM.
+func (n *MockNetlinkSendReceiver) returnNACK() *MockNetlinkSendReceiver {
+	n.messages = append(n.messages, syscall.NetlinkMessage{
+		Header: syscall.NlMsghdr{Type: syscall.NLMSG_ERROR},
+		Data:   []byte{0xff, 0xff, 0xff, 0xff}, // Return code -1 (-EPERM).
 	})
 	return n
 }
@@ -109,6 +151,9 @@ func (n *MockNetlinkSendReceiver) returnMessage(msg ...string) *MockNetlinkSendR
 }
 
 func (n *MockNetlinkSendReceiver) Close() error {
+	if n.blocked.Load() > 0 {
+		n.closedUnderReceive.Store(true)
+	}
 	close(n.done)
 	return nil
 }
@@ -117,6 +162,7 @@ func (n *MockNetlinkSendReceiver) Send(msg syscall.NetlinkMessage) (uint32, erro
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.sent = append(n.sent, msg)
+	n.requestSent(msg)
 	if len(n.sendRet) > 0 {
 		ret := n.sendRet[0]
 		n.sendRet = n.sendRet[1:]
@@ -129,6 +175,7 @@ func (n *MockNetlinkSendReceiver) SendNoWait(msg syscall.NetlinkMessage) (uint32
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.sent = append(n.sent, msg)
+	n.requestSent(msg)
 	return 0, nil
 }
 
@@ -148,9 +195,21 @@ func (n *MockNetlinkSendReceiver) Receive(nonBlocking bool, p libaudit.NetlinkPa
 	}
 	n.mu.Unlock()
 
-	// Block until closed.
-	<-n.done
-	return nil, errors.New("socket closed")
+	// Block until closed, or until the status request of stopReceiver is
+	// sent. The kernel answers a request on the socket it came from, which
+	// wakes a blocked reader; stand in an empty status reply for that.
+	n.blocked.Add(1)
+	defer n.blocked.Add(-1)
+	done := n.done
+	if n.kernelClose {
+		done = nil
+	}
+	select {
+	case <-done:
+		return nil, errors.New("socket closed")
+	case <-n.replies:
+		return []syscall.NetlinkMessage{{Header: syscall.NlMsghdr{Type: libaudit.AuditGet}}}, nil
+	}
 }
 
 // sentImmutable reports whether a request to make the audit configuration

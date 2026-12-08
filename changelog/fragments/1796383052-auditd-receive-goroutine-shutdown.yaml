@@ -1,0 +1,14 @@
+kind: bug-fix
+summary: Fix the auditd module leaving its receive goroutine running after it is stopped
+description: |
+  When the auditd module was stopped without the process exiting, for example
+  on a module reload or when it runs as a Beat receiver and the collector
+  restarts it, the netlink socket was closed while the receive goroutine was
+  still blocked reading from it. With a multicast socket the goroutine woke up
+  when the next instance started and went on reading from the same file
+  descriptor number. Depending on what had reused that number, it used a full
+  CPU core, took about half of the audit records from the new instance, or
+  consumed data that arrived on another socket of the process.
+  The module now wakes and waits for the goroutine before it closes the socket.
+component: auditbeat
+issue: https://github.com/elastic/beats/issues/55185
