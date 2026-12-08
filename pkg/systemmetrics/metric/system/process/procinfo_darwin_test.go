@@ -21,11 +21,14 @@ package process
 
 import (
 	"os"
+	"runtime"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 // The struct mirrors are copied from the XNU headers; these sizes were checked
@@ -52,7 +55,7 @@ func TestPidTaskAllInfoSelf(t *testing.T) {
 	assert.Equal(t, uint32(os.Getpid()), info.BSD.Pid, "pid")
 	assert.Equal(t, uint32(os.Getppid()), info.BSD.Ppid, "ppid")
 	assert.Equal(t, uint32(os.Getuid()), info.BSD.UID, "uid")
-	assert.NotEmpty(t, cString(info.BSD.Comm[:]), "process name")
+	assert.NotEmpty(t, unix.ByteSliceToString(info.BSD.Comm[:]), "process name")
 	assert.NotZero(t, info.BSD.StartTvsec, "start time")
 	assert.NotZero(t, info.Task.ResidentSize, "resident size")
 	assert.NotZero(t, info.Task.VirtualSize, "virtual size")
@@ -91,16 +94,21 @@ func TestListPIDs(t *testing.T) {
 	assert.True(t, found, "own pid %d should be in the list", self)
 }
 
-func TestCString(t *testing.T) {
-	assert.Equal(t, "abc", cString([]byte{'a', 'b', 'c', 0, 'x'}), "stops at NUL")
-	assert.Equal(t, "abc", cString([]byte{'a', 'b', 'c'}), "no NUL")
-	assert.Empty(t, cString([]byte{0, 'x'}), "leading NUL")
-}
+// CPU times from proc_info are in Mach absolute-time units. A wrong timebase,
+// such as the 1/1 that mach_timebase_info reports under Rosetta, makes them
+// tens of times too small.
+func TestSelfCPUTimeUnits(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 
-func TestMachTimeToMs(t *testing.T) {
-	tb := machTimebase()
-	require.NotZero(t, tb.Denom, "timebase denominator")
-	// One second of nanoseconds expressed in Mach units must convert to 1000ms.
-	units := uint64(1_000_000_000) * uint64(tb.Denom) / uint64(tb.Numer)
-	assert.InDelta(t, 1000, machTimeToMs(units), 1, "one second")
+	const burn = 300 * time.Millisecond
+	start := time.Now()
+	for time.Since(start) < burn {
+	}
+
+	var info procTaskAllInfo
+	require.NoError(t, pidTaskAllInfo(os.Getpid(), &info), "reading task info for own pid")
+	ms := machTimeToMs(info.Task.TotalUser)
+	assert.GreaterOrEqual(t, ms, uint64(burn.Milliseconds()/2),
+		"user CPU time %dms is far below the %v spent spinning", ms, burn)
 }

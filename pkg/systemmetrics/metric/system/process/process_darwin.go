@@ -31,7 +31,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	"unsafe"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/mapstr"
@@ -95,7 +96,7 @@ func GetInfoForPid(_ resolve.Resolver, pid int) (ProcState, error) {
 
 	status := ProcState{}
 
-	status.Name = cString(info.BSD.Comm[:])
+	status.Name = unix.ByteSliceToString(info.BSD.Comm[:])
 
 	switch info.BSD.Status {
 	case sIDL:
@@ -189,16 +190,12 @@ func getPhysFootprint(pid int) (uint64, error) {
 }
 
 func getProcArgs(pid int, filter func(string) bool) ([]string, string, mapstr.M, error) {
-	mib := []int32{ctlKern, kernProcArgs2, int32(pid)}
-	argmax := uintptr(argMax)
-	buf := make([]byte, argmax)
-	err := sysctl(mib, &buf[0], &argmax, nil, 0)
+	buf, err := unix.SysctlRaw("kern.procargs2", pid)
 	if err != nil {
 		return nil, "", nil, fmt.Errorf("error in sysctl: %w", err)
 	}
 
 	bbuf := bytes.NewBuffer(buf)
-	bbuf.Truncate(int(argmax))
 
 	var argc int32                                    // raw buffer
 	_ = binary.Read(bbuf, binary.LittleEndian, &argc) // read length
@@ -263,19 +260,6 @@ func getProcArgs(pid int, filter func(string) bool) ([]string, string, mapstr.M,
 	}
 
 	return argv, exeName, envVars, envErr
-}
-
-func sysctl(mib []int32, old *byte, oldlen *uintptr,
-	newp *byte, newlen uintptr) (err error) {
-	p0 := unsafe.Pointer(&mib[0])
-	_, _, e1 := syscall.Syscall6(syscall.SYS___SYSCTL, uintptr(p0),
-		uintptr(len(mib)),
-		uintptr(unsafe.Pointer(old)), uintptr(unsafe.Pointer(oldlen)),
-		uintptr(unsafe.Pointer(newp)), newlen)
-	if e1 != 0 {
-		err = e1
-	}
-	return err
 }
 
 func FillMetricsRequiringMoreAccess(_ int, state ProcState) (ProcState, error) {

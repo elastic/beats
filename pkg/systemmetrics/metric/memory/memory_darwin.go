@@ -24,8 +24,6 @@ import (
 	"syscall"
 	"unsafe"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/elastic/beats/v7/pkg/opt"
 	"github.com/elastic/beats/v7/pkg/systemmetrics/internal/mach"
 	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/resolve"
@@ -51,8 +49,13 @@ func get(_ resolve.Resolver) (Memory, error) {
 		return Memory{}, fmt.Errorf("error getting VM info: %w", err)
 	}
 
-	// host_statistics reports counts in kernel pages, which are 16 KiB on Apple Silicon.
-	pageSize := uint64(unix.Getpagesize())
+	// host_statistics reports counts in kernel pages, which are 16 KiB on Apple
+	// Silicon. The user page size (Getpagesize) is 4 KiB under Rosetta, so it
+	// cannot be used here.
+	pageSize, err := mach.KernelPageSize()
+	if err != nil {
+		return Memory{}, fmt.Errorf("error getting kernel page size: %w", err)
+	}
 	kern := uint64(vmstat.InactiveCount) * pageSize
 	free := uint64(vmstat.FreeCount) * pageSize
 

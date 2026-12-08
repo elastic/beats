@@ -44,10 +44,6 @@ const (
 	sSLEEP = 3
 	sSTOP  = 4
 	sZOMB  = 5
-
-	kernProcArgs2 = 49      // KERN_PROCARGS2
-	ctlKern       = 1       // CTL_KERN
-	argMax        = 1048576 // ARG_MAX
 )
 
 // procBSDInfo mirrors struct proc_bsdinfo (136 bytes).
@@ -155,14 +151,4 @@ func pidTaskAllInfo(pid int, info *procTaskAllInfo) error {
 func pidRusageV0(pid int, info *rusageInfoV0Data) error {
 	_, err := procInfo(procInfoCallPIDRusage, pid, rusageInfoV0, 0, unsafe.Pointer(info), 0)
 	return err
-}
-
-// cString returns the NUL-terminated string at the start of b.
-func cString(b []byte) string {
-	for i, c := range b {
-		if c == 0 {
-			return string(b[:i])
-		}
-	}
-	return string(b)
 }

@@ -18,6 +18,7 @@
 package mach
 
 import (
+	"runtime"
 	"testing"
 	"unsafe"
 
@@ -44,17 +45,31 @@ func TestTimebaseInfo(t *testing.T) {
 	require.NoError(t, err, "TimebaseInfo failed")
 	assert.NotZero(t, tb.Numer, "numerator must be set")
 	assert.NotZero(t, tb.Denom, "denominator must be set")
+
+	// Under Rosetta mach_timebase_info reports 1/1, but kernel times are still
+	// in the Apple Silicon timebase.
+	if isTranslated() || runtime.GOARCH == "arm64" {
+		assert.Equal(t, appleSiliconTimebase, tb, "Apple Silicon timebase")
+	}
 }
 
 func TestFallbackTimebase(t *testing.T) {
-	apple := Timebase{Numer: 125, Denom: 3}
-	intel := Timebase{Numer: 1, Denom: 1}
-	assert.Equal(t, apple, fallbackTimebase("arm64", false), "native arm64")
-	assert.Equal(t, apple, fallbackTimebase("amd64", true), "amd64 under Rosetta")
-	assert.Equal(t, intel, fallbackTimebase("amd64", false), "native amd64")
+	assert.Equal(t, Timebase{Numer: 125, Denom: 3}, fallbackTimebase("arm64"), "native arm64")
+	assert.Equal(t, Timebase{Numer: 1, Denom: 1}, fallbackTimebase("amd64"), "native amd64")
 
-	// On a working system the fallback must agree with the real value.
-	tb, err := TimebaseInfo()
-	require.NoError(t, err, "TimebaseInfo failed")
-	assert.Equal(t, tb, FallbackTimebase(), "fallback should match the real timebase on this machine")
+	if runtime.GOARCH == "arm64" {
+		tb, err := TimebaseInfo()
+		require.NoError(t, err, "TimebaseInfo failed")
+		assert.Equal(t, tb, FallbackTimebase(), "fallback should match the real timebase on arm64")
+	}
+}
+
+func TestKernelPageSize(t *testing.T) {
+	size, err := KernelPageSize()
+	require.NoError(t, err, "KernelPageSize failed")
+	assert.GreaterOrEqual(t, size, uint64(4096), "page size")
+	assert.Zero(t, size&(size-1), "page size %d must be a power of two", size)
+	if runtime.GOARCH == "arm64" {
+		assert.Equal(t, uint64(16384), size, "Apple Silicon kernel pages are 16 KiB")
+	}
 }

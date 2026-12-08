@@ -65,6 +65,8 @@ type machFuncs struct {
 	timebaseInfo   func(info *Timebase) int32
 
 	host uint32
+	// kernelPageSize is the address of the vm_kernel_page_size variable.
+	kernelPageSize uintptr
 }
 
 var (
@@ -92,6 +94,10 @@ func load() (*machFuncs, error) {
 		purego.RegisterLibFunc(&funcs.timebaseInfo, lib, "mach_timebase_info")
 		// mach_host_self takes a new port reference on every call; fetch it once.
 		funcs.host = funcs.hostSelf()
+		funcs.kernelPageSize, err = purego.Dlsym(lib, "vm_kernel_page_size")
+		if err != nil {
+			loadErr = fmt.Errorf("resolving vm_kernel_page_size: %w", err)
+		}
 	})
 	if loadErr != nil {
 		return nil, loadErr
@@ -113,9 +119,37 @@ func HostVMStatistics() (VMStatistics, error) {
 	return data.VMStatistics, nil
 }
 
-// TimebaseInfo returns the Mach absolute-time to nanosecond ratio. The ratio is
-// 1/1 on Intel but 125/3 on Apple Silicon.
+// KernelPageSize returns the page size, in bytes, that host_statistics counts
+// are expressed in. It is 16 KiB on Apple Silicon. Unlike the user page size
+// (hw.pagesize, os.Getpagesize) it stays 16 KiB for amd64 processes running
+// under Rosetta, where the user page size is 4 KiB.
+func KernelPageSize() (uint64, error) {
+	f, err := load()
+	if err != nil {
+		return 0, err
+	}
+	// Dlsym returns the address of the variable; read it through a pointer to
+	// the uintptr to keep go vet's unsafe.Pointer checks happy.
+	size := **(**uint64)(unsafe.Pointer(&f.kernelPageSize))
+	if size == 0 {
+		return 0, fmt.Errorf("vm_kernel_page_size is 0")
+	}
+	return size, nil
+}
+
+// appleSiliconTimebase is the timebase of every Apple Silicon chip so far.
+var appleSiliconTimebase = Timebase{Numer: 125, Denom: 3}
+
+// TimebaseInfo returns the ratio that converts the absolute times reported by
+// the kernel (such as the CPU times from proc_info) to nanoseconds. It is 1/1
+// on Intel Macs and 125/3 on Apple Silicon.
+//
+// Under Rosetta mach_timebase_info reports 1/1, but the kernel still reports
+// times in the Apple Silicon timebase, so the real call cannot be used there.
 func TimebaseInfo() (Timebase, error) {
+	if isTranslated() {
+		return appleSiliconTimebase, nil
+	}
 	f, err := load()
 	if err != nil {
 		return Timebase{}, err
@@ -127,19 +161,22 @@ func TimebaseInfo() (Timebase, error) {
 	return tb, nil
 }
 
-// FallbackTimebase returns a best-effort timebase for when TimebaseInfo fails.
-// Intel Macs use 1/1 and Apple Silicon 125/3. A native arm64 process is on
-// Apple Silicon, and an amd64 one is too when running under Rosetta.
-func FallbackTimebase() Timebase {
-	// sysctl.proc_translated is 1 under Rosetta; the error is ignored because
-	// the sysctl does not exist on Intel Macs.
+// isTranslated reports whether this process runs under Rosetta.
+func isTranslated() bool {
+	// The sysctl does not exist on Intel Macs, so an error means not translated.
 	translated, _ := unix.SysctlUint32("sysctl.proc_translated")
-	return fallbackTimebase(runtime.GOARCH, translated == 1)
+	return translated == 1
 }
 
-func fallbackTimebase(goarch string, translated bool) Timebase {
-	if goarch == "arm64" || translated {
-		return Timebase{Numer: 125, Denom: 3}
+// FallbackTimebase returns a best-effort timebase for when TimebaseInfo fails,
+// based on the CPU architecture: a native arm64 process is on Apple Silicon.
+func FallbackTimebase() Timebase {
+	return fallbackTimebase(runtime.GOARCH)
+}
+
+func fallbackTimebase(goarch string) Timebase {
+	if goarch == "arm64" {
+		return appleSiliconTimebase
 	}
 	return Timebase{Numer: 1, Denom: 1}
 }
