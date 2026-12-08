@@ -927,7 +927,7 @@ type ingestTarget struct {
 	info             commonfile.ExtendedFileInfo
 }
 
-func (s *fileScanner) getIngestTarget(filename string, dirIsSymlink ...bool) (it ingestTarget, err error) {
+func (s *fileScanner) getIngestTarget(filename string, dirIsSymlink bool) (it ingestTarget, err error) {
 	if s.isFileExcluded(filename) {
 		return it, ignoredFileError(fmt.Sprintf("file %q is excluded from ingestion", filename))
 	}
@@ -959,15 +959,7 @@ func (s *fileScanner) getIngestTarget(filename string, dirIsSymlink ...bool) (it
 	it.leafSymlink = symlink
 
 	if !it.symlink {
-		if len(dirIsSymlink) > 0 {
-			it.symlink = dirIsSymlink[0]
-		} else {
-			_, isSymlink, evalErr := file.EvalSymlinkPath(filepath.Dir(it.filename))
-			if evalErr != nil {
-				return it, fmt.Errorf("failed to evaluate symlinks for %q: %w", it.filename, evalErr)
-			}
-			it.symlink = isSymlink
-		}
+		it.symlink = dirIsSymlink
 	}
 
 	if it.symlink {

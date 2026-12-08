@@ -1579,7 +1579,13 @@ func getFilesViaGlob(s *fileScanner) map[string]loginp.FileDescriptor {
 			}
 			uniqueFiles[filename] = struct{}{}
 
-			it, err := s.getIngestTarget(filename)
+			_, dirIsSymlink, err := inputfile.EvalSymlinkPath(filepath.Dir(filename))
+			if err != nil {
+				s.log.Debugf("cannot evaluate symlinks for %q: %s", filename, err)
+				continue
+			}
+
+			it, err := s.getIngestTarget(filename, dirIsSymlink)
 			if err != nil {
 				if !errors.Is(err, errFileEmpty) {
 					s.log.Debugf("cannot create an ingest target for file %q: %s", filename, err)
@@ -3117,7 +3123,7 @@ func TestGetIngestTarget(t *testing.T) {
 		s, err := newFileScanner(logp.NewNopLogger(), []string{filepath.Join(dir, "*.log")}, cfg, CompressionNone)
 		require.NoError(t, err)
 
-		_, err = s.getIngestTarget(filename)
+		_, err = s.getIngestTarget(filename, false)
 		require.ErrorIs(t, err, errFileEmpty)
 	})
 
@@ -3138,7 +3144,7 @@ func TestGetIngestTarget(t *testing.T) {
 		s, err := newFileScanner(logp.NewNopLogger(), []string{filepath.Join(dir, "*.log")}, cfg, CompressionNone)
 		require.NoError(t, err)
 
-		_, err = s.getIngestTarget(link)
+		_, err = s.getIngestTarget(link, false)
 		require.ErrorIs(t, err, errFileEmpty)
 	})
 
@@ -3232,7 +3238,13 @@ func TestGetIngestTarget(t *testing.T) {
 		require.NoError(t, err)
 
 		expectedPath := filepath.Join(symlinkBase, "sub", "app.log")
-		it, err := s.getIngestTarget(expectedPath)
+		assert.Contains(
+			t,
+			s.GetFiles(loginp.FileScanOptions{}).Files,
+			expectedPath,
+			"walk must find file under symlinked baseDir when symlinks are enabled",
+		)
+		it, err := s.getIngestTarget(expectedPath, true)
 		require.NoError(t, err, "getIngestTarget must succeed when symlinks are enabled")
 		assert.True(
 			t,
@@ -3241,7 +3253,7 @@ func TestGetIngestTarget(t *testing.T) {
 		)
 
 		s.cfg.Symlinks = false
-		_, err = s.getIngestTarget(expectedPath)
+		_, err = s.getIngestTarget(expectedPath, true)
 		assert.ErrorContains(
 			t,
 			err,
@@ -3352,7 +3364,7 @@ func TestToFileDescriptor_TooSmallFile_NoFileOpen(t *testing.T) {
 
 	s, err := newFileScanner(logp.NewNopLogger(), []string{filename}, cfg, CompressionNone)
 	require.NoError(t, err, "failed to create scanner")
-	it, err := s.getIngestTarget(filename)
+	it, err := s.getIngestTarget(filename, false)
 	require.NoError(t, err, "getIngestTarget should succeed")
 
 	// Remove read permissions - if file is opened, we'll get permission denied
@@ -3402,7 +3414,7 @@ func TestToFileDescriptor_GrowingLifecycle(t *testing.T) {
 
 	// --- Step 1: small file (200 bytes < 1024) ---
 	writeFile(t, 200)
-	it, err := s.getIngestTarget(filename)
+	it, err := s.getIngestTarget(filename, false)
 	require.NoError(t, err, "getIngestTarget failed")
 
 	fd1, err := s.toFileDescriptor(&it)
@@ -3417,7 +3429,7 @@ func TestToFileDescriptor_GrowingLifecycle(t *testing.T) {
 
 	// --- Step 2: file grows past threshold (1500 bytes >= 1024) ---
 	writeFile(t, 1500)
-	it, err = s.getIngestTarget(filename)
+	it, err = s.getIngestTarget(filename, false)
 	require.NoError(t, err, "getIngestTarget failed")
 
 	fd2, err := s.toFileDescriptor(&it)
@@ -3445,7 +3457,7 @@ func TestToFileDescriptor_GrowingLifecycle(t *testing.T) {
 		"step 2: prev raw-hex must be a prefix of the completed Raw")
 
 	// --- Step 3: same file, second scan still at threshold ---
-	it, err = s.getIngestTarget(filename)
+	it, err = s.getIngestTarget(filename, false)
 	require.NoError(t, err, "getIngestTarget failed")
 
 	fd3, err := s.toFileDescriptor(&it)
@@ -3464,7 +3476,7 @@ func TestToFileDescriptor_GrowingLifecycle(t *testing.T) {
 
 	// --- Step 4: file truncated back below threshold ---
 	writeFile(t, 100)
-	it, err = s.getIngestTarget(filename)
+	it, err = s.getIngestTarget(filename, false)
 	require.NoError(t, err, "getIngestTarget failed")
 
 	fd4, err := s.toFileDescriptor(&it)
@@ -3683,7 +3695,7 @@ func BenchmarkToFileDescriptor(b *testing.B) {
 	s, err := newFileScanner(logp.NewNopLogger(), paths, cfg, CompressionNone)
 	require.NoError(b, err)
 
-	it, err := s.getIngestTarget(filename)
+	it, err := s.getIngestTarget(filename, false)
 	require.NoError(b, err)
 
 	for i := 0; i < b.N; i++ {

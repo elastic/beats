@@ -224,7 +224,7 @@ func TestFileWatcherRenameBeforeFingerprintOpen(t *testing.T) {
 	require.NoError(t, err, "create scanner")
 	w := trackedWatcher(t, s, oldPath)
 
-	it, err := s.getIngestTarget(oldPath)
+	it, err := s.getIngestTarget(oldPath, false)
 	require.NoError(t, err, "stat must succeed before the rename")
 	require.NoError(t, os.Rename(oldPath, newPath), "rename before opening for fingerprinting")
 	_, err = s.toFileDescriptor(&it)
