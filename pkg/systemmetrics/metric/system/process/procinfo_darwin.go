@@ -116,7 +116,9 @@ type rusageInfoV0Data struct {
 }
 
 func procInfo(call, pid, flavor int, arg uint64, buf unsafe.Pointer, size int) (int, error) {
-	r, _, errno := unix.Syscall6(unix.SYS_PROC_INFO,
+	// x/sys deprecates the SYS_ constants in favour of libSystem wrappers, but
+	// those do not return errno without cgo, which the callers rely on.
+	r, _, errno := unix.Syscall6(unix.SYS_PROC_INFO, //nolint:staticcheck // see above
 		uintptr(call), uintptr(pid), uintptr(flavor), uintptr(arg),
 		uintptr(buf), uintptr(size))
 	if errno != 0 {

@@ -34,7 +34,6 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/pkg/opt"
 	"github.com/elastic/beats/v7/pkg/systemmetrics/internal/mach"
@@ -60,7 +59,7 @@ func (procStats *Stats) FetchPids() (ProcsMap, []ProcState, error) {
 	}
 
 	var pid int32
-	num := int(n) / binary.Size(pid)
+	num := n / binary.Size(pid)
 
 	bbuf := bytes.NewBuffer(buf)
 
@@ -128,23 +127,23 @@ func GetInfoForPid(_ resolve.Resolver, pid int) (ProcState, error) {
 	}
 
 	// grab memory info + process time while we have it from struct_proc_taskallinfo
-	status.Memory.Size = opt.UintWith(uint64(info.Task.VirtualSize))
-	status.Memory.Rss.Bytes = opt.UintWith(uint64(info.Task.ResidentSize))
+	status.Memory.Size = opt.UintWith(info.Task.VirtualSize)
+	status.Memory.Rss.Bytes = opt.UintWith(info.Task.ResidentSize)
 
-	status.CPU.User.Ticks = opt.UintWith(machTimeToMs(uint64(info.Task.TotalUser)))
-	status.CPU.System.Ticks = opt.UintWith(machTimeToMs(uint64(info.Task.TotalSystem)))
+	status.CPU.User.Ticks = opt.UintWith(machTimeToMs(info.Task.TotalUser))
+	status.CPU.System.Ticks = opt.UintWith(machTimeToMs(info.Task.TotalSystem))
 	status.CPU.Total.Ticks = opt.UintWith(opt.SumOptUint(status.CPU.User.Ticks, status.CPU.System.Ticks))
-	status.CPU.StartTime = unixTimeMsToTime((uint64(info.BSD.StartTvsec) * 1000) + (uint64(info.BSD.StartTvusec) / 1000))
+	status.CPU.StartTime = unixTimeMsToTime((info.BSD.StartTvsec * 1000) + (info.BSD.StartTvusec / 1000))
 
 	return status, nil
 }
 
 // machTimebase converts Mach absolute-time units to nanoseconds. The ratio is
-// 1/1 on Intel but 125/3 on Apple Silicon.
+// 1/1 on Intel but 125/3 on Apple Silicon. It is resolved on first use. If it
+// cannot be read, the ratio is derived from the CPU architecture.
 var machTimebase = sync.OnceValue(func() mach.Timebase {
 	tb, err := mach.TimebaseInfo()
 	if err != nil {
-		logp.NewLogger("process").Warnf("Reading the Mach timebase failed, process CPU times may be wrong: %v", err)
 		return mach.FallbackTimebase()
 	}
 	return tb

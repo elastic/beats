@@ -52,9 +52,9 @@ func TestPidTaskAllInfoSelf(t *testing.T) {
 	var info procTaskAllInfo
 	require.NoError(t, pidTaskAllInfo(os.Getpid(), &info), "reading task info for own pid")
 
-	assert.Equal(t, uint32(os.Getpid()), info.BSD.Pid, "pid")
-	assert.Equal(t, uint32(os.Getppid()), info.BSD.Ppid, "ppid")
-	assert.Equal(t, uint32(os.Getuid()), info.BSD.UID, "uid")
+	assert.EqualValues(t, os.Getpid(), info.BSD.Pid, "pid")
+	assert.EqualValues(t, os.Getppid(), info.BSD.Ppid, "ppid")
+	assert.EqualValues(t, os.Getuid(), info.BSD.UID, "uid")
 	assert.NotEmpty(t, unix.ByteSliceToString(info.BSD.Comm[:]), "process name")
 	assert.NotZero(t, info.BSD.StartTvsec, "start time")
 	assert.NotZero(t, info.Task.ResidentSize, "resident size")
@@ -83,10 +83,10 @@ func TestListPIDs(t *testing.T) {
 	require.NoError(t, err, "listing pids")
 	require.Positive(t, n, "bytes returned")
 
-	self := int32(os.Getpid())
+	self := os.Getpid()
 	found := false
 	for i := 0; i+4 <= n; i += 4 {
-		if *(*int32)(unsafe.Pointer(&buf[i])) == self {
+		if int(*(*int32)(unsafe.Pointer(&buf[i]))) == self {
 			found = true
 			break
 		}
@@ -109,6 +109,6 @@ func TestSelfCPUTimeUnits(t *testing.T) {
 	var info procTaskAllInfo
 	require.NoError(t, pidTaskAllInfo(os.Getpid(), &info), "reading task info for own pid")
 	ms := machTimeToMs(info.Task.TotalUser)
-	assert.GreaterOrEqual(t, ms, uint64(burn.Milliseconds()/2),
+	assert.GreaterOrEqual(t, ms, uint64(burn/2/time.Millisecond),
 		"user CPU time %dms is far below the %v spent spinning", ms, burn)
 }
