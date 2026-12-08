@@ -35,7 +35,6 @@ import (
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/libbeat/tests/resources"
 	"github.com/elastic/beats/v7/pkg/logp/logptest"
-	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 const (
@@ -1525,7 +1524,7 @@ func newHarvesterRunnerOn(
 		testOpenStore(t, "test", nil),
 		nil, // ackCH: the fake sessions never publish, so no ACKs are produced
 		ident,
-		NewMetrics(monitoring.NewRegistry(), logger),
+		testMetrics(t),
 		"test-input",
 		eof,
 		DefaultBackoffConfig(),

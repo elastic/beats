@@ -544,7 +544,6 @@ func testFilestream(t *testing.T, closer closerConfig) *filestream {
 }
 
 func testMetrics(tb testing.TB) *loginp.Metrics {
-	tb.Helper()
 	m := loginp.NewMetrics(monitoring.NewRegistry(), logp.NewNopLogger())
 	tb.Cleanup(m.Cleanup)
 	return m
