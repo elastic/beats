@@ -71,7 +71,7 @@ The input reports a degraded status until a full synchronization lists entities 
 If every entity of a kind was removed on purpose, the input doesn't report them as deleted. To remove them, use one of these approaches:
 
 * Remove all but one entity, let a full synchronization run, and then remove the last one. A kind with a single entity is allowed to come back empty.
-* Start again from empty state. Stop Filebeat, delete the input's state file (refer to [`id`](#_id_entity_analytics)), and start Filebeat again. The next full synchronization reports every entity as discovered and reports no deletions.
+* If state is stored on local disk, start again from empty state. Stop Filebeat, delete the input's state file (refer to [`id`](#_id_entity_analytics)), and start Filebeat again. The next full synchronization reports every entity as discovered and reports no deletions.
 
 For every provider, the input reports the same [metrics](#_metrics_6) as the legacy implementation, with the same `input` value, for example `entity-analytics-okta`. A synchronization that fails or is incomplete is counted in `sync_error` or `update_error`.
 
@@ -1692,7 +1692,7 @@ The Okta provider retries a request that fails with a server error, a 429 (Too M
 
 The Okta provider also retries OAuth2 token requests in the same way, except that it doesn't retry a 4xx response other than 429, for example for wrong credentials. Token requests share a limit of 10 retries in any five minutes.
 
-The Azure Active Directory provider retries Microsoft Graph and token requests in the same way, with waits of 1, 2, 4 and 8 seconds between attempts. After a 401 (Unauthorized) response, it gets a new token and tries the request once more. Requests for device owners share a limit of 20 retries in any five minutes, across all devices. When an MFA, sign-in activity or device owner request still fails, the user or device is published without that data and the synchronization is incomplete.
+The Azure Active Directory provider retries Microsoft Graph and token requests in the same way, with waits of 1, 2, 4 and 8 seconds between attempts. After a 401 (Unauthorized) response, it gets a new token and tries the request once more. Requests for device owners and registered users share a limit of 20 retries in any five minutes, across all devices. When an MFA, sign-in activity, device owner or registered user request still fails, the user or device is published without that data and the synchronization is incomplete.
 
 The Jamf provider retries token and computer requests in the same way. Each attempt gets a new token if the current one is about to expire, because a long wait after a 429 response can outlast a Jamf token.
 
