@@ -59,14 +59,12 @@ func scanDuringChange(s *fileScanner, around func(path string, process func())) 
 
 // watchScan feeds one scan result through the watcher's event logic.
 func watchScan(t *testing.T, w *testWatcher, result loginp.ScanResults) []loginp.FSEvent {
-	t.Helper()
 	w.scanner = &queuedScanner{scans: []scanResult{{
 		files:        result.Files,
 		unobservable: result.Unobservable,
 		vanished:     result.Vanished,
 	}}}
 	metrics := testMetrics(t)
-	defer metrics.Cleanup()
 	w.watch(context.Background(), metrics, 0, time.Time{})
 	return drainPendingFSEvents(w.events)
 }
