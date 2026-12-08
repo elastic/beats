@@ -55,6 +55,8 @@ func BenchmarkIdleResourceFootprint(b *testing.B) {
 	}
 }
 
+var idleFootprintWarmup sync.Once
+
 func benchmarkFilestreamIdleFootprint(b *testing.B, fileCount, linesPerFile int) {
 	logger := logp.NewNopLogger()
 
@@ -79,8 +81,8 @@ paths:
 	require.NoError(b, err)
 
 	var gPerFile, bytesPerFile, heapMiB float64
-	for i := 0; i < b.N; i++ {
-		// A fresh store each iteration so the fleet is re-read from offset 0.
+	measure := func() {
+		// A fresh store each run so the fleet is re-read from offset 0.
 		p := Plugin(logger, createTestStore(b))
 		//nolint:errcheck // Close is a cleanup function and never returns an error
 		b.Cleanup(p.Manager.(*filestreamInputManager).Close)
@@ -96,6 +98,8 @@ paths:
 			Logger:          logger,
 		}
 
+		// Two GCs: objects in a sync.Pool survive the first.
+		runtime.GC()
 		runtime.GC()
 		baseGoroutines := runtime.NumGoroutine()
 		var base runtime.MemStats
@@ -135,6 +139,14 @@ paths:
 			b.Fatal("input did not stop after cancellation")
 		}
 		require.NoError(b, runErr)
+	}
+
+	// Go never frees the OS threads it starts during the first run in a process,
+	// so discard that run to keep their heap out of the per-file cost.
+	idleFootprintWarmup.Do(measure)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		measure()
 	}
 
 	b.ReportMetric(gPerFile, "goroutines/file")
