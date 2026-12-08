@@ -202,7 +202,8 @@ func TestUnderAnyPrefix(t *testing.T) {
 // startTestWatcher runs fw in a background goroutine with test-scoped metrics
 // and registers cleanup to stop the watcher and wait for it to exit before
 // metrics cleanup and TempDir removal run.
-func startTestWatcher(t *testing.T, ctx context.Context, cancel context.CancelFunc, fw *testWatcher) <-chan struct{} {
+func startTestWatcher(t *testing.T, ctx context.Context, fw *testWatcher) <-chan struct{} {
+	ctx, cancel := context.WithCancel(ctx)
 	metrics := testMetrics(t)
 	runDone := make(chan struct{})
 	go func() {
@@ -237,7 +238,7 @@ scanner:
 	logger := logptest.NewFileLogger(t, filepath.Join("..", "..", "build", "integration-tests"))
 	fw := createWatcherWithConfig(t, logger.Logger, paths, cfgStr)
 
-	startTestWatcher(t, ctx, cancel, fw)
+	startTestWatcher(t, ctx, fw)
 
 	t.Run("detects a new file", func(t *testing.T) {
 		basename := "created.log"
@@ -386,7 +387,7 @@ scanner:
 
 		logger := logptest.NewFileLogger(t, filepath.Join("../", "../", "build", "integration-tests"))
 		fw := createWatcherWithConfig(t, logger.Logger, paths, cfgStr)
-		startTestWatcher(t, ctx, cancel, fw)
+		startTestWatcher(t, ctx, fw)
 
 		basename := "created.log"
 		filename := filepath.Join(dir, basename)
@@ -421,7 +422,7 @@ scanner:
 
 		logger := logptest.NewFileLogger(t, filepath.Join("../", "../", "build", "integration-tests"))
 		fw := createWatcherWithConfig(t, logger.Logger, paths, cfgStr)
-		startTestWatcher(t, ctx, cancel, fw)
+		startTestWatcher(t, ctx, fw)
 
 		basename := "created.log"
 		filename := filepath.Join(dir, basename)
@@ -461,7 +462,7 @@ scanner:
 		defer cancel()
 
 		fw := createWatcherWithConfig(t, logptest.NewTestingLogger(t, ""), paths, cfgStr)
-		startTestWatcher(t, ctx, cancel, fw)
+		startTestWatcher(t, ctx, fw)
 
 		basename := "created.log"
 		filename := filepath.Join(dir, basename)
@@ -500,7 +501,7 @@ scanner:
 
 		logger := logptest.NewFileLogger(t, filepath.Join("../", "../", "build", "integration-tests"))
 		fw := createWatcherWithConfig(t, logger.Logger, paths, cfgStr)
-		startTestWatcher(t, ctx, cancel, fw)
+		startTestWatcher(t, ctx, fw)
 
 		basename := "created.log"
 		filename := filepath.Join(dir, basename)
@@ -563,7 +564,7 @@ scanner:
 		// in-memory log buffer. The buffer returned by logp.NewInMemoryLocal
 		// is goroutine safe for writes only — reading it concurrently with
 		// watcher logging triggers the race detector.
-		runDone := startTestWatcher(t, ctx, cancel, fw)
+		runDone := startTestWatcher(t, ctx, fw)
 
 		expectedEvents := []loginp.FSEvent{
 			{
