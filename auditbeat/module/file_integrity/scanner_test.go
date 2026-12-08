@@ -166,7 +166,11 @@ func TestScanner(t *testing.T) {
 }
 
 func setupTestDir(t *testing.T) string {
-	dir := t.TempDir()
+	// Resolve symlinks and 8.3 short paths (macOS /var -> /private/var, Windows TMP) to match scanner.scan().
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err, "resolving test dir symlinks must succeed")
+	dir, err = filepath.Abs(dir)
+	require.NoError(t, err, "resolving test dir absolute path must succeed")
 
 	if err := os.WriteFile(filepath.Join(dir, "a"), []byte("file a"), 0o600); err != nil {
 		t.Fatal(err)

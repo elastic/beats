@@ -462,10 +462,10 @@ func TestEventReaderStopsWhenEventChannelFull(t *testing.T) {
 	// The blocked send cannot be observed directly, give the producer time
 	// to pick the next event and block on the full channel.
 	time.Sleep(200 * time.Millisecond)
-	require.Equal(
+	require.Len(
 		t,
+		events,
 		cap(events),
-		len(events),
 		"event channel must still be full before shutdown",
 	)
 
