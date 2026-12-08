@@ -45,12 +45,12 @@ func TestParserBufferedFlusher(t *testing.T) {
 		return NewParser(src, cfg, logptest.NewTestingLogger(t, ""))
 	}
 
-	for _, tc := range []struct {
-		mode   Mode
-		parsed bool
-	}{{ModeParse, true}, {ModeNone, false}} {
-		t.Run(string(tc.mode), func(t *testing.T) {
-			p := newParser(tc.mode)
+	for _, mode := range []Mode{
+		ModeParse,
+		ModeNone,
+	} {
+		t.Run(string(mode), func(t *testing.T) {
+			p := newParser(mode)
 			pending, dl := reader.PendingDeadline(p)
 			assert.True(t, pending, "pending message of wrapped reader")
 			assert.Equal(t, deadline, dl, "deadline of wrapped reader")
@@ -62,8 +62,8 @@ func TestParserBufferedFlusher(t *testing.T) {
 			assert.Equal(t, len(line)+1, msg.Bytes, "bytes")
 
 			v, parsed := auditdLogField(msg.Fields, "syscall")
-			assert.Equal(t, tc.parsed, parsed, "flushed message parsed only in parse mode")
-			if tc.parsed {
+			assert.Equal(t, mode == ModeParse, parsed, "flushed message parsed only in parse mode")
+			if mode == ModeParse {
 				assert.Equal(t, "execve", v, "auditd.log.syscall")
 				assert.Equal(t, int64(1485893834), msg.Ts.Unix(), "timestamp")
 			}
