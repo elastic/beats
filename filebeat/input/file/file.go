@@ -56,7 +56,9 @@ func EvalSymlinkPath(path string) (string, bool, error) {
 
 func hasSymlinkComponent(path string) (bool, error) {
 	volLen := len(filepath.VolumeName(path))
-	for cur := filepath.Clean(path); len(cur) > volLen; {
+	cur := filepath.Clean(path)
+	parent := filepath.Dir(cur)
+	for len(cur) > volLen {
 		if IsExemptSystemSymlink(cur) {
 			break
 		}
@@ -67,11 +69,16 @@ func hasSymlinkComponent(path string) (bool, error) {
 		if fi.Mode()&os.ModeSymlink != 0 {
 			return true, nil
 		}
-		parent := filepath.Dir(cur)
 		if parent == cur {
 			break
 		}
-		cur = parent
+		nextParent := filepath.Dir(parent)
+		// A filesystem root ("/", "C:\", "\\server\share\", ".") cannot be a
+		// symlink, and the child Lstat above already verified it exists.
+		if nextParent == parent {
+			break
+		}
+		cur, parent = parent, nextParent
 	}
 	return false, nil
 }

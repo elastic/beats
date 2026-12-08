@@ -81,6 +81,17 @@ func TestEvalSymlinkPath(t *testing.T) {
 		resolved,
 		"resolved path must match symlink target",
 	)
+
+	root := filepath.VolumeName(base) + string(filepath.Separator)
+	resolved, isSymlink, err = EvalSymlinkPath(root)
+	require.NoError(t, err, "EvalSymlinkPath must succeed on filesystem root")
+	assert.False(t, isSymlink, "filesystem root must not be flagged as symlink")
+	assert.Equal(t, root, resolved, "filesystem root must be returned unchanged")
+
+	missing := filepath.Join(base, "does-not-exist.log")
+	_, isSymlink, err = EvalSymlinkPath(missing)
+	require.ErrorIs(t, err, os.ErrNotExist, "missing path must return ErrNotExist")
+	assert.False(t, isSymlink, "missing path must not be flagged as symlink")
 }
 
 func TestIsExemptSystemSymlink(t *testing.T) {
