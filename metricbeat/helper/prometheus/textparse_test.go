@@ -18,6 +18,7 @@
 package prometheus
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -805,6 +806,198 @@ http_server_requests_seconds_created{exception="None",uri="/actuator/prometheus"
 		t.Fatalf("ParseMetricFamilies for content type %s returned an error.", ContentTypeTextFormat)
 	}
 	require.ElementsMatch(t, expected, result)
+}
+
+var summaryAndHistogramContentTypes = []struct {
+	name        string
+	contentType string
+	eof         string
+}{
+	{"prometheus", ContentTypeTextFormat, ""},
+	{"openmetrics", OpenMetricsType, "# EOF\n"},
+}
+
+func TestSummaryWithoutSum(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		expected *Summary
+	}{
+		{
+			name: "count and quantiles",
+			input: `# TYPE rpc_duration_seconds summary
+rpc_duration_seconds{quantile="0.5"} 2
+rpc_duration_seconds{quantile="0.95"} 5
+rpc_duration_seconds_count 100
+rpc_duration_seconds_total 7
+`,
+			expected: &Summary{
+				SampleCount: new(float64(100)),
+				Quantile: []*Quantile{
+					{Quantile: new(0.5), Value: new(float64(2))},
+					{Quantile: new(0.95), Value: new(float64(5))},
+				},
+			},
+		},
+		{
+			name: "quantiles only",
+			input: `# TYPE rpc_duration_seconds summary
+rpc_duration_seconds{quantile="0.5"} 2
+`,
+			expected: &Summary{
+				Quantile: []*Quantile{
+					{Quantile: new(0.5), Value: new(float64(2))},
+				},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		for _, ct := range summaryAndHistogramContentTypes {
+			t.Run(tt.name+"/"+ct.name, func(t *testing.T) {
+				expected := []*MetricFamily{
+					{
+						Name: new("rpc_duration_seconds"),
+						Type: "summary",
+						Metric: []*OpenMetric{
+							{
+								Label:   []*labels.Label{},
+								Name:    new("rpc_duration_seconds"),
+								Summary: tt.expected,
+							},
+						},
+					},
+				}
+
+				result, err := ParseMetricFamilies([]byte(tt.input+ct.eof), ct.contentType, time.Now(), nil)
+				require.NoError(t, err, "ParseMetricFamilies returned an error")
+				assert.ElementsMatch(t, expected, result, "summary without _sum must be kept with its count and quantiles")
+			})
+		}
+	}
+}
+
+func TestHistogramWithoutSum(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		expected *Histogram
+	}{
+		{
+			name: "count and buckets",
+			input: `# TYPE http_request_duration_seconds histogram
+http_request_duration_seconds_bucket{le="0.1"} 1
+http_request_duration_seconds_bucket{le="+Inf"} 3
+http_request_duration_seconds_count 3
+`,
+			expected: &Histogram{
+				SampleCount: new(float64(3)),
+				Bucket: []*Bucket{
+					{UpperBound: new(0.1), CumulativeCount: new(float64(1))},
+					{UpperBound: new(math.Inf(1)), CumulativeCount: new(float64(3))},
+				},
+			},
+		},
+		{
+			name: "buckets only",
+			input: `# TYPE http_request_duration_seconds histogram
+http_request_duration_seconds_bucket{le="+Inf"} 3
+`,
+			expected: &Histogram{
+				Bucket: []*Bucket{
+					{UpperBound: new(math.Inf(1)), CumulativeCount: new(float64(3))},
+				},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		for _, ct := range summaryAndHistogramContentTypes {
+			t.Run(tt.name+"/"+ct.name, func(t *testing.T) {
+				expected := []*MetricFamily{
+					{
+						Name: new("http_request_duration_seconds"),
+						Type: "histogram",
+						Metric: []*OpenMetric{
+							{
+								Label:     []*labels.Label{},
+								Name:      new("http_request_duration_seconds"),
+								Histogram: tt.expected,
+							},
+						},
+					},
+				}
+
+				result, err := ParseMetricFamilies([]byte(tt.input+ct.eof), ct.contentType, time.Now(), nil)
+				require.NoError(t, err, "ParseMetricFamilies returned an error")
+				assert.ElementsMatch(t, expected, result, "histogram without _sum must be kept with its count and buckets")
+			})
+		}
+	}
+}
+
+func TestSummaryAndHistogramLabelsExcludeQuantileAndLe(t *testing.T) {
+	input := `# TYPE rpc_duration_seconds summary
+rpc_duration_seconds_sum{service="a"} 3
+rpc_duration_seconds_count{service="a"} 2
+rpc_duration_seconds{service="a",quantile="0.5"} 1
+rpc_duration_seconds_sum{service="b"} 6
+rpc_duration_seconds_count{service="b"} 4
+rpc_duration_seconds{service="b",quantile="0.5"} 2
+# TYPE http_request_duration_seconds histogram
+http_request_duration_seconds_sum{service="a"} 3
+http_request_duration_seconds_count{service="a"} 2
+http_request_duration_seconds_bucket{service="a",le="+Inf"} 2
+`
+	expected := []*MetricFamily{
+		{
+			Name: new("rpc_duration_seconds"),
+			Type: "summary",
+			Metric: []*OpenMetric{
+				{
+					Label: []*labels.Label{{Name: "service", Value: "a"}},
+					Name:  new("rpc_duration_seconds"),
+					Summary: &Summary{
+						SampleCount: new(float64(2)),
+						SampleSum:   new(float64(3)),
+						Quantile:    []*Quantile{{Quantile: new(0.5), Value: new(float64(1))}},
+					},
+				},
+				{
+					Label: []*labels.Label{{Name: "service", Value: "b"}},
+					Name:  new("rpc_duration_seconds"),
+					Summary: &Summary{
+						SampleCount: new(float64(4)),
+						SampleSum:   new(float64(6)),
+						Quantile:    []*Quantile{{Quantile: new(0.5), Value: new(float64(2))}},
+					},
+				},
+			},
+		},
+		{
+			Name: new("http_request_duration_seconds"),
+			Type: "histogram",
+			Metric: []*OpenMetric{
+				{
+					Label: []*labels.Label{{Name: "service", Value: "a"}},
+					Name:  new("http_request_duration_seconds"),
+					Histogram: &Histogram{
+						SampleCount: new(float64(2)),
+						SampleSum:   new(float64(3)),
+						Bucket:      []*Bucket{{UpperBound: new(math.Inf(1)), CumulativeCount: new(float64(2))}},
+					},
+				},
+			},
+		},
+	}
+
+	for _, ct := range summaryAndHistogramContentTypes {
+		t.Run(ct.name, func(t *testing.T) {
+			result, err := ParseMetricFamilies([]byte(input+ct.eof), ct.contentType, time.Now(), nil)
+			require.NoError(t, err, "ParseMetricFamilies returned an error")
+			assert.ElementsMatch(t, expected, result, "series labels must not include the per-sample quantile or le label")
+		})
+	}
 }
 
 func TestGaugeHistogramOpenMetrics(t *testing.T) {
