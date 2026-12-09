@@ -1,0 +1,9 @@
+kind: feature
+summary: Add Kibana API response fixtures and a capture script for the upcoming `autoops_kibana` Metricbeat module.
+description: |
+  The fixtures in `x-pack/metricbeat/module/autoops_kibana/_meta/test` are real
+  `/api/status` and `/api/stats` responses captured from Kibana 8.0.1, 8.7.1 and
+  9.6.0 running against Elasticsearch of the same version. `capture.sh` in the same
+  directory produces them, and the README there records the source of each file.
+  They only feed tests; this change adds no module code.
+component: metricbeat
