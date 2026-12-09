@@ -30,8 +30,8 @@ var (
 	testPoint = &PointSpec{Name: "test.value", Unit: "1", Kind: Gauge}
 	// metricsets of the module that return one point and request nothing
 	testNames = []string{"test_1", "test_2", "test_3", "test_4", "test_5", "test_6"}
-	// the next Fetch of panics_once panics when it is set
-	injectPanic atomic.Bool
+	// the next Fetch of panics_once panics, and of malformed_once returns a point that Build panics on, when set
+	injectPanic, injectMalformed atomic.Bool
 )
 
 // The module package registers the module, but it imports this package, so a
@@ -51,6 +51,13 @@ func init() {
 	Register(Spec{Name: "panics_once", Floor: floor, Fetch: func(ctx context.Context, m *MetricSet, i InstanceInfo) ([]Point, Disposition, Reason) {
 		if injectPanic.Swap(false) {
 			panic("injected")
+		}
+		return ok(ctx, m, i)
+	}})
+	Register(Spec{Name: "malformed_once", Floor: floor, Fetch: func(ctx context.Context, m *MetricSet, i InstanceInfo) ([]Point, Disposition, Reason) {
+		if injectMalformed.Swap(false) {
+			// Attrs is shorter than AttrKeys.
+			return []Point{{Spec: &PointSpec{Name: "test.malformed", Unit: "1", Kind: Gauge, AttrKeys: []string{"k"}}}}, "", ""
 		}
 		return ok(ctx, m, i)
 	}})
@@ -161,20 +168,32 @@ func TestIdentityFaultsGiveOneStatusPointPerBoundary(t *testing.T) {
 }
 
 func TestPanicGivesAStatusPointAndTheNextFetchWorks(t *testing.T) {
-	var requests atomic.Int32
-	srv := statusServer(t, 200, fixture(t, "status.healthy.8.7.1.json"), &requests)
-	m := newMetricSets(t, map[string]any{"metricsets": []string{"panics_once"}, "hosts": []string{srv.URL}})[0]
+	for _, tc := range []struct {
+		name      string
+		metricset string
+		inject    *atomic.Bool
+	}{
+		{"Spec.Fetch panics", "panics_once", &injectPanic},
+		{"Build panics on a point that does not fit its spec", "malformed_once", &injectMalformed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			srv := statusServer(t, 200, fixture(t, "status.healthy.8.7.1.json"), &requests)
+			m := newMetricSets(t, map[string]any{"metricsets": []string{tc.metricset}, "hosts": []string{srv.URL}})[0]
 
-	injectPanic.Store(true)
-	events := fetchAt(t, testTime, m)
-	require.Len(t, events, 1)
-	requireStatus(t, events[0], "panics_once", DispositionObservationUnavailable, ReasonPanic)
+			tc.inject.Store(true)
+			events := fetchAt(t, testTime, m)
+			require.Len(t, events, 1)
+			assert.Equal(t, testTime, events[0].Timestamp)
+			requireStatus(t, events[0], tc.metricset, DispositionObservationUnavailable, ReasonPanic)
 
-	events = fetchAt(t, testTime.Add(bucketInterval), m)
-	require.Len(t, events, 1)
-	_, metrics := decodeEvent(t, events[0])
-	require.Len(t, metrics, 1)
-	assert.Equal(t, "test.value", metrics[0].Name)
+			events = fetchAt(t, testTime.Add(bucketInterval), m)
+			require.Len(t, events, 1)
+			_, metrics := decodeEvent(t, events[0])
+			require.Len(t, metrics, 1)
+			assert.Equal(t, "test.value", metrics[0].Name)
+		})
+	}
 }
 
 func TestRoleGate(t *testing.T) {
