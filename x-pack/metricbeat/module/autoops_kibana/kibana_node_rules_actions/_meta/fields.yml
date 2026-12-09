@@ -1,0 +1,6 @@
+- name: kibana_node_rules_actions
+  type: group
+  release: beta
+  description: >
+    Rule and action runs of a Kibana process. Its metrics are in `autoops_kibana.otlp`.
+  fields: []
