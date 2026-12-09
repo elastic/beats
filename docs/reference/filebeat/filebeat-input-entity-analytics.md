@@ -1147,7 +1147,7 @@ Updates are tracked by the provider by retaining a record of the time of the las
 From 9.5.8 and 9.6.1, with `use_minimal_state: false`:
 
 * A request that fails with a server error or a network error is retried as the [`request.retry`](#_okta_request_retry_max_attempts) settings say, with API token and OAuth2 authentication alike. OAuth2 token requests are also retried after a 429 (Too Many Requests) response, and share a limit of 10 retries in any five minutes.
-* An API request that receives a 429 response waits until the rate limit resets, as the `X-Rate-Limit-Reset` response header says, up to 30 minutes, also when `limit_fixed` is set. Without that header, it waits one second, doubling for each further 429 response. It gives up after five 429 responses in a row.
+* An API request that receives a 429 response waits until the rate limit resets, as the `X-Rate-Limit-Reset` response header says, up to 30 minutes, also when `limit_fixed` is set. Without that header, it waits one second, doubling for each further 429 response. It tries again up to five times, and gives up at the sixth 429 response in a row.
 * With a JWK, the OAuth2 token is requested with the first API request, so a failure fails that synchronization, which is retried, and does not stop the input. A key that cannot be used is still reported when the input starts.
 * With OAuth2, the access token is sent to a redirect target only as the `request.redirect.*` settings allow.
 * An error from the Okta API includes the HTTP status of the response.
