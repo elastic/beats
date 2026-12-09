@@ -37,157 +37,111 @@ import (
 	"github.com/elastic/go-libaudit/v2/auparse"
 )
 
-// Run must not close the data client while the receive goroutine is blocked
-// in Receive: close(2) does not wake it, and when it wakes later it reads
-// from whatever the descriptor number refers to by then.
-func TestRunStopsReceiverBeforeClosingClient(t *testing.T) {
-	controlMock := NewMock().
-		// Get Status response for Run.
-		returnACK().returnStatus()
-	dataMock := NewMock().
-		// Responses for initClient.
-		returnACK().returnStatus().returnACK().returnACK().
-		returnACK().returnACK().returnACK().
-		closeLikeKernel()
-
-	ms, ok := mbtest.NewPushMetricSetV2WithRegistry(t, getConfig(), ab.Registry).(*MetricSet)
-	require.True(t, ok, "expected an auditd MetricSet")
-	ms.control.Close()
-	ms.control = &libaudit.AuditClient{Netlink: controlMock}
-	ms.client.Close()
-	ms.client = &libaudit.AuditClient{Netlink: dataMock}
-
-	r := &testPushReporter{done: make(chan struct{})}
-	returned := make(chan struct{})
-	go func() {
-		defer close(returned)
-		ms.Run(r)
-	}()
-
-	require.Eventually(t, func() bool { return dataMock.blocked.Load() == 1 },
-		5*time.Second, time.Millisecond, "the receive goroutine should block in Receive")
-
-	close(r.done)
-	waitFor(t, returned, "Run to return")
-
-	require.NotNil(t, ms.receiverDone, "the receive goroutine should have been started")
-	select {
-	case <-ms.receiverDone:
-	default:
-		t.Error("Run returned while the receive goroutine was still running")
+// However Run returns, the receive goroutine must be gone by then and the data
+// client must be closed, in that order: close(2) does not wake a reader blocked
+// in recvfrom, and when it wakes later it reads from whatever the descriptor
+// number refers to by then.
+func TestRunStopsReceiver(t *testing.T) {
+	// unicastData returns a data socket that answers initClient and then
+	// leaves the reader blocked, as the kernel does.
+	unicastData := func() *MockNetlinkSendReceiver {
+		return NewMock().
+			returnACK().returnStatus().returnACK().returnACK().
+			returnACK().returnACK().returnACK().
+			closeLikeKernel()
 	}
-	assert.False(t, dataMock.closedUnderReceive.Load(),
-		"the data client was closed while the receive goroutine was blocked in Receive")
-	assertClosed(t, dataMock, true, "data client")
-	assert.Empty(t, r.errors(), "Run should not report errors")
-}
 
-// Run returns early when it cannot read the audit status. The receive
-// goroutine is not started then, and the data client still has to be closed.
-func TestRunClosesClientWithoutReceiver(t *testing.T) {
-	controlMock := NewMock().returnReceiveError(syscall.EPERM)
-	dataMock := NewMock()
-
-	ms, ok := mbtest.NewPushMetricSetV2WithRegistry(t, getConfig(), ab.Registry).(*MetricSet)
-	require.True(t, ok, "expected an auditd MetricSet")
-	ms.control.Close()
-	ms.control = &libaudit.AuditClient{Netlink: controlMock}
-	ms.client.Close()
-	ms.client = &libaudit.AuditClient{Netlink: dataMock}
-
-	r := &testPushReporter{done: make(chan struct{})}
-	returned := make(chan struct{})
-	go func() {
-		defer close(returned)
-		ms.Run(r)
-	}()
-	waitFor(t, returned, "Run to return")
-
-	assert.Nil(t, ms.receiverDone, "the receive goroutine should not have been started")
-	assertClosed(t, dataMock, true, "data client")
-	assert.NotEmpty(t, r.errors(), "Run should report the status error")
-}
-
-// Run returns without the reporter being done when it fails to make the audit
-// configuration immutable. The receive goroutine is running by then, and Run
-// has to stop it without help from the reporter.
-//
-// Run gives up right after starting the goroutine, which has usually not
-// reached Receive by then and returns on the stop channel alone. The case of a
-// reader blocked in Receive is TestRunStopsReceiverBeforeClosingClient.
-func TestRunStopsReceiverOnImmutableFailure(t *testing.T) {
-	controlMock := NewMock().
-		// Get Status response for Run.
-		returnACK().returnStatus().
-		// The kernel refuses SetImmutable.
-		returnNACK()
-	dataMock := NewMock().
-		// Responses for initClient.
-		returnACK().returnStatus().returnACK().returnACK().
-		returnACK().returnACK().returnACK().
-		closeLikeKernel()
-
-	config := getConfig()
-	config["immutable"] = true
-	ms, ok := mbtest.NewPushMetricSetV2WithRegistry(t, config, ab.Registry).(*MetricSet)
-	require.True(t, ok, "expected an auditd MetricSet")
-	ms.control.Close()
-	ms.control = &libaudit.AuditClient{Netlink: controlMock}
-	ms.client.Close()
-	ms.client = &libaudit.AuditClient{Netlink: dataMock}
-
-	// The reporter is never done.
-	r := &testPushReporter{done: make(chan struct{})}
-	returned := make(chan struct{})
-	go func() {
-		defer close(returned)
-		ms.Run(r)
-	}()
-	waitFor(t, returned, "Run to return")
-
-	assert.True(t, controlMock.sentImmutable(), "Run should have tried to make the configuration immutable")
-	assert.NotEmpty(t, r.errors(), "Run should report the failure")
-	require.NotNil(t, ms.receiverDone, "the receive goroutine should have been started")
-	select {
-	case <-ms.receiverDone:
-	default:
-		t.Error("Run returned while the receive goroutine was still running")
+	tests := []struct {
+		name string
+		// control and data hold the replies queued on the two sockets.
+		control, data *MockNetlinkSendReceiver
+		immutable     bool
+		// reporterDone makes the test wait for the reader to block in
+		// Receive and then end the reporter. Without it Run has to return,
+		// and stop the reader, on its own.
+		reporterDone bool
+		wantReceiver bool
+		wantErrors   bool
+	}{
+		{
+			name: "reporter done while the reader is blocked in Receive",
+			// Get Status response for Run.
+			control:      NewMock().returnACK().returnStatus(),
+			data:         unicastData(),
+			reporterDone: true,
+			wantReceiver: true,
+		},
+		{
+			// Run gives up before it starts the receive goroutine. The
+			// data client still has to be closed.
+			name:       "audit status cannot be read",
+			control:    NewMock().returnReceiveError(syscall.EPERM),
+			data:       NewMock(),
+			wantErrors: true,
+		},
+		{
+			// Run gives up right after starting the goroutine, which has
+			// usually not reached Receive by then and returns on the stop
+			// channel alone.
+			name: "kernel refuses to make the configuration immutable",
+			// Get Status response for Run, then the refusal.
+			control:      NewMock().returnACK().returnStatus().returnNACK(),
+			data:         unicastData(),
+			immutable:    true,
+			wantReceiver: true,
+			wantErrors:   true,
+		},
 	}
-	assert.False(t, dataMock.closedUnderReceive.Load(),
-		"the data client was closed while the receive goroutine, if it got that far, was blocked in Receive")
-	assertClosed(t, dataMock, true, "data client")
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			config := getConfig()
+			config["immutable"] = tc.immutable
+			ms, ok := mbtest.NewPushMetricSetV2WithRegistry(t, config, ab.Registry).(*MetricSet)
+			require.True(t, ok, "expected an auditd MetricSet")
+			ms.control.Close()
+			ms.control = &libaudit.AuditClient{Netlink: tc.control}
+			ms.client.Close()
+			ms.client = &libaudit.AuditClient{Netlink: tc.data}
+
+			r := &testPushReporter{done: make(chan struct{})}
+			returned := runInBackground(ms, r)
+			if tc.reporterDone {
+				require.Eventually(t, func() bool { return tc.data.blocked.Load() == 1 },
+					5*time.Second, time.Millisecond, "the receive goroutine should block in Receive")
+				close(r.done)
+			}
+			waitFor(t, returned, "Run to return")
+
+			if tc.wantReceiver {
+				assertReceiverReturned(t, ms, "Run")
+			} else {
+				assert.Nil(t, ms.receiverDone, "the receive goroutine should not have been started")
+			}
+			assert.False(t, tc.data.closedUnderReceive.Load(),
+				"the data client was closed while the receive goroutine was blocked in Receive")
+			assertClosed(t, tc.data, true, "data client")
+			assert.Equal(t, tc.immutable, tc.control.sentImmutable(),
+				"request to make the configuration immutable sent")
+			if tc.wantErrors {
+				assert.NotEmpty(t, r.errors(), "Run should report the failure")
+			} else {
+				assert.Empty(t, r.errors(), "Run should not report errors")
+			}
+		})
+	}
 }
 
 // stopReceiver has to stop the receive goroutine on its own: closing the
 // channel given to receiveEvents and waking the reader is all that it has.
 func TestStopReceiverWithoutReporter(t *testing.T) {
 	dataMock := NewMock().closeLikeKernel()
-	config := defaultConfig
-	config.SocketType = multicast
-	ms := &MetricSet{
-		log:    logptest.NewTestingLogger(t, ""),
-		client: &libaudit.AuditClient{Netlink: dataMock},
-		config: config,
-	}
-
-	stop := make(chan struct{})
-	_, err := ms.receiveEvents(stop)
-	require.NoError(t, err, "receiveEvents")
+	ms, stop, _ := startReceiver(t, &libaudit.AuditClient{Netlink: dataMock}, multicastConfig())
 	require.Eventually(t, func() bool { return dataMock.blocked.Load() == 1 },
 		5*time.Second, time.Millisecond, "the receive goroutine should block in Receive")
 
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		ms.stopReceiver(stop)
-	}()
-	waitFor(t, stopped, "stopReceiver to return")
+	stopReceiverAndWait(t, ms, stop)
 
-	select {
-	case <-ms.receiverDone:
-	default:
-		t.Error("stopReceiver returned while the receive goroutine was still running")
-	}
 	assert.False(t, dataMock.closedUnderReceive.Load(),
 		"the data client was closed while the receive goroutine was blocked in Receive")
 	assertClosed(t, dataMock, true, "data client")
@@ -213,20 +167,9 @@ func TestStopReceiverWakesBlockedReader(t *testing.T) {
 		}
 	}
 	require.NoError(t, err, "audit netlink socket")
-	config := defaultConfig
-	// With a multicast socket initClient sends one request and waits for
-	// nothing. The socket itself is not subscribed to anything.
-	config.SocketType = multicast
-	ms := &MetricSet{
-		log:    logptest.NewTestingLogger(t, ""),
-		client: client,
-		config: config,
-	}
 
-	stop := make(chan struct{})
-	_, err = ms.receiveEvents(stop)
-	require.NoError(t, err, "receiveEvents")
-
+	// The socket is not subscribed to anything, so only a reply wakes it.
+	ms, stop, _ := startReceiver(t, client, multicastConfig())
 	time.Sleep(200 * time.Millisecond) // let the goroutine block in recvfrom
 	select {
 	case <-ms.receiverDone:
@@ -234,28 +177,7 @@ func TestStopReceiverWakesBlockedReader(t *testing.T) {
 	default:
 	}
 
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		ms.stopReceiver(stop)
-	}()
-	// waitFor gives it a second, well under receiverStopTimeout, so this
-	// passes only if the request woke the reader.
-	waitFor(t, stopped, "stopReceiver to return")
-	waitFor(t, ms.receiverDone, "the receive goroutine to return")
-}
-
-// auditRequestsRefused reports whether the kernel refuses audit requests from
-// this process, as it does without CAP_AUDIT_CONTROL and outside the initial
-// user and PID namespaces. Reading the status and changing the configuration
-// are subject to the same check.
-func auditRequestsRefused(t *testing.T) bool {
-	t.Helper()
-	probe, err := libaudit.NewAuditClient(nil)
-	require.NoError(t, err, "audit netlink socket")
-	defer probe.Close()
-	_, err = probe.GetStatus()
-	return errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.ECONNREFUSED)
+	stopReceiverAndWait(t, ms, stop)
 }
 
 // maintain delivers the events it evicts to the same channel as the receive
@@ -271,19 +193,10 @@ func TestStopReceiverWhileMaintainDelivers(t *testing.T) {
 		dataMock.returnMessage(fmt.Sprintf("type=SYSCALL msg=audit(1492752522.985:%d): "+
 			"arch=c000003e syscall=59 success=yes exit=0 items=2 pid=10043 comm=\"uname\"", 1001+i))
 	}
-	config := defaultConfig
-	config.SocketType = multicast
+	config := multicastConfig()
 	config.StreamBufferQueueSize = 0 // no room, as when the output is stalled
 	config.ReassemblerTimeout = 10 * time.Millisecond
-	ms := &MetricSet{
-		log:    logptest.NewTestingLogger(t, ""),
-		client: &libaudit.AuditClient{Netlink: dataMock},
-		config: config,
-	}
-
-	stop := make(chan struct{})
-	out, err := ms.receiveEvents(stop)
-	require.NoError(t, err, "receiveEvents")
+	ms, stop, out := startReceiver(t, &libaudit.AuditClient{Netlink: dataMock}, config)
 
 	// Take one event. maintain is then blocked delivering the next one.
 	select {
@@ -292,13 +205,7 @@ func TestStopReceiverWhileMaintainDelivers(t *testing.T) {
 		t.Fatal("timed out waiting for maintain to deliver an evicted event")
 	}
 
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		ms.stopReceiver(stop)
-	}()
-	waitFor(t, stopped, "stopReceiver to return")
-	waitFor(t, ms.receiverDone, "the receive goroutine to return")
+	stopReceiverAndWait(t, ms, stop)
 
 	// Let maintain go through the rest of its events.
 	time.Sleep(100 * time.Millisecond)
@@ -353,11 +260,7 @@ func TestMulticastRestart(t *testing.T) {
 		ms, ok := mbtest.NewPushMetricSetV2WithRegistry(t, c, ab.Registry).(*MetricSet)
 		require.True(t, ok, "expected an auditd MetricSet")
 		r := &markedReporter{done: make(chan struct{})}
-		returned := make(chan struct{})
-		go func() {
-			defer close(returned)
-			ms.Run(r)
-		}()
+		returned := runInBackground(ms, r)
 		return ms, r, func() {
 			close(r.done)
 			waitFor(t, returned, "Run to return")
@@ -367,12 +270,7 @@ func TestMulticastRestart(t *testing.T) {
 	first, _, stopFirst := start()
 	time.Sleep(300 * time.Millisecond) // let the receive goroutine block in recvfrom
 	stopFirst()
-	require.NotNil(t, first.receiverDone, "the receive goroutine should have been started")
-	select {
-	case <-first.receiverDone:
-	default:
-		t.Fatal("Run returned while the receive goroutine was still running")
-	}
+	assertReceiverReturned(t, first, "Run")
 
 	_, r, stopSecond := start()
 	defer stopSecond()
@@ -400,4 +298,78 @@ func TestMulticastRestart(t *testing.T) {
 	assert.Eventually(t, func() bool { return r.marked.Load() == total },
 		10*time.Second, 100*time.Millisecond, "the second instance should report every record")
 	assert.EqualValues(t, total, r.marked.Load(), "records reported by the second instance")
+}
+
+// runInBackground calls ms.Run in a goroutine and returns a channel that is
+// closed when it returns.
+func runInBackground(ms *MetricSet, r mb.PushReporterV2) <-chan struct{} {
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		ms.Run(r)
+	}()
+	return returned
+}
+
+// multicastConfig returns the default configuration with a multicast socket,
+// for which initClient sends one request and waits for nothing.
+func multicastConfig() Config {
+	config := defaultConfig
+	config.SocketType = multicast
+	return config
+}
+
+// startReceiver starts the receive goroutine of a metricset that has nothing
+// but a data client. It returns the metricset, the channel that stops the
+// goroutine, and the channel that events are delivered to.
+func startReceiver(t *testing.T, client *libaudit.AuditClient, config Config) (*MetricSet, chan struct{}, <-chan []*auparse.AuditMessage) {
+	t.Helper()
+	ms := &MetricSet{
+		log:    logptest.NewTestingLogger(t, ""),
+		client: client,
+		config: config,
+	}
+	stop := make(chan struct{})
+	out, err := ms.receiveEvents(stop)
+	require.NoError(t, err, "receiveEvents")
+	return ms, stop, out
+}
+
+// stopReceiverAndWait calls stopReceiver and fails the test unless it returns
+// within a second with the receive goroutine gone. That is well under
+// receiverStopTimeout, so it passes only if the reader was woken.
+func stopReceiverAndWait(t *testing.T, ms *MetricSet, stop chan struct{}) {
+	t.Helper()
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		ms.stopReceiver(stop)
+	}()
+	waitFor(t, stopped, "stopReceiver to return")
+	assertReceiverReturned(t, ms, "stopReceiver")
+}
+
+// assertReceiverReturned fails the test if the receive goroutine was never
+// started or is still running. caller names what has just returned.
+func assertReceiverReturned(t *testing.T, ms *MetricSet, caller string) {
+	t.Helper()
+	require.NotNil(t, ms.receiverDone, "the receive goroutine should have been started")
+	select {
+	case <-ms.receiverDone:
+	default:
+		t.Errorf("%s returned while the receive goroutine was still running", caller)
+	}
+}
+
+// auditRequestsRefused reports whether the kernel refuses audit requests from
+// this process, as it does without CAP_AUDIT_CONTROL and outside the initial
+// user and PID namespaces. Reading the status and changing the configuration
+// are subject to the same check.
+func auditRequestsRefused(t *testing.T) bool {
+	t.Helper()
+	probe, err := libaudit.NewAuditClient(nil)
+	require.NoError(t, err, "audit netlink socket")
+	defer probe.Close()
+	_, err = probe.GetStatus()
+	return errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.ECONNREFUSED)
 }
