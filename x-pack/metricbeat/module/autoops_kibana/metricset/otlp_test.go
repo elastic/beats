@@ -119,6 +119,14 @@ func TestBuildKinds(t *testing.T) {
 			}},
 		},
 		{
+			name:  "gauge with an attribute that is not set",
+			spec:  PointSpec{Name: "g", Unit: "1", Kind: Gauge, AttrKeys: []string{"a", "b"}},
+			point: Point{Attrs: []string{"x", ""}, Value: 1},
+			want: decodedMetric{Name: "g", Unit: "1", Type: pmetric.MetricTypeGauge, Points: []decodedPoint{
+				{Time: tsNanos, Attrs: map[string]any{"a": "x"}, Value: int64(1)},
+			}},
+		},
+		{
 			name:  "gauge of doubles",
 			spec:  PointSpec{Name: "g", Unit: "s", Kind: Gauge, Double: true},
 			point: Point{Value: 0.25},
