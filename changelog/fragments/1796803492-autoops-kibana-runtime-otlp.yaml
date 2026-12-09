@@ -1,0 +1,9 @@
+kind: feature
+summary: Add the OTLP payload, status point and panic guard of the upcoming `autoops_kibana` Metricbeat module.
+description: |
+  Extends the package `x-pack/metricbeat/module/autoops_kibana/metricset` with the OTLP metrics
+  payload the module reports in `autoops_kibana.otlp`, the point that reports why a metricset
+  could not collect, the last known identity of a Kibana host, and a guard that turns a panic
+  into an error. The package is a library, not registered as a module yet, so this change has
+  no effect on a running Metricbeat.
+component: metricbeat
