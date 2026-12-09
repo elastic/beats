@@ -1690,7 +1690,7 @@ stack: preview 9.5.8+
 
 The Okta provider retries a request that fails with a server error, a 429 (Too Many Requests) response, a timeout, or an empty or unreadable response, up to five attempts with increasing waits. For a 429 response, it waits as long as the `Retry-After` header says, up to 30 minutes. Requests that enrich individual users share a limit of 20 retries in any five minutes. When an enrichment request still fails, the user is published without that enrichment and the synchronization is incomplete (see [`use_minimal_state`](#_use_minimal_state)).
 
-The Okta provider also retries OAuth2 token requests in the same way, except that it doesn't retry a 4xx response other than 429, for example for wrong credentials. Token requests share a limit of 10 retries in any five minutes.
+The Okta provider also retries OAuth2 token requests in the same way, except that it doesn't retry a 4xx response other than 429, for example for wrong credentials. In each synchronization, token requests share a limit of 10 retries in any five minutes.
 
 The Azure Active Directory provider retries Microsoft Graph and token requests in the same way, with waits of 1, 2, 4 and 8 seconds between attempts. After a 401 (Unauthorized) response, it gets a new token and tries the request once more. Requests for device owners and registered users share a limit of 20 retries in any five minutes, across all devices. When an MFA, sign-in activity, device owner or registered user request still fails, the user or device is published without that data and the synchronization is incomplete.
 
