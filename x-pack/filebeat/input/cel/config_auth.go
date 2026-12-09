@@ -523,7 +523,7 @@ func (o *oAuth2Config) validateAzureProvider() error {
 	if o.ClientID == "" || (o.ClientSecret == nil && !o.AzureUseCloudConnectors) {
 		return errors.New("client credentials must be provided")
 	}
-	if o.AzureUseCloudConnectors && maybeString(o.ClientSecret) != "" {
+	if o.AzureUseCloudConnectors && o.ClientSecret != nil {
 		return errors.New("client.secret can't be used with azure.use_cloud_connectors")
 	}
 	// tenant_id gives the Entra v2 endpoint, which needs scopes; a token_url can be a v1 endpoint, which takes azure.resource.
