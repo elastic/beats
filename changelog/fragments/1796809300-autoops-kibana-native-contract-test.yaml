@@ -1,0 +1,8 @@
+kind: enhancement
+summary: Check the `autoops_kibana` metrics that reuse a Kibana metric name against Kibana's own export.
+description: |
+  Adds a contract test to the beta `autoops_kibana` module for the Elastic AutoOps service. It compares
+  the name, unit, type, temporality and attribute keys of every metric the module names after a Kibana
+  instrument with a capture of the OTLP metrics that Kibana main exports with delta temporality, pinned to
+  a Kibana commit. `_meta/test/capture_native.sh` refreshes the capture.
+component: metricbeat

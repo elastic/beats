@@ -3,7 +3,8 @@
 Real responses of the Kibana HTTP API, captured from Kibana and Elasticsearch
 containers by [`capture.sh`](capture.sh). Tests are to read them with the glob runner of
 `autoops_es/auto_ops_testing` (`RunTestsForGlobFiles`), for example
-`./_meta/test/status.healthy.*.json`.
+`./_meta/test/status.healthy.*.json`. The one file under `native/` is of another kind, see
+[Native Kibana metrics](#native-kibana-metrics-ac-20).
 
 Nothing in these files is invented, edited, redacted or reformatted. Each file is the
 response body byte for byte, on one line as Kibana sent it (read it with `jq .`). No
@@ -229,3 +230,80 @@ stores the metrics files of the `ENDPOINTS` table, `redacted` creates users `kib
 writes the Task Manager files of the two node roles. The passwords and keys are random for each
 run and never written down. A state that does not answer with its expected HTTP status
 fails the run and writes no file for it. Add the new lines to the tables above.
+
+## Native Kibana metrics (AC-20)
+
+`native/kibana-<sha12>.otlp.json` is what Kibana's own OpenTelemetry metrics exporter sends, captured from
+a Kibana built from `main` with delta temporality. It is the reference for the metrics of the module that
+reuse a Kibana instrument, which are the ones whose name does not start with `autoops.`. `<sha12>` is the
+first 12 characters of the Kibana commit that sent them; there is exactly one such file and its name is the
+pin. Each line is one export (OTLP JSON, 30 s apart, the first one 30 s after Kibana started). The collector
+keeps only the 18 metrics of `NATIVE` in `capture_native.sh`, which is what the metricsets reuse, and nothing is
+edited. The resource attributes hold the throwaway container's host name and process id, and no secret: the
+script rejects a file that contains one of the passwords or keys it generated.
+
+`TestNativeContract` of `kibana_stats` and of `kibana_task_manager_metrics` runs the comparison of
+`kibana_testing/native.go`. For each spec named after a Kibana instrument, the fixture must hold a metric of
+that name with the same unit, type (gauge, sum or histogram, and for a sum whether it is monotonic) and
+temporality, and the attribute keys of the spec must be a subset of the keys of that metric's points. A
+difference fails with the name, what the module sends and what Kibana sends. A value type (integer or double)
+and the attribute values are not compared. A metricset that gets such a spec calls `kt.NativeContract` with its
+specs, and its name goes into `NATIVE`, followed by a refresh.
+
+| Kibana | commit | captured (UTC) | exports |
+|---|---|---|---|
+| 9.7.0-SNAPSHOT, `main` | `a042f09be7342892b31704c118bb77a33ec94fd7` | 2026-12-09 21:46 | 8 |
+
+The images (linux/arm64, Docker Desktop), with the digest of the index each tag pointed to:
+
+- Kibana `docker.elastic.co/kibana/kibana:9.7.0-SNAPSHOT`, `sha256:2d71704c6e7e9685ddcefc682e010f66ed7168ce6c9defd1d72583f8df25fca9`, built 2026-12-08 23:29 UTC.
+- Elasticsearch `docker.elastic.co/elasticsearch/elasticsearch:9.7.0-SNAPSHOT`, `sha256:4855a75067b9fcd5ed3d85a43d624152b3ba013e04d5e4c0f21ac818989548b0`.
+- OpenTelemetry Collector `otel/opentelemetry-collector-contrib:0.166.0`, `sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f`.
+
+**Which sha.** The snapshot image is rebuilt about once a day, so its commit is behind the head of `main` (this one
+was an ancestor of it, 148 commits behind, when captured). The pin is the commit the image was built from: the
+script reads it from `version.build_hash` of `GET /api/status` of the Kibana it ran, and it equals the label
+`org.opencontainers.image.revision` of the image (`docker image inspect`). `gh api
+repos/elastic/kibana/compare/<sha>...main --jq .ahead_by` says how far behind `main` it is. Kibana's exporter
+is documented in `src/platform/packages/private/opentelemetry/kbn-metrics/README.md` of that repository.
+
+**What the script runs.** An Elasticsearch (trial license, security on, one node), a Collector and a Kibana, on a
+network of their own, with the container names starting `kibana-ech-e5-` and the ports 127.0.0.1:29200 and
+127.0.0.1:25601. Kibana exports every 30 s over gRPC to the Collector:
+
+```yaml
+telemetry.metrics:
+  enabled: true
+  interval: 30s
+  exporters:
+    - grpc:
+        url: http://kibana-ech-e5-collector:4317
+        temporalityPreference: delta
+```
+
+`telemetry.enabled` must stay at its default `true`: it also gates the metrics. The Collector receives OTLP/gRPC,
+drops every metric that is not in `NATIVE` with a `filter` processor (`not (name == "..." or ...)`), and writes
+one JSON line per export with the `file` exporter. A Kibana that only runs its own housekeeping has no
+`kibana.task.execution.timeout.count`, no `rescheduled_failure.count` and no `error.type`, because Kibana creates
+those series when the event happens. So the script gives it work for 240 s: an index-threshold rule that always
+fires and runs a server-log and a webhook action, where the webhook points at a closed port, so its tasks fail and
+are rescheduled; and an Elasticsearch query rule whose query takes about 1.7 s, with `xpack.alerting.rules.run.ruleTypeOverrides`
+setting a rule timeout of 1 s for `.es-query`, so its task times out.
+
+**Refreshing.** Pull the snapshot of the version that Kibana's `package.json` has on `main`, then run the script from this
+directory; it takes about five minutes and replaces the fixture, whatever its sha was:
+
+```
+docker pull docker.elastic.co/kibana/kibana:9.7.0-SNAPSHOT
+docker pull docker.elastic.co/elasticsearch/elasticsearch:9.7.0-SNAPSHOT
+docker pull otel/opentelemetry-collector-contrib:0.166.0
+KIBANA_VERSION=9.7.0 ./capture_native.sh
+go test ./module/autoops_kibana/...   # from x-pack/metricbeat
+```
+
+It prints the file, the commit and the digests of the three images; put them in the table and the list above. A
+mismatch the test reports after a refresh is Kibana having changed an instrument: the spec is the thing to change,
+not the fixture.
+
+Not captured: a Kibana started the way Cloud starts it (`ece.component`, `node.roles` of one role), which may
+export no task metrics when it only serves the UI.
