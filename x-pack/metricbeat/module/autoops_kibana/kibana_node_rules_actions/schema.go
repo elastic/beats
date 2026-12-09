@@ -22,24 +22,15 @@ var (
 	actionTimeouts = spec("autoops.kibana.actions.action_run.timeout.count")
 )
 
-// row is one point: its metric, the values of the attributes of the metric, and
-// the conversion of the value. The key of the conversion is the key of the value
-// in the result of the schema.
-type row struct {
-	spec  *metricset.PointSpec
-	attrs []string
-	conv  s.Conv
-}
-
 // rows are the points of the metricset in the order they are emitted. Every key
 // is core: Kibana sends all of them.
-var rows = []row{
-	{ruleRuns, []string{"success"}, successes("node_rules")},
-	{ruleRuns, []string{"error"}, c.Float("node_rules.failures", s.Required)},
-	{ruleTimeouts, nil, c.Float("node_rules.timeouts", s.Required)},
-	{actionRuns, []string{"success"}, successes("node_actions")},
-	{actionRuns, []string{"error"}, c.Float("node_actions.failures", s.Required)},
-	{actionTimeouts, nil, c.Float("node_actions.timeouts", s.Required)},
+var rows = []metricset.Row{
+	{Spec: ruleRuns, Attrs: []string{"success"}, Conv: successes("node_rules")},
+	{Spec: ruleRuns, Attrs: []string{"error"}, Conv: c.Float("node_rules.failures", s.Required)},
+	{Spec: ruleTimeouts, Conv: c.Float("node_rules.timeouts", s.Required)},
+	{Spec: actionRuns, Attrs: []string{"success"}, Conv: successes("node_actions")},
+	{Spec: actionRuns, Attrs: []string{"error"}, Conv: c.Float("node_actions.failures", s.Required)},
+	{Spec: actionTimeouts, Conv: c.Float("node_actions.timeouts", s.Required)},
 }
 
 // successes converts the executions and the failures under key to the runs that
