@@ -37,3 +37,20 @@ const (
 	ReasonECEComponent      Reason = "ece_component"
 	ReasonPanic             Reason = "panic"
 )
+
+var statusSpec = PointSpec{
+	Name: "autoops.kibana.collection.status",
+	Unit: "1",
+	Kind: Gauge,
+	AttrKeys: []string{
+		"autoops.kibana.collection.metricset",
+		"autoops.kibana.collection.disposition",
+		"autoops.kibana.collection.reason",
+	},
+}
+
+// StatusPoint reports that the metricset could not report its metrics, and why.
+// It is emitted at every boundary while the fault lasts.
+func StatusPoint(metricset string, d Disposition, r Reason) Point {
+	return Point{Spec: &statusSpec, Attrs: []string{metricset, string(d), string(r)}, Value: 1}
+}
