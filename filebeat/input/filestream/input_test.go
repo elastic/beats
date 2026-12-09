@@ -385,7 +385,7 @@ func TestReadFromSourceUpdatesActiveOffset(t *testing.T) {
 		noopPublisher{},
 		false,
 		metricsOffset,
-		loginp.NewMetrics(monitoring.NewRegistry(), logp.NewNopLogger()),
+		testMetrics(t),
 		nil,
 	)
 
@@ -578,7 +578,7 @@ func TestFilestream_handleReadError_ErrClosed(t *testing.T) {
 		}
 	}
 
-	metrics := newTestMetrics()
+	metrics := testMetrics(t)
 
 	t.Run("read_until_eof=false: always close", func(t *testing.T) {
 		inp := &filestream{
@@ -630,7 +630,7 @@ func TestFilestream_handleReadError_ErrClosed(t *testing.T) {
 func TestFilestream_handleReadError_OtherErrors(t *testing.T) {
 	ctx := t.Context()
 	logger := logptest.NewTestingLogger(t, "")
-	metrics := newTestMetrics()
+	metrics := testMetrics(t)
 
 	for _, readUntilEOF := range []bool{false, true} {
 		name := fmt.Sprintf("read_until_eof=%v", readUntilEOF)
