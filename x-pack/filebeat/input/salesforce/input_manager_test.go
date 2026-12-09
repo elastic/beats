@@ -13,8 +13,8 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/statestore"
 	"github.com/elastic/beats/v7/libbeat/statestore/storetest"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 	"github.com/elastic/go-concert/unison"
 )
 
@@ -37,10 +37,10 @@ var _ statestore.States = stateStore{}
 
 type stateStore struct{}
 
-func (stateStore) StoreFor(string) (*statestore.Store, error) {
+func (stateStore) StoreFor(_, _ string) (*statestore.Store, error) {
 	return makeTestStore(map[string]any{"hello": "world"}), nil
 }
-func (stateStore) StoreKey() string               { return "salesforce-test-store" }
+func (stateStore) StoreKey(_, _ string) string    { return "salesforce-test-store" }
 func (stateStore) CleanupInterval() time.Duration { return time.Duration(0) }
 
 func TestInputManager(t *testing.T) {

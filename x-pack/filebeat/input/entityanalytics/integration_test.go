@@ -21,9 +21,9 @@ import (
 
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/beat"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/paths"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/internal/kvstore"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
-	"github.com/elastic/elastic-agent-libs/paths"
 	"github.com/elastic/entcollect"
 	ecjamf "github.com/elastic/entcollect/provider/jamf"
 )
@@ -220,7 +220,7 @@ func runIncrementalOnce(t *testing.T, dataDir string, providerName string, prov 
 	log := logptest.NewTestingLogger(t, "integ-incr")
 
 	dbPath := filepath.Join(dataDir, "kvstore", "integ-"+providerName+".db")
-	store, err := kvstore.NewStore(log, dbPath, 0o600)
+	store, err := kvstore.NewStore(t.Context(), log, dbPath, 0o600)
 	if err != nil {
 		t.Fatalf("open bbolt for incremental: %v", err)
 	}
@@ -250,7 +250,7 @@ func assertBboltKey(t *testing.T, dataDir, providerName, key string) {
 	t.Helper()
 	log := logptest.NewTestingLogger(t, "assert-bbolt")
 	dbPath := filepath.Join(dataDir, "kvstore", "integ-"+providerName+".db")
-	store, err := kvstore.NewStore(log, dbPath, 0o600)
+	store, err := kvstore.NewStore(t.Context(), log, dbPath, 0o600)
 	if err != nil {
 		t.Fatalf("open bbolt for assertion: %v", err)
 	}
@@ -272,7 +272,7 @@ func deleteBboltKey(t *testing.T, dataDir, providerName, key string) {
 	t.Helper()
 	log := logptest.NewTestingLogger(t, "delete-bbolt")
 	dbPath := filepath.Join(dataDir, "kvstore", "integ-"+providerName+".db")
-	store, err := kvstore.NewStore(log, dbPath, 0o600)
+	store, err := kvstore.NewStore(t.Context(), log, dbPath, 0o600)
 	if err != nil {
 		t.Fatalf("open bbolt for deletion: %v", err)
 	}

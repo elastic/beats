@@ -16,8 +16,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/metricbeat/mb"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_es/metricset"
-	"github.com/elastic/elastic-agent-libs/mapstr"
 )
 
 func expectValidParsedData(t *testing.T, data metricset.FetcherData[NodesStats]) {
@@ -88,6 +88,9 @@ func expectValidParsedDetailed(t *testing.T, data metricset.FetcherData[NodesSta
 		require.EqualValues(t, 1777, auto_ops_testing.GetObjectValue(node1MetricSet, "thread_pool.write.completed"))
 		require.EqualValues(t, 1, auto_ops_testing.GetObjectValue(node1MetricSet, "thread_pool.snapshot.threads"))
 		require.EqualValues(t, 397269, auto_ops_testing.GetObjectValue(node1MetricSet, "thread_pool.snapshot.completed"))
+
+		// no node in this fixture advertises the allowlisted attributes
+		require.Nil(t, auto_ops_testing.GetObjectValue(node1MetricSet, "attributes"))
 	} else if data.Version == "8.15.3" {
 		require.Equal(t, 59, len(nodeStatsEvents))
 		require.EqualValues(t, 59, nodeStatsEvents[0].ModuleFields["total_amount_of_fractions"])
@@ -113,6 +116,19 @@ func expectValidParsedDetailed(t *testing.T, data metricset.FetcherData[NodesSta
 		require.EqualValues(t, 24175874622, auto_ops_testing.GetObjectValue(node1MetricSet, "thread_pool.write.completed"))
 		require.EqualValues(t, 1, auto_ops_testing.GetObjectValue(node1MetricSet, "thread_pool.snapshot.threads"))
 		require.EqualValues(t, 383009, auto_ops_testing.GetObjectValue(node1MetricSet, "thread_pool.snapshot.completed"))
+
+		// both allowlisted attributes present
+		require.Equal(t, "zone-0", auto_ops_testing.GetObjectValue(node1MetricSet, "attributes.logical_availability_zone"))
+		require.Equal(t, "aws.es.datahot.i3", auto_ops_testing.GetObjectValue(node1MetricSet, "attributes.instance_configuration"))
+
+		// only one of the two present: the missing one must not fail the node
+		node105MetricSet := nodeStatsEvents[slices.IndexFunc(nodeStatsEvents, func(event mb.Event) bool { return event.MetricSetFields["name"] == "instance-0000000105" })].MetricSetFields
+		require.Equal(t, "zone-2", auto_ops_testing.GetObjectValue(node105MetricSet, "attributes.logical_availability_zone"))
+		require.Nil(t, auto_ops_testing.GetObjectValue(node105MetricSet, "attributes.instance_configuration"))
+
+		// neither present: no empty attributes object is emitted
+		node107MetricSet := nodeStatsEvents[slices.IndexFunc(nodeStatsEvents, func(event mb.Event) bool { return event.MetricSetFields["name"] == "instance-0000000107" })].MetricSetFields
+		require.Nil(t, auto_ops_testing.GetObjectValue(node107MetricSet, "attributes"))
 	} else if data.Version == "9.2.0" {
 		require.Equal(t, 1, len(nodeStatsEvents))
 		require.EqualValues(t, 1, nodeStatsEvents[0].ModuleFields["total_amount_of_fractions"])
@@ -123,9 +139,16 @@ func expectValidParsedDetailed(t *testing.T, data metricset.FetcherData[NodesSta
 		require.ElementsMatch(t, []string{"data_content", "data_hot", "ingest", "master", "remote_cluster_client", "transform"}, node1MetricSet["roles"])
 		require.EqualValues(t, 2902603, auto_ops_testing.GetObjectValue(node1MetricSet, "indices.docs.count"))
 		require.EqualValues(t, 593809157, auto_ops_testing.GetObjectValue(node1MetricSet, "indices.bulk.total_size_in_bytes"))
+		// fixture reports index_failed=155 and index_failed_due_to_version_conflict=155
+		require.EqualValues(t, 0, auto_ops_testing.GetObjectValue(node1MetricSet, "indices.indexing.index_failed"))
+		require.Nil(t, auto_ops_testing.GetObjectValue(node1MetricSet, "indices.indexing.index_failed_due_to_version_conflict"))
 		require.EqualValues(t, 646725, auto_ops_testing.GetObjectValue(node1MetricSet, "indices.bulk.total_operations"))
 		require.EqualValues(t, 2818360, auto_ops_testing.GetObjectValue(node1MetricSet, "indices.dense_vector.count"))
 		require.EqualValues(t, 4510292000, auto_ops_testing.GetObjectValue(node1MetricSet, "indices.dense_vector.off_heap.total_size_bytes"))
+
+		// both allowlisted attributes present
+		require.Equal(t, "zone-1", auto_ops_testing.GetObjectValue(node1MetricSet, "attributes.logical_availability_zone"))
+		require.Equal(t, "gcp.es.datahot.n2.68x10x45", auto_ops_testing.GetObjectValue(node1MetricSet, "attributes.instance_configuration"))
 	}
 
 	// some ignored values
@@ -150,6 +173,8 @@ func expectValidParsedDetailedWithNoCache(t *testing.T, data metricset.FetcherDa
 	require.Nil(t, node1MetricSet["index_latency_in_millis"])
 	require.Nil(t, node1MetricSet["merge_latency_in_millis"])
 	require.Nil(t, node1MetricSet["search_latency_in_millis"])
+	// no previous sample → cgroup CPU percent must be absent
+	require.Nil(t, auto_ops_testing.GetObjectValue(node1MetricSet, "os.cgroup.cpu.usage_percent"))
 }
 
 func expectValidParsedDetailedWithCache(t *testing.T, data metricset.FetcherData[NodesStats]) {
@@ -179,6 +204,12 @@ func expectValidParsedDetailedWithCache(t *testing.T, data metricset.FetcherData
 		require.NotNil(t, node1MetricSet["bulk_bytes_per_second"])
 		require.NotNil(t, node1MetricSet["bulk_operations_per_second"])
 	}
+	// all three fixture versions carry cgroup counters with a positive quota; the cache
+	// is seeded with zero prev-counters (getNodeStatsForNode), so the delta equals the
+	// fixture value and the enricher always emits a positive percentage.
+	cgroupCpuPct := auto_ops_testing.GetObjectValue(node1MetricSet, "os.cgroup.cpu.usage_percent")
+	require.NotNil(t, cgroupCpuPct, "expected os.cgroup.cpu.usage_percent to be set")
+	require.Greater(t, cgroupCpuPct.(int64), int64(0))
 }
 
 // Expect a valid response from Elasticsearch to create N events
@@ -194,8 +225,63 @@ func TestProperlyHandlesResponseWithDetails(t *testing.T) {
 // Expect a valid response from Elasticsearch to create N events that run after a previous run that sets up the cache.
 func TestProperlyHandlesResponseWithDetailsWithCache(t *testing.T) {
 	metricset.RunTestsForFetcherWithGlobFilesAndSetup(t, "./_meta/test/nodes_stats.*.json", setupSuccessfulServer(), useNamedMetricSet, expectValidParsedDetailedWithCache, func() {
+		previous := getNodeStatsForNode(0)
+		// the 9.2.0 fixture reports only version conflicts, which are excluded, so index_failed is 0 and must not
+		// look like a counter reset compared to the cached sample
+		_, _ = previous.Put("indices.indexing.index_failed", int64(0))
+
 		initCache(map[string]mapstr.M{
-			"deX3GDaCSQSINcDCm-AtDw": getNodeStatsForNode(0),
+			"deX3GDaCSQSINcDCm-AtDw": previous,
 		}, 10)
 	})
+}
+
+func TestExcludeVersionConflictsFromIndexFailed(t *testing.T) {
+	tests := []struct {
+		name     string
+		node     map[string]any
+		metrics  mapstr.M
+		expected any
+	}{
+		{
+			name:     "conflict field absent leaves value unchanged",
+			node:     map[string]any{"indices": map[string]any{"indexing": map[string]any{"index_failed": float64(10)}}},
+			metrics:  mapstr.M{"indices": mapstr.M{"indexing": mapstr.M{"index_failed": int64(10)}}},
+			expected: int64(10),
+		},
+		{
+			name:     "conflicts are subtracted",
+			node:     map[string]any{"indices": map[string]any{"indexing": map[string]any{"index_failed": float64(10), "index_failed_due_to_version_conflict": float64(4)}}},
+			metrics:  mapstr.M{"indices": mapstr.M{"indexing": mapstr.M{"index_failed": int64(10)}}},
+			expected: int64(6),
+		},
+		{
+			name:     "conflicts greater than failures are clamped",
+			node:     map[string]any{"indices": map[string]any{"indexing": map[string]any{"index_failed": float64(3), "index_failed_due_to_version_conflict": float64(10)}}},
+			metrics:  mapstr.M{"indices": mapstr.M{"indexing": mapstr.M{"index_failed": int64(3)}}},
+			expected: int64(0),
+		},
+		{
+			name:     "non numeric conflict value is ignored",
+			node:     map[string]any{"indices": map[string]any{"indexing": map[string]any{"index_failed": float64(10), "index_failed_due_to_version_conflict": "oops"}}},
+			metrics:  mapstr.M{"indices": mapstr.M{"indexing": mapstr.M{"index_failed": int64(10)}}},
+			expected: int64(10),
+		},
+		{
+			name:     "index_failed absent is not created",
+			node:     map[string]any{"indices": map[string]any{"indexing": map[string]any{"index_failed_due_to_version_conflict": float64(4)}}},
+			metrics:  mapstr.M{"indices": mapstr.M{"indexing": mapstr.M{}}},
+			expected: nil,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			excludeVersionConflictsFromIndexFailed(test.node, test.metrics)
+
+			value, _ := test.metrics.GetValue("indices.indexing.index_failed")
+
+			require.Equal(t, test.expected, value, "unexpected index_failed")
+		})
+	}
 }

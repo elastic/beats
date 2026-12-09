@@ -43,11 +43,11 @@ import (
 	"github.com/elastic/beats/v7/libbeat/reader/readfile/encoding"
 	"github.com/elastic/beats/v7/libbeat/statestore"
 	"github.com/elastic/beats/v7/libbeat/statestore/storetest"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 	"github.com/elastic/go-concert/unison"
 )
 
@@ -488,11 +488,11 @@ func (s *testStore) Close() {
 	s.registry.Close()
 }
 
-func (s *testStore) StoreFor(string) (*statestore.Store, error) {
+func (s *testStore) StoreFor(_, _ string) (*statestore.Store, error) {
 	return s.registry.Get("filestream-benchmark")
 }
 
-func (s *testStore) StoreKey() string {
+func (s *testStore) StoreKey(_, _ string) string {
 	return fmt.Sprintf("test:%p", s.registry)
 }
 

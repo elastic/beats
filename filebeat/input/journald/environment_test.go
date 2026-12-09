@@ -44,10 +44,10 @@ import (
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/libbeat/statestore"
 	"github.com/elastic/beats/v7/libbeat/statestore/storetest"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 	"github.com/elastic/go-concert/unison"
 )
 
@@ -182,23 +182,6 @@ func (e *inputTestingEnvironment) waitUntilEventCount(count int) {
 	}, 5*time.Second, 10*time.Millisecond, &msg)
 }
 
-// waitUntilEventCount waits until total count events arrive to the client.
-func (e *inputTestingEnvironment) waitUntilEventsPublished(published int) {
-	e.t.Helper()
-	msg := strings.Builder{}
-	require.Eventually(e.t, func() bool {
-		sum := len(e.pipeline.GetAllEvents())
-		if sum >= published {
-			return true
-		}
-
-		msg.Reset()
-		fmt.Fprintf(&msg, "too few events; expected: %d, actual: %d", published, sum)
-
-		return false
-	}, 5*time.Second, 10*time.Millisecond, &msg)
-}
-
 func (e *inputTestingEnvironment) RequireStatuses(expected []statusUpdate) {
 	t := e.t
 	t.Helper()
@@ -234,11 +217,11 @@ func (s *testInputStore) Close() {
 	s.registry.Close()
 }
 
-func (s *testInputStore) StoreFor(string) (*statestore.Store, error) {
+func (s *testInputStore) StoreFor(_, _ string) (*statestore.Store, error) {
 	return s.registry.Get("filebeat")
 }
 
-func (s *testInputStore) StoreKey() string {
+func (s *testInputStore) StoreKey(_, _ string) string {
 	return fmt.Sprintf("test:%p", s.registry)
 }
 

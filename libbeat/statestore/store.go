@@ -18,6 +18,7 @@
 package statestore
 
 import (
+	"context"
 	"sync/atomic"
 	"time"
 
@@ -26,18 +27,17 @@ import (
 )
 
 // States is a collection of states backed by one or more persistent stores
-// that may be differentiated by input type.
+// that may be differentiated by input type and ID.
 type States interface {
 	// StoreKey returns a process-wide identifier for the persistent backend
 	// selected by StoreFor. Equal keys identify the same backend.
-	StoreKey() string
+	StoreKey(typ, id string) string
 
-	// StoreFor returns the storage registry for the given type.
-	// The value of typ is expected to have been obtained from
-	// cursor.InputManager.Type and represents the input type.
-	// Whether the receiver considers the value of typ is
+	// StoreFor returns the store for the input type and ID.
+	// Implementations can ignore typ or id if they share a store across inputs.
+	// Whether the receiver considers the value of typ and ID is
 	// implementation dependent.
-	StoreFor(typ string) (*Store, error)
+	StoreFor(typ, id string) (*Store, error)
 
 	// CleanupInterval returns the time between garbage collection
 	// runs for the stores owned by the States.
@@ -81,10 +81,6 @@ func newStore(shared *sharedStore) *Store {
 	}
 }
 
-func (s *Store) SetID(id string) {
-	s.shared.backend.SetID(id)
-}
-
 // Close deactivates the current store. No new transacation can be generated.
 // Already active transaction will continue to function until Closed.
 // The backing store will be closed once all stores and active transactions have been closed.
@@ -97,6 +93,30 @@ func (s *Store) Close() error {
 
 	s.active.Wait()
 	return s.shared.Release()
+}
+
+// WaitReady blocks until the store's backend is ready to serve operations,
+// ctx is done, or the backend fails to become ready. It returns at once if
+// the backend does not implement [backend.ReadyWaiter], and returns an
+// error if the store has been closed. Operations on a backend that is not
+// ready block until it is, without regard to any context, so a caller that
+// must stay responsive, such as an input that may be stopped, calls
+// WaitReady with its own context first.
+func (s *Store) WaitReady(ctx context.Context) error {
+	const operation = "store/wait-ready"
+	if err := s.active.Add(1); err != nil {
+		return &ErrorClosed{operation: operation, name: s.shared.name}
+	}
+	defer s.active.Done()
+
+	w, ok := s.shared.backend.(backend.ReadyWaiter)
+	if !ok {
+		return nil
+	}
+	if err := w.WaitReady(ctx); err != nil {
+		return &ErrorOperation{name: s.shared.name, operation: operation, cause: err}
+	}
+	return nil
 }
 
 // Has checks if the given key exists.

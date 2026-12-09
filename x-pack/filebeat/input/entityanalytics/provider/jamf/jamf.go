@@ -9,10 +9,11 @@ package jamf
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"time"
 
@@ -24,15 +25,15 @@ import (
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/management/status"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/paths"
+	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/internal/kvstore"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider/jamf/internal/jamf"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/internal/httplog"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/paths"
-	"github.com/elastic/elastic-agent-libs/transport/httpcommon"
 	"github.com/elastic/go-concert/ctxtool"
 )
 
@@ -60,8 +61,7 @@ type jamfInput struct {
 	client *http.Client
 	token  jamf.Token
 
-	metrics *inputMetrics
-	logger  *logp.Logger
+	logger *logp.Logger
 }
 
 // New creates a new instance of an Jamf entity provider.
@@ -99,15 +99,10 @@ func (*jamfInput) Test(v2.TestContext) error { return nil }
 func (p *jamfInput) Run(inputCtx v2.Context, store *kvstore.Store, client beat.Client) error {
 	inputCtx.UpdateStatus(status.Starting, "")
 	p.logger = inputCtx.Logger.With("provider", Name, "tenant", p.cfg.JamfTenant)
-	p.metrics = newMetrics(inputCtx.MetricsRegistry, p.logger)
+	metrics := provider.NewSyncMetrics(inputCtx.MetricsRegistry, p.logger)
 
 	lastSyncTime, _ := getLastSync(store)
-	syncWaitTime := time.Until(lastSyncTime.Add(p.cfg.SyncInterval))
 	lastUpdateTime, _ := getLastUpdate(store)
-	updateWaitTime := time.Until(lastUpdateTime.Add(p.cfg.UpdateInterval))
-
-	syncTimer := time.NewTimer(syncWaitTime)
-	updateTimer := time.NewTimer(updateWaitTime)
 
 	if p.cfg.Tracer != nil {
 		resolved, err := httplog.ResolveTraceFilename(inputCtx.Agent.Paths, Name, inputCtx.IDWithoutName, p.cfg.Tracer.Filename)
@@ -123,65 +118,21 @@ func (p *jamfInput) Run(inputCtx v2.Context, store *kvstore.Store, client beat.C
 		return err
 	}
 
-	inputCtx.UpdateStatus(status.Running, "")
-	for {
-		select {
-		case <-inputCtx.Cancelation.Done():
-			if !errors.Is(inputCtx.Cancelation.Err(), context.Canceled) {
-				err := inputCtx.Cancelation.Err()
-				inputCtx.UpdateStatus(status.Stopping, err.Error())
-				return err
-			}
-			inputCtx.UpdateStatus(status.Stopping, "Deadline passed")
-			return nil
-		case <-syncTimer.C:
-			start := time.Now()
-			if err := p.runFullSync(inputCtx, store, client); err != nil {
-				if provider.SyncInterrupted(inputCtx, err) {
-					p.logger.Infow(provider.SyncInterruptedMsg, "error", err)
-				} else {
-					msg := "Error running full sync"
-					p.logger.Errorw(msg, "error", err)
-					inputCtx.UpdateStatus(status.Degraded, fmt.Sprintf("%s: %v", msg, err))
-				}
-				p.metrics.syncError.Inc()
-			} else {
-				inputCtx.UpdateStatus(status.Running, "Successful full sync")
-			}
-			p.metrics.syncTotal.Inc()
-			p.metrics.syncProcessingTime.Update(time.Since(start).Nanoseconds())
-
-			syncTimer.Reset(p.cfg.SyncInterval)
-			p.logger.Debugf("Next sync expected at: %v", time.Now().Add(p.cfg.SyncInterval))
-
-			// Reset the update timer and wait the configured interval. If the
-			// update timer has already fired, then drain the timer's channel
-			// before resetting.
-			if !updateTimer.Stop() {
-				<-updateTimer.C
-			}
-			updateTimer.Reset(p.cfg.UpdateInterval)
-			p.logger.Debugf("Next update expected at: %v", time.Now().Add(p.cfg.UpdateInterval))
-		case <-updateTimer.C:
-			start := time.Now()
-			if err := p.runIncrementalUpdate(inputCtx, store, client); err != nil {
-				if provider.SyncInterrupted(inputCtx, err) {
-					p.logger.Infow(provider.SyncInterruptedMsg, "error", err)
-				} else {
-					msg := "Error running incremental update"
-					p.logger.Errorw(msg, "error", err)
-					inputCtx.UpdateStatus(status.Degraded, fmt.Sprintf("%s: %v", msg, err))
-				}
-				p.metrics.updateError.Inc()
-			} else {
-				inputCtx.UpdateStatus(status.Running, "Successful incremental update")
-			}
-			p.metrics.updateTotal.Inc()
-			p.metrics.updateProcessingTime.Update(time.Since(start).Nanoseconds())
-			updateTimer.Reset(p.cfg.UpdateInterval)
-			p.logger.Debugf("Next update expected at: %v", time.Now().Add(p.cfg.UpdateInterval))
-		}
+	loop := provider.SyncLoop{
+		Logger:         p.logger,
+		Metrics:        metrics,
+		SyncInterval:   p.cfg.SyncInterval,
+		UpdateInterval: p.cfg.UpdateInterval,
+		LastSync:       lastSyncTime,
+		LastUpdate:     lastUpdateTime,
+		FullSync: func() error {
+			return p.runFullSync(inputCtx, store, client)
+		},
+		IncrementalUpdate: func() error {
+			return p.runIncrementalUpdate(inputCtx, store, client)
+		},
 	}
+	return loop.Run(inputCtx)
 }
 
 func newClient(ctx context.Context, cfg conf, log *logp.Logger) (*http.Client, error) {
@@ -262,8 +213,15 @@ func checkRedirect(cfg *requestConfig, log *logp.Logger) func(*http.Request, []*
 
 		prev := via[len(via)-1] // previous request to get headers from
 
-		log.Debugf("http client: forwarding headers from previous request: %#v", prev.Header)
+		log.Debugf("http client: forwarding headers from previous request: %v", slices.Sorted(maps.Keys(prev.Header)))
 		req.Header = prev.Header.Clone()
+
+		if req.URL.Host != prev.URL.Host || (prev.URL.Scheme == "https" && req.URL.Scheme == "http") {
+			for _, k := range sensitiveHeaders(cfg.RedirectSensitiveHeaders) {
+				log.Debugf("http client: cross-origin redirect to %s: removing sensitive header %s", req.URL.Host, k)
+				req.Header.Del(k)
+			}
+		}
 
 		for _, k := range cfg.RedirectHeadersBanList {
 			log.Debugf("http client: ban header %v", k)
@@ -272,6 +230,22 @@ func checkRedirect(cfg *requestConfig, log *logp.Logger) func(*http.Request, []*
 
 		return nil
 	}
+}
+
+// defaultSensitiveHeaders are removed on cross-origin redirects when
+// redirect.sensitive_headers is not configured. The default is applied here
+// rather than in defaultConfig because go-ucfg merges a configured list into
+// a default list element by element, so a configured list could not replace
+// the defaults and an empty list could not disable them.
+var defaultSensitiveHeaders = []string{"Authorization", "Proxy-Authorization", "Cookie"}
+
+// sensitiveHeaders returns the configured headers, or the defaults if the
+// option is unset. An empty, non-nil list disables stripping.
+func sensitiveHeaders(configured []string) []string {
+	if configured == nil {
+		return defaultSensitiveHeaders
+	}
+	return configured
 }
 
 // retryLog is a shim for the retryablehttp.Client.Logger.

@@ -22,6 +22,7 @@ import (
 	"golang.org/x/oauth2/google"
 
 	"github.com/elastic/beats/v7/libbeat/common"
+	"github.com/elastic/beats/v7/x-pack/filebeat/input/internal/jwtauth"
 	"github.com/elastic/beats/v7/x-pack/libbeat/common/aws"
 )
 
@@ -31,6 +32,7 @@ type authConfig struct {
 	Digest *digestAuthConfig      `config:"digest"`
 	File   *fileAuthConfig        `config:"file"`
 	OAuth2 *oAuth2Config          `config:"oauth2"`
+	JWT    *jwtAuthConfig         `config:"jwt"`
 	AWS    *aws.SignerInputConfig `config:"aws"`
 }
 
@@ -54,6 +56,9 @@ func (c authConfig) Validate() error {
 		n++
 	}
 	if c.OAuth2.isEnabled() {
+		n++
+	}
+	if c.JWT.isEnabled() {
 		n++
 	}
 	if c.AWS.IsEnabled() {
@@ -438,7 +443,7 @@ func (o *oAuth2Config) validateOktaProvider() error {
 	}
 	// jwk_pem
 	if o.OktaJWKPEM != "" {
-		_, err := pemPKCS8PrivateKey([]byte(o.OktaJWKPEM))
+		_, err := jwtauth.ParsePrivateKey([]byte(o.OktaJWKPEM), "")
 		if err != nil {
 			return fmt.Errorf("okta validation error: %w", err)
 		}

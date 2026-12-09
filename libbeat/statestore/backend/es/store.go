@@ -20,12 +20,13 @@ package es
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/esleg/eslegclient"
 	"github.com/elastic/beats/v7/libbeat/statestore/backend"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 // The current typical usage of the state storage is such that the consumer
@@ -48,10 +49,14 @@ type store struct {
 	chReady chan struct{}
 	once    sync.Once
 
-	mx     sync.Mutex
-	cli    *eslegclient.Connection
-	cliErr error
-	id     string
+	// cliErr holds the error from the latest connection attempt, if it
+	// failed. It is nil while an attempt is in progress. It is read
+	// without mx, so that waiting for the store does not wait for a
+	// connection attempt in progress.
+	cliErr atomic.Pointer[error]
+
+	mx  sync.Mutex
+	cli *eslegclient.Connection
 
 	base *baseStore
 }
@@ -82,36 +87,44 @@ func openStore(ctx context.Context, log *logp.Logger, name string, notifier *Not
 	return s, nil
 }
 
-func (s *store) waitReady() error {
+var _ backend.ReadyWaiter = (*store)(nil)
+
+// WaitReady blocks until the store has received an Elasticsearch output
+// configuration and tried to connect with it, ctx is done, or the store is
+// closed. It returns the connection error if the connection failed.
+func (s *store) WaitReady(ctx context.Context) error {
 	select {
+	case <-ctx.Done():
+		return ctx.Err()
 	case <-s.ctx.Done():
 		return s.ctx.Err()
 	case <-s.chReady:
-		return s.cliErr
+		// A connection attempt ended by Close fails with a connection
+		// error; report that the store is closed instead.
+		if err := s.ctx.Err(); err != nil {
+			return err
+		}
+		if err := s.cliErr.Load(); err != nil {
+			return *err
+		}
+		return nil
 	}
 }
 
-func (s *store) SetID(id string) {
-	s.mx.Lock()
-	s.id = id
-	s.mx.Unlock()
-
-	if err := s.waitReady(); err != nil {
-		return
-	}
-	s.mx.Lock()
-	defer s.mx.Unlock()
-
-	s.base.SetID(s.id)
+func (s *store) waitReady() error {
+	return s.WaitReady(s.ctx)
 }
 
 func (s *store) Close() error {
-	s.mx.Lock()
-	defer s.mx.Unlock()
-
+	// Cancel before taking mx, which configure holds while it connects,
+	// so that Close ends a connection attempt instead of waiting for it.
 	if s.cn != nil {
 		s.cn()
 	}
+
+	s.mx.Lock()
+	defer s.mx.Unlock()
+
 	if s.cli != nil {
 		err := s.cli.Close()
 		s.cli = nil
@@ -180,17 +193,18 @@ func (s *store) configure(ctx context.Context, c *conf.C) {
 		_ = s.cli.Close()
 		s.cli = nil
 	}
-	s.cliErr = nil
+	s.cliErr.Store(nil)
 
 	cli, err := eslegclient.NewConnectedClient(ctx, c, s.info)
-	if err != nil {
+	switch {
+	case err != nil && ctx.Err() != nil:
+		s.log.Debugf("ES store, connection attempt cancelled: %v", err)
+		s.cliErr.Store(&err)
+	case err != nil:
 		s.log.Errorf("ES store, failed to create elasticsearch client: %v", err)
-		s.cliErr = err
-	} else {
+		s.cliErr.Store(&err)
+	default:
 		s.base = NewStore(ctx, s.log, cli, s.name)
-		if s.id != "" {
-			s.base.SetID(s.id)
-		}
 		s.cli = cli
 	}
 

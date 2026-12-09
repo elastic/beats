@@ -15,6 +15,15 @@ const (
 	MaxSplay = 12 * time.Hour
 	// DefaultSplay is the default splay duration (disabled)
 	DefaultSplay = 0
+	// DefaultCheckTimeout is the osqueryd --version startup check deadline
+	// when elastic_options.check_timeout is unset.
+	DefaultCheckTimeout = 15 * time.Second
+	// DefaultScheduledMaxEvents is the scheduled publishing queue capacity
+	// when elastic_options.publishing.scheduled.max_events is unset.
+	DefaultScheduledMaxEvents = 3200
+	// DefaultLivePublishTimeout is how long a live result may wait to be
+	// published when elastic_options.publishing.live.timeout is unset.
+	DefaultLivePublishTimeout = 60 * time.Second
 )
 
 // RRuleScheduleConfig represents an RRULE-based schedule configuration
@@ -102,6 +111,27 @@ type ElasticOptions struct {
 	Install *InstallConfig `config:"install" json:"-"`
 	// Profiling groups all query profiling settings (global publish default and local storage).
 	Profiling *ProfilingConfig `config:"profiling" json:"-"`
+	// CheckTimeout optionally overrides the osqueryd --version startup check
+	// deadline. Go duration format ("15s", "30s", "1m"). Default: 15s.
+	CheckTimeout string `config:"check_timeout" json:"-"`
+	// Publishing configures the scheduled and live result publishing queues.
+	Publishing *PublishingConfig `config:"publishing" json:"-"`
+}
+
+// ParseCheckTimeout parses elastic_options.check_timeout. An empty value
+// returns DefaultCheckTimeout. The duration must be greater than zero.
+func ParseCheckTimeout(raw string) (time.Duration, error) {
+	if raw == "" {
+		return DefaultCheckTimeout, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("invalid osquery.elastic_options.check_timeout %q: %w", raw, err)
+	}
+	if d <= 0 {
+		return 0, fmt.Errorf("osquery.elastic_options.check_timeout must be greater than 0, got %s", raw)
+	}
+	return d, nil
 }
 
 // ProfilingConfig groups all query profiling settings. When ProfilingAll is enabled (the default),
@@ -320,4 +350,39 @@ func (c OsqueryConfig) forOsqueryd() OsqueryConfig {
 // Render serializes the OsqueryConfig to JSON for osqueryd configuration.
 func (c OsqueryConfig) Render() ([]byte, error) {
 	return json.MarshalIndent(c.forOsqueryd(), "", "    ")
+}
+
+// PublishingConfig configures the osquerybeat-owned publishing queues.
+type PublishingConfig struct {
+	Scheduled ScheduledPublishingConfig `config:"scheduled"`
+	Live      LivePublishingConfig      `config:"live"`
+}
+
+// Validate rejects negative settings. go-ucfg calls it while unpacking, so an
+// invalid policy is rejected before it is applied and an invalid standalone
+// configuration fails at startup.
+func (c PublishingConfig) Validate() error {
+	switch {
+	case c.Scheduled.MaxEvents < 0:
+		return fmt.Errorf("osquery.elastic_options.publishing.scheduled.max_events must not be negative, got %d", c.Scheduled.MaxEvents)
+	case c.Scheduled.MaxAge < 0:
+		return fmt.Errorf("osquery.elastic_options.publishing.scheduled.max_age must not be negative, got %s", c.Scheduled.MaxAge)
+	case c.Live.Timeout < 0:
+		return fmt.Errorf("osquery.elastic_options.publishing.live.timeout must not be negative, got %s", c.Live.Timeout)
+	}
+	return nil
+}
+
+// ScheduledPublishingConfig configures the scheduled results queue.
+type ScheduledPublishingConfig struct {
+	// MaxEvents is the queue capacity. Default: 3200.
+	MaxEvents int `config:"max_events"`
+	// MaxAge drops queued events older than this. Zero disables it.
+	MaxAge time.Duration `config:"max_age"`
+}
+
+// LivePublishingConfig configures live result publishing.
+type LivePublishingConfig struct {
+	// Timeout bounds how long a live result may wait to be published. Default: 60s.
+	Timeout time.Duration `config:"timeout"`
 }

@@ -12,8 +12,8 @@ import (
 	"github.com/elastic/beats/v7/libbeat/esleg/eslegclient"
 	"github.com/elastic/beats/v7/libbeat/statestore/backend"
 	"github.com/elastic/beats/v7/libbeat/statestore/backend/es"
-	cfg "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	cfg "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/extension"
@@ -117,10 +117,4 @@ func (s *lockedStore) Each(fn func(string, backend.ValueDecoder) (bool, error)) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.inner.Each(fn)
-}
-
-func (s *lockedStore) SetID(id string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.inner.SetID(id)
 }
