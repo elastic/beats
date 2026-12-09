@@ -536,7 +536,8 @@ func (f *graph) fetchSignInActivityPage(ctx context.Context, fetchURL string, re
 // the authenticator attached to this fetcher, and returns the body of the
 // response. It retries a request that fails with a network error, a server
 // error or a 429 (Too Many Requests) response, waiting for the time a
-// Retry-After header gives, or else for longer after each attempt. After a
+// Retry-After header gives, up to maxRetryAfter, or else for longer after
+// each attempt. After a
 // 401 (Unauthorized) response, it gets a new token and tries once more.
 // Retries are limited by budget, if it is not nil. If the API no longer
 // accepts a delta link in url, the error wraps fetcher.ErrDeltaExpired.
@@ -614,10 +615,7 @@ func (f *graph) request(ctx context.Context, url string, attempt int) (_ io.Read
 	switch {
 	case res.StatusCode == http.StatusTooManyRequests, res.StatusCode == http.StatusServiceUnavailable:
 		if d, ok := retryAfter(res.Header.Get("Retry-After"), time.Now()); ok {
-			if d > maxRetryAfter {
-				return nil, false, 0, fmt.Errorf("%w: Retry-After of %v is longer than %v", err, d, maxRetryAfter)
-			}
-			wait = d
+			wait = min(d, maxRetryAfter)
 		}
 		return nil, true, wait, err
 	case res.StatusCode == http.StatusUnauthorized:
@@ -644,9 +642,10 @@ func retryDelay(attempt int) time.Duration {
 // tests can shorten it.
 var retryBaseDelay = time.Second
 
-// maxRetryAfter is the longest Retry-After wait doRequest accepts. A longer
-// one fails the request rather than holding the sync up.
-const maxRetryAfter = 30 * time.Minute
+// maxRetryAfter is the longest wait doRequest takes for a Retry-After
+// header; after it, the request is tried again. It is a variable so tests
+// can shorten it.
+var maxRetryAfter = 30 * time.Minute
 
 // retryAfter returns the wait a Retry-After header value gives, in seconds
 // or as an HTTP date relative to now, and whether it gives one.
@@ -661,7 +660,7 @@ func retryAfter(v string, now time.Time) (time.Duration, bool) {
 			// Bound secs so that the conversion does not overflow.
 			return time.Duration(min(secs, int64(math.MaxInt64/time.Second))) * time.Second, true
 		case errors.Is(err, strconv.ErrRange):
-			// Too many digits for an int64: longer than any wait accepted.
+			// Too many digits for an int64: longer than any wait taken.
 			return time.Duration(math.MaxInt64), true
 		default:
 			return 0, false
