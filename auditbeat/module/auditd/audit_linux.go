@@ -159,7 +159,10 @@ func (ms *MetricSet) Run(reporter mb.PushReporterV2) {
 	// stop is closed when Run returns, whether the reporter is done or Run
 	// gives up early. It is what stops the receive goroutine.
 	stop := make(chan struct{})
-	defer ms.stopReceiver(stop)
+	defer func() {
+		close(stop)
+		ms.stopReceiver()
+	}()
 	defer ms.control.Close()
 
 	// Don't attempt to change configuration if audit rules are locked (enabled == 2).
@@ -488,16 +491,14 @@ func newMonitorClient() (*libaudit.AuditClient, error) {
 // (kernel 7.0), so the timeout leaves room for that.
 const receiverStopTimeout = 15 * time.Second
 
-// stopReceiver closes stop, which is the channel that was given to
-// receiveEvents, waits for the receive goroutine and closes the data client.
+// stopReceiver waits for the receive goroutine and closes the data client.
 //
 // Closing a descriptor does not interrupt a recvfrom that is blocked on it. A
 // goroutine left in Receive when the client is closed returns only when the
 // next message arrives, and then reads from whatever the descriptor number
 // refers to by then. So the goroutine is woken and waited for first, and the
 // client is closed only once nothing reads from it.
-func (ms *MetricSet) stopReceiver(stop chan struct{}) {
-	close(stop)
+func (ms *MetricSet) stopReceiver() {
 	client, receiverDone := ms.client, ms.receiverDone
 	if receiverDone == nil {
 		// The receive goroutine was never started.
@@ -568,8 +569,8 @@ func (ms *MetricSet) receiveEvents(done <-chan struct{}) (<-chan []*auparse.Audi
 		defer reassembler.Close()
 
 		for {
-			// done is what stops this goroutine. stopReceiver closes it
-			// and makes a blocked Receive return so that it gets here.
+			// done is what stops this goroutine. Run closes it, and
+			// stopReceiver makes a blocked Receive return so that it gets here.
 			select {
 			case <-done:
 				return

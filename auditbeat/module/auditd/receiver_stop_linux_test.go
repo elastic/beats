@@ -132,8 +132,7 @@ func TestRunStopsReceiver(t *testing.T) {
 	}
 }
 
-// stopReceiver has to stop the receive goroutine on its own: closing the
-// channel given to receiveEvents and waking the reader is all that it has.
+// the closed stop channel and the wake-up from stopReceiver are all that we test here to stop the receive goroutine.
 func TestStopReceiverWithoutReporter(t *testing.T) {
 	dataMock := NewMock().closeLikeKernel()
 	ms, stop, _ := startReceiver(t, &libaudit.AuditClient{Netlink: dataMock}, multicastConfig())
@@ -343,7 +342,8 @@ func stopReceiverAndWait(t *testing.T, ms *MetricSet, stop chan struct{}) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		ms.stopReceiver(stop)
+		close(stop)
+		ms.stopReceiver()
 	}()
 	waitFor(t, stopped, "stopReceiver to return")
 	assertReceiverReturned(t, ms, "stopReceiver")
