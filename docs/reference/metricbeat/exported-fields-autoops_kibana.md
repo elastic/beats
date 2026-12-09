@@ -56,3 +56,11 @@ stack: beta
 
 Statistics of a Kibana process. Its metrics are in `autoops_kibana.otlp`.
 
+## kibana_task_manager_btu [_kibana_task_manager_btu]
+
+```{applies_to}
+stack: beta
+```
+
+Background task utilization of the task manager of a Kibana process. Its metrics are in `autoops_kibana.otlp`.
+

@@ -1,0 +1,6 @@
+- name: kibana_task_manager_btu
+  type: group
+  release: beta
+  description: >
+    Background task utilization of the task manager of a Kibana process. Its metrics are in `autoops_kibana.otlp`.
+  fields: []

@@ -21,11 +21,19 @@
 #                 status.unauthorized.<v>.json  GET /api/status, when Kibana answers 401        (8.x)
 #                 status.redacted.<v>.json      GET /api/status, when Kibana answers 200        (9.x)
 #   degraded      status.degraded.<v>.json      GET /api/status with Elasticsearch stopped      HTTP 503
-#   alerting      the endpoints of the ENDPOINTS table below, each from the first version that serves it:
+#   alerting, task_manager_btu
+#                 the endpoints of the ENDPOINTS table below with that state, each from the first
+#                 version that serves it:
 #                 <name>.healthy.<v>.json       the path of the table                           HTTP 200
 #                 <name>.unauthorized.<v>.json  the same with a wrong password                  HTTP 401
-#                 It is a state of its own, so that adding endpoints to a version that is already
-#                 captured does not overwrite its status and stats files.
+#                 A state of the table is a state of its own, so that adding endpoints to a version that
+#                 is already captured does not overwrite its other files: give a new endpoint a new state.
+#   roles         Kibana processes of one node role each, on the Elasticsearch of the run: the Kibana of
+#                 the run is replaced by one with node.roles ui, then by one with background_tasks. Every
+#                 endpoint of the ENDPOINTS and ROLE_ENDPOINTS tables is requested on each, and the
+#                 HTTP status of each request is printed. The only files written are the bodies of the
+#                 two Task Manager endpoints, when they answer 200: <name>.ui.<v>.json and
+#                 <name>.background_tasks.<v>.json. It cannot be combined with degraded.
 #
 # A fixture is the response body byte for byte: nothing is edited, redacted or
 # reformatted. A state that does not answer with its expected HTTP status
@@ -45,13 +53,21 @@ ES_PORT=19200
 KIBANA_PORT=15601
 SETTLE_SECONDS=15
 
-# The endpoints of the `alerting` state: <name in the file names> <path> <first Kibana version that serves it>.
+# The endpoints that are stored whole: <state> <name in the file names> <path> <first Kibana version that serves it>.
 ENDPOINTS=(
-  "alerting_health /api/alerting/_health 8.0.0"
-  "node_rules /api/monitoring_collection/node_rules 8.3.0"
-  "node_actions /api/monitoring_collection/node_actions 8.3.0"
-  "cluster_rules /api/monitoring_collection/cluster_rules 8.3.0"
-  "cluster_actions /api/monitoring_collection/cluster_actions 8.3.0"
+  "alerting alerting_health /api/alerting/_health 8.0.0"
+  "alerting node_rules /api/monitoring_collection/node_rules 8.3.0"
+  "alerting node_actions /api/monitoring_collection/node_actions 8.3.0"
+  "alerting cluster_rules /api/monitoring_collection/cluster_rules 8.3.0"
+  "alerting cluster_actions /api/monitoring_collection/cluster_actions 8.3.0"
+  "task_manager_btu task_manager_btu /api/task_manager/_background_task_utilization 8.9.0"
+)
+
+# What the roles state requests besides the ENDPOINTS: <name> <path> <first Kibana version that serves it>.
+ROLE_ENDPOINTS=(
+  "task_manager_metrics /api/task_manager/metrics?reset=true 8.10.0"
+  "status /api/status 8.0.0"
+  "stats /api/stats?extended=true&exclude_usage=true 8.0.0"
 )
 
 OUT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -116,7 +132,7 @@ kibana_available() {
     jq -e '.status.overall.level == "available"' "$WORK/ready" >/dev/null 2>&1
 }
 
-start_stack() {
+start_es() {
   local version=$1
   docker run -d --name "$ES" --network "$NETWORK" -p "127.0.0.1:$ES_PORT:9200" \
     -e discovery.type=single-node \
@@ -133,8 +149,13 @@ start_stack() {
     "http://127.0.0.1:$ES_PORT/_security/user/kibana_system/_password" <<EOF
 {"password":"$KIBANA_PASSWORD"}
 EOF
+}
 
-  ELASTICSEARCH_PASSWORD=$KIBANA_PASSWORD XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY=$ENCRYPTION_KEY \
+# start_kibana <version> [<node.roles>]: a Kibana with the node roles it has by default, or with the given
+# ones, as a JSON array: the setting does not parse a bare name.
+start_kibana() {
+  local version=$1
+  NODE_ROLES=${2:-} ELASTICSEARCH_PASSWORD=$KIBANA_PASSWORD XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY=$ENCRYPTION_KEY \
     XPACK_SECURITY_ENCRYPTIONKEY=$ENCRYPTION_KEY XPACK_REPORTING_ENCRYPTIONKEY=$ENCRYPTION_KEY \
     docker run -d --name "$KIBANA" --network "$NETWORK" -p "127.0.0.1:$KIBANA_PORT:5601" \
     -e ELASTICSEARCH_HOSTS="http://$ES:9200" \
@@ -143,6 +164,7 @@ EOF
     -e XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY \
     -e XPACK_SECURITY_ENCRYPTIONKEY \
     -e XPACK_REPORTING_ENCRYPTIONKEY \
+    ${2:+-e NODE_ROLES} \
     -e TELEMETRY_OPTIN=false \
     "docker.elastic.co/kibana/kibana:$version" >/dev/null
   wait_for 300 "Kibana $version to be available" kibana_available
@@ -189,23 +211,55 @@ version_at_least() {
   [ "$(printf '%s\n%s\n' "$1" "$VERSION" | sort -V | head -n1)" = "$1" ]
 }
 
-# capture_endpoints <state> <expected-http-status> <user> <password>: stores the endpoints of the table that this Kibana version serves.
+# capture_endpoints <table-state> <fixture-state> <expected-http-status> <user> <password>: stores the endpoints of the table state that this Kibana version serves.
 capture_endpoints() {
-  local endpoint name path since
+  local endpoint state name path since
   for endpoint in "${ENDPOINTS[@]}"; do
-    read -r name path since <<<"$endpoint"
+    read -r state name path since <<<"$endpoint"
+    [ "$state" = "$1" ] || continue
     version_at_least "$since" || continue
-    poll "$2" 60 "$3" "$4" "$path"
-    store "$name.$1.$VERSION.json" "$path"
+    poll "$3" 60 "$4" "$5" "$path"
+    store "$name.$2.$VERSION.json" "$path"
+  done
+}
+
+# table_states: the states of the ENDPOINTS table.
+table_states() {
+  printf '%s\n' "${ENDPOINTS[@]}" | cut -d' ' -f1 | sort -u
+}
+
+# capture_roles: replaces the Kibana of the run with one of each node role and prints the HTTP status of
+# the endpoints on it. The Task Manager endpoints are also stored when they answer 200.
+capture_roles() {
+  local role endpoint name path since endpoints=("${ROLE_ENDPOINTS[@]}")
+  for endpoint in "${ENDPOINTS[@]}"; do
+    endpoints+=("${endpoint#* }")
+  done
+
+  for role in ui background_tasks; do
+    docker rm -f -v "$KIBANA" >/dev/null
+    start_kibana "$VERSION" "[\"$role\"]"
+    for endpoint in "${endpoints[@]}"; do
+      read -r name path since <<<"$endpoint"
+      version_at_least "$since" || continue
+      fetch elastic "$ELASTIC_PASSWORD" "$path"
+      printf 'observed node.roles=%s\tGET %s\tHTTP %s\tkibana %s\t%s\n' "$role" "$path" "$CODE" "$VERSION" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      [[ $name == task_manager_* ]] || continue
+      printf 'body\t%s\n' "$(head -c 300 "$BODY")"
+      if [ "$CODE" = 200 ]; then
+        store "$name.$role.$VERSION.json" "$path"
+      fi
+    done
   done
 }
 
 capture_version() {
   VERSION=$1
-  local states=",$2,"
+  local states=",$2," state
   local stats_path='/api/stats?extended=true&exclude_usage=true'
 
-  start_stack "$VERSION"
+  start_es "$VERSION"
+  start_kibana "$VERSION"
   ES_VERSION=$(curl -sS -K <(printf 'user = "elastic:%s"\n' "$ELASTIC_PASSWORD") "http://127.0.0.1:$ES_PORT/" | jq -r .version.number)
 
   if [[ $states == *,healthy,* ]]; then
@@ -226,9 +280,14 @@ capture_version() {
       *) die "GET /api/status with a wrong password answered HTTP $CODE, expected 401 or 200" ;;
     esac
   fi
-  if [[ $states == *,alerting,* ]]; then
-    capture_endpoints healthy 200 elastic "$ELASTIC_PASSWORD"
-    capture_endpoints unauthorized 401 elastic "$WRONG_PASSWORD"
+  for state in $(table_states); do
+    if [[ $states == *,$state,* ]]; then
+      capture_endpoints "$state" healthy 200 elastic "$ELASTIC_PASSWORD"
+      capture_endpoints "$state" unauthorized 401 elastic "$WRONG_PASSWORD"
+    fi
+  done
+  if [[ $states == *,roles,* ]]; then
+    capture_roles
   fi
   if [[ $states == *,degraded,* ]]; then
     docker stop "$ES" >/dev/null
@@ -251,8 +310,12 @@ for arg in "$@"; do
   [[ ${arg%%:*} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "not a x.y.z version: ${arg%%:*}"
   if [[ $arg == *:* ]]; then
     for state in $(tr ',' ' ' <<<"${arg#*:}"); do
-      case $state in healthy | unauthorized | degraded | alerting) ;; *) die "unknown state: $state" ;; esac
+      case $state in
+        healthy | unauthorized | degraded | roles) ;;
+        *) [[ " $(table_states | tr '\n' ' ') " == *" $state "* ]] || die "unknown state: $state" ;;
+      esac
     done
+    [[ ,${arg#*:}, != *,roles,* || ,${arg#*:}, != *,degraded,* ]] || die "roles replaces the Kibana of the run, so it cannot be combined with degraded"
   fi
 done
 
