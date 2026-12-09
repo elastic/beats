@@ -21,13 +21,20 @@
 #                 status.unauthorized.<v>.json  GET /api/status, when Kibana answers 401        (8.x)
 #                 status.redacted.<v>.json      GET /api/status, when Kibana answers 200        (9.x)
 #   degraded      status.degraded.<v>.json      GET /api/status with Elasticsearch stopped      HTTP 503
-#   alerting, task_manager_btu
+#   alerting, task_manager_btu, task_manager_metrics
 #                 the endpoints of the ENDPOINTS table below with that state, each from the first
 #                 version that serves it:
 #                 <name>.healthy.<v>.json       the path of the table                           HTTP 200
 #                 <name>.unauthorized.<v>.json  the same with a wrong password                  HTTP 401
 #                 A state of the table is a state of its own, so that adding endpoints to a version that
 #                 is already captured does not overwrite its other files: give a new endpoint a new state.
+#   redacted      the task_manager_metrics request made by callers that Kibana may not give the per-task-type
+#                 data to: a user with no role at all, and users with the roles Cloud gives, or plans to
+#                 give, its Metricbeat (remote_monitoring_collector, monitoring_user, both). The HTTP status
+#                 and what each got is printed. The only file written is the answer to the user with no
+#                 role, when it is redacted (task_manager_metrics.redacted.<v>.json: by_type is empty,
+#                 overall.total is above 0), which only the newest Kibana versions do. It runs on the
+#                 Kibana with every role, before roles replaces it.
 #   roles         Kibana processes of one node role each, on the Elasticsearch of the run: the Kibana of
 #                 the run is replaced by one with node.roles ui, then by one with background_tasks. Every
 #                 endpoint of the ENDPOINTS and ROLE_ENDPOINTS tables is requested on each, and the
@@ -61,11 +68,11 @@ ENDPOINTS=(
   "alerting cluster_rules /api/monitoring_collection/cluster_rules 8.3.0"
   "alerting cluster_actions /api/monitoring_collection/cluster_actions 8.3.0"
   "task_manager_btu task_manager_btu /api/task_manager/_background_task_utilization 8.9.0"
+  "task_manager_metrics task_manager_metrics /api/task_manager/metrics?reset=true 8.10.0"
 )
 
 # What the roles state requests besides the ENDPOINTS: <name> <path> <first Kibana version that serves it>.
 ROLE_ENDPOINTS=(
-  "task_manager_metrics /api/task_manager/metrics?reset=true 8.10.0"
   "status /api/status 8.0.0"
   "stats /api/stats?extended=true&exclude_usage=true 8.0.0"
 )
@@ -78,6 +85,7 @@ OWNED=0 # set once the network exists, so only then is anything of ours removed
 ELASTIC_PASSWORD=$(openssl rand -hex 16)
 KIBANA_PASSWORD=$(openssl rand -hex 16)
 WRONG_PASSWORD=$(openssl rand -hex 16)
+USER_PASSWORD=$(openssl rand -hex 16) # of the users of the redacted state
 ENCRYPTION_KEY=$(openssl rand -hex 32)
 export ELASTIC_PASSWORD
 trap cleanup EXIT
@@ -193,7 +201,7 @@ poll() {
 store() {
   local file=$1 path=$2
   jq -e . "$BODY" >/dev/null 2>&1 || die "GET $path body is not JSON: $file not written"
-  for secret in "$ELASTIC_PASSWORD" "$KIBANA_PASSWORD" "$WRONG_PASSWORD" "$ENCRYPTION_KEY"; do
+  for secret in "$ELASTIC_PASSWORD" "$KIBANA_PASSWORD" "$WRONG_PASSWORD" "$USER_PASSWORD" "$ENCRYPTION_KEY"; do
     ! grep -qF -- "$secret" "$BODY" || die "GET $path body contains a generated secret: $file not written"
   done
   cp "$BODY" "$OUT_DIR/$file"
@@ -253,6 +261,46 @@ capture_roles() {
   done
 }
 
+# create_user <name> <role>...: a user of the Elasticsearch of the run, with the password USER_PASSWORD.
+create_user() {
+  local name=$1 roles
+  shift
+  roles=$(jq -nc '$ARGS.positional' --args -- "$@")
+  curl -sS -f -o /dev/null -K <(printf 'user = "elastic:%s"\n' "$ELASTIC_PASSWORD") \
+    -X PUT -H 'Content-Type: application/json' --data-binary @- \
+    "http://127.0.0.1:$ES_PORT/_security/user/$name" <<EOF
+{"password":"$USER_PASSWORD","roles":$roles}
+EOF
+}
+
+# capture_redacted: requests the Task Manager metrics as a user that has no role, which gets the answer
+# without the per-task-type data, and as users with the roles of Cloud's Metricbeat. Prints the status and
+# what each got. Stores the first answer when it is redacted: the run waits until a task has run, so that
+# overall.total is above 0.
+capture_redacted() {
+  local path='/api/task_manager/metrics?reset=true' deadline=$((SECONDS + 120)) user
+  create_user kibana-ech-e0-norole
+  create_user kibana-ech-e0-rmc remote_monitoring_collector
+  create_user kibana-ech-e0-mu monitoring_user
+  create_user kibana-ech-e0-both remote_monitoring_collector monitoring_user
+
+  until fetch kibana-ech-e0-norole "$USER_PASSWORD" "$path" &&
+    [ "$CODE" = 200 ] && jq -e '.metrics.task_run.value.overall.total > 0' "$BODY" >/dev/null 2>&1; do
+    ((SECONDS < deadline)) || die "GET $path as a user with no role answered HTTP $CODE and no task had run"
+    sleep 2
+  done
+  if jq -e '.metrics.task_run.value.by_type == {}' "$BODY" >/dev/null; then
+    store "task_manager_metrics.redacted.$VERSION.json" "$path"
+  fi
+
+  for user in kibana-ech-e0-norole kibana-ech-e0-rmc kibana-ech-e0-mu kibana-ech-e0-both; do
+    fetch "$user" "$USER_PASSWORD" "$path"
+    printf 'observed user=%s\tGET %s\tHTTP %s\tby_type entries %s\toverall.total %s\tkibana %s\t%s\n' \
+      "${user#kibana-ech-e0-}" "$path" "$CODE" "$(jq -r '.metrics.task_run.value.by_type | length' "$BODY")" \
+      "$(jq -r '.metrics.task_run.value.overall.total' "$BODY")" "$VERSION" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  done
+}
+
 capture_version() {
   VERSION=$1
   local states=",$2," state
@@ -286,6 +334,9 @@ capture_version() {
       capture_endpoints "$state" unauthorized 401 elastic "$WRONG_PASSWORD"
     fi
   done
+  if [[ $states == *,redacted,* ]]; then
+    capture_redacted
+  fi
   if [[ $states == *,roles,* ]]; then
     capture_roles
   fi
@@ -311,7 +362,7 @@ for arg in "$@"; do
   if [[ $arg == *:* ]]; then
     for state in $(tr ',' ' ' <<<"${arg#*:}"); do
       case $state in
-        healthy | unauthorized | degraded | roles) ;;
+        healthy | unauthorized | degraded | roles | redacted) ;;
         *) [[ " $(table_states | tr '\n' ' ') " == *" $state "* ]] || die "unknown state: $state" ;;
       esac
     done

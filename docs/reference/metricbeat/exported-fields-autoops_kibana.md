@@ -64,3 +64,11 @@ stack: beta
 
 Background task utilization of the task manager of a Kibana process. Its metrics are in `autoops_kibana.otlp`.
 
+## kibana_task_manager_metrics [_kibana_task_manager_metrics]
+
+```{applies_to}
+stack: beta
+```
+
+Claims, task runs and overdue tasks of the task manager of a Kibana process. Its metrics are in `autoops_kibana.otlp`.
+

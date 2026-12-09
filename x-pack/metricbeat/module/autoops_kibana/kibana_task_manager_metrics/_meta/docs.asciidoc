@@ -1,0 +1,8 @@
+The `kibana_task_manager_metrics` metricset reports what the Task Manager of a Kibana process did: the
+claims and their duration, the runs of each task type with their outcomes, and the tasks that are overdue.
+It reads `GET /api/task_manager/metrics?reset=true` at every period, from Kibana 8.10, and reports once
+every 30 seconds the sum of what the requests of that time returned, as counts since the start of the
+period. A process that the `role` setting or `ece.component` marks as `ui` runs no background tasks and
+is not asked: it is reported as not applicable. A process whose role is not set is asked like a single
+one. Kibana sends the data of each task type only to a user with the `monitor` cluster privilege or the
+`manage_taskManager` Kibana privilege, from 9.6; for any other user the metricset reports `unauthorized`.

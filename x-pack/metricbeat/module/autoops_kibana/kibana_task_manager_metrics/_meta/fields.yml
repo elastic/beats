@@ -1,0 +1,6 @@
+- name: kibana_task_manager_metrics
+  type: group
+  release: beta
+  description: >
+    Claims, task runs and overdue tasks of the task manager of a Kibana process. Its metrics are in `autoops_kibana.otlp`.
+  fields: []

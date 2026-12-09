@@ -1,0 +1,9 @@
+kind: feature
+summary: Add the `kibana_task_manager_metrics` metricset to the `autoops_kibana` Metricbeat module.
+description: |
+  Adds a metricset to the beta `autoops_kibana` module for the Elastic AutoOps service. It requests the
+  Task Manager metrics of a Kibana process every period and, every 30 seconds, reports as one OTLP
+  metrics payload in `autoops_kibana.otlp` the claims and their duration, the runs of each task type with
+  their outcomes, and the tasks that are overdue, or a status metric that says why it could not. A process
+  whose role is `ui` is not asked and is reported as not applicable.
+component: metricbeat

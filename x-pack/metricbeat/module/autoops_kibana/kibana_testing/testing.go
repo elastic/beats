@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -44,7 +45,11 @@ var Boundary = time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 type Response struct {
 	Status   int
 	Body     []byte
+	Query    string        // the query string every request to the path must have
 	Requests *atomic.Int32 // counts the requests to the path, when set
+	// Sequence, when set, gives the Status and Body of the requests to the path
+	// in turn, and the last one repeats.
+	Sequence []Response
 }
 
 // Identity is the answer to GET /api/status of a Kibana of the version.
@@ -81,11 +86,16 @@ func With(t *testing.T, body []byte, values map[string]any) []byte {
 
 // NewMetricSet returns the metricset of the module that polls a server, which
 // answers the paths of routes. The test fails on a request to any other path,
-// on a query string, and on a request that starts before the last one ended.
+// on a query string that is not the one of the route, and on a request that
+// starts before the last one ended.
 // cfg adds settings to the entry of the module, such as `role` and `fields`.
 func NewMetricSet(t *testing.T, name string, routes map[string]Response, cfg ...map[string]any) *metricset.MetricSet {
 	t.Helper()
-	var inFlight atomic.Int32
+	var (
+		inFlight atomic.Int32
+		mu       sync.Mutex
+		served   = make(map[string]int) // requests so far, by path
+	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if inFlight.Add(1) > 1 {
 			t.Errorf("request %s while another one is in flight", r.URL)
@@ -100,7 +110,14 @@ func NewMetricSet(t *testing.T, name string, routes map[string]Response, cfg ...
 		if resp.Requests != nil {
 			resp.Requests.Add(1)
 		}
-		assert.Empty(t, r.URL.RawQuery)
+		if len(resp.Sequence) > 0 {
+			mu.Lock()
+			turn := resp.Sequence[min(served[r.URL.Path], len(resp.Sequence)-1)]
+			served[r.URL.Path]++
+			mu.Unlock()
+			resp.Status, resp.Body = turn.Status, turn.Body
+		}
+		assert.Equal(t, resp.Query, r.URL.RawQuery)
 		w.WriteHeader(resp.Status)
 		_, _ = w.Write(resp.Body)
 	}))
@@ -137,8 +154,15 @@ func FetchEvent(t *testing.T, name string, routes map[string]Response) mb.Event 
 type Point struct {
 	Spec  metricset.PointSpec // as the payload says it, with the attribute keys sorted
 	Attrs map[string]any
-	Value any // int64 or float64
+	Value any // int64 or float64, or Buckets for a histogram
+	Start pcommon.Timestamp
 	Time  pcommon.Timestamp
+}
+
+// Buckets is the value of a histogram point.
+type Buckets struct {
+	Counts []uint64
+	Bounds []float64
 }
 
 // Decode returns the points of the payload of the event, in order.
@@ -155,27 +179,45 @@ func Decode(t *testing.T, e mb.Event) []Point {
 	metrics := req.Metrics().ResourceMetrics().At(0).ScopeMetrics().At(0).Metrics()
 	for i := range metrics.Len() {
 		m := metrics.At(i)
-		var (
-			kind metricset.Kind
-			dps  pmetric.NumberDataPointSlice
-		)
-		if m.Type() == pmetric.MetricTypeSum {
-			kind, dps = sumKind(m.Sum()), m.Sum().DataPoints()
-		} else {
-			kind, dps = metricset.Gauge, m.Gauge().DataPoints()
-		}
-		for j := range dps.Len() {
-			dp := dps.At(j)
-			p := Point{Attrs: dp.Attributes().AsRaw(), Value: dp.DoubleValue(), Time: dp.Timestamp()}
-			isDouble := dp.ValueType() == pmetric.NumberDataPointValueTypeDouble
-			if !isDouble {
-				p.Value = dp.IntValue()
+		switch m.Type() {
+		case pmetric.MetricTypeHistogram:
+			dps := m.Histogram().DataPoints()
+			for j := range dps.Len() {
+				dp := dps.At(j)
+				p := newPoint(m, metricset.DeltaHistogram, false, dp.Attributes(), dp.StartTimestamp(), dp.Timestamp())
+				p.Value = Buckets{Counts: dp.BucketCounts().AsRaw(), Bounds: dp.ExplicitBounds().AsRaw()}
+				out = append(out, p)
 			}
-			p.Spec = metricset.PointSpec{Name: m.Name(), Unit: m.Unit(), Kind: kind, Double: isDouble, AttrKeys: slices.Sorted(maps.Keys(p.Attrs))}
-			out = append(out, p)
+		case pmetric.MetricTypeSum:
+			out = append(out, numbers(m, sumKind(m.Sum()), m.Sum().DataPoints())...)
+		case pmetric.MetricTypeGauge:
+			out = append(out, numbers(m, metricset.Gauge, m.Gauge().DataPoints())...)
 		}
 	}
 	return out
+}
+
+func numbers(m pmetric.Metric, kind metricset.Kind, dps pmetric.NumberDataPointSlice) []Point {
+	var out []Point
+	for i := range dps.Len() {
+		dp := dps.At(i)
+		isDouble := dp.ValueType() == pmetric.NumberDataPointValueTypeDouble
+		p := newPoint(m, kind, isDouble, dp.Attributes(), dp.StartTimestamp(), dp.Timestamp())
+		p.Value = dp.DoubleValue()
+		if !isDouble {
+			p.Value = dp.IntValue()
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func newPoint(m pmetric.Metric, kind metricset.Kind, double bool, attrs pcommon.Map, start, end pcommon.Timestamp) Point {
+	raw := attrs.AsRaw()
+	return Point{
+		Spec:  metricset.PointSpec{Name: m.Name(), Unit: m.Unit(), Kind: kind, Double: double, AttrKeys: slices.Sorted(maps.Keys(raw))},
+		Attrs: raw, Start: start, Time: end,
+	}
 }
 
 func sumKind(sum pmetric.Sum) metricset.Kind {
@@ -188,17 +230,24 @@ func sumKind(sum pmetric.Sum) metricset.Kind {
 	return metricset.CumulativeSum
 }
 
-// RequireSpecs is AC-1: the module adds only event.kind and autoops_kibana.otlp,
-// every point is stamped with the boundary of the event, and each point has the
-// name, unit, type and attribute keys of its spec. specs are the specs of the
-// points in order, so a spec repeats for each point of its metric.
-func RequireSpecs(t *testing.T, e mb.Event, specs []*metricset.PointSpec) {
+// RequireEnvelope checks that the module adds only event.kind and
+// autoops_kibana.otlp to the event, and stamps it with a boundary.
+func RequireEnvelope(t *testing.T, e mb.Event) {
 	t.Helper()
 	assert.Equal(t, mapstr.M{"event": mapstr.M{"kind": "metric"}}, e.RootFields)
 	assert.Equal(t, []string{"otlp"}, slices.Collect(maps.Keys(e.ModuleFields)))
 	assert.Empty(t, e.MetricSetFields)
 	assert.NoError(t, e.Error)
 	assert.Equal(t, e.Timestamp.Truncate(Interval), e.Timestamp, "the timestamp is a boundary")
+}
+
+// RequireSpecs is AC-1: the module adds only event.kind and autoops_kibana.otlp,
+// every point is stamped with the boundary of the event, and each point has the
+// name, unit, type and attribute keys of its spec. specs are the specs of the
+// points in order, so a spec repeats for each point of its metric.
+func RequireSpecs(t *testing.T, e mb.Event, specs []*metricset.PointSpec) {
+	t.Helper()
+	RequireEnvelope(t, e)
 
 	var want, got []metricset.PointSpec
 	for _, spec := range specs {
