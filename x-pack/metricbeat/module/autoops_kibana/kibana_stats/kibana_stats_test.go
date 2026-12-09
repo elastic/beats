@@ -7,13 +7,9 @@
 package kibana_stats
 
 import (
-	"encoding/base64"
-	"encoding/json"
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -21,55 +17,26 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/pcommon"
-	"go.opentelemetry.io/collector/pdata/pmetric"
-	"go.opentelemetry.io/collector/pdata/pmetric/pmetricotlp"
 
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	mbtest "github.com/elastic/beats/v7/metricbeat/mb/testing"
 	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/pkg/version"
 	"github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_es/auto_ops_testing"
+	kt "github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_kibana/kibana_testing"
 	"github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_kibana/metricset"
 )
 
-const (
-	fixtures    = "../_meta/test/"
-	statusPoint = "autoops.kibana.collection.status"
-)
+const name = "kibana_stats"
 
 type response struct {
 	status int
 	body   []byte
 }
 
-func fixture(t *testing.T, name string) []byte {
-	t.Helper()
-	body, err := os.ReadFile(filepath.Join(fixtures, name))
-	require.NoError(t, err)
-	return body
-}
-
-// with returns the JSON object with the values set at the dotted keys, or with
-// the keys removed when the value is nil.
-func with(t *testing.T, body []byte, values map[string]any) []byte {
-	t.Helper()
-	var doc mapstr.M
-	require.NoError(t, json.Unmarshal(body, &doc))
-	for key, value := range values {
-		if value == nil {
-			require.NoError(t, doc.Delete(key))
-		} else {
-			_, err := doc.Put(key, value)
-			require.NoError(t, err)
-		}
-	}
-	out, err := json.Marshal(doc)
-	require.NoError(t, err)
-	return out
-}
-
 // fetchEvent fetches once from a server that answers the paths of routes and
-// fails the test on a request to any other path.
+// fails the test on a request to any other path. It is not kt.FetchEvent,
+// because that one fails the test on any query string, and the stats request has one.
 func fetchEvent(t *testing.T, routes map[string]response) mb.Event {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -87,61 +54,12 @@ func fetchEvent(t *testing.T, routes map[string]response) mb.Event {
 	}))
 	t.Cleanup(srv.Close)
 
-	ms := mbtest.NewMetricSet(t, map[string]any{"module": "autoops_kibana", "metricsets": []string{"kibana_stats"}, "hosts": []string{srv.URL}})
+	ms := mbtest.NewMetricSet(t, map[string]any{"module": "autoops_kibana", "metricsets": []string{name}, "hosts": []string{srv.URL}})
 	t.Cleanup(func() { _ = ms.(mb.Closer).Close() })
 	events, errs := mbtest.ReportingFetchV2WithContext(ms.(mb.ReportingMetricSetV2WithContext))
 	require.Empty(t, errs)
 	require.Len(t, events, 1)
 	return events[0]
-}
-
-type point struct {
-	metric, unit string
-	attrs        map[string]any
-	value        any
-	ts           pcommon.Timestamp
-}
-
-// decode returns the points of the payload of the event, in order.
-func decode(t *testing.T, e mb.Event) []point {
-	t.Helper()
-	payload, err := base64.StdEncoding.DecodeString(e.ModuleFields["otlp"].(string))
-	require.NoError(t, err)
-	req := pmetricotlp.NewExportRequest()
-	require.NoError(t, req.UnmarshalProto(payload))
-
-	var out []point
-	metrics := req.Metrics().ResourceMetrics().At(0).ScopeMetrics().At(0).Metrics()
-	for i := range metrics.Len() {
-		m := metrics.At(i)
-		var dps pmetric.NumberDataPointSlice
-		if m.Type() == pmetric.MetricTypeSum {
-			dps = m.Sum().DataPoints()
-		} else {
-			dps = m.Gauge().DataPoints()
-		}
-		for j := range dps.Len() {
-			dp := dps.At(j)
-			p := point{metric: m.Name(), unit: m.Unit(), attrs: dp.Attributes().AsRaw(), ts: dp.Timestamp(), value: dp.DoubleValue()}
-			if dp.ValueType() == pmetric.NumberDataPointValueTypeInt {
-				p.value = dp.IntValue()
-			}
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-func requireStatus(t *testing.T, e mb.Event, d metricset.Disposition, r metricset.Reason) {
-	t.Helper()
-	points := decode(t, e)
-	require.Len(t, points, 1)
-	assert.Equal(t, statusPoint, points[0].metric)
-	assert.Equal(t, map[string]any{
-		"autoops.kibana.collection.metricset":   "kibana_stats",
-		"autoops.kibana.collection.disposition": string(d),
-		"autoops.kibana.collection.reason":      string(r),
-	}, points[0].attrs)
 }
 
 // TestHealthyFixtures is AC-1 for every stats fixture: what is emitted is what
@@ -159,12 +77,12 @@ func TestHealthyFixtures(t *testing.T) {
 		"9.6.0": {18, true, true},
 	}
 
-	auto_ops_testing.RunTestsForGlobFiles(t, fixtures+"stats.healthy.*.json", func(t *testing.T, _ string, v string, stats []byte) {
+	auto_ops_testing.RunTestsForGlobFiles(t, kt.Fixtures+"stats.healthy.*.json", func(t *testing.T, _ string, v string, stats []byte) {
 		want, ok := wanted[v]
 		require.True(t, ok, "add the expectations of %s", v)
 
 		e := fetchEvent(t, map[string]response{
-			"/api/status": {200, fixture(t, "status.healthy."+v+".json")},
+			"/api/status": {200, kt.Fixture(t, "status.healthy."+v+".json")},
 			"/api/stats":  {200, stats},
 		})
 
@@ -174,18 +92,18 @@ func TestHealthyFixtures(t *testing.T) {
 		assert.NoError(t, e.Error)
 		assert.Equal(t, e.Timestamp.Truncate(30*time.Second), e.Timestamp, "the timestamp is a boundary")
 
-		points := decode(t, e)
+		points := kt.Decode(t, e)
 		assert.Len(t, points, want.points)
 		var got, expectedSpecs []metricset.PointSpec
 		for _, p := range points {
-			assert.Equal(t, pcommon.NewTimestampFromTime(e.Timestamp), p.ts)
-			if len(got) == 0 || got[len(got)-1].Name != p.metric {
-				got = append(got, metricset.PointSpec{Name: p.metric, Unit: p.unit, AttrKeys: slices.Sorted(maps.Keys(p.attrs))})
+			assert.Equal(t, pcommon.NewTimestampFromTime(e.Timestamp), p.Time)
+			if len(got) == 0 || got[len(got)-1].Name != p.Spec.Name {
+				got = append(got, metricset.PointSpec{Name: p.Spec.Name, Unit: p.Spec.Unit, AttrKeys: slices.Sorted(maps.Keys(p.Attrs))})
 			}
 		}
 		for _, r := range active(version.MustNew(v)) {
-			if len(expectedSpecs) == 0 || expectedSpecs[len(expectedSpecs)-1].Name != r.spec.Name {
-				expectedSpecs = append(expectedSpecs, metricset.PointSpec{Name: r.spec.Name, Unit: r.spec.Unit, AttrKeys: r.spec.AttrKeys})
+			if len(expectedSpecs) == 0 || expectedSpecs[len(expectedSpecs)-1].Name != r.Spec.Name {
+				expectedSpecs = append(expectedSpecs, metricset.PointSpec{Name: r.Spec.Name, Unit: r.Spec.Unit, AttrKeys: r.Spec.AttrKeys})
 			}
 		}
 		assert.Equal(t, expectedSpecs, got)
@@ -195,7 +113,7 @@ func TestHealthyFixtures(t *testing.T) {
 }
 
 func TestPointValues(t *testing.T) {
-	stats := with(t, fixture(t, "stats.healthy.8.8.2.json"), map[string]any{
+	stats := kt.With(t, kt.Fixture(t, "stats.healthy.8.8.2.json"), map[string]any{
 		"concurrent_connections":                     3.0,
 		"process.event_loop_utilization.utilization": 0.25,
 		"process.event_loop_delay_histogram.mean":    13.5,
@@ -219,8 +137,8 @@ func TestPointValues(t *testing.T) {
 	e := fetchEvent(t, map[string]response{"/api/status": {200, status}, "/api/stats": {200, stats}})
 
 	var got []any
-	for _, p := range decode(t, e) {
-		got = append(got, []any{p.metric, p.attrs, p.value})
+	for _, p := range kt.Decode(t, e) {
+		got = append(got, []any{p.Spec.Name, p.Attrs, p.Value})
 	}
 	attr := func(k, v string) map[string]any { return map[string]any{k: v} }
 	load := func(w string) map[string]any { return attr("system.cpu.load.window", w) }
@@ -249,22 +167,22 @@ func TestPointValues(t *testing.T) {
 }
 
 func TestUnauthorizedFixtures(t *testing.T) {
-	auto_ops_testing.RunTestsForGlobFiles(t, fixtures+"stats.unauthorized.*.json", func(t *testing.T, _ string, v string, stats []byte) {
+	auto_ops_testing.RunTestsForGlobFiles(t, kt.Fixtures+"stats.unauthorized.*.json", func(t *testing.T, _ string, v string, stats []byte) {
 		e := fetchEvent(t, map[string]response{
-			"/api/status": {200, fixture(t, "status.healthy."+v+".json")},
+			"/api/status": {200, kt.Fixture(t, "status.healthy."+v+".json")},
 			"/api/stats":  {401, stats},
 		})
 
-		requireStatus(t, e, metricset.DispositionUnauthorized, metricset.ReasonHTTP401)
+		kt.RequireStatus(t, e, name, metricset.DispositionUnauthorized, metricset.ReasonHTTP401)
 	})
 }
 
 // TestFaultsGiveOneStatusPoint also checks that the endpoint is not requested
 // when an earlier step fails: fetchEvent fails the test on a path that is not in routes.
 func TestFaultsGiveOneStatusPoint(t *testing.T) {
-	stats := fixture(t, "stats.healthy.8.8.2.json")
-	status := fixture(t, "status.healthy.8.8.2.json")
-	withoutLevel := func(path string) []byte { return with(t, status, map[string]any{path: nil}) }
+	stats := kt.Fixture(t, "stats.healthy.8.8.2.json")
+	status := kt.Fixture(t, "status.healthy.8.8.2.json")
+	withoutLevel := func(path string) []byte { return kt.With(t, status, map[string]any{path: nil}) }
 
 	for _, tc := range []struct {
 		name        string
@@ -276,10 +194,10 @@ func TestFaultsGiveOneStatusPoint(t *testing.T) {
 			"/api/status": {200, []byte(`{"name":"kb","uuid":"u1","version":{"number":"7.17.29"}}`)},
 		}, metricset.DispositionUnsupportedVersion, metricset.ReasonVersionBelowFloor},
 		{"redacted identity", map[string]response{
-			"/api/status": {200, fixture(t, "status.redacted.9.6.0.json")},
+			"/api/status": {200, kt.Fixture(t, "status.redacted.9.6.0.json")},
 		}, metricset.DispositionUnauthorized, metricset.ReasonRedactedResponse},
 		{"degraded Kibana without identity", map[string]response{
-			"/api/status": {503, fixture(t, "status.degraded.8.7.1.json")},
+			"/api/status": {503, kt.Fixture(t, "status.degraded.8.7.1.json")},
 		}, metricset.DispositionObservationUnavailable, metricset.ReasonHTTP5xx},
 		{"stats that is not JSON", map[string]response{
 			"/api/status": {200, status}, "/api/stats": {200, []byte("<html>")},
@@ -294,11 +212,11 @@ func TestFaultsGiveOneStatusPoint(t *testing.T) {
 			"/api/status": {200, withoutLevel("status.core.elasticsearch.level")}, "/api/stats": {200, stats},
 		}, metricset.DispositionIncompletePayload, metricset.ReasonMissingCoreKey},
 		{"unknown level", map[string]response{
-			"/api/status": {200, with(t, status, map[string]any{"status.overall.level": "fine"})}, "/api/stats": {200, stats},
+			"/api/status": {200, kt.With(t, status, map[string]any{"status.overall.level": "fine"})}, "/api/stats": {200, stats},
 		}, metricset.DispositionIncompletePayload, metricset.ReasonMissingCoreKey},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			requireStatus(t, fetchEvent(t, tc.routes), tc.disposition, tc.reason)
+			kt.RequireStatus(t, fetchEvent(t, tc.routes), name, tc.disposition, tc.reason)
 		})
 	}
 
@@ -309,9 +227,9 @@ func TestFaultsGiveOneStatusPoint(t *testing.T) {
 		"process.event_loop_utilization.utilization",
 	} {
 		t.Run("missing core key "+key, func(t *testing.T) {
-			e := fetchEvent(t, map[string]response{"/api/status": {200, status}, "/api/stats": {200, with(t, stats, map[string]any{key: nil})}})
+			e := fetchEvent(t, map[string]response{"/api/status": {200, status}, "/api/stats": {200, kt.With(t, stats, map[string]any{key: nil})}})
 
-			requireStatus(t, e, metricset.DispositionIncompletePayload, metricset.ReasonMissingCoreKey)
+			kt.RequireStatus(t, e, name, metricset.DispositionIncompletePayload, metricset.ReasonMissingCoreKey)
 		})
 	}
 }
@@ -319,15 +237,15 @@ func TestFaultsGiveOneStatusPoint(t *testing.T) {
 // TestKeysThatAreNotCoreAreZero checks that a key which is not core does not fail
 // the payload, and that the event loop utilization is not core before 8.8.
 func TestKeysThatAreNotCoreAreZero(t *testing.T) {
-	stats := with(t, fixture(t, "stats.healthy.8.7.1.json"), map[string]any{"os.load": nil, "requests": nil})
+	stats := kt.With(t, kt.Fixture(t, "stats.healthy.8.7.1.json"), map[string]any{"os.load": nil, "requests": nil})
 
-	e := fetchEvent(t, map[string]response{"/api/status": {200, fixture(t, "status.healthy.8.7.1.json")}, "/api/stats": {200, stats}})
+	e := fetchEvent(t, map[string]response{"/api/status": {200, kt.Fixture(t, "status.healthy.8.7.1.json")}, "/api/stats": {200, stats}})
 
-	points := decode(t, e)
+	points := kt.Decode(t, e)
 	assert.Len(t, points, 17)
 	for _, p := range points {
-		if p.metric == "system.cpu.load" || p.metric == served.Name {
-			assert.Zero(t, p.value, p.metric)
+		if p.Spec.Name == "system.cpu.load" || p.Spec.Name == served.Name {
+			assert.Zero(t, p.Value, p.Spec.Name)
 		}
 	}
 }
