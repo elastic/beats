@@ -1215,6 +1215,7 @@ toc:
           - file: metricbeat/exported-fields-airflow.md
           - file: metricbeat/exported-fields-apache.md
           - file: metricbeat/exported-fields-autoops_es.md
+          - file: metricbeat/exported-fields-autoops_kibana.md
           - file: metricbeat/exported-fields-aws.md
           - file: metricbeat/exported-fields-awsfargate.md
           - file: metricbeat/exported-fields-azure.md
