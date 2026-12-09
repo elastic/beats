@@ -43,7 +43,7 @@ func TestFileWatcherNotifications(t *testing.T) {
 
 			// Write to the file, so we get a write operation
 			integration.WriteLogFile(t, logFilePath, 10, true)
-			fw.watch(t.Context(), newTestMetrics(), 0, time.Time{})
+			fw.watch(t.Context(), testMetrics(t), 0, time.Time{})
 			evt := <-fw.events
 			requireOperation(t, evt, loginp.OpWrite)
 
@@ -70,7 +70,7 @@ func TestFileWatcherNotifications(t *testing.T) {
 				t.Fatal("closed harvester notification did not populate 'closedHarvesters'")
 			}
 
-			fw.watch(t.Context(), newTestMetrics(), 0, time.Time{})
+			fw.watch(t.Context(), testMetrics(t), 0, time.Time{})
 			evt = <-fw.events
 			// Because of the notification sent with a smaller size than the actual file
 			// we should get a write operation
@@ -102,7 +102,7 @@ func TestFileWatcherNotifications(t *testing.T) {
 				t.Fatal("closed harvester notification did not populate 'closedHarvesters'")
 			}
 
-			fw.watch(t.Context(), newTestMetrics(), 0, time.Time{})
+			fw.watch(t.Context(), testMetrics(t), 0, time.Time{})
 			// Because the harvester reported offset 0 while the file has data, a write operation
 			// must be generated to restart ingestion.
 			if len(fw.events) == 0 {
@@ -132,7 +132,7 @@ func TestFileWatcherNotifications(t *testing.T) {
 			if _, ok := fw.closedHarvesters[evt.SrcID]; !ok {
 				t.Fatal("closed harvester notification did not populate 'closedHarvesters'")
 			}
-			fw.watch(t.Context(), newTestMetrics(), 0, time.Time{})
+			fw.watch(t.Context(), testMetrics(t), 0, time.Time{})
 
 			// The fileWatcher state has not changed, no events should be generated
 			eventsWritten := len(fw.events)
@@ -165,7 +165,7 @@ func TestFileWatcherNotifications(t *testing.T) {
 			}
 
 			// A delete event must be generated
-			fw.watch(t.Context(), newTestMetrics(), 0, time.Time{})
+			fw.watch(t.Context(), testMetrics(t), 0, time.Time{})
 			evt = <-fw.events
 			requireOperation(t, evt, loginp.OpDelete)
 
@@ -195,7 +195,7 @@ func TestFileWatcherNotifications(t *testing.T) {
 			}
 
 			// A rename event must be generated
-			fw.watch(t.Context(), newTestMetrics(), 0, time.Time{})
+			fw.watch(t.Context(), testMetrics(t), 0, time.Time{})
 			evt = <-fw.events
 			requireOperation(t, evt, loginp.OpRename)
 
@@ -235,7 +235,7 @@ func TestFileWatcherNotifications(t *testing.T) {
 			fw.events = make(chan loginp.FSEvent, 1)
 
 			// Scan the file system once
-			fw.watch(t.Context(), newTestMetrics(), 0, time.Time{})
+			fw.watch(t.Context(), testMetrics(t), 0, time.Time{})
 			evt := <-fw.events
 			requireOperation(t, evt, loginp.OpCreate)
 
