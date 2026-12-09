@@ -126,6 +126,13 @@ func (a *oauth2) Token(ctx context.Context) (string, error) {
 	return a.token, nil
 }
 
+// Expire discards the current token, so that the next call to Token gets a
+// new one.
+func (a *oauth2) Expire() {
+	a.token = ""
+	a.expires = time.Time{}
+}
+
 // SetLogger sets the logger on this authenticator.
 func (a *oauth2) SetLogger(logger *logp.Logger) {
 	a.logger = logger
@@ -133,7 +140,9 @@ func (a *oauth2) SetLogger(logger *logp.Logger) {
 
 // New creates a new OAuth2 authenticator.
 func New(cfg *config.C, logger *logp.Logger) (authenticator.Authenticator, error) {
-	var c conf
+	// Start from the default transport settings, so that requests time
+	// out unless timeout is set otherwise.
+	c := conf{Transport: httpcommon.DefaultHTTPTransportSettings()}
 	if err := cfg.Unpack(&c); err != nil {
 		return nil, fmt.Errorf("unable to unpack oauth2 Authenticator config: %w", err)
 	}

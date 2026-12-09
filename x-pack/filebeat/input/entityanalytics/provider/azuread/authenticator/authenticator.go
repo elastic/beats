@@ -17,6 +17,9 @@ import (
 type Authenticator interface {
 	// Token returns a bearer token or an error if a failure occurred.
 	Token(ctx context.Context) (string, error)
+	// Expire discards the current token, so that the next call to Token
+	// gets a new one. It is used when the API rejects the token.
+	Expire()
 	// SetLogger sets the logger on this Authenticator.
 	SetLogger(logger *logp.Logger)
 }

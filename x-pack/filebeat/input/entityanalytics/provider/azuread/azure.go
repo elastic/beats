@@ -9,6 +9,7 @@ package azuread
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -159,8 +160,15 @@ func (p *azure) runFullSync(inputCtx v2.Context, store *kvstore.Store, client be
 
 	ctx := inputCtx.Cancelation
 	p.logger.Debugf("Starting fetch...")
-	if _, _, err = p.doFetch(ctx, state, true); err != nil {
-		return err
+	// A kind that the listing emptied keeps its stored entities, but their
+	// group memberships are only partly refreshed from the group listing,
+	// and may still name removed groups, until a full sync lists that kind
+	// again. If the groups were emptied, users and devices keep their
+	// stored groups. The rest is published and committed, and the sync
+	// then reports the error.
+	_, _, fetchErr := p.doFetch(ctx, state, true)
+	if fetchErr != nil && !errors.As(fetchErr, new(emptiedError)) {
+		return fetchErr
 	}
 
 	wantUsers := p.conf.wantUsers()
@@ -172,7 +180,7 @@ func (p *azure) runFullSync(inputCtx v2.Context, store *kvstore.Store, client be
 		p.publishMarker(start, start, inputCtx.ID, true, client, tracker)
 
 		if len(state.users) != 0 && wantUsers {
-			p.logger.Debugw("publishing users", "count", len(state.devices))
+			p.logger.Debugw("publishing users", "count", len(state.users))
 			for _, u := range state.users {
 				p.publishUser(u, state, inputCtx.ID, client, tracker)
 			}
@@ -195,12 +203,16 @@ func (p *azure) runFullSync(inputCtx v2.Context, store *kvstore.Store, client be
 		return ctx.Err()
 	}
 
-	state.lastSync = time.Now()
+	// A sync that emptied a kind failed, so it is not recorded as the last
+	// sync, and a restart runs a full sync at once.
+	if fetchErr == nil {
+		state.lastSync = time.Now()
+	}
 	if err = state.close(true); err != nil {
 		return fmt.Errorf("unable to commit state: %w", err)
 	}
 
-	return nil
+	return fetchErr
 }
 
 // runIncrementalUpdate will run an incremental update. The process is similar
@@ -268,7 +280,10 @@ func (p *azure) runIncrementalUpdate(inputCtx v2.Context, store *kvstore.Store, 
 // doFetch handles fetching user and group identities from Azure Active Directory
 // and enriching users with group memberships. If fullSync is true, then any
 // existing deltaLink will be ignored, forcing a full synchronization from
-// Azure Active Directory. Returns a set of modified users by ID.
+// Azure Active Directory, and the stored entities are replaced with those
+// listed, so that entities and memberships that no longer exist are removed.
+// If a stored delta link has expired, the entities of that kind are listed
+// again from the start. Returns the sets of modified users and devices by ID.
 func (p *azure) doFetch(ctx context.Context, state *stateStore, fullSync bool) (updatedUsers, updatedDevices collections.UUIDSet, err error) {
 	var usersDeltaLink, devicesDeltaLink, groupsDeltaLink string
 
@@ -285,7 +300,7 @@ func (p *azure) doFetch(ctx context.Context, state *stateStore, fullSync bool) (
 		userLink     string
 	)
 	if wantUsers {
-		changedUsers, userLink, err = p.fetcher.Users(ctx, usersDeltaLink)
+		changedUsers, userLink, err = fetchDelta(ctx, p.fetcher.Users, usersDeltaLink, "users", p.logger)
 		if err != nil {
 			return updatedUsers, updatedDevices, err
 		}
@@ -300,7 +315,7 @@ func (p *azure) doFetch(ctx context.Context, state *stateStore, fullSync bool) (
 		deviceLink     string
 	)
 	if wantDevices {
-		changedDevices, deviceLink, err = p.fetcher.Devices(ctx, devicesDeltaLink)
+		changedDevices, deviceLink, err = fetchDelta(ctx, p.fetcher.Devices, devicesDeltaLink, "devices", p.logger)
 		if err != nil {
 			return updatedUsers, updatedDevices, err
 		}
@@ -311,34 +326,72 @@ func (p *azure) doFetch(ctx context.Context, state *stateStore, fullSync bool) (
 
 	// Get group changes. Groups are required for both users and devices.
 	// So always collect these.
-	changedGroups, groupLink, err := p.fetcher.Groups(ctx, groupsDeltaLink)
+	changedGroups, groupLink, err := fetchDelta(ctx, p.fetcher.Groups, groupsDeltaLink, "groups", p.logger)
 	if err != nil {
 		return updatedUsers, updatedDevices, err
 	}
 	p.logger.Debugf("Received %d groups from API", len(changedGroups))
 
-	state.usersLink = userLink
-	state.devicesLink = deviceLink
-	state.groupsLink = groupLink
+	var emptied emptiedError
+	if fullSync {
+		updatedUsers, updatedDevices, err = state.replace(changedUsers, changedDevices, changedGroups, wantUsers, wantDevices)
+		if err != nil && !errors.As(err, &emptied) {
+			return updatedUsers, updatedDevices, err
+		}
+	} else {
+		for _, v := range changedUsers {
+			if _, ok := state.users[v.ID]; v.Deleted && !ok {
+				// Already removed: a deletion may be reported again.
+				continue
+			}
+			updatedUsers.Add(v.ID)
+			state.storeUser(v)
+		}
+		for _, v := range changedDevices {
+			if _, ok := state.devices[v.ID]; v.Deleted && !ok {
+				continue
+			}
+			updatedDevices.Add(v.ID)
+			state.storeDevice(v)
+		}
+		for _, v := range changedGroups {
+			state.storeGroup(v)
+		}
+	}
 
-	for _, v := range changedUsers {
-		updatedUsers.Add(v.ID)
-		state.storeUser(v)
+	// An emptied kind keeps its delta link with its stored state.
+	if emptied.users == 0 {
+		state.usersLink = userLink
 	}
-	for _, v := range changedDevices {
-		updatedDevices.Add(v.ID)
-		state.storeDevice(v)
+	if emptied.devices == 0 {
+		state.devicesLink = deviceLink
 	}
-	for _, v := range changedGroups {
-		state.storeGroup(v)
+	if emptied.groups == 0 {
+		state.groupsLink = groupLink
+	} else {
+		// The stored groups and relationships are kept as they are.
+		changedGroups = nil
 	}
 
 	// Populate group relationships tree.
 	for _, g := range changedGroups {
 		if g.Deleted {
-			for _, u := range state.users {
-				if u.TransitiveMemberOf.Contains(g.ID) {
-					updatedUsers.Add(u.ID)
+			// Remove the group from its direct members, and work out
+			// the memberships of its members again without it.
+			if wantUsers {
+				for _, u := range state.users {
+					if u.MemberOf.Contains(g.ID) || u.TransitiveMemberOf.Contains(g.ID) {
+						u.MemberOf.Remove(g.ID)
+						updatedUsers.Add(u.ID)
+					}
+				}
+			}
+			if wantDevices {
+				for _, d := range state.devices {
+					if d.MemberOf.Contains(g.ID) || d.TransitiveMemberOf.Contains(g.ID) {
+						d.MemberOf.Remove(g.ID)
+						updatedDevices.Add(d.ID)
+					}
 				}
 			}
 			state.relationships.RemoveVertex(g.ID)
@@ -348,12 +401,21 @@ func (p *azure) doFetch(ctx context.Context, state *stateStore, fullSync bool) (
 		for _, member := range g.Members {
 			switch member.Type {
 			case fetcher.MemberGroup:
-				if !wantUsers {
-					break
+				// The members of the nested group become, or stop
+				// being, transitive members of g. A full sync
+				// updates every user and device already.
+				if wantUsers && !fullSync {
+					for _, u := range state.users {
+						if u.TransitiveMemberOf.Contains(member.ID) {
+							updatedUsers.Add(u.ID)
+						}
+					}
 				}
-				for _, u := range state.users {
-					if u.TransitiveMemberOf.Contains(member.ID) {
-						updatedUsers.Add(u.ID)
+				if wantDevices && !fullSync {
+					for _, d := range state.devices {
+						if d.TransitiveMemberOf.Contains(member.ID) {
+							updatedDevices.Add(d.ID)
+						}
 					}
 				}
 				if member.Deleted {
@@ -405,7 +467,8 @@ func (p *azure) doFetch(ctx context.Context, state *stateStore, fullSync bool) (
 				return
 			}
 
-			u.TransitiveMemberOf = u.MemberOf
+			// Copy the set: assigning it would share its map with MemberOf.
+			u.TransitiveMemberOf = collections.NewUUIDSet(u.MemberOf.Values()...)
 			state.relationships.ExpandFromSet(u.MemberOf).ForEach(func(elem uuid.UUID) {
 				u.TransitiveMemberOf.Add(elem)
 			})
@@ -474,14 +537,31 @@ func (p *azure) doFetch(ctx context.Context, state *stateStore, fullSync bool) (
 				return
 			}
 
-			d.TransitiveMemberOf = d.MemberOf
+			// Copy the set: assigning it would share its map with MemberOf.
+			d.TransitiveMemberOf = collections.NewUUIDSet(d.MemberOf.Values()...)
 			state.relationships.ExpandFromSet(d.MemberOf).ForEach(func(elem uuid.UUID) {
 				d.TransitiveMemberOf.Add(elem)
 			})
 		})
 	}
 
+	if emptied != (emptiedError{}) {
+		return updatedUsers, updatedDevices, emptied
+	}
 	return updatedUsers, updatedDevices, nil
+}
+
+// fetchDelta fetches the entities that changed since deltaLink with fetch,
+// or all of them if deltaLink is empty. If deltaLink has expired, it fetches
+// all of them. In that case the entities deleted since deltaLink are not
+// reported; the next full sync finds them. kind names the entities in logs.
+func fetchDelta[E any](ctx context.Context, fetch func(context.Context, string) ([]E, string, error), deltaLink, kind string, log *logp.Logger) ([]E, string, error) {
+	entities, link, err := fetch(ctx, deltaLink)
+	if deltaLink == "" || !errors.Is(err, fetcher.ErrDeltaExpired) {
+		return entities, link, err
+	}
+	log.Warnw("delta link expired, listing all again", "kind", kind, "error", err)
+	return fetch(ctx, "")
 }
 
 // publishMarker will publish a write marker document using the given beat.Client.
@@ -517,7 +597,23 @@ func (p *azure) publishMarker(ts, eventTime time.Time, inputID string, start boo
 func (p *azure) publishUser(u *fetcher.User, state *stateStore, inputID string, client beat.Client, tracker *kvstore.TxTracker) {
 	userDoc := mapstr.M{}
 
-	_, _ = userDoc.Put("azure_ad", u.Fields)
+	// Publish a copy of the fields, so that the enrichments added below
+	// are not stored with the user and published again after they are
+	// removed or fail to be fetched.
+	azureAD := u.Fields.Clone()
+	if p.conf.wantMFA() {
+		delete(azureAD, "mfa")
+		if u.MFA != nil {
+			azureAD["mfa"] = u.MFA
+		}
+	}
+	if p.conf.wantSignInActivity() {
+		delete(azureAD, "signInActivity")
+		if u.SignInActivity != nil {
+			azureAD["signInActivity"] = u.SignInActivity
+		}
+	}
+	_, _ = userDoc.Put("azure_ad", azureAD)
 	_, _ = userDoc.Put("labels.identity_source", inputID)
 	_, _ = userDoc.Put("user.id", u.ID.String())
 
@@ -540,14 +636,6 @@ func (p *azure) publishUser(u *fetcher.User, state *stateStore, inputID string, 
 	})
 	if len(groups) != 0 {
 		_, _ = userDoc.Put("user.group", groups)
-	}
-
-	if u.MFA != nil {
-		_, _ = userDoc.Put("azure_ad.mfa", u.MFA)
-	}
-
-	if u.SignInActivity != nil {
-		_, _ = userDoc.Put("azure_ad.signInActivity", u.SignInActivity)
 	}
 
 	event := beat.Event{
