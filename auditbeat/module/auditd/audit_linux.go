@@ -483,8 +483,10 @@ func newMonitorClient() (*libaudit.AuditClient, error) {
 }
 
 // receiverStopTimeout is how long stopReceiver waits for the receive goroutine
-// to stop and the data client to be closed.
-const receiverStopTimeout = 5 * time.Second
+// to stop and the data client to be closed. While the audit backlog is over
+// its limit the kernel was seen to hold the wake-up request for close to 6s
+// (kernel 7.0), so the timeout leaves room for that.
+const receiverStopTimeout = 15 * time.Second
 
 // stopReceiver closes stop, which is the channel that was given to
 // receiveEvents, waits for the receive goroutine and closes the data client.
@@ -507,7 +509,10 @@ func (ms *MetricSet) stopReceiver(stop chan struct{}) {
 	// that order, so that the client is never used after it is closed.
 	// stopReceiver does not wait for it forever: the kernel makes a sender
 	// sleep while the audit backlog is over its limit, and a reply can be
-	// lost. The goroutine finishes on its own then.
+	// lost. The goroutine finishes on its own then. Until it does the client
+	// stays open, and a unicast client stays registered as the audit daemon:
+	// a metricset started in this process meanwhile fails to set the audit
+	// PID with EEXIST.
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
@@ -525,7 +530,8 @@ func (ms *MetricSet) stopReceiver(stop chan struct{}) {
 	case <-closed:
 	case <-time.After(receiverStopTimeout):
 		ms.log.Warn("Timed out waiting for the audit receive goroutine to stop. " +
-			"The audit data client is closed when it does.")
+			"The audit data client is closed when it does and, " +
+			"with a unicast socket, keeps the audit PID until then.")
 	}
 }
 
@@ -573,7 +579,11 @@ func (ms *MetricSet) receiveEvents(done <-chan struct{}) (<-chan []*auparse.Audi
 			raw, err := ms.client.Receive(false)
 			if err != nil {
 				if errors.Is(err, syscall.EBADF) {
-					// Client has been closed.
+					// The descriptor is gone. stopReceiver closes the
+					// client only once this goroutine has returned, so
+					// this is not the way out on a normal stop. It keeps
+					// the loop from spinning if the client is closed by
+					// anything else.
 					break
 				}
 				continue

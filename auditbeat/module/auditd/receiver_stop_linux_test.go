@@ -18,6 +18,7 @@
 package auditd
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -110,6 +111,10 @@ func TestRunClosesClientWithoutReceiver(t *testing.T) {
 // Run returns without the reporter being done when it fails to make the audit
 // configuration immutable. The receive goroutine is running by then, and Run
 // has to stop it without help from the reporter.
+//
+// Run gives up right after starting the goroutine, which has usually not
+// reached Receive by then and returns on the stop channel alone. The case of a
+// reader blocked in Receive is TestRunStopsReceiverBeforeClosingClient.
 func TestRunStopsReceiverOnImmutableFailure(t *testing.T) {
 	controlMock := NewMock().
 		// Get Status response for Run.
@@ -149,7 +154,7 @@ func TestRunStopsReceiverOnImmutableFailure(t *testing.T) {
 		t.Error("Run returned while the receive goroutine was still running")
 	}
 	assert.False(t, dataMock.closedUnderReceive.Load(),
-		"the data client was closed while the receive goroutine was blocked in Receive")
+		"the data client was closed while the receive goroutine, if it got that far, was blocked in Receive")
 	assertClosed(t, dataMock, true, "data client")
 }
 
@@ -191,12 +196,22 @@ func TestStopReceiverWithoutReporter(t *testing.T) {
 // A request sent on the data socket must make a reader blocked in recvfrom
 // return, which is what stopReceiver relies on. This needs no privileges: the
 // kernel refuses the requests, and its refusal is delivered to the socket.
+//
+// The mocks take that wake-up for granted, so this is the test of it and it
+// should run wherever it can. initClient asks the kernel to enable auditing,
+// though, so without -audit the test runs only if the kernel refuses requests
+// from this process and it cannot change the audit configuration.
 func TestStopReceiverWakesBlockedReader(t *testing.T) {
-	if !*audit {
-		t.Skip("-audit was not specified")
-	}
-
 	client, err := libaudit.NewAuditClient(nil)
+	if !*audit {
+		if err != nil {
+			t.Skipf("-audit was not specified and there is no audit netlink socket: %v", err)
+		}
+		if !auditRequestsRefused(t) {
+			client.Close()
+			t.Skip("-audit was not specified and this process can change the audit configuration")
+		}
+	}
 	require.NoError(t, err, "audit netlink socket")
 	config := defaultConfig
 	// With a multicast socket initClient sends one request and waits for
@@ -228,6 +243,19 @@ func TestStopReceiverWakesBlockedReader(t *testing.T) {
 	// passes only if the request woke the reader.
 	waitFor(t, stopped, "stopReceiver to return")
 	waitFor(t, ms.receiverDone, "the receive goroutine to return")
+}
+
+// auditRequestsRefused reports whether the kernel refuses audit requests from
+// this process, as it does without CAP_AUDIT_CONTROL and outside the initial
+// user and PID namespaces. Reading the status and changing the configuration
+// are subject to the same check.
+func auditRequestsRefused(t *testing.T) bool {
+	t.Helper()
+	probe, err := libaudit.NewAuditClient(nil)
+	require.NoError(t, err, "audit netlink socket")
+	defer probe.Close()
+	_, err = probe.GetStatus()
+	return errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.ECONNREFUSED)
 }
 
 // maintain delivers the events it evicts to the same channel as the receive
