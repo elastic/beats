@@ -297,7 +297,6 @@ func (o *oAuth2Config) client(ctx context.Context, client *http.Client, log *log
 		}
 	case oAuth2ProviderAzure:
 		if o.AzureUseCloudConnectors {
-			log.Info("Switching credentials provider to Identity Federation (WII)")
 			ts, err := identityfederation.AzureNewWIIOAuth2TokenSourceFromEnv(ctx, o.getTokenURL(), o.ClientID, o.Scopes, o.getEndpointParams(), log)
 			if err != nil {
 				return nil, fmt.Errorf("oauth2 client: %w", err)
