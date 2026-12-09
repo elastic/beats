@@ -62,7 +62,10 @@ type MetricSet struct {
 }
 
 // Fetch emits at the first tick of each boundary and always returns nil: the
-// fault of an emission is a status point, not an error event.
+// fault of an emission is a status point, not an error event. What runs after
+// the boundary check is guarded, the payload build included, because a point of
+// a Spec that does not fit its spec panics there; Metricbeat ends a metricset
+// that panics until the next reload.
 func (m *MetricSet) Fetch(ctx context.Context, r mb.ReporterV2) error {
 	boundary, ok := m.emitter.Due(m.now())
 	if !ok {
@@ -71,18 +74,26 @@ func (m *MetricSet) Fetch(ctx context.Context, r mb.ReporterV2) error {
 	ctx, cancel := context.WithTimeout(ctx, m.deadline)
 	defer cancel()
 
-	var pts []Point
-	if err := Safe(func() error { pts = m.points(ctx, boundary); return nil }); err != nil {
+	err := Safe(func() error { return m.emit(r, boundary, m.points(ctx, boundary)) })
+	if errors.Is(err, ErrPanic) {
 		if m.module.limiter.Allow(ReasonPanic) {
 			m.Logger().Errorf("%s of %s: %v", m.Name(), m.Host(), err)
 		}
-		pts = []Point{StatusPoint(m.Name(), DispositionObservationUnavailable, ReasonPanic)}
+		err = Safe(func() error {
+			return m.emit(r, boundary, []Point{StatusPoint(m.Name(), DispositionObservationUnavailable, ReasonPanic)})
+		})
 	}
-
-	payload, err := Build(m.state.Resource(m.Host(), m.module.role), m.Name(), boundary, boundary, pts)
 	if err != nil {
 		m.Logger().Errorf("%s of %s: %v", m.Name(), m.Host(), err)
-		return nil
+	}
+	return nil
+}
+
+// emit reports the points in one event stamped with the boundary.
+func (m *MetricSet) emit(r mb.ReporterV2, boundary time.Time, pts []Point) error {
+	payload, err := Build(m.state.Resource(m.Host(), m.module.role), m.Name(), boundary, boundary, pts)
+	if err != nil {
+		return err
 	}
 	r.Event(NewEvent(boundary, payload))
 	return nil
