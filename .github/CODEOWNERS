@@ -75,13 +75,7 @@ CHANGELOG*
 /libbeat/processors/syslog/ @elastic/security-service-integrations
 /libbeat/processors/translate_ldap_attribute/ @elastic/security-service-integrations
 /libbeat/processors/translate_sid/ @elastic/security-service-integrations
-<<<<<<< HEAD
-/libbeat/reader/syslog/ @elastic/integration-experience
-=======
-/libbeat/reader/auditd/ @elastic/security-service-integrations
-/libbeat/reader/etw/ @elastic/security-service-integrations
 /libbeat/reader/syslog/ @elastic/security-service-integrations
->>>>>>> 60a0754 (Update codeowners to security-service-integrations (#53989))
 /licenses/ @elastic/elastic-agent-data-plane
 /metricbeat/ @elastic/elastic-agent-data-plane
 /metricbeat/docs/ # Listed without an owner to avoid maintaining doc ownership for each input and module.
