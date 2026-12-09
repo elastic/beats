@@ -170,3 +170,38 @@ func TestIdentityCachesAFailureForItsBoundary(t *testing.T) {
 	}
 	assert.EqualValues(t, 2, calls.Load(), "the success is requested once and cached for its boundary")
 }
+
+func TestIdentityLevels(t *testing.T) {
+	boundary := time.Now().Truncate(bucketInterval)
+
+	for _, tc := range []struct {
+		name          string
+		file          string // fixture that is the body, else body is
+		body          string
+		status        int
+		overall       string
+		elasticsearch string
+	}{
+		{file: "status.healthy.8.0.1.json", status: 200, overall: "available", elasticsearch: "available"},
+		{file: "status.healthy.8.7.1.json", status: 200, overall: "available", elasticsearch: "available"},
+		{file: "status.healthy.8.8.2.json", status: 200, overall: "available", elasticsearch: "available"},
+		{file: "status.healthy.9.6.0.json", status: 200, overall: "available", elasticsearch: "available"},
+		{name: "503 that has an identity", status: 503, overall: "critical", elasticsearch: "unavailable",
+			body: `{"uuid":"abc","version":{"number":"8.7.1"},"status":{"overall":{"level":"critical"},"core":{"elasticsearch":{"level":"unavailable"}}}}`},
+		{name: "no levels", status: 200, body: `{"uuid":"abc","version":{"number":"7.17.29"}}`},
+	} {
+		t.Run(cmp.Or(tc.file, tc.name), func(t *testing.T) {
+			body := tc.body
+			if tc.file != "" {
+				body = fixture(t, tc.file)
+			}
+			srv := serve(t, map[string]http.HandlerFunc{"/api/status": answer(tc.status, body)})
+
+			info, err := new(HostState).Identity(t.Context(), newClient(t, srv.URL), boundary)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.overall, info.OverallLevel)
+			assert.Equal(t, tc.elasticsearch, info.ElasticsearchLevel)
+		})
+	}
+}

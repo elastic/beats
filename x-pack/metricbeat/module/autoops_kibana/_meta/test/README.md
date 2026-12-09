@@ -51,6 +51,7 @@ compared with a lower-privileged user. The state is how the response was provoke
 | 8.7.1 | `status.degraded` | 07:35:57 | same |
 | 9.6.0 | `status.healthy`, `stats.healthy`, `stats.unauthorized`, `status.redacted` | 07:36:39 | `./capture.sh 9.6.0:healthy,unauthorized,degraded` |
 | 9.6.0 | `status.degraded` | 07:37:19 | same |
+| 8.8.2 | `status.healthy`, `stats.healthy` | 08:13:45 | `./capture.sh 8.8.2:healthy` |
 
 8.0.1 and 8.7.1 are the last patch of their minor. 9.6.0 was the newest 9.x release
 when the files were captured.
@@ -68,6 +69,12 @@ when the files were captured.
   `{"status":{"overall":{"level":"critical"}}}` (it took about 40 s after the stop
   before 9.6.0 answered 503).
 
+## Where a field first appears
+
+`process.event_loop_utilization` of `/api/stats` is absent from the 8.0.1 and 8.7.1
+captures and present in 8.8.2 and 9.6.0. `elasticsearch_client.total_queued_requests` is
+absent from 8.0.1 and present from 8.7.1.
+
 ## Missing
 
 - **`status.unauthorized` on 9.x** (`/api/status` answering 401). It cannot be
@@ -79,8 +86,8 @@ when the files were captured.
   plain text `Kibana server is not ready yet` before the first 200, 9.6.0 with
   `{"status":{"overall":{"level":"unavailable"}}}`). A 503 caused by another
   unavailable service while the license is still readable was not tried.
-- **Kibana 8.3, 8.9, 8.10 and other 9.x minors.** This slice captures 8.0, 8.7 and one
-  9.x only; add versions with `capture.sh`.
+- **Kibana 8.3, 8.9, 8.10 and other 9.x minors.** This slice captures 8.0, 8.7, 8.8
+  (healthy only) and one 9.x; add versions with `capture.sh`.
 - **`/api/stats` with Elasticsearch stopped.** Not stored.
 - **Non-JSON answers**, such as the plain text above. The script stores JSON only.
 - **The other endpoints** (alerting health, monitoring_collection, Task Manager), the
