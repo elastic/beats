@@ -19,6 +19,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/pmetric"
 
 	"github.com/elastic/beats/v7/metricbeat/mb"
@@ -32,6 +33,8 @@ var (
 	testNames = []string{"test_1", "test_2", "test_3", "test_4", "test_5", "test_6"}
 	// the next Fetch of panics_once panics, and of malformed_once returns a point that Build panics on, when set
 	injectPanic, injectMalformed atomic.Bool
+	// windowedPolls is the answer of the poll of the windowed metricset, which each test sets
+	windowedPolls func(context.Context) ([]Point, Disposition, Reason)
 )
 
 // The module package registers the module, but it imports this package, so a
@@ -48,6 +51,9 @@ func init() {
 		Register(Spec{Name: name, Floor: floor, Fetch: ok})
 	}
 	Register(Spec{Name: "task_manager", Floor: floor, TaskManager: true, Fetch: ok})
+	Register(Spec{Name: "windowed", Floor: floor, Window: true, Fetch: func(ctx context.Context, _ *MetricSet, _ InstanceInfo) ([]Point, Disposition, Reason) {
+		return windowedPolls(ctx)
+	}})
 	Register(Spec{Name: "panics_once", Floor: floor, Fetch: func(ctx context.Context, m *MetricSet, i InstanceInfo) ([]Point, Disposition, Reason) {
 		if injectPanic.Swap(false) {
 			panic("injected")
@@ -307,4 +313,145 @@ func TestNewFetchCloseCyclesDoNotLeakGoroutines(t *testing.T) {
 
 	assert.Eventually(t, func() bool { return runtime.NumGoroutine() <= before }, 5*time.Second, 20*time.Millisecond,
 		"goroutines: %d before, %d after", before, runtime.NumGoroutine())
+}
+
+// windowedMetricSet returns the windowed metricset, which polls a server that answers /api/status with a 200.
+func windowedMetricSet(t *testing.T, cfg map[string]any) *MetricSet {
+	t.Helper()
+	srv := statusServer(t, 200, fixture(t, "status.healthy.8.7.1.json"), new(atomic.Int32))
+	cfg["metricsets"], cfg["hosts"] = []string{"windowed"}, []string{srv.URL}
+	return newMetricSets(t, cfg)[0]
+}
+
+func TestWindowReportsTheSumOfItsPollsAtTheNextBoundary(t *testing.T) {
+	sum := &PointSpec{Name: "test.sum", Unit: "1", Kind: DeltaSum}
+	gauge := &PointSpec{Name: "test.gauge", Unit: "1", Kind: Gauge}
+	var polls int
+	windowedPolls = func(context.Context) ([]Point, Disposition, Reason) {
+		polls++
+		return []Point{{Spec: sum, Value: float64(polls)}, {Spec: gauge, Value: float64(polls)}}, "", ""
+	}
+	m := windowedMetricSet(t, map[string]any{})
+
+	// Three polls in the boundary that opens the window: nothing is reported yet.
+	var events []mb.Event
+	for _, s := range []time.Duration{1, 11, 21} {
+		events = append(events, fetchAt(t, testStart.Add(s*time.Second), m)...)
+	}
+	require.Empty(t, events)
+
+	// The first tick of the next boundary reports the window, and its poll opens the next.
+	events = fetchAt(t, testStart.Add(bucketInterval+time.Second), m)
+	require.Len(t, events, 1)
+	assert.Equal(t, testTime, events[0].Timestamp)
+	_, metrics := decodeEvent(t, events[0])
+	require.Len(t, metrics, 2)
+	assert.Equal(t, []decodedPoint{{Start: startNanos, Time: tsNanos, Attrs: map[string]any{}, Value: int64(6)}}, metrics[0].Points, "the sum of three polls, from the start of the window")
+	assert.Equal(t, []decodedPoint{{Time: tsNanos, Attrs: map[string]any{}, Value: int64(3)}}, metrics[1].Points, "the latest of the gauge")
+
+	assert.Empty(t, fetchAt(t, testTime.Add(11*time.Second), m))
+	events = fetchAt(t, testTime.Add(bucketInterval+time.Second), m)
+	require.Len(t, events, 1)
+	_, metrics = decodeEvent(t, events[0])
+	assert.EqualValues(t, 4+5, metrics[0].Points[0].Value, "the poll of the tick that reported the first window is in the second")
+	assert.Equal(t, pcommon.NewTimestampFromTime(testTime), metrics[0].Points[0].Start)
+}
+
+func TestWindowFaultsGiveOneStatusPointPerBoundary(t *testing.T) {
+	var requests atomic.Int32
+	srv := statusServer(t, 401, fixture(t, "status.unauthorized.8.7.1.json"), &requests)
+	m := newMetricSets(t, map[string]any{"metricsets": []string{"windowed"}, "hosts": []string{srv.URL}})[0]
+	windowedPolls = func(context.Context) ([]Point, Disposition, Reason) {
+		t.Error("the endpoint is not requested without an identity")
+		return nil, "", ""
+	}
+
+	var events []mb.Event
+	for i := range 7 { // ticks of 10 s over three boundaries
+		events = append(events, fetchAt(t, testStart.Add(time.Duration(i)*10*time.Second+time.Second), m)...)
+	}
+
+	require.Len(t, events, 2)
+	for i, e := range events {
+		assert.Equal(t, testTime.Add(time.Duration(i)*bucketInterval), e.Timestamp)
+		requireStatus(t, e, "windowed", DispositionUnauthorized, ReasonHTTP401)
+	}
+	assert.EqualValues(t, 3, requests.Load(), "one identity request per boundary")
+}
+
+func TestWindowPanicIsAFailedPollAndTheNextPollWorks(t *testing.T) {
+	sum := &PointSpec{Name: "test.sum", Unit: "1", Kind: DeltaSum}
+	var polls int
+	windowedPolls = func(context.Context) ([]Point, Disposition, Reason) {
+		if polls++; polls == 2 {
+			panic("injected")
+		}
+		return []Point{{Spec: sum, Value: 1}}, "", ""
+	}
+	m := windowedMetricSet(t, map[string]any{})
+
+	for _, s := range []time.Duration{1, 11, 21} {
+		fetchAt(t, testStart.Add(s*time.Second), m)
+	}
+	events := fetchAt(t, testTime.Add(time.Second), m)
+
+	require.Len(t, events, 1)
+	_, metrics := decodeEvent(t, events[0])
+	require.Len(t, metrics, 2)
+	assert.EqualValues(t, 2, metrics[0].Points[0].Value, "the polls that did not panic")
+	assert.Equal(t, map[string]any{
+		"autoops.kibana.collection.metricset":   "windowed",
+		"autoops.kibana.collection.disposition": string(DispositionObservationUnavailable),
+		"autoops.kibana.collection.reason":      string(ReasonPanic),
+	}, metrics[1].Points[0].Attrs)
+}
+
+func TestWindowThatDoesNotFitItsSpecGivesAStatusPoint(t *testing.T) {
+	// Attrs is shorter than AttrKeys, which Build panics on.
+	malformed := &PointSpec{Name: "test.malformed", Unit: "1", Kind: DeltaSum, AttrKeys: []string{"k"}}
+	var polls int
+	windowedPolls = func(context.Context) ([]Point, Disposition, Reason) {
+		if polls++; polls == 1 {
+			return []Point{{Spec: malformed, Value: 1}}, "", ""
+		}
+		return []Point{{Spec: testPoint, Value: 1}}, "", ""
+	}
+	m := windowedMetricSet(t, map[string]any{})
+	fetchAt(t, testStart.Add(time.Second), m)
+
+	events := fetchAt(t, testTime.Add(time.Second), m)
+	require.Len(t, events, 1)
+	assert.Equal(t, testTime, events[0].Timestamp)
+	requireStatus(t, events[0], "windowed", DispositionObservationUnavailable, ReasonPanic)
+
+	events = fetchAt(t, testTime.Add(bucketInterval+time.Second), m)
+	require.Len(t, events, 1)
+	_, metrics := decodeEvent(t, events[0])
+	assert.Equal(t, "test.value", metrics[0].Name)
+}
+
+func TestWindowIsReportedBeforeThePollIsMade(t *testing.T) {
+	r := new(mbtest.CapturingReporterV2)
+	var reported int
+	windowedPolls = func(context.Context) ([]Point, Disposition, Reason) {
+		reported = len(r.GetEvents())
+		return []Point{{Spec: testPoint, Value: 1}}, "", ""
+	}
+	m := windowedMetricSet(t, map[string]any{})
+	for _, at := range []time.Time{testStart.Add(time.Second), testTime.Add(time.Second)} {
+		m.now = func() time.Time { return at }
+		require.NoError(t, m.Fetch(t.Context(), r))
+	}
+
+	assert.Equal(t, 1, reported, "the poll of the tick that reports the window runs after the report")
+}
+
+func TestChangedTellsASnapshotThatDidNotChange(t *testing.T) {
+	m := windowedMetricSet(t, map[string]any{})
+
+	assert.True(t, m.Changed("a", "t1"), "the first one is a change")
+	assert.False(t, m.Changed("a", "t1"))
+	assert.True(t, m.Changed("a", "t2"))
+	assert.True(t, m.Changed("b", "t2"), "keys are apart")
+	assert.False(t, m.Changed("b", "t2"))
 }

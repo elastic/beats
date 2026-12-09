@@ -1,0 +1,8 @@
+kind: feature
+summary: Add a window mode to the metricset runtime of the `autoops_kibana` Metricbeat module.
+description: |
+  Adds to the beta `autoops_kibana` module for the Elastic AutoOps service a mode in which a
+  metricset is polled at every tick and the module reports, every 30 seconds, the sum of the polls
+  of the window that ended, with the start of the window on its delta metrics. No metricset uses it
+  yet.
+component: metricbeat
