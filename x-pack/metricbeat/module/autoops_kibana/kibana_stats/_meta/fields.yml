@@ -1,0 +1,6 @@
+- name: kibana_stats
+  type: group
+  release: beta
+  description: >
+    Statistics of a Kibana process. Its metrics are in `autoops_kibana.otlp`.
+  fields: []

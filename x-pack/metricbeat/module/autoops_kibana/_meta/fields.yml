@@ -1,0 +1,18 @@
+- key: autoops_kibana
+  title: "AutoOps Kibana"
+  release: beta
+  description: >
+    AutoOps Kibana module
+  fields:
+    - name: autoops_kibana
+      type: group
+      description: >
+        Fields of the AutoOps Kibana module.
+      fields:
+        - name: otlp
+          type: keyword
+          index: false
+          doc_values: false
+          description: >
+            One OTLP metrics export request, protobuf encoded and then base64 encoded, with
+            the metrics a metricset collected from a Kibana process, or the metric that says why it could not.
