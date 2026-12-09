@@ -235,7 +235,6 @@ func (o *oAuth2Config) client(ctx context.Context, client *http.Client, log *log
 		}
 	case oAuth2ProviderAzure:
 		if o.AzureUseCloudConnectors {
-			log.Info("Switching credentials provider to Identity Federation (WII)")
 			ts, err := identityfederation.AzureNewWIIOAuth2TokenSourceFromEnv(ctx, o.getTokenURL(), o.ClientID, o.Scopes, o.getEndpointParams(), log)
 			if err != nil {
 				return nil, fmt.Errorf("oauth2 client: %w", err)
@@ -461,7 +460,7 @@ func (o *oAuth2Config) validateAzureProvider() error {
 	if o.ClientID == "" || (o.ClientSecret == nil && !o.AzureUseCloudConnectors) {
 		return errors.New("client credentials must be provided")
 	}
-	if o.AzureUseCloudConnectors && maybeString(o.ClientSecret) != "" {
+	if o.AzureUseCloudConnectors && o.ClientSecret != nil {
 		return errors.New("client.secret can't be used with azure.use_cloud_connectors")
 	}
 	// tenant_id gives the Entra v2 endpoint, which needs scopes; a token_url can be a v1 endpoint, which takes azure.resource.
