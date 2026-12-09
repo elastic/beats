@@ -47,7 +47,12 @@ func TestFetch(t *testing.T) {
 	sem := events[0].BeatEvent("linux", "ipc").Fields["linux"].(mapstr.M)["ipc"].(mapstr.M)["sem"].(mapstr.M)
 	assert.Equal(t, int64(3), sem["arrays"], "arrays")
 	assert.Equal(t, int64(29), sem["semaphores"], "semaphores")
-	assert.Equal(t, semLimits{MaxPerArray: 32000, MaxSystem: 1024000000, MaxOpsPerCall: 500, MaxArrays: 32000}, sem["limits"], "limits")
+	assert.Equal(t, mapstr.M{
+		"max_per_array":    int64(32000),
+		"max_system":       int64(1024000000),
+		"max_ops_per_call": int64(500),
+		"max_arrays":       int64(32000),
+	}, sem["limits"], "limits")
 }
 
 func getConfig() map[string]any {
