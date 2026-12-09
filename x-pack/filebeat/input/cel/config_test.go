@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -20,7 +21,9 @@ import (
 	"golang.org/x/oauth2/google"
 
 	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
+	"github.com/elastic/beats/v7/x-pack/libbeat/common/identityfederation"
 )
 
 // testBoxPEMForConfig is the plain testBoxPlainKey reformatted for use in
@@ -1095,5 +1098,21 @@ func TestKeepAliveSetting(t *testing.T) {
 				t.Errorf("unexpected setting for %s: got: %#v\nwant:%#v", test.name, got, test.want)
 			}
 		})
+	}
+}
+
+func TestOAuth2AzureUseCloudConnectorsWithoutWIIEnvironment(t *testing.T) {
+	t.Setenv(identityfederation.WIIIssuerURLEnvVar, "")
+	cfg := oAuth2Config{
+		Provider:                oAuth2ProviderAzure,
+		ClientID:                "a_client_id",
+		AzureTenantID:           "a_tenant_id",
+		AzureUseCloudConnectors: true,
+	}
+
+	_, err := cfg.client(t.Context(), http.DefaultClient, logptest.NewTestingLogger(t, ""))
+	wantErr := fmt.Errorf("%s is not set", identityfederation.WIIIssuerURLEnvVar)
+	if !sameErrorOrContains(err, wantErr) {
+		t.Errorf("unexpected error: got=%q, want contains=%q", err, wantErr)
 	}
 }
