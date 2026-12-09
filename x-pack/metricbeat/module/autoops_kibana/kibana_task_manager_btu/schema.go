@@ -21,18 +21,11 @@ var (
 	workerUpdateTime = &metricset.PointSpec{Name: "autoops.kibana.task_manager.worker.utilization.update_time", Unit: "s", Kind: metricset.Gauge, Double: true}
 )
 
-// row is one point: its metric and the conversion of its value. The key of the
-// conversion is the key of the value in the result of the schema.
-type row struct {
-	spec *metricset.PointSpec
-	conv s.Conv
-}
-
 // rows are the points of the metricset in the order they are emitted. Every key
 // is core: a Kibana that has no snapshot yet answers without them.
-var rows = []row{
-	{workerUtilization, percent("stats.value.load")},
-	{workerUpdateTime, epochSeconds("last_update")},
+var rows = []metricset.Row{
+	{Spec: workerUtilization, Conv: percent("stats.value.load")},
+	{Spec: workerUpdateTime, Conv: epochSeconds("last_update")},
 }
 
 // percent converts the percentage at key to a ratio.

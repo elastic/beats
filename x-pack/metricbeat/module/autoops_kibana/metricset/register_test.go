@@ -9,7 +9,6 @@ package metricset
 import (
 	"context"
 	"encoding/base64"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -49,14 +48,6 @@ func init() {
 		Register(Spec{Name: name, Floor: floor, Fetch: ok})
 	}
 	Register(Spec{Name: "task_manager", Floor: floor, TaskManager: true, Fetch: ok})
-	get := func(ctx context.Context, m *MetricSet, _ InstanceInfo) ([]Point, Disposition, Reason) {
-		if _, d, r := m.GetJSON(ctx, "/api/endpoint", ""); r != "" {
-			return nil, d, r
-		}
-		return []Point{{Spec: testPoint, Value: 1}}, "", ""
-	}
-	Register(Spec{Name: "endpoint", Floor: floor, Fetch: get})
-	Register(Spec{Name: "task_manager_endpoint", Floor: floor, TaskManager: true, Fetch: get})
 	Register(Spec{Name: "panics_once", Floor: floor, Fetch: func(ctx context.Context, m *MetricSet, i InstanceInfo) ([]Point, Disposition, Reason) {
 		if injectPanic.Swap(false) {
 			panic("injected")
@@ -230,46 +221,6 @@ func TestRoleGate(t *testing.T) {
 				requireStatus(t, events[0], "task_manager", DispositionRoleNotApplicable, tc.status)
 			}
 			assert.Equal(t, tc.requests, requests.Load())
-		})
-	}
-}
-
-// TestNotFoundOnTaskManagerEndpoint checks that only the Task Manager endpoint of a
-// process of unknown role turns a 404 into role_not_applicable, and that it is
-// requested again at every boundary.
-func TestNotFoundOnTaskManagerEndpoint(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		metricset   string
-		cfg         map[string]any
-		disposition Disposition
-	}{
-		{"unknown role", "task_manager_endpoint", nil, DispositionRoleNotApplicable},
-		{"background tasks by the setting", "task_manager_endpoint", map[string]any{"role": "background_tasks"}, DispositionObservationUnavailable},
-		{"single by the setting", "task_manager_endpoint", map[string]any{"role": "single"}, DispositionObservationUnavailable},
-		{"single by the component", "task_manager_endpoint", map[string]any{"fields": map[string]any{"ece.component": "kibana"}}, DispositionObservationUnavailable},
-		{"unknown role, endpoint of every role", "endpoint", nil, DispositionObservationUnavailable},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var requests atomic.Int32
-			srv := serve(t, map[string]http.HandlerFunc{
-				"/api/status": answer(200, fixture(t, "status.healthy.8.7.1.json")),
-				"/api/endpoint": func(w http.ResponseWriter, r *http.Request) {
-					requests.Add(1)
-					answer(404, "{}")(w, r)
-				},
-			})
-			cfg := map[string]any{"metricsets": []string{tc.metricset}, "hosts": []string{srv.URL}}
-			maps.Copy(cfg, tc.cfg)
-			m := newMetricSets(t, cfg)[0]
-
-			for i := range 2 {
-				at := testTime.Add(time.Duration(i) * bucketInterval)
-				events := fetchAt(t, at, m)
-				require.Len(t, events, 1)
-				requireStatus(t, events[0], tc.metricset, tc.disposition, ReasonHTTP404)
-			}
-			assert.EqualValues(t, 2, requests.Load())
 		})
 	}
 }

@@ -123,13 +123,14 @@ of settling. HTTP status:
 | `/api/alerting/_health`, the four `monitoring_collection` endpoints | 200 | 200 | 200 | 200 |
 | `/api/status`, `/api/stats?extended=true&exclude_usage=true` | 200 | 200 | 200 | 200 |
 
-**A `ui` process does not answer 404 on the Task Manager endpoints.** It answers 200 with no
-snapshot: the utilization has `"stats":null` (`last_update` is set) and the metrics have
-`"metrics":{}`. The `background_tasks` process answers with data: `stats.value.load` (and
-`es_backpressure_active` from 9.x) and the metric groups `task_backpressure`, `task_claim`,
-`task_overdue` and `task_run`, whose `by_type` lists the task types. This is by design in
-Kibana: the plugin registers its routes in `setup()` for every node role
-(`task_manager/server/plugin.ts`, `elastic/kibana@f034acec558a`).
+**A `ui` process answers 200, with no snapshot, on the Task Manager endpoints.** The utilization
+has `"stats":null` (`last_update` is set) and the metrics have `"metrics":{}`. A `ui` process
+whose role the module does not know is therefore polled and reports `incomplete_payload`
+(`task_manager_btu.ui.*` are those answers). The `background_tasks` process answers with data:
+`stats.value.load` (and `es_backpressure_active` from 9.x) and the metric groups
+`task_backpressure`, `task_claim`, `task_overdue` and `task_run`, whose `by_type` lists the task
+types. This is by design in Kibana: the plugin registers its routes in `setup()` for every node
+role (`task_manager/server/plugin.ts`, `elastic/kibana@f034acec558a`).
 
 The `background_tasks` process serves all of these endpoints, and `/api/status` and `/api/stats`,
 on its port, which was UNVERIFIED in the plan.

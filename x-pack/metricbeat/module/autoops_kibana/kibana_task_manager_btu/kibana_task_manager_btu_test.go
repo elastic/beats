@@ -33,7 +33,7 @@ func requireSpecs(t *testing.T, e mb.Event) {
 	t.Helper()
 	var specs []*metricset.PointSpec
 	for _, r := range rows {
-		specs = append(specs, r.spec)
+		specs = append(specs, r.Spec)
 	}
 	kt.RequireSpecs(t, e, specs)
 }
@@ -145,6 +145,7 @@ func TestFaultsGiveOneStatusPoint(t *testing.T) {
 		{"not JSON", ok([]byte("<html>")), metricset.DispositionObservationUnavailable, metricset.ReasonDecodeError},
 		{"server error", kt.Response{Status: 500, Body: []byte("{}")}, metricset.DispositionObservationUnavailable, metricset.ReasonHTTP5xx},
 		{"no access", kt.Response{Status: 403, Body: []byte("{}")}, metricset.DispositionUnauthorized, metricset.ReasonHTTP403},
+		{"not found", kt.Response{Status: 404, Body: []byte("{}")}, metricset.DispositionObservationUnavailable, metricset.ReasonHTTP404},
 		{"no snapshot yet", ok(kt.With(t, healthy, map[string]any{"stats": map[string]any{}, "last_update": nil})),
 			metricset.DispositionIncompletePayload, metricset.ReasonMissingCoreKey},
 		{"update time is not a time", ok(kt.With(t, healthy, map[string]any{"last_update": "yesterday"})),
@@ -166,8 +167,9 @@ func TestFaultsGiveOneStatusPoint(t *testing.T) {
 	}
 }
 
-// TestRole is AC-19 for a role that is known: a ui process is not requested and
-// is reported as not applicable at every boundary, any other is polled.
+// TestRole is AC-19: a process whose role is known to be ui, by the setting or by
+// ece.component, is not requested and is reported as not applicable at every
+// boundary. Any other is polled, one of unknown role included.
 func TestRole(t *testing.T) {
 	healthy := kt.Fixture(t, "task_manager_btu.healthy.9.6.0.json")
 	component := func(c string) map[string]any { return map[string]any{"fields": map[string]any{"ece.component": c}} }
@@ -215,36 +217,18 @@ func TestRole(t *testing.T) {
 	}
 }
 
-// TestNotFound is AC-19 for the 404 of the endpoint: a process of unknown role
-// is not one that runs background tasks and is asked again at every boundary,
-// and the 404 of a process of known role is a fault.
-func TestNotFound(t *testing.T) {
-	component := func(c string) map[string]any { return map[string]any{"fields": map[string]any{"ece.component": c}} }
+// TestUnknownRoleUIProcess shows what a ui process reports when the module does
+// not know its role: it is polled like a single one, and its 200 answer has no
+// snapshot, so the payload is incomplete. The fixtures are answers of real ui processes.
+func TestUnknownRoleUIProcess(t *testing.T) {
+	auto_ops_testing.RunTestsForGlobFiles(t, kt.Fixtures+"task_manager_btu.ui.*.json", func(t *testing.T, _ string, v string, body []byte) {
+		var requests atomic.Int32
+		ms := kt.NewMetricSet(t, name, serve(v, kt.Response{Status: 200, Body: body, Requests: &requests}))
 
-	for _, tc := range []struct {
-		name        string
-		cfg         map[string]any
-		disposition metricset.Disposition
-	}{
-		{"neither", nil, metricset.DispositionRoleNotApplicable},
-		{"background tasks by the setting", map[string]any{"role": "background_tasks"}, metricset.DispositionObservationUnavailable},
-		{"background tasks by the component", component("kibana-background-tasks"), metricset.DispositionObservationUnavailable},
-		{"single by the setting", map[string]any{"role": "single"}, metricset.DispositionObservationUnavailable},
-		{"single by the component", component("kibana"), metricset.DispositionObservationUnavailable},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var requests atomic.Int32
-			ms := kt.NewMetricSet(t, name, serve("9.6.0", kt.Response{Status: 404, Body: []byte("{}"), Requests: &requests}), tc.cfg)
+		events := kt.FetchAt(t, ms, kt.Boundary)
 
-			for i := range 2 {
-				at := kt.Boundary.Add(time.Duration(i) * kt.Interval)
-				events := kt.FetchAt(t, ms, at)
-
-				require.Len(t, events, 1)
-				assert.Equal(t, at, events[0].Timestamp)
-				kt.RequireStatus(t, events[0], name, tc.disposition, metricset.ReasonHTTP404)
-			}
-			assert.EqualValues(t, 2, requests.Load())
-		})
-	}
+		require.Len(t, events, 1)
+		kt.RequireStatus(t, events[0], name, metricset.DispositionIncompletePayload, metricset.ReasonMissingCoreKey)
+		assert.EqualValues(t, 1, requests.Load())
+	})
 }

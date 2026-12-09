@@ -4,6 +4,6 @@ description: |
   Adds a metricset to the beta `autoops_kibana` module for the Elastic AutoOps service. Every 30
   seconds `kibana_task_manager_btu` reports how busy the background task workers of a Kibana process
   are and when Kibana last updated that figure, as one OTLP metrics payload in `autoops_kibana.otlp`,
-  or a status metric that says why it could not. A process whose role is `ui` is not asked, and a
-  process of unknown role that answers 404 is reported as not applicable.
+  or a status metric that says why it could not. A process whose role is `ui` is not asked and is
+  reported as not applicable.
 component: metricbeat
