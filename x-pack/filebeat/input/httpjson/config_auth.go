@@ -68,6 +68,28 @@ func (c authConfig) sensitiveHeaders() []string {
 	return names
 }
 
+// secrets returns the secret values in the authentication configuration, so
+// that the request tracer can mask them.
+//
+// Signing keys (the Okta JWK private key and the Google credentials and JWT
+// JSON) are left out. They sign locally, so only the signed result is sent,
+// in fields that the tracer masks by name, such as client_assertion and
+// assertion. The client secret in a Google credentials file is masked by name
+// in the same way.
+func (c authConfig) secrets() []string {
+	var s []string
+	if c.Basic != nil {
+		s = append(s, c.Basic.Password)
+	}
+	if c.OAuth2 != nil {
+		s = append(s, maybeString(c.OAuth2.ClientSecret), c.OAuth2.Password)
+	}
+	if c.AWS != nil {
+		s = append(s, c.AWS.SecretAccessKey, c.AWS.SessionToken)
+	}
+	return s
+}
+
 type basicAuthConfig struct {
 	Enabled  *bool  `config:"enabled"`
 	User     string `config:"user"`
