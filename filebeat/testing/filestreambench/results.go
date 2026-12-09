@@ -44,6 +44,7 @@ const (
 	ReasonDuplicatedLines Reason = "duplicated_lines" // delivery completed but some lines arrived twice
 	ReasonMalformedLines  Reason = "malformed_lines"  // delivery completed but some lines arrived split, merged or altered
 	ReasonLostLines       Reason = "lost_lines"       // delivery completed but lines are missing from the sink
+	ReasonUncleanShutdown Reason = "unclean_shutdown" // filebeat did not exit with code 0 within 30 s of SIGTERM
 	ReasonPass            Reason = "pass"
 )
 
@@ -76,6 +77,9 @@ type RunConfig struct {
 	GOMEMLIMIT string   `json:"gomemlimit"`       // GOMEMLIMITOff, GOMEMLIMITCap or a size
 	MemoryMax  int64    `json:"memory_max_bytes"` // 0: uncapped
 	TimeLimit  Duration `json:"time_limit"`
+	// Hold keeps filebeat running after delivery, so that memory is also
+	// measured while idle files are closed.
+	Hold       Duration `json:"hold,omitempty"`
 	Repetition int      `json:"repetition"`
 }
 
@@ -89,7 +93,11 @@ func (c RunConfig) Key() string {
 	if c.CPUs > 0 {
 		cpus = strconv.Itoa(c.CPUs)
 	}
-	return fmt.Sprintf("%s-files_mem-%s_time-%s_cpus-%s_gomemlimit-%s", FormatCount(c.Files), mem, c.TimeLimit, cpus, c.GOMEMLIMIT)
+	key := fmt.Sprintf("%s-files_mem-%s_time-%s_cpus-%s_gomemlimit-%s", FormatCount(c.Files), mem, c.TimeLimit, cpus, c.GOMEMLIMIT)
+	if c.Hold > 0 {
+		key += "_hold-" + c.Hold.String()
+	}
+	return key
 }
 
 // ID names the run, unique among the repetitions of a configuration.
@@ -112,6 +120,8 @@ type Result struct {
 	// DeliverySeconds is T: from filebeat's start to the arrival of the last
 	// expected line. Zero when delivery did not complete.
 	DeliverySeconds float64 `json:"delivery_seconds"`
+	// RunSeconds is from filebeat's start to its exit: when a failed run ended.
+	RunSeconds float64 `json:"run_seconds"`
 	// FirstLineSeconds is from filebeat's start to the arrival of the first line.
 	FirstLineSeconds float64        `json:"first_line_seconds"`
 	Delivery         DeliveryReport `json:"delivery"`
@@ -120,11 +130,19 @@ type Result struct {
 	CPU              CPUResult    `json:"cpu"`
 	RegistryBytes    int64        `json:"registry_bytes"`
 	FilebeatExitCode int          `json:"filebeat_exit_code"`
+	// ShutdownSeconds is from the stop signal to filebeat's exit.
+	ShutdownSeconds float64 `json:"shutdown_seconds"`
+	// ShutdownKilled is true when filebeat did not exit after the stop signal.
+	ShutdownKilled bool `json:"shutdown_killed"`
+	// OpenFilesMax is the most file descriptors filebeat held in a sample.
+	OpenFilesMax int `json:"open_files_max"`
 
-	Limits    Limits     `json:"limits"`
-	Host      HostInfo   `json:"host"`
-	Binary    BinaryInfo `json:"binary"`
-	ColdCache bool       `json:"cold_cache"`
+	Limits    Limits      `json:"limits"`
+	Host      HostInfo    `json:"host"`
+	Storage   Storage     `json:"storage"`
+	Binary    BinaryInfo  `json:"binary"`
+	Harness   HarnessInfo `json:"harness"`
+	ColdCache bool        `json:"cold_cache"`
 }
 
 // Pass reports whether the run met its limits with exact delivery.
@@ -167,19 +185,26 @@ type MemoryResult struct {
 	// CgroupPeakBytes is the kernel's memory.peak, page cache included.
 	CgroupPeakBytes int64 `json:"cgroup_peak_bytes"`
 	RSSMaxBytes     int64 `json:"rss_max_bytes"`
+	// PeakHeapAllocBytes is the Go heap in use as filebeat's /stats reports
+	// it, sampled every second.
+	PeakHeapAllocBytes int64 `json:"peak_heap_alloc_bytes"`
 }
 
 // CPUResult is filebeat's CPU use over its whole run.
 type CPUResult struct {
-	Seconds    float64 `json:"seconds"`     // user plus system
-	AvgPercent float64 `json:"avg_percent"` // 100 is one CPU
+	Seconds float64 `json:"seconds"` // user plus system, over the whole run
+	// AvgPercent is CPU use while delivering, until T, or over the whole run
+	// when delivery did not complete. 100 is one CPU.
+	AvgPercent float64 `json:"avg_percent"`
+	// StealSeconds is the time the hypervisor gave filebeat's CPUs to other
+	// guests over the same span as AvgPercent; absent when unknown.
+	StealSeconds *float64 `json:"steal_seconds,omitempty"`
 }
 
 // Limits records what was applied to filebeat, which may differ from what was asked.
 type Limits struct {
 	Method         string `json:"method"` // how filebeat was confined, e.g. "systemd-run --user --scope"
 	MemoryMaxBytes int64  `json:"memory_max_bytes"`
-	SwapMaxBytes   int64  `json:"swap_max_bytes"`
 	CPUList        string `json:"cpu_list,omitempty"`
 	GOMEMLIMIT     string `json:"gomemlimit,omitempty"`
 	NoFileSoft     uint64 `json:"nofile_soft,omitempty"`
@@ -194,7 +219,37 @@ type HostInfo struct {
 	CPUs        int    `json:"cpus"`
 	MemoryBytes int64  `json:"memory_bytes,omitempty"`
 	MachineType string `json:"machine_type,omitempty"`
+	Image       string `json:"image,omitempty"` // the VM image, e.g. on Buildkite
 	CPUModel    string `json:"cpu_model,omitempty"`
+	// Name is the hostname: T compares only between runs on one host.
+	Name string `json:"name,omitempty"`
+	// LRUGen is the multi-generation LRU setting, which decides what page
+	// cache counts as active and so as working set.
+	LRUGen string `json:"lru_gen,omitempty"`
+}
+
+// Storage describes the filesystems filebeat reads from and writes to. Slow
+// registry syncs change how fast files are processed, and so the memory peak.
+type Storage struct {
+	CorpusFS string `json:"corpus_fs"`
+	HomeFS   string `json:"home_fs"` // registry and logs
+	SinkFS   string `json:"sink_fs"`
+	// FsyncP50Seconds and FsyncMaxSeconds time a 4 KiB write and fsync in
+	// the registry's directory before filebeat starts.
+	FsyncP50Seconds float64 `json:"fsync_p50_seconds"`
+	FsyncMaxSeconds float64 `json:"fsync_max_seconds"`
+	// CorpusReadP50Seconds and CorpusReadMaxSeconds time reading the first
+	// 4 KiB of 100 corpus files, after the cache was dropped when cold_cache.
+	CorpusReadP50Seconds float64 `json:"corpus_read_p50_seconds"`
+	CorpusReadMaxSeconds float64 `json:"corpus_read_max_seconds"`
+}
+
+// HarnessInfo identifies the harness build, so that a harness change is not
+// mistaken for a filebeat change.
+type HarnessInfo struct {
+	Revision string `json:"revision,omitempty"`
+	Modified bool   `json:"modified,omitempty"`
+	BuildURL string `json:"build_url,omitempty"`
 }
 
 // BinaryInfo identifies the filebeat under test.
