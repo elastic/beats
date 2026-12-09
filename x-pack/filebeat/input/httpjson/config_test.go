@@ -470,7 +470,7 @@ func TestConfigOauth2Validation(t *testing.T) {
 			name:        "azure with use_cloud_connectors rejects a sovereign cloud token_url",
 			expectedErr: "identity federation supports only the Azure public cloud, and login.microsoftonline.us is a sovereign cloud Entra endpoint accessing 'auth.oauth2'",
 			input: map[string]any{
-				"auth.oauth2": map[string]any{
+				"auth.oauth2": map[string]any{ //nolint:gosec // G101: not a credential
 					"provider":                   "azure",
 					"token_url":                  "https://login.microsoftonline.us/a_tenant_id/oauth2/v2.0/token",
 					"azure.use_cloud_connectors": true,
