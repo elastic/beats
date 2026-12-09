@@ -1019,6 +1019,13 @@ The number of computer records to collect with each API request. Defaults to [AP
 {applies_to}`stack: preview 9.5.8+` A negative value is rejected at startup.
 
 
+#### `token_grace_period` [_token_grace_period]
+
+How long before the Jamf API token expires a new token is requested. Expressed as a duration string (e.g., 30s, 5m). Defaults to `1m` (1 minute).
+
+{applies_to}`stack: preview 9.5.8+` A negative value is rejected at startup. A value equal to or longer than the token's lifetime makes every request get a new token.
+
+
 #### `sync_interval` [_sync_interval_3]
 
 The interval in which full synchronizations should occur. The interval must be longer than the update interval (`update_interval`) Expressed as a duration string (e.g., 1m, 3h, 24h). Defaults to `24h` (24 hours).
