@@ -110,17 +110,20 @@ func TestGetFailures(t *testing.T) {
 	t.Cleanup(untrusted.Close)
 
 	for _, tc := range []struct {
-		name   string
-		host   string
-		path   string
-		reason Reason
+		name    string
+		host    string
+		path    string
+		timeout time.Duration
+		reason  Reason
 	}{
-		{"slow handler", slow.URL, "/slow", ReasonTimeout},
-		{"closed port", closed.URL, "/", ReasonConnectionRefused},
-		{"certificate of an unknown authority", untrusted.URL, "/", ReasonTLS},
+		{"slow handler", slow.URL, "/slow", 200 * time.Millisecond, ReasonTimeout},
+		// The deadline is generous so that the error comes from the transport:
+		// on macOS and Windows verifying a certificate is slow.
+		{"closed port", closed.URL, "/", 10 * time.Second, ReasonConnectionRefused},
+		{"certificate of an unknown authority", untrusted.URL, "/", 10 * time.Second, ReasonTLS},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+			ctx, cancel := context.WithTimeout(t.Context(), tc.timeout)
 			defer cancel()
 
 			_, _, err := newClient(t, tc.host).Get(ctx, tc.path, "")
