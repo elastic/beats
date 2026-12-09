@@ -1,0 +1,8 @@
+kind: feature
+summary: Add the `kibana_alerting_health` metricset to the `autoops_kibana` Metricbeat module.
+description: |
+  Adds the `kibana_alerting_health` metricset to the beta `autoops_kibana` module for the Elastic
+  AutoOps service. Every 30 seconds it reports whether alerting is sufficiently secure and has a
+  permanent encryption key, and the health of the alerting framework of a Kibana process, as one
+  OTLP metrics payload in `autoops_kibana.otlp`, or a status metric that says why it could not.
+component: metricbeat
