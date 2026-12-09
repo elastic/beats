@@ -417,7 +417,7 @@ func (s *harvestSession) finishFlagged(
 	}
 
 	if del {
-		if err := s.inp.deleteFile(ctx, s.log, s.cursor, s.src.newPath); err != nil {
+		if err := s.deleteFile(ctx); err != nil {
 			return loginp.SliceDone, fmt.Errorf("cannot remove file '%s': %w", s.src.newPath, err)
 		}
 	}
@@ -585,6 +585,21 @@ func (s *harvestSession) ReadOffset() int64 { return s.readOffset }
 // PendingDeadline returns when the message buffered by the retained pipeline
 // must be flushed, or the zero time if none is buffered or it has no timeout.
 func (s *harvestSession) PendingDeadline() time.Time { return s.pendingDeadline }
+
+func (s *harvestSession) canDelete() bool {
+	return s.inp.deleterConfig.Enabled && s.resolvedPath != ""
+}
+
+func (s *harvestSession) deleteFile(ctx input.Context) error {
+	if s.resolvedPath == "" {
+		return nil
+	}
+	openFi, err := s.file.Stat()
+	if err != nil {
+		return fmt.Errorf("cannot stat open file '%s': %w", s.src.newPath, err)
+	}
+	return s.inp.deleteFile(ctx, s.log, s.cursor, s.src.newPath, openFi, s.resolvedPath)
+}
 
 // IsGZIP reports whether the session reads a GZIP-compressed source.
 func (s *harvestSession) IsGZIP() bool { return s.src.desc.GZIP }
