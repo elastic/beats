@@ -17,6 +17,11 @@ func (m *MetricSet) GetJSON(ctx context.Context, path, rawQuery string) (map[str
 	body, status, err := m.client.Get(ctx, path, rawQuery)
 	if err != nil || status != http.StatusOK {
 		d, r := Classify(err, status)
+		// A process of unknown role that does not serve a Task Manager endpoint
+		// runs no background tasks. Where the role is known, the 404 is a fault.
+		if r == ReasonHTTP404 && m.spec.TaskManager && m.module.role == RoleUnknown {
+			d = DispositionRoleNotApplicable
+		}
 		return nil, d, r
 	}
 	var data map[string]any

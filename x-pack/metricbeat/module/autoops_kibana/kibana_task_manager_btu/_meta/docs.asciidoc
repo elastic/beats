@@ -1,0 +1,5 @@
+The `kibana_task_manager_btu` metricset reports how busy the background task workers of a Kibana
+process are, and when Kibana last updated that figure. It reads
+`GET /api/task_manager/_background_task_utilization`, from Kibana 8.9. A process that runs no
+background tasks is not asked: one that the `role` setting or `ece.component` marks as `ui` is
+reported as not applicable, and so is one of unknown role that answers 404.

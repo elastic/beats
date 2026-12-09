@@ -21,7 +21,8 @@ type Spec struct {
 	// Floor is the first version that serves the endpoint of the metricset.
 	Floor *version.V
 	// TaskManager marks an endpoint that only a process that runs background
-	// tasks serves.
+	// tasks serves: a `ui` process is not requested, and a process of unknown
+	// role that answers 404 is reported as role_not_applicable by GetJSON.
 	TaskManager bool
 	// Fetch requests the endpoint and returns the points to report, or the
 	// disposition and reason that say why there are none: a reason means failure.

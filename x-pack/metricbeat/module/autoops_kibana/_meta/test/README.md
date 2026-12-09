@@ -18,7 +18,8 @@ answered and there is exactly one per name. `status` is the identity request
 `GET /api/status`; `stats` is the `kibana_stats` request; `alerting_health` is the
 `kibana_alerting_health` request, `node_rules` and `node_actions` are the two requests of
 `kibana_node_rules_actions`, and `cluster_rules` and `cluster_actions` the two of
-`kibana_cluster_rules_actions`.
+`kibana_cluster_rules_actions`; `task_manager_btu` is the `kibana_task_manager_btu` request and
+`task_manager_metrics` the `kibana_task_manager_metrics` request.
 
 The body is the whole fixture: like the `autoops_es` fixtures, the file does not store
 the HTTP status. The test server answers with the status given in the table below for
@@ -48,6 +49,10 @@ compared with a lower-privileged user. The state is how the response was provoke
 | `node_rules.healthy.<v>.json`, `node_actions.healthy.<v>.json` | `GET /api/monitoring_collection/node_rules`, `/node_actions` | 200 | same, from 8.3; every counter is 0 |
 | `cluster_rules.healthy.<v>.json`, `cluster_actions.healthy.<v>.json` | `GET /api/monitoring_collection/cluster_rules`, `/cluster_actions` | 200 | same, from 8.3; no overdue task, so count and both delays are 0 |
 | `<endpoint>.unauthorized.<v>.json` | each of the five endpoints above | 401 | a wrong password |
+| `task_manager_btu.healthy.<v>.json` | `GET /api/task_manager/_background_task_utilization` | 200 | a Kibana with every node role, reported available, then 15 s of settling; from 8.9. The `elastic` user gets the snapshot (`stats.value.load`), with no redaction and no setting needed |
+| `task_manager_btu.unauthorized.<v>.json` | same | 401 | a wrong password |
+| `task_manager_btu.ui.<v>.json`, `task_manager_metrics.ui.<v>.json` | same, and `GET /api/task_manager/metrics?reset=true` (from 8.10) | 200 | a Kibana with `node.roles: ["ui"]`, see below |
+| `task_manager_btu.background_tasks.<v>.json`, `task_manager_metrics.background_tasks.<v>.json` | same | 200 | a Kibana with `node.roles: ["background_tasks"]` |
 
 | Kibana and Elasticsearch | files | captured (UTC) | command |
 |---|---|---|---|
@@ -63,8 +68,14 @@ compared with a lower-privileged user. The state is how the response was provoke
 | 8.3.3 | the five `.healthy` and five `.unauthorized` files of the alerting state | 08:52:36 | `./capture.sh 8.3.3:alerting` |
 | 8.7.1 | same | 08:53:15 | `./capture.sh 8.7.1:alerting` |
 | 9.6.0 | same | 08:54:00 | `./capture.sh 9.6.0:alerting` |
+| 9.6.0 | `task_manager_btu.healthy`, `task_manager_btu.unauthorized` | 09:08:42 | `./capture.sh 9.6.0:task_manager_btu,roles` (the `roles` part of this run failed, see below, and was run again) |
+| 8.9.2 | `task_manager_btu.healthy`, `task_manager_btu.unauthorized` | 09:18:35 | `./capture.sh 8.9.2:task_manager_btu,roles 9.6.0:roles` |
+| 8.9.2 | `task_manager_btu.ui` | 09:19:59 | same |
+| 8.9.2 | `task_manager_btu.background_tasks` | 09:20:29 | same |
+| 9.6.0 | `task_manager_btu.ui`, `task_manager_metrics.ui` | 09:21:37 | same |
+| 9.6.0 | `task_manager_btu.background_tasks`, `task_manager_metrics.background_tasks` | 09:22:04 | same |
 
-8.0.1 and 8.7.1 are the last patch of their minor. 9.6.0 was the newest 9.x release
+8.0.1 and 8.7.1 are the last patch of their minor, and 8.9.2 is the newest 8.9 patch there is. 9.6.0 was the newest 9.x release
 when the files were captured. The `alerting` captures ran in containers of their own, so they
 are not from the same moment as the `status` and `stats` files of the version. 8.0.1 has only the alerting health files: the
 `monitoring_collection` endpoints are asked for from 8.3, the floor of their metricsets, and were
@@ -96,6 +107,33 @@ not requested on 8.0.1.
   milliseconds).
 - **Wrong credentials** answer 401 on all five endpoints, on every captured version.
 
+## Node roles
+
+`capture.sh <v>:roles` replaces the Kibana of the run with one that has `node.roles: ["ui"]`,
+then one with `["background_tasks"]`, on the Elasticsearch of the run (a Kibana with every role
+has run before them, so the saved objects are migrated). The Docker image takes the setting from
+`NODE_ROLES` as a JSON array: a bare `ui` stops Kibana with `could not parse array value from json
+input`. Every endpoint below was requested as `elastic` after the Kibana reported available and 15 s
+of settling. HTTP status:
+
+| request | `ui` 8.9.2 | `ui` 9.6.0 | `background_tasks` 8.9.2 | `background_tasks` 9.6.0 |
+|---|---|---|---|---|
+| `GET /api/task_manager/_background_task_utilization` | 200 | 200 | 200 | 200 |
+| `GET /api/task_manager/metrics?reset=true` | not asked (from 8.10) | 200 | not asked | 200 |
+| `/api/alerting/_health`, the four `monitoring_collection` endpoints | 200 | 200 | 200 | 200 |
+| `/api/status`, `/api/stats?extended=true&exclude_usage=true` | 200 | 200 | 200 | 200 |
+
+**A `ui` process does not answer 404 on the Task Manager endpoints.** It answers 200 with no
+snapshot: the utilization has `"stats":null` (`last_update` is set) and the metrics have
+`"metrics":{}`. The `background_tasks` process answers with data: `stats.value.load` (and
+`es_backpressure_active` from 9.x) and the metric groups `task_backpressure`, `task_claim`,
+`task_overdue` and `task_run`, whose `by_type` lists the task types. This is by design in
+Kibana: the plugin registers its routes in `setup()` for every node role
+(`task_manager/server/plugin.ts`, `elastic/kibana@f034acec558a`).
+
+The `background_tasks` process serves all of these endpoints, and `/api/status` and `/api/stats`,
+on its port, which was UNVERIFIED in the plan.
+
 ## Where a field first appears
 
 `process.event_loop_utilization` of `/api/stats` is absent from the 8.0.1 and 8.7.1
@@ -113,29 +151,33 @@ absent from 8.0.1 and present from 8.7.1.
   plain text `Kibana server is not ready yet` before the first 200, 9.6.0 with
   `{"status":{"overall":{"level":"unavailable"}}}`). A 503 caused by another
   unavailable service while the license is still readable was not tried.
-- **Kibana 8.3, 8.9, 8.10 and other 9.x minors.** This slice captures 8.0, 8.7, 8.8
-  (healthy only) and one 9.x; add versions with `capture.sh`.
+- **Kibana 8.3, 8.10 and other 9.x minors.** This slice captures 8.0, 8.7, 8.8
+  (healthy only), 8.9.2 (the utilization only) and one 9.x; add versions with `capture.sh`.
 - **`/api/stats` with Elasticsearch stopped.** Not stored.
 - **Non-JSON answers**, such as the plain text above. The script stores JSON only.
 - **`monitoring_collection` on 8.0.1.** Not requested: the metricsets that read it start at
   8.3.
 - **Non-zero rule, action and overdue values.** Every capture is from a Kibana with no rules.
-- **The Task Manager endpoints**, the UI and background-tasks processes of a multi-process
-  Kibana and the redacted Task Manager metrics. Later changes add them.
+- **`GET /api/task_manager/metrics?reset=true` of a process with every role**, and its
+  redacted answer. Only the `ui` and `background_tasks` answers are stored for it.
+- **The `ece.component` of a real deployment.** The role captures set `node.roles` only.
 
 ## Adding or refreshing a capture
 
 Needs `docker`, `curl`, `jq` and `openssl`. From this directory:
 
 ```
-./capture.sh 9.6.0:healthy,unauthorized,degraded,alerting
+./capture.sh 9.6.0:healthy,unauthorized,degraded,alerting,task_manager_btu
+./capture.sh 9.6.0:roles   # not together with degraded
 ```
 
 `capture.sh` starts an Elasticsearch and a Kibana container of the version, with names
 starting `kibana-ech-e0-` on a network of its own and the ports 127.0.0.1:19200 and
 127.0.0.1:15601, writes the files next to itself and removes what it started. The
-state list defaults to `healthy,degraded`. The `alerting` state stores the endpoints of the
-`ENDPOINTS` table of the script, each from the first version that serves it, and is a state
-of its own so that it can be run on a version whose other files already exist. The passwords and keys are random for each
+state list defaults to `healthy,degraded`. `alerting` and `task_manager_btu` store the endpoints of
+the `ENDPOINTS` table of the script with that state, each from the first version that serves it,
+and are states of their own so that they can be run on a version whose other files already exist:
+running a state again rewrites its files, so a new endpoint gets a state of its own. `roles`
+writes the Task Manager files of the two node roles. The passwords and keys are random for each
 run and never written down. A state that does not answer with its expected HTTP status
 fails the run and writes no file for it. Add the new lines to the tables above.
