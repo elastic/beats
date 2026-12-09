@@ -136,6 +136,43 @@ func TestConfigUnpackClientSecret(t *testing.T) {
 	}
 }
 
+func TestConfigUnpackUseCloudConnectorsCloud(t *testing.T) {
+	tests := []struct {
+		name    string
+		values  map[string]any
+		wantErr string
+	}{
+		{
+			name:   "accepts the public cloud",
+			values: map[string]any{"use_cloud_connectors": true},
+		},
+		{
+			name:    "rejects the US Government cloud",
+			values:  map[string]any{"use_cloud_connectors": true, "resource_manager_endpoint": "https://management.usgovcloudapi.net/"},
+			wantErr: "login.microsoftonline.us is a sovereign cloud Entra endpoint",
+		},
+		{
+			name:   "accepts the US Government cloud without use_cloud_connectors",
+			values: map[string]any{"resource_manager_endpoint": "https://management.usgovcloudapi.net/"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			rawConfig, err := config.NewConfigFrom(validConfig(test.values))
+			require.NoError(t, err, "expected the test configuration to be created")
+
+			var cfg Config
+			err = rawConfig.Unpack(&cfg)
+			if test.wantErr == "" {
+				assert.NoError(t, err, "expected the configuration to be accepted")
+				return
+			}
+			assert.ErrorContains(t, err, test.wantErr, "expected the sovereign cloud configuration to be rejected")
+		})
+	}
+}
+
 func validConfig(values map[string]any) map[string]any {
 	cfg := map[string]any{
 		"client_id":       "client",

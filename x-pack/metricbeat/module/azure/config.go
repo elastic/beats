@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/x-pack/libbeat/common/identityfederation"
 )
 
 const (
@@ -154,6 +155,9 @@ func (conf *Config) Validate() error {
 		if conf.ActiveDirectoryEndpoint == "" {
 			return fmt.Errorf("no active directory endpoint has been configured")
 		}
+	}
+	if conf.UseCloudConnectors {
+		return identityfederation.AzureCheckPublicCloud(conf.ActiveDirectoryEndpoint)
 	}
 	return nil
 }

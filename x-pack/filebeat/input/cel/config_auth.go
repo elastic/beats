@@ -530,6 +530,11 @@ func (o *oAuth2Config) validateAzureProvider() error {
 	if o.AzureUseCloudConnectors && len(o.Scopes) == 0 && (o.TokenURL == "" || o.AzureResource == "") {
 		return errors.New("azure.use_cloud_connectors requires scopes, or token_url with azure.resource")
 	}
+	if o.AzureUseCloudConnectors && o.TokenURL != "" {
+		if err := identityfederation.AzureCheckPublicCloud(o.TokenURL); err != nil {
+			return err
+		}
+	}
 
 	return nil
 }

@@ -81,3 +81,26 @@ func TestAzureNewWIIOAuth2TokenSourceFromEnv(t *testing.T) {
 		}
 	})
 }
+
+func TestAzureCheckPublicCloud(t *testing.T) {
+	tests := []struct {
+		entraURL string
+		wantErr  string
+	}{
+		{entraURL: "https://login.microsoftonline.com/a_tenant_id/oauth2/v2.0/token"},
+		{entraURL: "http://127.0.0.1:8080/token"},
+		{entraURL: "https://login.microsoftonline.us/", wantErr: "login.microsoftonline.us is a sovereign cloud Entra endpoint"},
+		{entraURL: "https://LOGIN.CHINACLOUDAPI.CN/a_tenant_id/oauth2/token", wantErr: "login.chinacloudapi.cn is a sovereign cloud Entra endpoint"},
+		{entraURL: "https://login.partner.microsoftonline.cn/a_tenant_id/oauth2/v2.0/token", wantErr: "login.partner.microsoftonline.cn is a sovereign cloud Entra endpoint"},
+	}
+	for _, test := range tests {
+		t.Run(test.entraURL, func(t *testing.T) {
+			err := AzureCheckPublicCloud(test.entraURL)
+			if test.wantErr == "" {
+				assert.NoError(t, err, "expected the public cloud endpoint to be accepted")
+				return
+			}
+			assert.ErrorContains(t, err, test.wantErr, "expected the sovereign cloud endpoint to be rejected")
+		})
+	}
+}

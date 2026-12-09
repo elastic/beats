@@ -10,6 +10,8 @@ import (
 	"maps"
 	"net/url"
 	"os"
+	"slices"
+	"strings"
 
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/clientcredentials"
@@ -22,6 +24,23 @@ import (
 const AzureTokenExchangeAudience = "api://AzureADTokenExchange" //nolint:gosec // G101: a public audience URI, not a credential
 
 const azureClientAssertionType = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+
+// azureSovereignEntraHosts are the Entra hosts of the US Government and China clouds. Their
+// federated credentials expect another audience than AzureTokenExchangeAudience.
+var azureSovereignEntraHosts = []string{"login.microsoftonline.us", "login.chinacloudapi.cn", "login.partner.microsoftonline.cn"}
+
+// AzureCheckPublicCloud returns an error when entraURL is an Entra endpoint of a sovereign cloud.
+// The WII token always has the public cloud audience, so those clouds reject it.
+func AzureCheckPublicCloud(entraURL string) error {
+	u, err := url.Parse(entraURL)
+	if err != nil {
+		return fmt.Errorf("parsing the Entra endpoint %q: %w", entraURL, err)
+	}
+	if host := strings.ToLower(u.Hostname()); slices.Contains(azureSovereignEntraHosts, host) {
+		return fmt.Errorf("identity federation supports only the Azure public cloud, and %s is a sovereign cloud Entra endpoint", host)
+	}
+	return nil
+}
 
 // AzureNewWIIOAuth2TokenSourceFromEnv gets Entra tokens with a WII JWT as the client assertion.
 // It does not use azidentity, so it is also available in FIPS builds.
