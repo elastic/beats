@@ -1110,7 +1110,6 @@ func TestRunDrainsProducersOnShutdown(t *testing.T) {
 	)
 }
 
-// ==================================================
 func getConfig(path ...string) map[string]any {
 	return map[string]any{
 		"module":        "file_integrity",

@@ -153,10 +153,7 @@ func (ms *MetricSet) Run(reporter mb.PushReporterV2) {
 				continue
 			}
 
-			// select picks randomly among ready cases, so re-check Done
-			// before touching the datastore.
-			if isDone(reporter) {
-				ms.drain()
+			if ms.drainIfDone(reporter) {
 				return
 			}
 			ms.reportEvent(reporter, &event)
@@ -165,8 +162,7 @@ func (ms *MetricSet) Run(reporter mb.PushReporterV2) {
 				ms.scanChan = nil
 				// A scanner aborted by Done closes its channel too; that is
 				// not a completed scan, so purging would delete live keys.
-				if isDone(reporter) {
-					ms.drain()
+				if ms.drainIfDone(reporter) {
 					return
 				}
 				// When the scan completes purge datastore keys that no longer
@@ -175,8 +171,7 @@ func (ms *MetricSet) Run(reporter mb.PushReporterV2) {
 				continue
 			}
 
-			if isDone(reporter) {
-				ms.drain()
+			if ms.drainIfDone(reporter) {
 				return
 			}
 			ms.reportEvent(reporter, &event)
@@ -190,10 +185,17 @@ func (ms *MetricSet) Run(reporter mb.PushReporterV2) {
 	}
 }
 
-// isDone reports whether reporter.Done() is closed.
-func isDone(reporter mb.PushReporterV2) bool {
+// drainIfDone drains remaining producer events and returns true if
+// reporter.Done() is closed.
+//
+// Because select picks randomly among ready cases, Run re-checks Done before
+// touching the datastore. This is best-effort: the module wrapper calls
+// Close() concurrently as soon as Done fires, so the bucket can still be
+// closed while reportEvent or purgeDeleted is already running.
+func (ms *MetricSet) drainIfDone(reporter mb.PushReporterV2) bool {
 	select {
 	case <-reporter.Done():
+		ms.drain()
 		return true
 	default:
 		return false
