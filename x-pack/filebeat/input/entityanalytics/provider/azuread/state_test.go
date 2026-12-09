@@ -236,6 +236,84 @@ func TestDoFetch_EmptyListing(t *testing.T) {
 	}
 }
 
+// TestDoFetch_EmptyGroupListing checks that a full sync whose group listing
+// is empty, when more than one group is stored, keeps the stored groups,
+// their relationships and delta link, and the users' and devices' groups,
+// while the users are still replaced. A single stored group may be removed.
+func TestDoFetch_EmptyGroupListing(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		groups     []*fetcher.Group // Listed by the first full sync.
+		wantErr    emptiedError
+		wantGroups []uuid.UUID // The groups of user1 and device1 after the second.
+		wantLink   string
+	}{
+		{
+			name: "groups",
+			groups: []*fetcher.Group{
+				newGroup(group1, member(user1, fetcher.MemberUser), member(device1, fetcher.MemberDevice)),
+				newGroup(group2, member(group1, fetcher.MemberGroup)),
+			},
+			wantErr:    emptiedError{groups: 2},
+			wantGroups: []uuid.UUID{group1, group2},
+			wantLink:   "groups-link-1",
+		},
+		{
+			name: "single_group",
+			groups: []*fetcher.Group{
+				newGroup(group1, member(user1, fetcher.MemberUser), member(device1, fetcher.MemberDevice)),
+			},
+			wantLink: "groups-link-2",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := &fakeFetcher{
+				users:     []*fetcher.User{newUser(user1), newUser(user2)},
+				devices:   []*fetcher.Device{newDevice(device1)},
+				groups:    test.groups,
+				groupLink: "groups-link-1",
+			}
+			store := newTestStore(t)
+			a := newTestAzure(t, f, "")
+			runFetch(t, a, store, true)
+
+			f.users = []*fetcher.User{newUser(user1)}
+			f.groups = nil
+			f.groupLink = "groups-link-2"
+			state, err := newStateStore(store)
+			if err != nil {
+				t.Fatalf("new state store: %v", err)
+			}
+			_, _, err = a.doFetch(t.Context(), state, true)
+			got, isEmptied := errors.AsType[emptiedError](err)
+			if (err != nil && !isEmptied) || got != test.wantErr {
+				t.Errorf("doFetch error = %v; want %v", err, test.wantErr)
+			}
+			// The users are replaced whatever happened to the groups.
+			if u, ok := state.users[user2]; !ok || !u.Deleted {
+				t.Errorf("user2 stored = %t, deleted = %t; want stored as deleted", ok, ok && u.Deleted)
+			}
+			if err := state.close(true); err != nil {
+				t.Fatalf("commit state: %v", err)
+			}
+
+			loaded := loadState(t, store)
+			if got := loaded.users[user1].TransitiveMemberOf.Values(); !slices.Equal(got, test.wantGroups) {
+				t.Errorf("user1 groups = %v; want %v", got, test.wantGroups)
+			}
+			if got := loaded.devices[device1].TransitiveMemberOf.Values(); !slices.Equal(got, test.wantGroups) {
+				t.Errorf("device1 groups = %v; want %v", got, test.wantGroups)
+			}
+			if got, want := stored(t, store, groupsBucket, group1), test.wantErr.groups != 0; got != want {
+				t.Errorf("group1 stored = %t; want %t", got, want)
+			}
+			if loaded.groupsLink != test.wantLink {
+				t.Errorf("stored group delta link = %q; want %q", loaded.groupsLink, test.wantLink)
+			}
+		})
+	}
+}
+
 // TestRunFullSync_EmptyListing checks that a full sync whose listing has
 // emptied a kind still publishes and commits the other kind, and then
 // reports the emptied kind without recording the sync as the last.
@@ -528,6 +606,7 @@ type fakeFetcher struct {
 
 	userLink   string // The user delta link to return; "users-link" if empty.
 	deviceLink string // The device delta link to return; "devices-link" if empty.
+	groupLink  string // The group delta link to return; "groups-link" if empty.
 }
 
 func (f *fakeFetcher) Users(_ context.Context, link string) ([]*fetcher.User, string, error) {
@@ -543,7 +622,7 @@ func (f *fakeFetcher) Devices(context.Context, string) ([]*fetcher.Device, strin
 }
 
 func (f *fakeFetcher) Groups(context.Context, string) ([]*fetcher.Group, string, error) {
-	return cloneAll(f.groups, func(g *fetcher.Group) *fetcher.Group { c := *g; return &c }), "groups-link", nil
+	return cloneAll(f.groups, func(g *fetcher.Group) *fetcher.Group { c := *g; return &c }), cmp.Or(f.groupLink, "groups-link"), nil
 }
 
 func (f *fakeFetcher) UserMFADetails(context.Context) (map[uuid.UUID]*fetcher.MFARegistrationDetails, error) {

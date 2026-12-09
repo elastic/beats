@@ -163,8 +163,9 @@ func (p *azure) runFullSync(inputCtx v2.Context, store *kvstore.Store, client be
 	// A kind that the listing emptied keeps its stored entities, but their
 	// group memberships are only partly refreshed from the group listing,
 	// and may still name removed groups, until a full sync lists that kind
-	// again. The rest is published and committed, and the sync then
-	// reports the error.
+	// again. If the groups were emptied, users and devices keep their
+	// stored groups. The rest is published and committed, and the sync
+	// then reports the error.
 	_, _, fetchErr := p.doFetch(ctx, state, true)
 	if fetchErr != nil && !errors.As(fetchErr, new(emptiedError)) {
 		return fetchErr
@@ -365,7 +366,12 @@ func (p *azure) doFetch(ctx context.Context, state *stateStore, fullSync bool) (
 	if emptied.devices == 0 {
 		state.devicesLink = deviceLink
 	}
-	state.groupsLink = groupLink
+	if emptied.groups == 0 {
+		state.groupsLink = groupLink
+	} else {
+		// The stored groups and relationships are kept as they are.
+		changedGroups = nil
+	}
 
 	// Populate group relationships tree.
 	for _, g := range changedGroups {

@@ -22,13 +22,13 @@ description: |
   With use_minimal_state: false, the Entra ID (azure-ad) provider now replaces
   its stored users, devices, groups and memberships on each full sync, so
   removed memberships and deleted entities no longer persist. If a listing
-  has no users, or no devices, while more than one is stored, it keeps those
-  and fails the sync after storing the rest. It sends a deleted user or
-  device once and then removes it, removes deleted groups from their members,
-  stops storing transitive groups as direct groups, lists entities again when
-  a delta token expires, retries failed Graph API requests, times requests
-  out after 90 seconds by default, and no longer keeps MFA and sign-in
-  activity from earlier enrichments in published users.
+  has no users, no devices or no groups, while more than one is stored, it
+  keeps those and fails the sync after storing the rest. It sends a deleted
+  user or device once and then removes it, removes deleted groups from their
+  members, stops storing transitive groups as direct groups, lists entities
+  again when a delta token expires, retries failed Graph API requests, times
+  requests out after 90 seconds by default, and no longer keeps MFA and
+  sign-in activity from earlier enrichments in published users.
 
 # REQUIRED for breaking-change, deprecation, known-issue
 # impact:

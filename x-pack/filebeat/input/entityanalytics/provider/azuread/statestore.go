@@ -186,10 +186,13 @@ func (s *stateStore) storeGroup(g *fetcher.Group) {
 // be fetched keeps its stored ones. replace returns the IDs of the listed
 // and deleted users and devices.
 //
-// A listing with no users, or no devices, when more than one is stored is
-// more likely to be an unexpected empty response than a directory with
-// every one of them removed, so the stored entities of that kind are kept,
-// and replace returns an emptiedError after replacing the rest. A single
+// A listing with no users, no devices or no groups, when more than one is
+// stored, is more likely to be an unexpected empty response than a
+// directory with every one of them removed, so the stored entities of that
+// kind are kept, and replace returns an emptiedError after replacing the
+// rest. When the groups are kept, so are the group relationships, and the
+// users and devices that are replaced keep their stored direct groups,
+// since group memberships come only from the group listing. A single
 // stored entity may be listed as removed, so that every entity of a kind
 // can be removed on purpose: remove all but one, let a full sync run, and
 // then remove the last.
@@ -203,6 +206,11 @@ func (s *stateStore) replace(users []*fetcher.User, devices []*fetcher.Device, g
 		emptied.devices = len(s.devices)
 		replaceDevices = false
 	}
+	replaceGroups := true
+	if len(s.groups) > 1 && !slices.ContainsFunc(groups, func(g *fetcher.Group) bool { return !g.Deleted }) {
+		emptied.groups = len(s.groups)
+		replaceGroups = false
+	}
 	if emptied != (emptiedError{}) {
 		err = emptied
 	}
@@ -214,7 +222,10 @@ func (s *stateStore) replace(users []*fetcher.User, devices []*fetcher.Device, g
 			if u.Deleted {
 				continue
 			}
-			_, known := old[u.ID]
+			prev, known := old[u.ID]
+			if known && !replaceGroups {
+				u.MemberOf = collections.NewUUIDSet(prev.MemberOf.Values()...)
+			}
 			u.Discovered = !known
 			u.Modified = known
 			s.users[u.ID] = u
@@ -242,6 +253,9 @@ func (s *stateStore) replace(users []*fetcher.User, devices []*fetcher.Device, g
 				d.RegisteredOwners = prev.RegisteredOwners
 				d.RegisteredUsers = prev.RegisteredUsers
 			}
+			if known && !replaceGroups {
+				d.MemberOf = collections.NewUUIDSet(prev.MemberOf.Values()...)
+			}
 			d.Discovered = !known
 			d.Modified = known
 			s.devices[d.ID] = d
@@ -257,18 +271,20 @@ func (s *stateStore) replace(users []*fetcher.User, devices []*fetcher.Device, g
 		}
 	}
 
-	old := s.groups
-	s.groups = make(map[uuid.UUID]*fetcher.Group, len(groups))
-	for _, g := range groups {
-		s.groups[g.ID] = g
-	}
-	for id, g := range old {
-		if _, ok := s.groups[id]; !ok {
-			g.Deleted = true
-			s.groups[id] = g
+	if replaceGroups {
+		old := s.groups
+		s.groups = make(map[uuid.UUID]*fetcher.Group, len(groups))
+		for _, g := range groups {
+			s.groups[g.ID] = g
 		}
+		for id, g := range old {
+			if _, ok := s.groups[id]; !ok {
+				g.Deleted = true
+				s.groups[id] = g
+			}
+		}
+		s.relationships = collections.UUIDTree{}
 	}
-	s.relationships = collections.UUIDTree{}
 
 	return updatedUsers, updatedDevices, err
 }
@@ -277,7 +293,7 @@ func (s *stateStore) replace(users []*fetcher.User, devices []*fetcher.Device, g
 // although more than one was stored, with the numbers stored. Their stored
 // state was kept.
 type emptiedError struct {
-	users, devices int
+	users, devices, groups int
 }
 
 func (e emptiedError) Error() string {
@@ -287,6 +303,9 @@ func (e emptiedError) Error() string {
 	}
 	if e.devices != 0 {
 		kinds = append(kinds, fmt.Sprintf("no devices, but %d are stored", e.devices))
+	}
+	if e.groups != 0 {
+		kinds = append(kinds, fmt.Sprintf("no groups, but %d are stored", e.groups))
 	}
 	return "full listing has " + strings.Join(kinds, ", and ") + ": not reporting them all as deleted"
 }

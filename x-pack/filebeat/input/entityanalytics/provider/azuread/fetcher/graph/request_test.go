@@ -25,9 +25,9 @@ import (
 )
 
 func TestDoRequest(t *testing.T) {
-	old := retryBaseDelay
-	retryBaseDelay = time.Millisecond
-	t.Cleanup(func() { retryBaseDelay = old })
+	oldDelay, oldMax := retryBaseDelay, maxRetryAfter
+	retryBaseDelay, maxRetryAfter = time.Millisecond, 2*time.Second
+	t.Cleanup(func() { retryBaseDelay, maxRetryAfter = oldDelay, oldMax })
 
 	type response struct {
 		status int
@@ -58,7 +58,8 @@ func TestDoRequest(t *testing.T) {
 		{name: "not_found", responses: []response{{status: 404}}, wantReqs: 1, wantFail: true},
 		{name: "exhausted", responses: slices.Repeat([]response{{status: 500}}, maxRequestAttempts), wantReqs: maxRequestAttempts, wantFail: true},
 		{name: "unavailable_retry_after", responses: []response{{status: 503, header: map[string]string{"Retry-After": "1"}}}, wantReqs: 2, minElapsed: time.Second},
-		{name: "retry_after_too_long", responses: []response{{status: 429, header: map[string]string{"Retry-After": "3600"}}}, wantReqs: 1, wantFail: true},
+		// The wait is capped at maxRetryAfter, so this does not wait an hour.
+		{name: "retry_after_capped", responses: []response{{status: 429, header: map[string]string{"Retry-After": "3600"}}}, wantReqs: 2, minElapsed: 2 * time.Second},
 		{name: "expired_token_other_status", responses: []response{{status: 404, body: `{"error":{"code":"SyncStateNotFound"}}`}}, wantReqs: 1, wantErr: fetcher.ErrDeltaExpired, wantFail: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -102,7 +103,10 @@ func TestDoRequest(t *testing.T) {
 			auth := &countingAuth{}
 			f := &graph{client: srv.Client(), logger: logptest.NewTestingLogger(t, ""), auth: auth}
 			start := time.Now()
-			body, err := f.doRequest(t.Context(), srv.URL+"/users/delta", nil)
+			// An uncapped Retry-After wait ends with the context.
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			body, err := f.doRequest(ctx, srv.URL+"/users/delta", nil)
 			if elapsed := time.Since(start); elapsed < test.minElapsed {
 				t.Errorf("doRequest took %v; want at least %v", elapsed, test.minElapsed)
 			}
