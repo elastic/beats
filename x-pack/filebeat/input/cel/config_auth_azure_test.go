@@ -5,10 +5,9 @@
 package cel
 
 import (
+	"fmt"
 	"net/http"
 	"testing"
-
-	"github.com/stretchr/testify/assert"
 
 	"github.com/elastic/beats/v7/pkg/logp/logptest"
 	"github.com/elastic/beats/v7/x-pack/libbeat/common/identityfederation"
@@ -24,5 +23,8 @@ func TestOAuth2AzureUseCloudConnectorsWithoutWIIEnvironment(t *testing.T) {
 	}
 
 	_, err := cfg.client(t.Context(), http.DefaultClient, logptest.NewTestingLogger(t, ""))
-	assert.ErrorContains(t, err, identityfederation.WIIIssuerURLEnvVar, "the input must stop with the WII error, not fall back to a client secret")
+	wantErr := fmt.Errorf("%s is not set", identityfederation.WIIIssuerURLEnvVar)
+	if !sameErrorOrContains(err, wantErr) {
+		t.Errorf("unexpected error: got=%q, want contains=%q", err, wantErr)
+	}
 }
