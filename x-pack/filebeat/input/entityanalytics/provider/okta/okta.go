@@ -153,8 +153,12 @@ func newClient(ctx context.Context, cfg conf, log *logp.Logger) (*http.Client, e
 
 	// API requests are not retried on a 429 response here: the internal
 	// okta package's getDetails waits for the rate limit to reset, as the
-	// X-Rate-Limit-Reset header says, and retries them itself.
-	apiClient := retryingClient(c, cfg.Request.Retry, retryUnlessRateLimited, nil, log)
+	// X-Rate-Limit-Reset header says, and retries them itself. A failed
+	// enrichment request does not end a sync, so while an enrichment
+	// endpoint keeps failing, retrying for every user would only slow the
+	// sync down; enrichment requests share a budget.
+	enrichBudget := &retryBudget{name: "enrichment", limit: enrichRetryLimit, window: enrichRetryWindow}
+	apiClient := retryingClient(c, cfg.Request.Retry, retryUnlessRateLimited, enrichmentRequests(enrichBudget), log)
 
 	// If OAuth2 is configured, use OAuth2 client
 	if cfg.OAuth2 != nil && cfg.OAuth2.isEnabled() {
@@ -163,8 +167,8 @@ func newClient(ctx context.Context, cfg conf, log *logp.Logger) (*http.Client, e
 		// enrichment request does not end a sync, so while the token
 		// endpoint keeps failing, each one would wait through a full set
 		// of token retries; a shared budget limits that.
-		budget := &retryBudget{limit: tokenRetryLimit, window: tokenRetryWindow}
-		tokenClient := retryingClient(c, cfg.Request.Retry, retryablehttp.DefaultRetryPolicy, budget, log)
+		budget := &retryBudget{name: "token", limit: tokenRetryLimit, window: tokenRetryWindow}
+		tokenClient := retryingClient(c, cfg.Request.Retry, retryablehttp.DefaultRetryPolicy, allRequests(budget), log)
 		oauthClient, err := cfg.OAuth2.fetchOktaOauthClient(ctx, apiClient, tokenClient)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create OAuth2 client: %w", err)
@@ -175,27 +179,19 @@ func newClient(ctx context.Context, cfg conf, log *logp.Logger) (*http.Client, e
 }
 
 // retryingClient returns a client that makes requests with c, and retries
-// those that check says to, as configured by retry. If budget is not nil,
-// retries are also limited by it. When it gives up, it returns the last
-// response, so the caller can report its status and body.
-func retryingClient(c *http.Client, retry retryConfig, check retryablehttp.CheckRetry, budget *retryBudget, log *logp.Logger) *http.Client {
-	backoff := retryablehttp.DefaultBackoff
-	if budget != nil {
-		policy := check
-		check = func(ctx context.Context, resp *http.Response, err error) (bool, error) {
-			ok, checkErr := policy(ctx, resp, err)
-			if ok && !budget.available(time.Now()) {
-				log.Warnw("not retrying request: retry budget spent", "limit", budget.limit, "window", budget.window)
-				return false, checkErr
-			}
-			return ok, checkErr
+// those that check says to, as configured by retry. If budget, which must
+// not be nil, returns a budget for a request's context, its retries are
+// also limited by that budget. When it gives up, it returns the last response, so the caller can
+// report its status and body.
+func retryingClient(c *http.Client, retry retryConfig, check retryablehttp.CheckRetry, budget func(context.Context) *retryBudget, log *logp.Logger) *http.Client {
+	policy := check
+	check = func(ctx context.Context, resp *http.Response, err error) (bool, error) {
+		ok, checkErr := policy(ctx, resp, err)
+		if b := budget(ctx); ok && b != nil && !b.available(time.Now()) {
+			log.Warnw("not retrying request: retry budget spent", "budget", b.name, "limit", b.limit, "window", b.window)
+			return false, checkErr
 		}
-		// Backoff is only called when a request is about to be retried,
-		// unlike CheckRetry, which is also called after the last attempt.
-		backoff = func(waitMin, waitMax time.Duration, attempt int, resp *http.Response) time.Duration {
-			budget.spend(time.Now())
-			return retryablehttp.DefaultBackoff(waitMin, waitMax, attempt, resp)
-		}
+		return ok, checkErr
 	}
 	client := &retryablehttp.Client{
 		HTTPClient:   c,
@@ -204,17 +200,55 @@ func retryingClient(c *http.Client, retry retryConfig, check retryablehttp.Check
 		RetryWaitMax: retry.getWaitMax(),
 		RetryMax:     retry.getMaxAttempts(),
 		CheckRetry:   check,
-		Backoff:      backoff,
+		Backoff:      retryablehttp.DefaultBackoff,
+		// PrepareRetry is only called when a request is about to be
+		// retried, unlike CheckRetry, which is also called after the last
+		// attempt.
+		PrepareRetry: func(req *http.Request) error {
+			if b := budget(req.Context()); b != nil {
+				b.spend(time.Now())
+			}
+			return nil
+		},
 		ErrorHandler: retryablehttp.PassthroughErrorHandler,
 	}
 	return client.StandardClient()
 }
 
+// allRequests returns a budget selector for retryingClient that limits the
+// retries of every request by b.
+func allRequests(b *retryBudget) func(context.Context) *retryBudget {
+	return func(context.Context) *retryBudget { return b }
+}
+
+// enrichmentRequests returns a budget selector for retryingClient that
+// limits the retries of the requests made with an enrichment context by b,
+// and leaves the others unlimited.
+func enrichmentRequests(b *retryBudget) func(context.Context) *retryBudget {
+	return func(ctx context.Context) *retryBudget {
+		if ctx.Value(enrichmentKey{}) != nil {
+			return b
+		}
+		return nil
+	}
+}
+
+// enrichmentContext returns a context for requests that enrich a user, whose
+// retries enrichmentRequests limits.
+func enrichmentContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, enrichmentKey{}, true)
+}
+
+// enrichmentKey marks the context of a request that enriches a user.
+type enrichmentKey struct{}
+
 // retryBudget limits retries to limit within any window. Checking and
-// spending it are separate steps, so concurrent retries could overspend it
-// by one each; token requests are not concurrent, because the token source
-// holds a lock while it gets a token.
+// spending it are separate steps, before and after the wait for a retry, so
+// concurrent retries could overspend it by one each; token requests are not
+// concurrent, because the token source holds a lock while it gets a token,
+// and users are enriched one at a time.
 type retryBudget struct {
+	name   string // Names the requests it limits, for logs.
 	limit  int
 	window time.Duration
 
@@ -250,10 +284,14 @@ func (b *retryBudget) expire(now time.Time) {
 }
 
 // Token requests may be retried at most tokenRetryLimit times within any
-// tokenRetryWindow.
+// tokenRetryWindow, and enrichment requests enrichRetryLimit times within
+// any enrichRetryWindow.
 const (
 	tokenRetryLimit  = 10
 	tokenRetryWindow = 5 * time.Minute
+
+	enrichRetryLimit  = 20
+	enrichRetryWindow = 5 * time.Minute
 )
 
 // retryUnlessRateLimited is retryablehttp.DefaultRetryPolicy, except that it
@@ -654,6 +692,7 @@ func (p *oktaInput) addUserMetadata(ctx context.Context, u okta.User, state *sta
 	case 0:
 		return su
 	}
+	ctx = enrichmentContext(ctx)
 	if slices.Contains(p.cfg.EnrichWith, "groups") {
 		groups, _, err := okta.GetUserGroupDetails(ctx, p.client, p.cfg.OktaDomain, p.getAuthToken(), u.ID, p.lim, p.logger)
 		if err != nil {

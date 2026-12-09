@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -115,5 +116,42 @@ func TestAddUserMetadataFailureKeepsStored(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestAddUserMetadataEnrichmentContext checks that enrichment requests are
+// made with the context that puts their retries under the enrichment
+// budget.
+func TestAddUserMetadataEnrichmentContext(t *testing.T) {
+	var reqs atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqs.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatalf("parse server URL: %v", err)
+	}
+
+	wait := time.Millisecond
+	attempts := 3
+	retry := retryConfig{MaxAttempts: &attempts, WaitMin: &wait, WaitMax: &wait}
+	// A spent budget, so that an enrichment request is not retried.
+	budget := &retryBudget{limit: 0, window: time.Hour}
+	p := &oktaInput{
+		cfg: conf{
+			OktaDomain: u.Host,
+			OktaToken:  "token",
+			EnrichWith: []string{"groups"},
+		},
+		client: retryingClient(srv.Client(), retry, retryUnlessRateLimited, enrichmentRequests(budget), logptest.NewTestingLogger(t, "")),
+		lim:    okta.NewRateLimiter(time.Minute, nil),
+		logger: logptest.NewTestingLogger(t, ""),
+	}
+	state := &stateStore{users: map[string]*User{}}
+	p.addUserMetadata(t.Context(), okta.User{ID: "user-1"}, state, map[string][]okta.Permission{})
+	if got := reqs.Load(); got != 1 {
+		t.Errorf("group requests made = %d; want 1, with no retries", got)
 	}
 }

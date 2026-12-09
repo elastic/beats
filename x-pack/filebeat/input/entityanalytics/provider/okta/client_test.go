@@ -5,6 +5,7 @@
 package okta
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -280,6 +281,62 @@ func TestNewClientTokenRetryBudget(t *testing.T) {
 	}
 }
 
+// TestNewClientEnrichRetryBudget checks that the retries of enrichment
+// requests share a budget, and that other API requests are retried in full.
+func TestNewClientEnrichRetryBudget(t *testing.T) {
+	var (
+		mu   sync.Mutex
+		reqs int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		reqs++
+		mu.Unlock()
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	cfg := testRetryConfig()
+	cfg.OktaToken = "token"
+	cli, err := newClient(t.Context(), cfg, logptest.NewTestingLogger(t, ""))
+	if err != nil {
+		t.Fatalf("newClient: %v", err)
+	}
+	attempts := *cfg.Request.Retry.MaxAttempts
+	do := func(ctx context.Context) int {
+		mu.Lock()
+		reqs = 0
+		mu.Unlock()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/v1/users/user-1/groups", nil)
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		resp, err := cli.Do(req)
+		if err != nil {
+			t.Fatalf("request: %v", err)
+		}
+		resp.Body.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		return reqs
+	}
+
+	// Enough enrichment requests for their retries to exceed the budget.
+	enrich := enrichmentContext(t.Context())
+	calls := enrichRetryLimit/attempts + 2
+	var total int
+	for range calls {
+		total += do(enrich)
+	}
+	// One first attempt for each request, and the budget of retries.
+	if want := calls + enrichRetryLimit; total != want {
+		t.Errorf("enrichment requests made = %d; want %d", total, want)
+	}
+	if got, want := do(t.Context()), 1+attempts; got != want {
+		t.Errorf("other requests made = %d; want %d", got, want)
+	}
+}
+
 // TestRetryBudget checks that a client with a retry budget stops retrying
 // when the budget is spent, and that a failed last attempt spends nothing.
 func TestRetryBudget(t *testing.T) {
@@ -306,7 +363,7 @@ func TestRetryBudget(t *testing.T) {
 		{attempts: 5, wantReqs: 1}, // No retries left.
 	} {
 		retry := retryConfig{MaxAttempts: &test.attempts, WaitMin: &wait, WaitMax: &wait}
-		cli := retryingClient(srv.Client(), retry, retryablehttp.DefaultRetryPolicy, budget, logptest.NewTestingLogger(t, ""))
+		cli := retryingClient(srv.Client(), retry, retryablehttp.DefaultRetryPolicy, allRequests(budget), logptest.NewTestingLogger(t, ""))
 		mu.Lock()
 		reqs = 0
 		mu.Unlock()

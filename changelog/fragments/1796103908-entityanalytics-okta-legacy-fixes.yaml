@@ -20,8 +20,9 @@ summary: Fix retries, errors and failed enrichment in the legacy entity analytic
 # this field accommodate a description without length limits.
 description: |
   With use_minimal_state: false, the Okta provider now retries OAuth2
-  requests that fail with a server or network error, and limits OAuth2
-  token retries to 10 in any five minutes. After a 429 response it waits
+  requests that fail with a server or network error, limits OAuth2 token
+  retries to 10 in any five minutes, and limits the retries of requests
+  that enrich users to 20 in any five minutes. After a 429 response it waits
   for the rate limit to reset, also when limit_fixed is set, instead of
   retrying at once. It requests the first JWK token with the first API
   request, so that a transient failure no longer stops the input, and
