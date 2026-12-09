@@ -22,24 +22,15 @@ var (
 	delayP99     = spec("autoops.kibana.task.overdue.delay.p99", "s", true)
 )
 
-// row is one point: its metric, the values of the attributes of the metric, and
-// the conversion of the value. The key of the conversion is the key of the value
-// in the result of the schema.
-type row struct {
-	spec  *metricset.PointSpec
-	attrs []string
-	conv  s.Conv
-}
-
 // rows are the points of the metricset in the order they are emitted. Every key
 // is core: Kibana sends all of them.
-var rows = []row{
-	{overdueCount, []string{"alerting"}, c.Float("cluster_rules.overdue.count", s.Required)},
-	{overdueCount, []string{"actions"}, c.Float("cluster_actions.overdue.count", s.Required)},
-	{delayP50, []string{"alerting"}, seconds("cluster_rules.overdue.delay.p50")},
-	{delayP50, []string{"actions"}, seconds("cluster_actions.overdue.delay.p50")},
-	{delayP99, []string{"alerting"}, seconds("cluster_rules.overdue.delay.p99")},
-	{delayP99, []string{"actions"}, seconds("cluster_actions.overdue.delay.p99")},
+var rows = []metricset.Row{
+	{Spec: overdueCount, Attrs: []string{"alerting"}, Conv: c.Float("cluster_rules.overdue.count", s.Required)},
+	{Spec: overdueCount, Attrs: []string{"actions"}, Conv: c.Float("cluster_actions.overdue.count", s.Required)},
+	{Spec: delayP50, Attrs: []string{"alerting"}, Conv: seconds("cluster_rules.overdue.delay.p50")},
+	{Spec: delayP50, Attrs: []string{"actions"}, Conv: seconds("cluster_actions.overdue.delay.p50")},
+	{Spec: delayP99, Attrs: []string{"alerting"}, Conv: seconds("cluster_rules.overdue.delay.p99")},
+	{Spec: delayP99, Attrs: []string{"actions"}, Conv: seconds("cluster_actions.overdue.delay.p99")},
 }
 
 // seconds converts the milliseconds at key to seconds.

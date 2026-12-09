@@ -7,7 +7,6 @@ package kibana_stats
 import (
 	"context"
 
-	s "github.com/elastic/beats/v7/libbeat/common/schema"
 	"github.com/elastic/beats/v7/pkg/version"
 
 	// The module factory, which the metricset needs.
@@ -33,21 +32,5 @@ func fetch(ctx context.Context, m *metricset.MetricSet, info metricset.InstanceI
 	// lets the one schema decide what is missing.
 	data["status"] = map[string]any{"overall": info.OverallLevel, "elasticsearch": info.ElasticsearchLevel}
 
-	rows := active(info.Version)
-	sch := make(s.Schema, len(rows))
-	for _, row := range rows {
-		sch[row.conv.Key] = row.conv
-	}
-	values, err := sch.Apply(data, s.FailOnRequired)
-	if err != nil {
-		return nil, metricset.DispositionIncompletePayload, metricset.ReasonMissingCoreKey
-	}
-
-	pts := make([]metricset.Point, len(rows))
-	for i, row := range rows {
-		// A key that is not core and is missing is reported as zero.
-		value, _ := values[row.conv.Key].(float64)
-		pts[i] = metricset.Point{Spec: row.spec, Attrs: row.attrs, Value: value}
-	}
-	return pts, "", ""
+	return metricset.Points(data, active(info.Version))
 }

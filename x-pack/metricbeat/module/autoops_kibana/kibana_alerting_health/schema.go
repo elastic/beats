@@ -21,23 +21,14 @@ var (
 	healthSeverity     = spec("autoops.kibana.alerting.health.severity", "1", metricset.Gauge, "kibana.alerting.health.component")
 )
 
-// row is one point: its metric, the values of the attributes of the metric, and
-// the conversion of the value. The key of the conversion is the key of the value
-// in the result of the schema.
-type row struct {
-	spec  *metricset.PointSpec
-	attrs []string
-	conv  s.Conv
-}
-
 // rows are the points of the metricset in the order they are emitted. Every key
 // is core: Kibana sends all of them.
-var rows = []row{
-	{sufficientlySecure, nil, flag("is_sufficiently_secure")},
-	{permanentKey, nil, flag("has_permanent_encryption_key")},
-	{healthSeverity, []string{"decryption"}, severityOf("alerting_framework_health.decryption_health.status")},
-	{healthSeverity, []string{"execution"}, severityOf("alerting_framework_health.execution_health.status")},
-	{healthSeverity, []string{"read"}, severityOf("alerting_framework_health.read_health.status")},
+var rows = []metricset.Row{
+	{Spec: sufficientlySecure, Conv: flag("is_sufficiently_secure")},
+	{Spec: permanentKey, Conv: flag("has_permanent_encryption_key")},
+	{Spec: healthSeverity, Attrs: []string{"decryption"}, Conv: severityOf("alerting_framework_health.decryption_health.status")},
+	{Spec: healthSeverity, Attrs: []string{"execution"}, Conv: severityOf("alerting_framework_health.execution_health.status")},
+	{Spec: healthSeverity, Attrs: []string{"read"}, Conv: severityOf("alerting_framework_health.read_health.status")},
 }
 
 // flag converts the boolean at key to 1 or 0.

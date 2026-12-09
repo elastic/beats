@@ -40,7 +40,7 @@ func TestHealthyFixtures(t *testing.T) {
 
 		var specs []*metricset.PointSpec
 		for _, r := range rows {
-			specs = append(specs, r.spec)
+			specs = append(specs, r.Spec)
 		}
 		kt.RequireSpecs(t, e, specs)
 	})

@@ -7,7 +7,6 @@ package kibana_alerting_health
 import (
 	"context"
 
-	s "github.com/elastic/beats/v7/libbeat/common/schema"
 	"github.com/elastic/beats/v7/pkg/version"
 
 	// The module factory, which the metricset needs.
@@ -27,19 +26,5 @@ func fetch(ctx context.Context, m *metricset.MetricSet, _ metricset.InstanceInfo
 		return nil, d, r
 	}
 
-	sch := make(s.Schema, len(rows))
-	for _, row := range rows {
-		sch[row.conv.Key] = row.conv
-	}
-	values, err := sch.Apply(data, s.FailOnRequired)
-	if err != nil {
-		return nil, metricset.DispositionIncompletePayload, metricset.ReasonMissingCoreKey
-	}
-
-	pts := make([]metricset.Point, len(rows))
-	for i, row := range rows {
-		value, _ := values[row.conv.Key].(float64)
-		pts[i] = metricset.Point{Spec: row.spec, Attrs: row.attrs, Value: value}
-	}
-	return pts, "", ""
+	return metricset.Points(data, rows)
 }
