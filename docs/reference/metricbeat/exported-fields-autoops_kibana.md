@@ -24,6 +24,14 @@ Fields of the AutoOps Kibana module.
 Field is not indexed.
 
 
+## kibana_alerting_health [_kibana_alerting_health]
+
+```{applies_to}
+stack: beta
+```
+
+Health of the alerting framework of a Kibana process. Its metrics are in `autoops_kibana.otlp`.
+
 ## kibana_stats [_kibana_stats]
 
 ```{applies_to}

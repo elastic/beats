@@ -99,6 +99,10 @@ func (m *MetricSet) emit(r mb.ReporterV2, boundary time.Time, pts []Point) error
 	return nil
 }
 
+// SetClock replaces the clock of the metricset. It is for the tests of the
+// metricsets that register with this package, which cannot reach the clock.
+func (m *MetricSet) SetClock(now func() time.Time) { m.now = now }
+
 // Close lets the module know; the last metricset of the module closes its clients.
 func (m *MetricSet) Close() error {
 	m.module.release()
