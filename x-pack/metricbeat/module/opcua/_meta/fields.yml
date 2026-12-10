@@ -1,0 +1,13 @@
+- key: opcua
+  title: "OPC UA"
+  description: >
+    OPC UA module
+  release: beta
+  version:
+    beta: 9.7.0
+  fields:
+    - name: opcua
+      type: group
+      description: >
+        Values read from OPC UA servers.
+      fields:
