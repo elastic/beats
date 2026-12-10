@@ -149,7 +149,7 @@ func TestMinimalInput_RunSync_FullCycle(t *testing.T) {
 		v2.Context{
 			Logger:      log,
 			ID:          "test-input-1",
-			Cancelation: v2.GoContextFromCanceler(ctx),
+			Cancelation: ctx,
 		},
 		prov,
 		ackClient,
@@ -223,7 +223,7 @@ func TestMinimalInput_RunSync_ErrorDiscardsBuffer(t *testing.T) {
 		v2.Context{
 			Logger:      log,
 			ID:          "test-input-err",
-			Cancelation: v2.GoContextFromCanceler(ctx),
+			Cancelation: ctx,
 		},
 		prov,
 		ackClient,
@@ -590,7 +590,7 @@ func TestMinimalInput_RunCancelation(t *testing.T) {
 			v2.Context{
 				Logger:      logptest.NewTestingLogger(t, "test"),
 				ID:          "test-cancel",
-				Cancelation: v2.GoContextFromCanceler(ctx),
+				Cancelation: ctx,
 			},
 			connector,
 		)
@@ -1102,7 +1102,7 @@ func runWithMetrics(t *testing.T, mi *minimalStateInput, reg *monitoring.Registr
 				Logger: logptest.NewTestingLogger(t, "test"),
 				// The ID names the store file, so it can't contain a slash.
 				ID:              "test-" + strings.ReplaceAll(t.Name(), "/", "_"),
-				Cancelation:     v2.GoContextFromCanceler(ctx),
+				Cancelation:     ctx,
 				MetricsRegistry: reg,
 			}.WithStatusReporter(reporter),
 			&fakeConnector{client: &ackingClient{inner: &fakeClient{}}},
@@ -1323,7 +1323,7 @@ func runTracedInput(t *testing.T, cfg, name, want string, n int) []byte {
 					ID:            id,
 					IDWithoutName: id,
 					Agent:         beat.Info{Paths: &paths.Path{Logs: logs}},
-					Cancelation:   v2.GoContextFromCanceler(ctx),
+					Cancelation:   ctx,
 				},
 				&fakeConnector{client: &fakeClient{}},
 			)
