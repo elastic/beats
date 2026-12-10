@@ -60,7 +60,7 @@ func fakeRunOptions(t *testing.T, mode string, timeLimit time.Duration) RunOptio
 	dir := t.TempDir()
 	return RunOptions{
 		Config: RunConfig{
-			Files: 20, GOMEMLIMIT: GOMEMLIMITOff, TimeLimit: Duration(timeLimit),
+			Files: 20, GOMEMLIMIT: GOMEMLIMITOff, TimeLimit: Duration(timeLimit), WarmCache: true,
 		},
 		Filebeat:     self,
 		WorkDir:      filepath.Join(dir, "work"),
@@ -95,8 +95,12 @@ func TestRunVerdicts(t *testing.T) {
 			runner, err := NewRunner(logptest.NewTestingLogger(t, ""), true)
 			require.NoError(t, err, "NewRunner")
 			o := fakeRunOptions(t, tc.mode, tc.timeLimit)
+			stale := filepath.Join(o.OutDir, "profiles", "heap-timeout.pb.gz")
+			require.NoError(t, os.MkdirAll(filepath.Dir(stale), 0o755), "create an earlier run's profiles")
+			require.NoError(t, os.WriteFile(stale, nil, 0o644), "write an earlier run's profile")
 			res := runner.Run(t.Context(), o)
 			assert.Equalf(t, tc.want, res.Reason, "reason; detail: %s", res.Detail)
+			assert.NoFileExists(t, stale, "an earlier run's files are removed")
 
 			written, err := ReadResult(filepath.Join(o.OutDir, ResultFile))
 			require.NoError(t, err, "results.json should be written")
@@ -197,6 +201,9 @@ func TestRunConfined(t *testing.T) {
 		res := runner.Run(t.Context(), o)
 		assert.Equalf(t, ReasonPass, res.Reason, "detail: %s", res.Detail)
 		assert.Positive(t, res.Memory.PeakWorkingSetBytes, "memory is measured in the cgroup")
+		assert.Positive(t, res.Memory.PeakWorkingSetAtTBytes, "the first sample precedes delivery")
+		assert.LessOrEqual(t, res.Memory.PeakWorkingSetAtTBytes, res.Memory.PeakWorkingSetBytes, "the peak at T is part of the run's peak")
+		assert.Positive(t, res.Memory.AnonAtStopBytes, "memory before the stop is kept")
 		if hasPeak {
 			assert.Positive(t, res.Memory.CgroupPeakBytes, "memory.peak is read")
 		}
@@ -251,7 +258,9 @@ func TestOutcomeReason(t *testing.T) {
 		{"oom wins over everything", with(func(o *outcome) { o.oomKilled, o.exitedEarly, o.completed = true, true, false }), ReasonOOMKilled},
 		{"exit wins over timeout", with(func(o *outcome) { o.exitedEarly, o.completed = true, false }), ReasonFilebeatExited},
 		{"incomplete", with(func(o *outcome) { o.completed = false; o.report.Missing = 3 }), ReasonTimeout},
+		{"oom after the limit passed", with(func(o *outcome) { o.timedOut, o.oomKilled, o.completed = true, true, false }), ReasonTimeout},
 		{"complete after the limit", with(func(o *outcome) { o.delivery = 2 * time.Minute }), ReasonTimeout},
+		{"oom after a late delivery", with(func(o *outcome) { o.timedOut, o.oomKilled, o.delivery = true, true, 2*time.Minute }), ReasonTimeout},
 		{"duplicates", with(func(o *outcome) { o.report.Duplicates = 1; o.report.Malformed = 1 }), ReasonDuplicatedLines},
 		{"malformed", with(func(o *outcome) { o.report.Malformed = 1; o.report.Missing = 1 }), ReasonMalformedLines},
 		{"lost", with(func(o *outcome) { o.report.Missing = 1 }), ReasonLostLines},
@@ -381,6 +390,12 @@ func TestValidateRejectsUnliteralPaths(t *testing.T) {
 		o := RunOptions{Config: cfg, WorkDir: "work", OutDir: t.TempDir()}
 		assert.Error(t, o.validate(), "the resolved path is checked")
 	})
+}
+
+func TestValidateRejectsShortProfileInterval(t *testing.T) {
+	o := RunOptions{Config: RunConfig{Files: 1, TimeLimit: Duration(time.Minute), ProfileEvery: Duration(30 * time.Second)},
+		WorkDir: t.TempDir(), OutDir: t.TempDir()}
+	assert.Error(t, o.validate(), "profiles are named by the minute")
 }
 
 func TestValidateRejectsNegativeLimits(t *testing.T) {
