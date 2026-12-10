@@ -279,7 +279,8 @@ func PeriodicReportingFetchV2Error(metricSet mb.ReportingMetricSetV2Error, perio
 			// reporter.
 			if err := metricSet.Fetch(r); err != nil {
 				r.Error(err)
-				return err
+				cancel()
+				continue
 			}
 
 			if len(r.GetEvents()) > 0 {
