@@ -22,8 +22,8 @@ package filestream
 import (
 	"context"
 	"testing"
-	"uuid"
 	"time"
+	"uuid"
 
 	"github.com/stretchr/testify/require"
 )
