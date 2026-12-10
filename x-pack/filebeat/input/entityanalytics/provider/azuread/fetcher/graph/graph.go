@@ -659,6 +659,9 @@ func requestTrace(ctx context.Context, cli *http.Client, cfg graphConf, log *log
 	traceLogger := zap.New(core)
 
 	maxBodyLen := max(1, cfg.Tracer.MaxSize) * 1e6 / 10 // 10% of file max
+	// Tokens are requested by the authenticator with a client of its own,
+	// so the client secret does not pass through this tracer. The bearer
+	// token is in the Authorization header, which is masked by name.
 	cli.Transport = httplog.NewLoggingRoundTripper(cli.Transport, traceLogger, maxBodyLen, []string{"Authorization"}, log)
 	return cli
 }

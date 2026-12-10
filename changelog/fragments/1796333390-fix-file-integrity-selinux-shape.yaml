@@ -1,0 +1,11 @@
+kind: bug-fix
+summary: Emit `file.selinux` from the `file_integrity` module as an object so events for labelled files are indexed.
+description: |
+  The file_integrity module sent the raw security.selinux extended attribute as a
+  single string, but Auditbeat's index template maps file.selinux as an object, as
+  the auditd module emits it. Elasticsearch rejected every event for an
+  SELinux-labelled file with a document_parsing_exception and the event was
+  dropped. The label is now split into user, role, domain, level and category, the
+  same split the auditd module applies to the contexts it reports, and
+  file.selinux.category has been added to the field definitions.
+component: auditbeat

@@ -466,9 +466,10 @@ func testFilestream(t *testing.T, closer closerConfig) *filestream {
 	}
 }
 
-func testMetrics(t *testing.T) *loginp.Metrics {
-	t.Helper()
-	return loginp.NewMetrics(monitoring.NewRegistry(), logp.NewNopLogger())
+func testMetrics(tb testing.TB) *loginp.Metrics {
+	m := loginp.NewMetrics(monitoring.NewRegistry(), logp.NewNopLogger())
+	tb.Cleanup(m.Cleanup)
+	return m
 }
 
 func backgroundCtx() input.Context {
@@ -524,6 +525,7 @@ func newReadSession(t *testing.T, closer closerConfig, content string, offset in
 	t.Helper()
 	s := newPollSession(t, closer, content)
 	s.state.Offset = offset
+	s.readOffset = offset // nothing read yet, as after OpenSession
 	enc, err := s.inp.encodingFactory(s.file)
 	require.NoError(t, err)
 	s.enc = enc
