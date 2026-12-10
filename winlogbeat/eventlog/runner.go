@@ -219,7 +219,6 @@ type exponentialLimitedBackoff struct {
 	initialDelay     time.Duration
 	maxDelay         time.Duration
 	currentDelay     time.Duration
-	wait             func(d time.Duration) <-chan time.Time
 	backoffCondition func(error) bool
 }
 
