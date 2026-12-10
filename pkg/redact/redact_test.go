@@ -287,6 +287,45 @@ func TestRedact(t *testing.T) {
 			},
 		},
 		{
+			name: "key/value entries redact only the value when key indicates a secret",
+			input: map[string]any{
+				"auth": map[string]any{
+					"headers": []any{
+						map[string]any{
+							"key":   "Authorization",
+							"value": "Bearer my-secret",
+						},
+						map[string]any{
+							"key":         "X-Custom",
+							"value":       "harmless",
+							"secretValue": "should-be-redacted",
+						},
+					},
+				},
+				"ssl": map[string]any{
+					"key": "my-private-key",
+				},
+			},
+			expect: map[string]any{
+				"auth": map[string]any{
+					"headers": []any{
+						map[string]any{
+							"key":   "Authorization",
+							"value": REDACTED,
+						},
+						map[string]any{
+							"key":         "X-Custom",
+							"value":       "harmless",
+							"secretValue": REDACTED,
+						},
+					},
+				},
+				"ssl": map[string]any{
+					"key": REDACTED,
+				},
+			},
+		},
+		{
 			name: "redaction markers are processed when prefix is configured",
 			input: map[string]any{
 				"inputs": []any{
