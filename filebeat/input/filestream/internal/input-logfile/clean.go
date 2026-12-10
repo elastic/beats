@@ -37,7 +37,7 @@ import (
 // The event acquisition timestamp is used as reference to clean resources. If a resources was blocked
 // for a long time, and the lifetime has been exhausted, then the resource will be removed immediately
 // once the last event has been ACKed.
-func runCleaner(logger *logp.Logger, ctx context.Context, store *store, interval time.Duration) {
+func runCleaner(ctx context.Context, logger *logp.Logger, store *store, interval time.Duration) {
 	started := time.Now()
 	ch := time.Tick(interval)
 	err := ctx.Err()
