@@ -1239,6 +1239,7 @@ func newClient(ctx context.Context, cfg config, log *logp.Logger, reg *monitorin
 
 		maxBodyLen := cfg.Resource.Tracer.MaxSize * 1e6 / 10 // 10% of file max
 		trace = httplog.NewLoggingRoundTripper(c.Transport, traceLogger, maxBodyLen, []string{"Authorization"}, log)
+		trace.SetSecrets(append(cfg.Auth.secrets(), cfg.stateSecrets()...)...)
 		c.Transport = trace
 	} else if cfg.Resource.Tracer != nil {
 		// We have a trace log name, but we are not enabled,
@@ -1297,6 +1298,13 @@ func newClient(ctx context.Context, cfg config, log *logp.Logger, reg *monitorin
 
 	if cfg.Auth.OAuth2.isEnabled() {
 		c, err = cfg.Auth.OAuth2.client(ctx, c)
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+	}
+
+	if cfg.Auth.JWT.isEnabled() {
+		c, err = cfg.Auth.JWT.client(ctx, c)
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}

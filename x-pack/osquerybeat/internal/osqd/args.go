@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
-	"strings"
 )
 
 const (
@@ -119,13 +118,10 @@ func convertToArgs(flags Flags) Args {
 
 	sz := len(flags)
 	args := make([]string, 0, sz)
+	// Values may contain spaces, such as paths under C:\Program Files. syscall
+	// passes each element as a single argument and quotes it on Windows.
 	for k, v := range flags {
-		sval := fmt.Sprint(v)
-		// Appending args, skipping the values that contain space
-		if !strings.ContainsRune(sval, ' ') {
-			s := fmt.Sprint("--", k, "=", v)
-			args = append(args, s)
-		}
+		args = append(args, fmt.Sprint("--", k, "=", v))
 	}
 	return args
 }
