@@ -1,0 +1,103 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/buildkite/pipeline-schema/main/schema.json
+# Filestream scale benchmark: can filebeat ingest N small files, every line
+# exactly once, within a memory cap and a time limit? Each job runs one
+# configuration on its own VM, and its command line holds every limit but
+# the CPU count. See filebeat/testing/filestreambench/README.md.
+name: "beats-filestream-benchmark"
+
+env:
+  IMAGE_UBUNTU_X86_64: "platform-ingest-beats-ubuntu-2204-1795338029"
+  ASDF_MAGE_VERSION: 1.17.2
+
+# Shared by every benchmark job. Filebeat gets half of the VM's vCPUs as
+# whole cores, the harness the other half.
+common:
+  - bench_vm: &bench_vm
+      provider: "gcp"
+      image: "${IMAGE_UBUNTU_X86_64}"
+      machineType: "{{matrix.machine}}"
+      disk_size: 100
+      disk_type: "pd-ssd"
+  - bench_artifacts: &bench_artifacts
+      - "build/filestreambench/**/*"
+
+steps:
+  - label: ":building_construction: Build filebeat and the harness"
+    key: "build"
+    command: ".buildkite/filebeat/scripts/filestream-benchmark.sh build"
+    timeout_in_minutes: 30
+    agents:
+      provider: "gcp"
+      image: "${IMAGE_UBUNTU_X86_64}"
+      machineType: "n2-standard-8"
+    artifact_paths:
+      - "build/filestreambench-bin/*"
+
+  # Trend: a cap that never binds, so that every run yields numbers. Three
+  # runs per machine, each on its own VM, so that compare can tell a change
+  # from noise. Any failure fails the build.
+  - label: ":stopwatch: 100k files, 8 GiB cap, {{matrix.machine}}, run {{matrix.rep}}"
+    key: "trend-100k"
+    depends_on: "build"
+    command: >-
+      .buildkite/filebeat/scripts/filestream-benchmark.sh run
+      --files 100k --memory-max 8GiB --time-limit 15m --hold 6m --gomemlimit off
+    timeout_in_minutes: 45
+    agents: *bench_vm
+    artifact_paths: *bench_artifacts
+    matrix:
+      setup:
+        machine: ["n2-standard-8", "n2-standard-4"]
+        rep: ["1", "2", "3"]
+
+  # Goal: 100k files in 1 GiB within 5 min. It fails until the work lands, so
+  # an OOM kill or timeout (exit 3) soft-fails; any other failure (exit 1) or
+  # a harness error (exit 2) still fails the build.
+  - label: ":dart: Goal: 100k files, 1 GiB cap, {{matrix.machine}}, GOMEMLIMIT {{matrix.gomemlimit}}"
+    key: "goal-100k"
+    depends_on: "build"
+    command: >-
+      .buildkite/filebeat/scripts/filestream-benchmark.sh run --goal
+      --files 100k --memory-max 1GiB --time-limit 5m --hold 6m --gomemlimit {{matrix.gomemlimit}}
+    soft_fail:
+      - exit_status: 3
+    timeout_in_minutes: 45
+    agents: *bench_vm
+    artifact_paths: *bench_artifacts
+    matrix:
+      setup:
+        machine: ["n2-standard-8", "n2-standard-4"]
+        gomemlimit: ["off", "cap"]
+
+  # Trend at 500k files, where the registry and the closing of idle files
+  # shape memory and time.
+  - label: ":stopwatch: 500k files, 12 GiB cap, {{matrix.machine}}"
+    key: "trend-500k"
+    depends_on: "build"
+    command: >-
+      .buildkite/filebeat/scripts/filestream-benchmark.sh run
+      --files 500k --memory-max 12GiB --time-limit 1h --hold 6m --gomemlimit off
+    timeout_in_minutes: 90
+    agents: *bench_vm
+    artifact_paths: *bench_artifacts
+    matrix:
+      setup:
+        machine: ["n2-standard-8"]
+
+  - label: ":bar_chart: Report"
+    key: "report"
+    env:
+      # Every benchmark job above, so that a job that left no results shows:
+      # 6 trend-100k, 4 goal-100k and 1 trend-500k. Update with the matrices.
+      FILESTREAMBENCH_EXPECTED_RUNS: "11"
+    depends_on:
+      - "trend-100k"
+      - "goal-100k"
+      - "trend-500k"
+    allow_dependency_failure: true
+    command: ".buildkite/filebeat/scripts/filestream-benchmark.sh report"
+    timeout_in_minutes: 10
+    agents:
+      provider: "gcp"
+      image: "${IMAGE_UBUNTU_X86_64}"
+      machineType: "n2-standard-2"

@@ -10,26 +10,36 @@ it.
 
 ```mermaid
 flowchart TD
-    run["filestream-bench"]
-    corpus[("Corpus")]
-    subgraph leaf ["cgroup: memory cap"]
-        fb["Filebeat"]
+    trigger(["Weekly or manual"])
+    build["Build"]
+    subgraph vm ["One VM per job"]
+        run["filestream-bench"]
+        corpus[("Corpus")]
+        subgraph leaf ["cgroup: memory cap"]
+            fb["Filebeat"]
+        end
+        sink[("Sink")]
+        verdict["Verdict"]
+        res[("results.json")]
     end
-    sink[("Sink")]
-    verdict["Verdict"]
-    res[("results.json")]
-    report["report"]
+    status["Job status"]
+    report["Report"]
+    ann["Annotation"]
     cmp["compare"]
 
-    run --> corpus --> fb --> sink --> verdict --> res
+    trigger --> build --> run --> corpus --> fb --> sink --> verdict --> res
     run -->|"start, stop"| fb
     leaf -->|"OOM kill"| verdict
     leaf -->|"memory"| res
-    res --> report
+    verdict -->|"exit 3: soft-fail"| status
+    res --> report --> ann
     res -.->|"two builds"| cmp
 
+    classDef pr fill:#dbeafe,stroke:#1d4ed8,stroke-width:2px,color:#0f172a
     classDef ext fill:#f1f5f9,stroke:#64748b,stroke-width:1px,stroke-dasharray:5 4,color:#0f172a
-    class run,corpus,fb,sink,verdict,res,report,cmp ext
+    class trigger,build,report pr
+    class run,corpus,fb,sink,verdict,res,status,ann,cmp ext
+    style vm fill:#eff6ff,stroke:#1d4ed8,stroke-width:2px,color:#0f172a
     style leaf fill:#ffffff,stroke:#64748b,stroke-width:1px,color:#0f172a
 ```
 
@@ -96,3 +106,22 @@ the median across runs and the range in brackets.
 `compare BASE HEAD` marks a change only when the medians differ clearly and
 the ranges of several runs per side do not overlap.
 
+## On Buildkite
+
+The `beats-filestream-benchmark` pipeline runs weekly on `main`. Each job runs
+one configuration on its own VM.
+
+To benchmark a pull request, push its branch to `elastic/beats` and start a
+build:
+
+```bash
+bk build create -p elastic/beats-filestream-benchmark -b <branch> -c <commit>
+```
+
+Compare memory with the latest weekly build (assuming same merge base):
+
+```bash
+bk artifacts download -p elastic/beats-filestream-benchmark --build <main build> --path 'build/filestreambench/**/results.json'
+bk artifacts download -p elastic/beats-filestream-benchmark --build <PR build> --path 'build/filestreambench/**/results.json'
+build/filestream-bench compare artifacts-build-<main build> artifacts-build-<PR build>
+```
