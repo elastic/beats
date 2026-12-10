@@ -16755,11 +16755,11 @@ Contents of probable licence file $GOMODCACHE/github.com/gomodule/redigo@v1.8.3/
 
 --------------------------------------------------------------------------------
 Dependency : github.com/google/cel-go
-Version: v0.28.0
+Version: v0.29.2
 Licence type (autodetected): Apache-2.0
 --------------------------------------------------------------------------------
 
-Contents of probable licence file $GOMODCACHE/github.com/google/cel-go@v0.28.0/LICENSE:
+Contents of probable licence file $GOMODCACHE/github.com/google/cel-go@v0.29.2/LICENSE:
 
 
                                  Apache License
