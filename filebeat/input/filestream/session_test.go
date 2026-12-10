@@ -108,9 +108,29 @@ func TestHarvestSession_Poll(t *testing.T) {
 		closer := closerConfig{OnStateChange: stateChangeCloserConfig{Inactive: time.Minute}}
 		s := newPollSession(t, closer, "hello\n")
 		s.inp.deleterConfig.Enabled = true
+		s.resolvedPath = s.src.newPath
 		s.lastData = time.Now().Add(-time.Hour)
 		require.Equal(t, loginp.PollResume, s.Poll())
 		require.True(t, s.pendingDelete, "the session should be flagged for deletion")
+	})
+
+	t.Run("inactive file with delete enabled closes when resolved path is unavailable", func(t *testing.T) {
+		closer := closerConfig{OnStateChange: stateChangeCloserConfig{Inactive: time.Minute}}
+		s := newPollSession(t, closer, "hello\n")
+		s.inp.deleterConfig.Enabled = true
+		s.resolvedPath = ""
+		s.lastData = time.Now().Add(-time.Hour)
+		assert.Equal(
+			t,
+			loginp.PollClose,
+			s.Poll(),
+			"session without resolved path must close without scheduling deletion",
+		)
+		assert.False(
+			t,
+			s.pendingDelete,
+			"pendingDelete must remain false when resolvedPath is empty",
+		)
 	})
 
 	t.Run("stat reporting not-exist closes when close.removed", func(t *testing.T) {
@@ -366,6 +386,63 @@ func TestFilestream_OpenSession_OpenError(t *testing.T) {
 	require.Error(t, err, "opening a missing file should fail")
 }
 
+func TestFilestream_OpenSession_ResolvedPath(t *testing.T) {
+	t.Run("skips path resolution when delete is disabled", func(t *testing.T) {
+		inp := testFilestream(t, closerConfig{})
+		src := tempFileSource(t, "line\n")
+
+		s := mustOpenSession(t, inp, src, "id", testMetrics(t))
+		assert.Empty(
+			t,
+			s.resolvedPath,
+			"resolvedPath must remain empty when delete is disabled",
+		)
+	})
+
+	t.Run("resolves path when delete is enabled", func(t *testing.T) {
+		inp := testFilestream(t, closerConfig{})
+		inp.deleterConfig.Enabled = true
+		src := tempFileSource(t, "line\n")
+		wantResolved, err := filepath.EvalSymlinks(src.newPath)
+		require.NoError(t, err, "EvalSymlinks must succeed on temp file")
+
+		s := mustOpenSession(t, inp, src, "id", testMetrics(t))
+		assert.Equal(
+			t,
+			wantResolved,
+			s.resolvedPath,
+			"resolvedPath must be populated when delete is enabled",
+		)
+	})
+
+	t.Run("EOF skips deletion when resolved path is unavailable", func(t *testing.T) {
+		s := newReadSession(
+			t,
+			closerConfig{Reader: readerCloserConfig{OnEOF: true}},
+			"a\nb\n",
+			0,
+		)
+		s.inp.deleterConfig.Enabled = true
+		s.resolvedPath = ""
+		removed := false
+		s.inp.removeFn = func(string) error {
+			removed = true
+			return nil
+		}
+
+		pub := &countingPublisher{}
+		verdict, err := s.ReadSlice(backgroundCtx(), pub)
+		require.NoError(t, err, "ReadSlice must succeed even when delete is skipped")
+		assert.Equal(t, loginp.SliceDone, verdict, "EOF must complete the slice")
+		assert.Len(t, pub.events, 2, "all lines must still be published")
+		assert.False(
+			t,
+			removed,
+			"removeFn must not be called when resolvedPath is unavailable",
+		)
+	})
+}
+
 // TestFilestream_OpenSession_HarvesterOffsetMetric asserts OpenSession
 // registers a harvester ingestion progress offset (keyed by id, the source's
 // registry key) for non-GZIP sources, ReadSlice keeps it in sync with the
@@ -434,6 +511,47 @@ func TestLogFile_Read(t *testing.T) {
 	})
 }
 
+// TestLogFile_ReadAfterClose checks that a reader stops on Close or on its
+// source's cancellation, and that Close leaves the source running.
+func TestLogFile_ReadAfterClose(t *testing.T) {
+	cases := []struct {
+		name         string
+		cancelSource bool
+		closeReader  bool
+		wantN        int
+		wantErr      error
+	}{
+		{name: "open reader returns data", wantN: 2},
+		{name: "closed reader returns ErrClosed", closeReader: true, wantErr: ErrClosed},
+		{name: "cancelled source returns ErrClosed", cancelSource: true, wantErr: ErrClosed},
+		{name: "closed reader on a cancelled source returns ErrClosed", cancelSource: true, closeReader: true, wantErr: ErrClosed},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			f := &fakeFile{readFunc: func(b []byte) (int, error) { return copy(b, "hi"), nil }}
+			r, err := newFileReader(logp.NewNopLogger(), ctx, f, closerConfig{})
+			require.NoError(t, err)
+
+			if tc.cancelSource {
+				cancel()
+			}
+			if tc.closeReader {
+				assert.NoError(t, r.Close())
+			}
+
+			n, err := r.Read(make([]byte, 8))
+			assert.Equal(t, tc.wantN, n)
+			assert.Equal(t, tc.wantErr, err)
+			if !tc.cancelSource {
+				assert.NoError(t, ctx.Err(), "closing the reader must not cancel its source")
+			}
+		})
+	}
+}
+
 func TestFilestream_Test(t *testing.T) {
 	inp := testFilestream(t, closerConfig{Reader: readerCloserConfig{OnEOF: true}})
 
@@ -466,9 +584,10 @@ func testFilestream(t *testing.T, closer closerConfig) *filestream {
 	}
 }
 
-func testMetrics(t *testing.T) *loginp.Metrics {
-	t.Helper()
-	return loginp.NewMetrics(monitoring.NewRegistry(), logp.NewNopLogger())
+func testMetrics(tb testing.TB) *loginp.Metrics {
+	m := loginp.NewMetrics(monitoring.NewRegistry(), logp.NewNopLogger())
+	tb.Cleanup(m.Cleanup)
+	return m
 }
 
 func backgroundCtx() input.Context {
@@ -524,6 +643,7 @@ func newReadSession(t *testing.T, closer closerConfig, content string, offset in
 	t.Helper()
 	s := newPollSession(t, closer, content)
 	s.state.Offset = offset
+	s.readOffset = offset // nothing read yet, as after OpenSession
 	enc, err := s.inp.encodingFactory(s.file)
 	require.NoError(t, err)
 	s.enc = enc
