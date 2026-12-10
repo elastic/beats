@@ -96,7 +96,7 @@ func OpenInputStore(runCtx v2.Context, p *paths.Path, logger *logp.Logger) (*Sto
 		return nil, fmt.Errorf("kvstore: unable to make data directory: %w", err)
 	}
 	filename := filepath.Join(dataDir, runCtx.ID+".db")
-	store, err := NewStore(v2.GoContextFromCanceler(runCtx.Cancelation), logger, filename, 0o600)
+	store, err := NewStore(runCtx.Cancelation, logger, filename, 0o600)
 	if errors.Is(err, ErrLocked) {
 		return nil, fmt.Errorf("%w; check that no other input uses the ID %q", err, runCtx.ID)
 	}
