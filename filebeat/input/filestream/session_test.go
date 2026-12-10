@@ -108,9 +108,29 @@ func TestHarvestSession_Poll(t *testing.T) {
 		closer := closerConfig{OnStateChange: stateChangeCloserConfig{Inactive: time.Minute}}
 		s := newPollSession(t, closer, "hello\n")
 		s.inp.deleterConfig.Enabled = true
+		s.resolvedPath = s.src.newPath
 		s.lastData = time.Now().Add(-time.Hour)
 		require.Equal(t, loginp.PollResume, s.Poll())
 		require.True(t, s.pendingDelete, "the session should be flagged for deletion")
+	})
+
+	t.Run("inactive file with delete enabled closes when resolved path is unavailable", func(t *testing.T) {
+		closer := closerConfig{OnStateChange: stateChangeCloserConfig{Inactive: time.Minute}}
+		s := newPollSession(t, closer, "hello\n")
+		s.inp.deleterConfig.Enabled = true
+		s.resolvedPath = ""
+		s.lastData = time.Now().Add(-time.Hour)
+		assert.Equal(
+			t,
+			loginp.PollClose,
+			s.Poll(),
+			"session without resolved path must close without scheduling deletion",
+		)
+		assert.False(
+			t,
+			s.pendingDelete,
+			"pendingDelete must remain false when resolvedPath is empty",
+		)
 	})
 
 	t.Run("stat reporting not-exist closes when close.removed", func(t *testing.T) {
@@ -364,6 +384,63 @@ func TestFilestream_OpenSession_OpenError(t *testing.T) {
 	src := fileSource{newPath: filepath.Join(t.TempDir(), "does-not-exist"), fileID: "id"}
 	_, err := inp.OpenSession(backgroundCtx(), src, "id", loginp.NewCursorForTest("id", 0, 0), testMetrics(t))
 	require.Error(t, err, "opening a missing file should fail")
+}
+
+func TestFilestream_OpenSession_ResolvedPath(t *testing.T) {
+	t.Run("skips path resolution when delete is disabled", func(t *testing.T) {
+		inp := testFilestream(t, closerConfig{})
+		src := tempFileSource(t, "line\n")
+
+		s := mustOpenSession(t, inp, src, "id", testMetrics(t))
+		assert.Empty(
+			t,
+			s.resolvedPath,
+			"resolvedPath must remain empty when delete is disabled",
+		)
+	})
+
+	t.Run("resolves path when delete is enabled", func(t *testing.T) {
+		inp := testFilestream(t, closerConfig{})
+		inp.deleterConfig.Enabled = true
+		src := tempFileSource(t, "line\n")
+		wantResolved, err := filepath.EvalSymlinks(src.newPath)
+		require.NoError(t, err, "EvalSymlinks must succeed on temp file")
+
+		s := mustOpenSession(t, inp, src, "id", testMetrics(t))
+		assert.Equal(
+			t,
+			wantResolved,
+			s.resolvedPath,
+			"resolvedPath must be populated when delete is enabled",
+		)
+	})
+
+	t.Run("EOF skips deletion when resolved path is unavailable", func(t *testing.T) {
+		s := newReadSession(
+			t,
+			closerConfig{Reader: readerCloserConfig{OnEOF: true}},
+			"a\nb\n",
+			0,
+		)
+		s.inp.deleterConfig.Enabled = true
+		s.resolvedPath = ""
+		removed := false
+		s.inp.removeFn = func(string) error {
+			removed = true
+			return nil
+		}
+
+		pub := &countingPublisher{}
+		verdict, err := s.ReadSlice(backgroundCtx(), pub)
+		require.NoError(t, err, "ReadSlice must succeed even when delete is skipped")
+		assert.Equal(t, loginp.SliceDone, verdict, "EOF must complete the slice")
+		assert.Len(t, pub.events, 2, "all lines must still be published")
+		assert.False(
+			t,
+			removed,
+			"removeFn must not be called when resolvedPath is unavailable",
+		)
+	})
 }
 
 // TestFilestream_OpenSession_HarvesterOffsetMetric asserts OpenSession

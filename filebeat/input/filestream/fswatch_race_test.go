@@ -43,8 +43,8 @@ type hookedSink struct {
 	around func(path string, process func())
 }
 
-func (h hookedSink) process(path string, order int) {
-	h.around(path, func() { h.scanState.process(path, order) })
+func (h hookedSink) process(path string, order int, dirIsSymlink bool) {
+	h.around(path, func() { h.scanState.process(path, order, dirIsSymlink) })
 }
 
 // scanDuringChange runs a real walk whose every matched path is handed to
@@ -222,7 +222,7 @@ func TestFileWatcherRenameBeforeFingerprintOpen(t *testing.T) {
 	require.NoError(t, err, "create scanner")
 	w := trackedWatcher(t, s, oldPath)
 
-	it, err := s.getIngestTarget(oldPath)
+	it, err := s.getIngestTarget(oldPath, false)
 	require.NoError(t, err, "stat must succeed before the rename")
 	require.NoError(t, os.Rename(oldPath, newPath), "rename before opening for fingerprinting")
 	_, err = s.toFileDescriptor(&it)
