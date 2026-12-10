@@ -2,9 +2,9 @@
 
 env:
   # Other deps
-  ASDF_MAGE_VERSION: 1.15.0
+  ASDF_MAGE_VERSION: 1.17.2
 
-  IMAGE_UBUNTU_X86_64: "platform-ingest-beats-ubuntu-2204-1794715280"
+  IMAGE_UBUNTU_X86_64: "platform-ingest-beats-ubuntu-2204-1795338029"
 
 steps:
   - label: ":package: :test_tube: Package and Validate Iron Bank for x-pack/heartbeat"
@@ -22,7 +22,8 @@ steps:
     agents:
       provider: "gcp"
       image: "${IMAGE_UBUNTU_X86_64}"
-      machineType: "n2-standard-8"
+      diskType: "hyperdisk-balanced"
+      machineType: "n4d-standard-8"
     artifact_paths:
       - "x-pack/heartbeat/build/distributions/*"
       - "x-pack/heartbeat/build/heartbeat-ironbank-*-docker-build-context/*"

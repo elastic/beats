@@ -52,6 +52,20 @@ func Run(
 	publisher Publisher,
 	log *logp.Logger,
 ) error {
+	return run(reporter, ctx, metricsRegistry, api, evtCheckpoint, publisher, log)
+}
+
+// run is Run with the wait function as a parameter. Tests give a function
+// that records the delays and does not wait.
+func run(
+	reporter status.StatusReporter,
+	ctx context.Context,
+	metricsRegistry *monitoring.Registry,
+	api EventLog,
+	evtCheckpoint checkpoint.EventLogState,
+	publisher Publisher,
+	log *logp.Logger,
+) error {
 	// Pin the runner goroutine so Win32 Event Log calls execute on one OS thread.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -186,6 +200,14 @@ runLoop:
 				}
 				continue
 			}
+
+			// A read that returns records shows that the reader has recovered.
+			// Start the next backoff at the initial delay. Without this, each
+			// later error on a long-running reader stops reading for
+			// retryMaxDelay. An empty read does not reset the delay: it can
+			// come between two retries of a record ID gap or a render error,
+			// and those retries rely on the growing delay.
+			readErrHandler.reset()
 		}
 	}
 	reporter.UpdateStatus(status.Stopped, "")
@@ -197,6 +219,7 @@ type exponentialLimitedBackoff struct {
 	initialDelay     time.Duration
 	maxDelay         time.Duration
 	currentDelay     time.Duration
+	wait             func(d time.Duration) <-chan time.Time
 	backoffCondition func(error) bool
 }
 

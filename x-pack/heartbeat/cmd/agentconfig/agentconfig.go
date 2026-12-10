@@ -59,7 +59,7 @@ func Transform(rawIn *proto.UnitExpectedConfig, agentInfo *client.AgentInfo) ([]
 // streamRef locates a stream within the raw input list.
 type streamRef struct{ input, stream int }
 
-// extractBrowserParams removes "params" from every browser stream in rawInputs
+// extractBrowserParams removes "params" from every browser or api stream in rawInputs
 // and pre-parses them with PathSep("") so dotted keys are kept literal.
 // Note: it mutates rawInputs.
 func extractBrowserParams(rawInputs []map[string]any) (map[streamRef]*conf.C, error) {
@@ -69,7 +69,7 @@ func extractBrowserParams(rawInputs []map[string]any) (map[streamRef]*conf.C, er
 		for j, s := range streams {
 			// A stream that isn't a map is nil here, and has no type.
 			stream, _ := s.(map[string]any)
-			if kind, _ := stream["type"].(string); kind != "browser" {
+			if kind, _ := stream["type"].(string); kind != "browser" && kind != "api" {
 				continue
 			}
 			if params, ok := stream["params"].(map[string]any); ok {

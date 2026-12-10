@@ -38,7 +38,6 @@ import (
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/reader/readfile/encoding"
 	"github.com/elastic/beats/v7/pkg/logp"
-	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 func TestFilestreamDelete(t *testing.T) {
@@ -477,7 +476,7 @@ func TestFilestreamDeleteFileReturnsError(t *testing.T) {
 
 		t.Run(name, func(t *testing.T) {
 			sess, err := f.OpenSession(
-				v2Ctx, fs, "source-id", cur, loginp.NewMetrics(monitoring.NewRegistry(), logp.NewNopLogger()))
+				v2Ctx, fs, "source-id", cur, testMetrics(t))
 			if err != nil {
 				t.Fatalf("OpenSession failed: %v", err)
 			}
