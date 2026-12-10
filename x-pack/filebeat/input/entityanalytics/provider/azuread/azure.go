@@ -11,8 +11,7 @@ import (
 	"context"
 	"fmt"
 	"time"
-
-	"github.com/gofrs/uuid/v5"
+	"uuid"
 
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/beat"
@@ -53,7 +52,6 @@ type azure struct {
 	cfg  *config.C
 	conf conf
 
-	metrics *inputMetrics
 	logger  *logp.Logger
 	auth    authenticator.Authenticator
 	fetcher fetcher.Fetcher
@@ -113,14 +111,14 @@ func (p *azure) Run(inputCtx v2.Context, store *kvstore.Store, client beat.Clien
 	}
 	p.fetcher.SetLogger(p.logger)
 
-	p.metrics = newMetrics(inputCtx.MetricsRegistry, inputCtx.Logger)
+	metrics := provider.NewSyncMetrics(inputCtx.MetricsRegistry, inputCtx.Logger)
 
 	lastSyncTime, _ := getLastSync(store)
 	lastUpdateTime, _ := getLastUpdate(store)
 
 	loop := provider.SyncLoop{
 		Logger:         p.logger,
-		Metrics:        p.metrics.syncMetrics(),
+		Metrics:        metrics,
 		SyncInterval:   p.conf.SyncInterval,
 		UpdateInterval: p.conf.UpdateInterval,
 		LastSync:       lastSyncTime,

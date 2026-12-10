@@ -70,6 +70,37 @@ func (c authConfig) Validate() error {
 	return nil
 }
 
+// secrets returns the secret values in the authentication configuration, so
+// that the request tracer can mask them.
+//
+// Signing keys (okta.jwk_pem, okta.dpop_key_pem, box.private_key and the
+// Google credentials and JWT JSON) are left out. They sign locally, so only
+// the signed result is sent, in fields that the tracer masks by name, such as
+// client_assertion and assertion. The client secret in a Box or Google
+// credentials file is masked by name in the same way.
+func (c authConfig) secrets() []string {
+	var s []string
+	if c.Basic != nil {
+		s = append(s, c.Basic.Password)
+	}
+	if c.Token != nil {
+		s = append(s, c.Token.Value)
+	}
+	if c.Digest != nil {
+		s = append(s, c.Digest.Password)
+	}
+	if c.OAuth2 != nil {
+		s = append(s, maybeString(c.OAuth2.ClientSecret), c.OAuth2.Password)
+	}
+	if c.AWS != nil {
+		s = append(s, c.AWS.SecretAccessKey, c.AWS.SessionToken)
+	}
+	if c.JWT != nil {
+		s = append(s, c.JWT.ClientSecret)
+	}
+	return s
+}
+
 type basicAuthConfig struct {
 	Enabled  *bool  `config:"enabled"`
 	User     string `config:"user"`

@@ -117,12 +117,23 @@ func (r *fsNotifyReader) consumeEvents(done <-chan struct{}) {
 			r.log.Debug("fsnotify reader terminated")
 			return
 		}
-		r.eventC <- *ev
+		select {
+		case r.eventC <- *ev:
+		case <-done:
+			r.log.Debug("fsnotify reader terminated")
+			return
+		}
 	}
 }
 
 func (r *fsNotifyReader) nextEvent(done <-chan struct{}) *Event {
 	for {
+		select {
+		case <-done:
+			return nil
+		default:
+		}
+
 		select {
 		case <-done:
 			return nil

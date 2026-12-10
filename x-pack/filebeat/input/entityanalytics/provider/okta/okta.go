@@ -62,8 +62,7 @@ type oktaInput struct {
 	client *http.Client
 	lim    *okta.RateLimiter
 
-	metrics *inputMetrics
-	logger  *logp.Logger
+	logger *logp.Logger
 }
 
 // New creates a new instance of an Okta identity provider.
@@ -101,7 +100,7 @@ func (*oktaInput) Test(v2.TestContext) error { return nil }
 func (p *oktaInput) Run(inputCtx v2.Context, store *kvstore.Store, client beat.Client) error {
 	inputCtx.UpdateStatus(status.Starting, "")
 	p.logger = inputCtx.Logger.With("provider", Name, "domain", p.cfg.OktaDomain)
-	p.metrics = newMetrics(inputCtx.MetricsRegistry, p.logger)
+	metrics := provider.NewSyncMetrics(inputCtx.MetricsRegistry, p.logger)
 
 	lastSyncTime, _ := getLastSync(store)
 	lastUpdateTime, _ := getLastUpdate(store)
@@ -125,7 +124,7 @@ func (p *oktaInput) Run(inputCtx v2.Context, store *kvstore.Store, client beat.C
 
 	loop := provider.SyncLoop{
 		Logger:         p.logger,
-		Metrics:        p.metrics.syncMetrics(),
+		Metrics:        metrics,
 		SyncInterval:   p.cfg.SyncInterval,
 		UpdateInterval: p.cfg.UpdateInterval,
 		LastSync:       lastSyncTime,
@@ -199,7 +198,13 @@ func requestTrace(ctx context.Context, cli *http.Client, cfg conf, log *logp.Log
 	traceLogger := zap.New(core)
 
 	maxBodyLen := cfg.Tracer.MaxSize * 1e6 / 10 // 10% of file max
-	cli.Transport = httplog.NewLoggingRoundTripper(cli.Transport, traceLogger, maxBodyLen, []string{"Authorization"}, log)
+	trace := httplog.NewLoggingRoundTripper(cli.Transport, traceLogger, maxBodyLen, []string{"Authorization"}, log)
+	secrets := []string{cfg.OktaToken}
+	if cfg.OAuth2 != nil {
+		secrets = append(secrets, cfg.OAuth2.ClientSecret)
+	}
+	trace.SetSecrets(secrets...)
+	cli.Transport = trace
 	return cli
 }
 

@@ -50,6 +50,8 @@ When set to `true`, the input uses the minimal-state sync implementation. This m
 
 In agentless deployments, state is stored in Elasticsearch (index `agentless-state-<input-id>`) rather than on local disk, enabling stateless pod scheduling. The routing is automatic when the `AGENTLESS_ELASTICSEARCH_STATE_STORE_INPUT_TYPES` environment variable includes `entity-analytics`.
 
+The Elasticsearch state store uses the connection settings of the Elasticsearch output that Elastic Agent sends. From 9.5.8 and 9.6.1, if the store has not received them, or has not finished connecting, 30 seconds after a synchronization starts, the synchronization fails and the input reports a degraded status with the error `elasticsearch state store not ready after 30s`. Check that the policy uses an Elasticsearch output and that Filebeat can reach it. The synchronization is retried as described below. In earlier versions, the synchronization waits indefinitely and the input keeps reporting a running status.
+
 When running with a local file store (the default for non-agentless deployments), state is stored in a bbolt database under the Filebeat data directory.
 
 If a full synchronization fails, it is retried after `update_interval`. The wait doubles after each further failure, up to `sync_interval`. The input reports a degraded status when a synchronization fails:
@@ -58,6 +60,10 @@ If a full synchronization fails, it is retried after `update_interval`. The wait
 * After a failed incremental synchronization, it stays degraded until a later synchronization of either kind succeeds.
 
 {applies_to}`stack: preview 9.5.8+` The input also reports a degraded status when a synchronization is incomplete: it finishes but could not collect some data, for example when some Okta enrichment requests still fail after retrying. Its changes are kept, and the missing data is collected again by the next full synchronization, so the status stays degraded until a full synchronization succeeds, and an incomplete full synchronization is not retried early.
+
+If Elasticsearch is unavailable or slow to accept events, the Filebeat queue can fill, and the input then waits to publish. If you stop the input while it waits, for example by changing the policy, it stops only once the queue has room again. This happens whatever the value of `use_minimal_state`. When `use_minimal_state` is `true`, the interrupted synchronization's changes are discarded, and the input carries on from the state left by the last completed synchronization.
+
+For every provider, the input reports the same [metrics](#_metrics_6) as the legacy implementation, with the same `input` value, for example `entity-analytics-okta`. A synchronization that fails or is incomplete is counted in `sync_error` or `update_error`.
 
 Defaults to `false`. The Okta, Microsoft Entra ID and Active Directory integration packages set this to `true` by default.
 
@@ -855,6 +861,14 @@ It is possible to log HTTP requests and responses to the EntraID API to a local 
 
 Enabling this option compromises security and should only be used for debugging.
 
+#### Credential masking [_tracer_masking_entraid]
+```{applies_to}
+stack: ga 9.7+
+```
+
+::::{include} /reference/_snippets/filebeat-request-tracer-masking.md
+::::
+
 
 ### `tracer.filename` [_tracer_filename]
 
@@ -1037,6 +1051,20 @@ The maximum number of redirects to follow for a request. Defaults to `10`.
 It is possible to log HTTP requests and responses to the Jamf API to a local file-system for debugging configurations. This option is enabled by setting `tracer.enabled` to true and setting the `tracer.filename` value. Additional options are available to tune log rotation behavior. To delete existing logs, set `tracer.enabled` to false without unsetting the filename option.
 
 Enabling this option compromises security and should only be used for debugging.
+
+#### Credential masking [_tracer_masking_jamf]
+```{applies_to}
+stack: ga 9.7+
+```
+
+::::{include} /reference/_snippets/filebeat-request-tracer-masking.md
+::::
+
+The tracer also masks the value of the `jamf_password` setting wherever it appears in the trace, including in headers, URLs, and request and response bodies of any type, if it is at least eight characters long.
+
+
+::::{include} /reference/_snippets/filebeat-request-tracer-secret-masking.md
+::::
 
 
 ### `tracer.filename` [_tracer_filename_2]
@@ -1549,6 +1577,20 @@ The maximum number of redirects to follow for a request. Defaults to `10`.
 It is possible to log HTTP requests and responses to the Okta API to a local file-system for debugging configurations. This option is enabled by setting `tracer.enabled` to true and setting the `tracer.filename` value. Additional options are available to tune log rotation behavior. To delete existing logs, set `tracer.enabled` to false without unsetting the filename option.
 
 Enabling this option compromises security and should only be used for debugging.
+
+##### Credential masking [_tracer_masking_okta]
+```{applies_to}
+stack: ga 9.7+
+```
+
+::::{include} /reference/_snippets/filebeat-request-tracer-masking.md
+::::
+
+The tracer also masks the values of the `okta_token` and `oauth2.client.secret` settings wherever they appear in the trace, including in headers, URLs, and request and response bodies of any type, if they are at least eight characters long.
+
+
+::::{include} /reference/_snippets/filebeat-request-tracer-secret-masking.md
+::::
 
 
 #### `tracer.filename` [_tracer_filename_3]
