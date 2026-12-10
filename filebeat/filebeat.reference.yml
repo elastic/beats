@@ -615,8 +615,7 @@ filebeat.inputs:
   #backoff_factor: 2
 
   # Max number of harvesters that are started in parallel.
-  # 0 means unlimited.
-  # Default: 0, or 500 under the high_cardinality preset.
+  # Default is 0 which means unlimited
   #harvester_limit: 0
 
   ### Harvester closing options
