@@ -102,6 +102,10 @@ type Queue[T any] struct {
 	forced    atomic.Bool
 
 	debounce time.Duration // coalescing window for Get
+
+	// lat learns how long this queue's batches normally take to be
+	// acknowledged; see reclaim.go.
+	lat latencyEstimator
 }
 
 func newQueue[T any](pool *Pool[T]) *Queue[T] {
@@ -374,6 +378,7 @@ func (q *Queue[T]) GetDebounce() time.Duration {
 func (q *Queue[T]) buildBatchLocked(n int) *batch[T] {
 	b := q.pool.getBatch()
 	b.queue = q
+	b.getAt = monoNow()
 	d := q.pool.dir.Load()
 	cur := q.head
 	for range n {

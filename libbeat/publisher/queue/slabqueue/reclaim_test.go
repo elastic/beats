@@ -1,0 +1,150 @@
+// Licensed to Elasticsearch B.V. under one or more contributor
+// license agreements. See the NOTICE file distributed with
+// this work for additional information regarding copyright
+// ownership. Elasticsearch B.V. licenses this file to you under
+// the Apache License, Version 2.0 (the "License"); you may
+// not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+package slabqueue
+
+import (
+	"context"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/elastic/beats/v7/libbeat/publisher/queue"
+)
+
+func withReclaim(t *testing.T, mode reclaimModeT, age time.Duration) {
+	t.Helper()
+	prev := reclaimDefaults
+	reclaimDefaults.mode, reclaimDefaults.fixedAge = mode, age
+	t.Cleanup(func() { reclaimDefaults = prev })
+}
+
+// stalledPool returns a pool whose "stalled" queue has every slot held by
+// in-flight batches that were freed (as the pipeline does) and never completed.
+func stalledPool(t *testing.T, events int) (*Pool[int], *Queue[int], *Queue[int], []queue.Batch[int], *atomic.Int64) {
+	t.Helper()
+	pool := NewPool[int](Settings{Events: events}, nil)
+	t.Cleanup(pool.Shutdown)
+	stalled, healthy := pool.Connect(), pool.Connect()
+	stalled.SetTarget(events)
+	healthy.SetTarget(events)
+	var acked atomic.Int64
+	ps := stalled.Producer(queue.ProducerConfig{ACK: func(n int) { acked.Add(int64(n)) }})
+	for i := range events {
+		_, ok := ps.TryPublish(i)
+		require.True(t, ok, "publish %d", i)
+	}
+	var batches []queue.Batch[int]
+	for stalled.count > 0 {
+		b, err := stalled.TryGet(100)
+		require.NoError(t, err, "TryGet")
+		b.FreeEntries()
+		batches = append(batches, b)
+	}
+	return pool, stalled, healthy, batches, &acked
+}
+
+// A queue whose in-flight batches never complete must not pin the pool: after
+// they have been outstanding for the threshold, another queue can publish.
+func TestStalledInflightBatchesAreReclaimed(t *testing.T) {
+	withReclaim(t, reclaimFixed, 50*time.Millisecond)
+	pool, stalled, healthy, batches, acked := stalledPool(t, 400)
+	ph := healthy.Producer(queue.ProducerConfig{})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err := ph.PublishContext(ctx, 1)
+	require.NoError(t, err, "healthy publish must succeed once stalled slots are reclaimed")
+	assert.Greater(t, time.Since(start), 40*time.Millisecond, "should have waited for the threshold")
+	assert.Greater(t, OverflowNow(pool), int64(0), "slots were handed back early")
+
+	// The stalled queue is still charged for its events, so it cannot refill.
+	_, ok := stalled.Producer(queue.ProducerConfig{}).TryPublish(-1)
+	assert.False(t, ok, "stalled queue must stay blocked while its batches are outstanding")
+
+	// Completing the batches later acknowledges every event exactly once.
+	for _, b := range batches {
+		b.Done()
+	}
+	assert.Equal(t, int64(400), acked.Load(), "all events acknowledged after late Done")
+	assert.Equal(t, int64(0), OverflowNow(pool), "overflow returns to zero")
+	assert.Equal(t, int64(1), healthy.live.Load(), "healthy queue's single event is still live")
+}
+
+// Batches that were not freed still hold event data in their slots and must not
+// be handed back.
+func TestUnfreedBatchesAreNotReclaimed(t *testing.T) {
+	withReclaim(t, reclaimFixed, 20*time.Millisecond)
+	pool := NewPool[int](Settings{Events: 100}, nil)
+	defer pool.Shutdown()
+	stalled, healthy := pool.Connect(), pool.Connect()
+	stalled.SetTarget(100)
+	healthy.SetTarget(100)
+	ps := stalled.Producer(queue.ProducerConfig{})
+	for i := range 100 {
+		_, ok := ps.TryPublish(i)
+		require.True(t, ok)
+	}
+	b, err := stalled.TryGet(100)
+	require.NoError(t, err)
+	require.NotNil(t, b)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	_, err = healthy.Producer(queue.ProducerConfig{}).PublishContext(ctx, 1)
+	assert.ErrorIs(t, err, context.DeadlineExceeded, "unfreed batch must keep its slots")
+	assert.Equal(t, int64(0), OverflowNow(pool), "nothing was released")
+	assert.Equal(t, 0, b.Entry(0), "event data intact")
+	b.Done()
+}
+
+// The early-release overflow is capped at the pool size.
+func TestReclaimOverflowIsCapped(t *testing.T) {
+	withReclaim(t, reclaimFixed, 20*time.Millisecond)
+	pool, _, healthy, batches, _ := stalledPool(t, 200)
+	ph := healthy.Producer(queue.ProducerConfig{})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	for i := range 200 {
+		_, err := ph.PublishContext(ctx, i)
+		require.NoError(t, err, "publish %d", i)
+	}
+	assert.LessOrEqual(t, OverflowNow(pool), int64(200), "overflow never exceeds the pool")
+	for _, b := range batches {
+		b.Done()
+	}
+	assert.Equal(t, int64(0), OverflowNow(pool))
+}
+
+func TestLatencyEstimatorLearns(t *testing.T) {
+	var e latencyEstimator
+	_, ok := e.timeout()
+	assert.False(t, ok, "no estimate before samples")
+	for range 20 {
+		e.observe(int64(100 * time.Millisecond))
+	}
+	rto, ok := e.timeout()
+	require.True(t, ok, "estimate after samples")
+	assert.InDelta(t, float64(100*time.Millisecond), float64(rto), float64(30*time.Millisecond), "steady latency gives about that latency")
+	e.observe(int64(2 * time.Second)) // a slow but successful batch raises it
+	rto2, _ := e.timeout()
+	assert.Greater(t, rto2, rto, "a late completion raises the estimate")
+}

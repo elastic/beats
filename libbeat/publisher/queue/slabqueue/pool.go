@@ -100,6 +100,21 @@ type Pool[T any] struct {
 	// Queue.Close calls remove themselves via disconnect.
 	mu     sync.Mutex
 	queues map[*Queue[T]]struct{}
+
+	// snapshot is a copy-on-write view of queues, rebuilt under mu on every
+	// connect/disconnect, so reclaim can walk the connected queues without
+	// taking mu.
+	snapshot atomic.Pointer[[]*Queue[T]]
+
+	// Early release of stalled batches' slots; see reclaim.go. overflow counts
+	// slots handed back early whose batches have not completed yet; reclaimed and
+	// overflowPeak are statistics; reclaimArmed is set while a check is scheduled.
+	overflow     atomic.Int64
+	reclaimed    atomic.Int64
+	overflowPeak atomic.Int64
+	reclaiming   atomic.Bool
+	reclaimArmed atomic.Bool
+	reclaimCfg   reclaimConfig
 }
 
 // NewPool returns an initialized pool with all slots free.
@@ -120,6 +135,8 @@ func NewPool[T any](settings Settings, observer queue.Observer) *Pool[T] {
 		free:     newFreeList(),
 		closed:   make(chan struct{}),
 		queues:   make(map[*Queue[T]]struct{}),
+
+		reclaimCfg: reclaimDefaults,
 	}
 	p.batchPool.New = func() any { return &batch[T]{} }
 	p.dir.Store(newDirectory[T](settings.Events))
@@ -273,6 +290,8 @@ func (p *Pool[T]) acquireSlow(ctx context.Context, home int, closeCh <-chan stru
 			f.gmu.Unlock()
 			return 0, err
 		}
+		// Make sure a check for stalled batches is scheduled while we wait.
+		p.armReclaim()
 		f.gcond.Wait()
 		f.waiters.Add(-1)
 		f.gmu.Unlock()
@@ -360,7 +379,9 @@ func (p *Pool[T]) putBatch(b *batch[T]) {
 	b.ackCounts = b.ackCounts[:0]
 	b.next = nil
 	b.done = false
-	b.freed = false
+	b.freed.Store(false)
+	b.state.Store(batchActive)
+	b.getAt = 0
 	p.batchPool.Put(b)
 }
 
@@ -371,6 +392,7 @@ func (p *Pool[T]) Connect() *Queue[T] {
 	q := newQueue(p)
 	p.mu.Lock()
 	p.queues[q] = struct{}{}
+	p.refreshSnapshotLocked()
 	p.mu.Unlock()
 	return q
 }
@@ -426,6 +448,7 @@ func (p *Pool[T]) ConnectedQueues() int {
 func (p *Pool[T]) disconnect(q *Queue[T]) {
 	p.mu.Lock()
 	delete(p.queues, q)
+	p.refreshSnapshotLocked()
 	p.mu.Unlock()
 	// A departing queue may have held the largest per-queue cap; resize the pool
 	// to the new maximum so it tracks the connected queues.
