@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -53,10 +54,11 @@ type harvestSession struct {
 	cursor  loginp.Cursor
 	metrics *loginp.Metrics
 
-	file       File              // kept open across slices; nil when done/closed
-	enc        encoding.Encoding // detected once at open, reused per slice
-	state      state
-	readOffset int64
+	file         File              // kept open across slices; nil when done/closed
+	resolvedPath string            // resolved path at open time; verified before delete
+	enc          encoding.Encoding // detected once at open, reused per slice
+	state        state
+	readOffset   int64
 
 	done          bool      // terminal reached at open (e.g. GZIP already at EOF)
 	closed        bool      // Close has been called
@@ -112,7 +114,7 @@ func (inp *filestream) OpenSession(
 		return s, nil
 	}
 
-	f, enc, truncated, err := inp.openFile(log, fs.newPath, st.Offset)
+	f, enc, truncated, err := inp.openFile(log, fs.newPath, st.Offset, fs.desc.Info)
 	if err != nil {
 		log.Errorf("File could not be opened for reading: %v", err)
 		return nil, err
@@ -123,6 +125,20 @@ func (inp *filestream) OpenSession(
 	if fi, err := f.Stat(); err == nil {
 		s.harvesterState.PinOSState(file.GetOSState(fi))
 	}
+	// Only resolve the path when deletion is enabled, since resolvedPath is used
+	// solely by canDeleteFile to verify the target has not changed before
+	// removal. If resolution fails (for example, the file was rotated or unlinked
+	// right after open), keep harvesting the open handle and disable deletion for
+	// this session.
+	if inp.deleterConfig.Enabled {
+		resolved, err := filepath.EvalSymlinks(fs.newPath)
+		if err != nil {
+			log.Warnf("cannot resolve path %q for deletion; disabling delete for this session: %v", fs.newPath, err)
+		} else {
+			s.resolvedPath = resolved
+		}
+	}
+
 	if truncated {
 		s.state.Offset = 0
 	}
@@ -202,8 +218,8 @@ func (s *harvestSession) ReadSlice(
 				// EOF only reaches here for closeable files (close_eof, GZIP,
 				// archived); tailing files yield via ErrWouldBlock instead.
 				s.log.Debugf("EOF has been reached. Closing. Path='%s'", s.src.newPath)
-				if s.inp.deleterConfig.Enabled {
-					if derr := s.inp.deleteFile(ctx, s.log, s.cursor, s.src.newPath); derr != nil {
+				if s.canDelete() {
+					if derr := s.deleteFile(ctx); derr != nil {
 						return loginp.SliceDone,
 							fmt.Errorf("cannot remove file '%s': %w", s.src.newPath, derr)
 					}
@@ -292,9 +308,187 @@ func (s *harvestSession) ReadSlice(
 	return loginp.SliceDone, ctx.Cancelation.Err()
 }
 
+<<<<<<< HEAD
 // Poll evaluates a parked session: whether the file grew (resume), met a close
 // condition (close), or is unchanged (keep parked). It only stats the file; it
 // never reads or publishes. It implements loginp.HarvesterSession.
+=======
+// processMessage accounts for a message handed up by the pipeline (read from
+// it or flushed from its buffered state), advances the published offset and
+// publishes it, unless it is empty or dropped by include_lines/exclude_lines.
+// It returns an error only if publishing failed.
+func (s *harvestSession) processMessage(message reader.Message, p loginp.Publisher, isGZIP bool) error {
+	s.state.Offset += int64(message.Bytes) + int64(message.Offset)
+	if s.metricsOffset != nil {
+		s.metricsOffset.Store(s.state.Offset)
+	}
+
+	if flags, ferr := message.Fields.GetValue("log.flags"); ferr == nil {
+		if flagsList, ok := flags.([]string); ok && slices.Contains(flagsList, "truncated") {
+			s.metrics.MessagesTruncated.Add(1)
+			if isGZIP {
+				// Truncation shouldn't happen for GZIP files, but as
+				// we cannot guarantee it, we account for it anyway.
+				s.metrics.MessagesGZIPTruncated.Add(1)
+			}
+		}
+	}
+	s.metrics.MessagesRead.Inc()
+	if isGZIP {
+		s.metrics.MessagesGZIPRead.Inc()
+	}
+
+	if message.IsEmpty() || (s.inp.hasLineFilter && s.inp.isDroppedLine(s.log, message.Content)) {
+		return nil
+	}
+
+	//nolint:gosec // message.Bytes is always positive
+	s.metrics.BytesProcessed.Add(uint64(message.Bytes))
+	if isGZIP {
+		//nolint:gosec // message.Bytes is always positive
+		s.metrics.BytesGZIPProcessed.Add(uint64(message.Bytes))
+	}
+
+	if s.inp.takeOver.Enabled {
+		_ = mapstr.AddTags(message.Fields, []string{"take_over"})
+	}
+
+	if isGZIP {
+		if perr, ok := (message.Private).(error); ok && errors.Is(perr, io.EOF) {
+			s.state.EOF = true
+		}
+	}
+
+	if err := p.Publish(message.ToEvent(), s.state); err != nil {
+		s.metrics.ProcessingErrors.Inc()
+		if isGZIP {
+			s.metrics.ProcessingGZIPErrors.Inc()
+		}
+		return err
+	}
+
+	s.metrics.EventsProcessed.Inc()
+	s.metrics.ProcessingTime.Update(time.Since(message.Ts).Nanoseconds())
+	if isGZIP {
+		s.metrics.EventsGZIPProcessed.Inc()
+		s.metrics.ProcessingGZIPTime.Update(time.Since(message.Ts).Nanoseconds())
+	}
+	return nil
+}
+
+// logReadError logs and counts an unexpected read (or flush) error.
+func (s *harvestSession) logReadError(err error, isGZIP bool) {
+	s.log.Errorf("Read line error: %v", err)
+	s.metrics.ProcessingErrors.Inc()
+	if isGZIP {
+		s.metrics.ProcessingGZIPErrors.Inc()
+	}
+}
+
+// syncReadOffset records how far into the file the pipeline has read. Bytes
+// read since the last slice mean the file is active, even if they are still
+// buffered by a parser and nothing was published yet.
+func (s *harvestSession) syncReadOffset(lr *logFile) {
+	offset := lr.ReadOffset()
+	if offset > s.readOffset {
+		s.lastData = time.Now()
+	}
+	s.readOffset = offset
+}
+
+// finishFlagged ends a session Poll flagged for closing: it publishes any
+// buffered message, then runs the pending delete, and reports the session done.
+func (s *harvestSession) finishFlagged(
+	ctx input.Context,
+	p loginp.Publisher,
+) (loginp.SliceVerdict, error) {
+	del := s.pendingDelete
+	s.pendingClose, s.pendingDelete = false, false
+
+	if err := s.flushPipeline(p); err != nil {
+		return loginp.SliceDone, err
+	}
+
+	if del {
+		if err := s.deleteFile(ctx); err != nil {
+			return loginp.SliceDone, fmt.Errorf("cannot remove file '%s': %w", s.src.newPath, err)
+		}
+	}
+	return loginp.SliceDone, nil
+}
+
+// flushPipeline publishes every message the retained pipeline still buffers
+// and releases it. It is a no-op if no pipeline is retained. It returns an
+// error only if publishing failed.
+func (s *harvestSession) flushPipeline(p loginp.Publisher) error {
+	r := s.pipeline
+	if r == nil {
+		return nil
+	}
+	defer s.closePipeline()
+
+	isGZIP := s.src.desc.GZIP
+	for {
+		msg, ok, err := reader.FlushPending(r, false)
+		if err != nil {
+			s.logReadError(err, isGZIP)
+			return nil
+		}
+		if !ok {
+			return nil
+		}
+		if err := s.processMessage(msg, p, isGZIP); err != nil {
+			return err
+		}
+	}
+}
+
+// closePipeline closes the retained pipeline, if any. Closing it releases its
+// scratch buffers; the file handle stays open.
+func (s *harvestSession) closePipeline() {
+	if s.pipeline != nil {
+		_ = s.pipeline.Close()
+	}
+	s.pipeline, s.logReader, s.pendingDeadline = nil, nil, time.Time{}
+}
+
+// Flush publishes the message a retained pipeline still buffers and releases
+// the pipeline. The runner calls it after draining the file to EOF on a
+// read_until_eof shutdown, when no further line will complete the message. It
+// implements loginp.HarvesterSession.
+func (s *harvestSession) Flush(ctx input.Context, p loginp.Publisher) error {
+	if err := ctx.Cancelation.Err(); err != nil {
+		// Cancelled (e.g. the drain timeout): publishing would fail anyway.
+		s.closePipeline()
+		return err
+	}
+	return s.flushPipeline(p)
+}
+
+// pendingTimedOut reports whether the retained pipeline buffers a message whose
+// flush deadline has elapsed.
+func (s *harvestSession) pendingTimedOut() bool {
+	return s.pipeline != nil && !s.pendingDeadline.IsZero() && !time.Now().Before(s.pendingDeadline)
+}
+
+// closeOrFlush is the Poll result for a met close condition: close at once if
+// nothing is buffered, otherwise hand the session to a worker to publish the
+// buffered message first.
+func (s *harvestSession) closeOrFlush() loginp.PollResult {
+	if s.pipeline != nil {
+		s.pendingClose = true
+		return loginp.PollResume
+	}
+	return loginp.PollClose
+}
+
+// Poll evaluates a parked session: whether the file grew or buffered parser
+// state timed out (resume), met a close condition (close), or is unchanged
+// (keep parked). It only stats the file; it never reads or publishes. A close
+// condition met while the pipeline buffers an incomplete message resumes the
+// session instead, so a worker publishes that message before the session is
+// closed. It implements loginp.HarvesterSession.
+>>>>>>> 31ead77 ([Filebeat] Fix symlink handling on Log and Filestream inputs (#55087))
 func (s *harvestSession) Poll() loginp.PollResult {
 	if s.done || s.file == nil {
 		return loginp.PollClose
@@ -341,7 +535,7 @@ func (s *harvestSession) Poll() loginp.PollResult {
 
 	if closer.Inactive > 0 && time.Since(s.lastData) > closer.Inactive {
 		s.log.Debugf("File is inactive. Closing. Path='%s'", s.src.newPath)
-		if s.inp.deleterConfig.Enabled {
+		if s.canDelete() {
 			// Hand the file to a worker to run the (possibly blocking) delete
 			// rather than deleting on the waker goroutine.
 			s.pendingDelete = true
@@ -366,6 +560,32 @@ func (s *harvestSession) TrackSource(current loginp.Source) {
 // Offset returns the current read offset.
 func (s *harvestSession) Offset() int64 { return s.state.Offset }
 
+<<<<<<< HEAD
+=======
+// ReadOffset returns how far into the file the session has read, including
+// bytes buffered by a parser or a trailing partial line.
+func (s *harvestSession) ReadOffset() int64 { return s.readOffset }
+
+// PendingDeadline returns when the message buffered by the retained pipeline
+// must be flushed, or the zero time if none is buffered or it has no timeout.
+func (s *harvestSession) PendingDeadline() time.Time { return s.pendingDeadline }
+
+func (s *harvestSession) canDelete() bool {
+	return s.inp.deleterConfig.Enabled && s.resolvedPath != ""
+}
+
+func (s *harvestSession) deleteFile(ctx input.Context) error {
+	if s.resolvedPath == "" {
+		return nil
+	}
+	openFi, err := s.file.Stat()
+	if err != nil {
+		return fmt.Errorf("cannot stat open file '%s': %w", s.src.newPath, err)
+	}
+	return s.inp.deleteFile(ctx, s.log, s.cursor, s.src.newPath, openFi, s.resolvedPath)
+}
+
+>>>>>>> 31ead77 ([Filebeat] Fix symlink handling on Log and Filestream inputs (#55087))
 // IsGZIP reports whether the session reads a GZIP-compressed source.
 func (s *harvestSession) IsGZIP() bool { return s.src.desc.GZIP }
 
