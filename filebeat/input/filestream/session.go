@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -64,11 +63,10 @@ type harvestSession struct {
 	cursor  loginp.Cursor
 	metrics *loginp.Metrics
 
-	file         File              // kept open across slices; nil when done/closed
-	resolvedPath string            // resolved path at open time; verified before delete
-	enc          encoding.Encoding // detected once at open, reused per slice
-	state        state
-	readOffset   int64
+	file       File              // kept open across slices; nil when done/closed
+	enc        encoding.Encoding // detected once at open, reused per slice
+	state      state
+	readOffset int64
 
 	done          bool      // terminal reached at open (e.g. GZIP already at EOF)
 	closed        bool      // Close has been called
@@ -133,7 +131,7 @@ func (inp *filestream) OpenSession(
 		return s, nil
 	}
 
-	f, enc, truncated, err := inp.openFile(log, fs.newPath, st.Offset, fs.desc.Info)
+	f, enc, truncated, err := inp.openFile(log, fs.newPath, st.Offset)
 	if err != nil {
 		log.Errorf("File could not be opened for reading: %v", err)
 		return nil, err
@@ -144,20 +142,6 @@ func (inp *filestream) OpenSession(
 	if fi, err := f.Stat(); err == nil {
 		s.harvesterState.PinOSState(file.GetOSState(fi))
 	}
-	// Only resolve the path when deletion is enabled, since resolvedPath is used
-	// solely by canDeleteFile to verify the target has not changed before
-	// removal. If resolution fails (for example, the file was rotated or unlinked
-	// right after open), keep harvesting the open handle and disable deletion for
-	// this session.
-	if inp.deleterConfig.Enabled {
-		resolved, err := filepath.EvalSymlinks(fs.newPath)
-		if err != nil {
-			log.Warnf("cannot resolve path %q for deletion; disabling delete for this session: %v", fs.newPath, err)
-		} else {
-			s.resolvedPath = resolved
-		}
-	}
-
 	if truncated {
 		s.state.Offset = 0
 	}
@@ -284,8 +268,8 @@ func (s *harvestSession) ReadSlice(
 				// EOF only reaches here for closeable files (close_eof, GZIP,
 				// archived); tailing files yield via ErrWouldBlock instead.
 				s.log.Debugf("EOF has been reached. Closing. Path='%s'", s.src.newPath)
-				if s.canDelete() {
-					if derr := s.deleteFile(ctx); derr != nil {
+				if s.inp.deleterConfig.Enabled {
+					if derr := s.inp.deleteFile(ctx, s.log, s.cursor, s.src.newPath); derr != nil {
 						return loginp.SliceDone,
 							fmt.Errorf("cannot remove file '%s': %w", s.src.newPath, derr)
 					}
@@ -417,7 +401,7 @@ func (s *harvestSession) finishFlagged(
 	}
 
 	if del {
-		if err := s.deleteFile(ctx); err != nil {
+		if err := s.inp.deleteFile(ctx, s.log, s.cursor, s.src.newPath); err != nil {
 			return loginp.SliceDone, fmt.Errorf("cannot remove file '%s': %w", s.src.newPath, err)
 		}
 	}
@@ -550,7 +534,7 @@ func (s *harvestSession) Poll() loginp.PollResult {
 
 	if closer.Inactive > 0 && time.Since(s.lastData) > closer.Inactive {
 		s.log.Debugf("File is inactive. Closing. Path='%s'", s.src.newPath)
-		if s.canDelete() {
+		if s.inp.deleterConfig.Enabled {
 			// Hand the file to a worker to run the (possibly blocking) delete
 			// rather than deleting on the waker goroutine. The worker publishes
 			// any buffered message before deleting.
@@ -585,21 +569,6 @@ func (s *harvestSession) ReadOffset() int64 { return s.readOffset }
 // PendingDeadline returns when the message buffered by the retained pipeline
 // must be flushed, or the zero time if none is buffered or it has no timeout.
 func (s *harvestSession) PendingDeadline() time.Time { return s.pendingDeadline }
-
-func (s *harvestSession) canDelete() bool {
-	return s.inp.deleterConfig.Enabled && s.resolvedPath != ""
-}
-
-func (s *harvestSession) deleteFile(ctx input.Context) error {
-	if s.resolvedPath == "" {
-		return nil
-	}
-	openFi, err := s.file.Stat()
-	if err != nil {
-		return fmt.Errorf("cannot stat open file '%s': %w", s.src.newPath, err)
-	}
-	return s.inp.deleteFile(ctx, s.log, s.cursor, s.src.newPath, openFi, s.resolvedPath)
-}
 
 // IsGZIP reports whether the session reads a GZIP-compressed source.
 func (s *harvestSession) IsGZIP() bool { return s.src.desc.GZIP }
