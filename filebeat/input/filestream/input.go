@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"time"
 
 	"golang.org/x/text/transform"
@@ -452,7 +451,7 @@ func canDeleteFile(
 		return false, nil
 	}
 
-	currentResolved, err := filepath.EvalSymlinks(path)
+	currentResolved, err := inputfile.EvalSymlinks(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
