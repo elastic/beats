@@ -1,0 +1,95 @@
+[
+    {
+        "event": {
+            "dataset": "prometheus.collector",
+            "duration": 115000,
+            "module": "prometheus"
+        },
+        "metrics_count": 1,
+        "metricset": {
+            "name": "collector",
+            "period": 10000
+        },
+        "prometheus": {
+            "labels": {
+                "instance": "127.0.0.1:61168",
+                "job": "prometheus",
+                "quantile": "0.95"
+            },
+            "rpc_duration_seconds": {
+                "value": 5
+            }
+        },
+        "service": {
+            "address": "127.0.0.1:55555",
+            "type": "prometheus"
+        }
+    },
+    {
+        "event": {
+            "dataset": "prometheus.collector",
+            "duration": 115000,
+            "module": "prometheus"
+        },
+        "metrics_count": 1,
+        "metricset": {
+            "name": "collector",
+            "period": 10000
+        },
+        "prometheus": {
+            "labels": {
+                "instance": "127.0.0.1:61168",
+                "job": "prometheus",
+                "quantile": "0.5"
+            },
+            "rpc_duration_seconds": {
+                "value": 2
+            }
+        },
+        "service": {
+            "address": "127.0.0.1:55555",
+            "type": "prometheus"
+        }
+    },
+    {
+        "event": {
+            "dataset": "prometheus.collector",
+            "duration": 115000,
+            "module": "prometheus"
+        },
+        "metrics_count": 3,
+        "metricset": {
+            "name": "collector",
+            "period": 10000
+        },
+        "prometheus": {
+            "http_request_duration_seconds": {
+                "histogram": {
+                    "counts": [
+                        0,
+                        0
+                    ],
+                    "values": [
+                        0.05,
+                        0.1
+                    ]
+                }
+            },
+            "labels": {
+                "instance": "127.0.0.1:61168",
+                "job": "prometheus"
+            },
+            "rpc_duration_seconds_count": {
+                "counter": 100,
+                "rate": 0
+            },
+            "up": {
+                "value": 1
+            }
+        },
+        "service": {
+            "address": "127.0.0.1:55555",
+            "type": "prometheus"
+        }
+    }
+]
