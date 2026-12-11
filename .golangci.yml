@@ -91,6 +91,21 @@ linters:
             - errors
             - fmt
           reason: This package is deprecated, use `fmt.Errorf` with `%w` instead
+<<<<<<< HEAD
+=======
+        - module: go.uber.org/multierr
+          recommendations:
+            - errors
+          reason: This package is deprecated, use `errors.Join` instead
+        - module: gopkg.in/yaml.v2
+          recommendations:
+            - go.yaml.in/yaml/v2
+          reason: This package is deprecated, use `go.yaml.in` instead
+        - module: gopkg.in/yaml.v3
+          recommendations:
+            - go.yaml.in/yaml/v3
+          reason: This package is deprecated, use `go.yaml.in` instead
+>>>>>>> e40bf81 (refactor: drop more references to deprecated yaml library (#54050))
         - module: gotest.tools/v3
           recommendations:
             - github.com/stretchr/testify
