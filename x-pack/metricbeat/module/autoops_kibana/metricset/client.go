@@ -103,9 +103,7 @@ func (c *Client) Close() {
 // Classify returns the disposition and reason to report for a request that
 // failed: err is the error of Client.Get, or nil with the HTTP status when the
 // status is the failure. A transport error that is not a timeout, a DNS or a
-// certificate error is reported as a refused connection, and the 404 of a Task
-// Manager endpoint on a process of unknown role is for the caller to turn into
-// role_not_applicable.
+// certificate error is reported as a refused connection.
 func Classify(err error, status int) (Disposition, Reason) {
 	if err != nil {
 		var dnsErr *net.DNSError
