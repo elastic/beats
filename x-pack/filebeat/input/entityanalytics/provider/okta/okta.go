@@ -9,6 +9,7 @@ package okta
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -17,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hashicorp/go-retryablehttp"
@@ -149,26 +151,156 @@ func newClient(ctx context.Context, cfg conf, log *logp.Logger) (*http.Client, e
 
 	c.CheckRedirect = checkRedirect(cfg.Request, log)
 
+	// API requests are not retried on a 429 response here: the internal
+	// okta package's getDetails waits for the rate limit to reset, as the
+	// X-Rate-Limit-Reset header says, and retries them itself. A failed
+	// enrichment request does not end a sync, so while an enrichment
+	// endpoint keeps failing, retrying for every user would only slow the
+	// sync down; enrichment requests share a budget.
+	enrichBudget := &retryBudget{name: "enrichment", limit: enrichRetryLimit, window: enrichRetryWindow}
+	apiClient := retryingClient(c, cfg.Request.Retry, retryUnlessRateLimited, enrichmentRequests(enrichBudget), log)
+
 	// If OAuth2 is configured, use OAuth2 client
 	if cfg.OAuth2 != nil && cfg.OAuth2.isEnabled() {
-		oauthClient, err := cfg.OAuth2.fetchOktaOauthClient(ctx, c)
+		// Token requests are not paced by the rate limiter, so they are
+		// retried on a 429 response like any other failure. A failed
+		// enrichment request does not end a sync, so while the token
+		// endpoint keeps failing, each one would wait through a full set
+		// of token retries; a shared budget limits that.
+		budget := &retryBudget{name: "token", limit: tokenRetryLimit, window: tokenRetryWindow}
+		tokenClient := retryingClient(c, cfg.Request.Retry, retryablehttp.DefaultRetryPolicy, allRequests(budget), log)
+		oauthClient, err := cfg.OAuth2.fetchOktaOauthClient(ctx, apiClient, tokenClient)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create OAuth2 client: %w", err)
 		}
 		return oauthClient, nil
 	}
+	return apiClient, nil
+}
 
-	// Fall back to retryable HTTP client for API token authentication
+// retryingClient returns a client that makes requests with c, and retries
+// those that check says to, as configured by retry. If budget, which must
+// not be nil, returns a budget for a request's context, its retries are
+// also limited by that budget. When it gives up, it returns the last response, so the caller can
+// report its status and body.
+func retryingClient(c *http.Client, retry retryConfig, check retryablehttp.CheckRetry, budget func(context.Context) *retryBudget, log *logp.Logger) *http.Client {
+	policy := check
+	check = func(ctx context.Context, resp *http.Response, err error) (bool, error) {
+		ok, checkErr := policy(ctx, resp, err)
+		if b := budget(ctx); ok && b != nil && !b.available(time.Now()) {
+			log.Warnw("not retrying request: retry budget spent", "budget", b.name, "limit", b.limit, "window", b.window)
+			return false, checkErr
+		}
+		return ok, checkErr
+	}
 	client := &retryablehttp.Client{
 		HTTPClient:   c,
 		Logger:       newRetryLog(log),
-		RetryWaitMin: cfg.Request.Retry.getWaitMin(),
-		RetryWaitMax: cfg.Request.Retry.getWaitMax(),
-		RetryMax:     cfg.Request.Retry.getMaxAttempts(),
-		CheckRetry:   retryablehttp.DefaultRetryPolicy,
+		RetryWaitMin: retry.getWaitMin(),
+		RetryWaitMax: retry.getWaitMax(),
+		RetryMax:     retry.getMaxAttempts(),
+		CheckRetry:   check,
 		Backoff:      retryablehttp.DefaultBackoff,
+		// PrepareRetry is only called when a request is about to be
+		// retried, unlike CheckRetry, which is also called after the last
+		// attempt.
+		PrepareRetry: func(req *http.Request) error {
+			if b := budget(req.Context()); b != nil {
+				b.spend(time.Now())
+			}
+			return nil
+		},
+		ErrorHandler: retryablehttp.PassthroughErrorHandler,
 	}
-	return client.StandardClient(), nil
+	return client.StandardClient()
+}
+
+// allRequests returns a budget selector for retryingClient that limits the
+// retries of every request by b.
+func allRequests(b *retryBudget) func(context.Context) *retryBudget {
+	return func(context.Context) *retryBudget { return b }
+}
+
+// enrichmentRequests returns a budget selector for retryingClient that
+// limits the retries of the requests made with an enrichment context by b,
+// and leaves the others unlimited.
+func enrichmentRequests(b *retryBudget) func(context.Context) *retryBudget {
+	return func(ctx context.Context) *retryBudget {
+		if ctx.Value(enrichmentKey{}) != nil {
+			return b
+		}
+		return nil
+	}
+}
+
+// enrichmentContext returns a context for requests that enrich a user, whose
+// retries enrichmentRequests limits.
+func enrichmentContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, enrichmentKey{}, true)
+}
+
+// enrichmentKey marks the context of a request that enriches a user.
+type enrichmentKey struct{}
+
+// retryBudget limits retries to limit within any window. Checking and
+// spending it are separate steps, before and after the wait for a retry, so
+// concurrent retries could overspend it by one each; token requests are not
+// concurrent, because the token source holds a lock while it gets a token,
+// and users are enriched one at a time.
+type retryBudget struct {
+	name   string // Names the requests it limits, for logs.
+	limit  int
+	window time.Duration
+
+	mu    sync.Mutex
+	spent []time.Time // Times of the retries within the last window, oldest first.
+}
+
+// available returns whether a retry at now is within the budget.
+func (b *retryBudget) available(now time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.expire(now)
+	return len(b.spent) < b.limit
+}
+
+// spend records a retry at now.
+func (b *retryBudget) spend(now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.expire(now)
+	b.spent = append(b.spent, now)
+}
+
+// expire drops the retries made before the window ending at now. It must
+// be called with b.mu held.
+func (b *retryBudget) expire(now time.Time) {
+	start := now.Add(-b.window)
+	i := 0
+	for i < len(b.spent) && !b.spent[i].After(start) {
+		i++
+	}
+	b.spent = b.spent[i:]
+}
+
+// Token requests may be retried at most tokenRetryLimit times within any
+// tokenRetryWindow, and enrichment requests enrichRetryLimit times within
+// any enrichRetryWindow.
+const (
+	tokenRetryLimit  = 10
+	tokenRetryWindow = 5 * time.Minute
+
+	enrichRetryLimit  = 20
+	enrichRetryWindow = 5 * time.Minute
+)
+
+// retryUnlessRateLimited is retryablehttp.DefaultRetryPolicy, except that it
+// does not retry a 429 (Too Many Requests) response.
+func retryUnlessRateLimited(ctx context.Context, resp *http.Response, err error) (bool, error) {
+	if err == nil && resp.StatusCode == http.StatusTooManyRequests {
+		return false, nil
+	}
+	return retryablehttp.DefaultRetryPolicy(ctx, resp, err)
 }
 
 // requestTrace decorates cli with an httplog.LoggingRoundTripper if cfg.Tracer
@@ -545,7 +677,17 @@ func (p *oktaInput) doFetchUsers(ctx context.Context, state *stateStore, fullSyn
 	return nil
 }
 
+// addUserMetadata stores u in state and adds the metadata that
+// p.cfg.EnrichWith asks for. If a request for some metadata fails, the user
+// keeps the metadata of that kind stored by an earlier sync, so that a
+// transient failure does not remove it, unless Okta reported that it was
+// not found.
 func (p *oktaInput) addUserMetadata(ctx context.Context, u okta.User, state *stateStore, permsCache map[string][]okta.Permission) *User {
+	var prev User
+	existing, known := state.users[u.ID]
+	if known {
+		prev = *existing
+	}
 	su := state.storeUser(u)
 	switch len(p.cfg.EnrichWith) {
 	case 1:
@@ -556,26 +698,25 @@ func (p *oktaInput) addUserMetadata(ctx context.Context, u okta.User, state *sta
 	case 0:
 		return su
 	}
+	ctx = enrichmentContext(ctx)
 	if slices.Contains(p.cfg.EnrichWith, "groups") {
 		groups, _, err := okta.GetUserGroupDetails(ctx, p.client, p.cfg.OktaDomain, p.getAuthToken(), u.ID, p.lim, p.logger)
 		if err != nil {
-			p.logger.Warnf("failed to get user group membership for %s: %v", u.ID, err)
-		} else {
-			su.Groups = groups
+			groups = metadataAfterFailure(p.logger, prev.Groups, known, err, "groups", "user", u.ID)
 		}
+		su.Groups = groups
 	}
 	if slices.Contains(p.cfg.EnrichWith, "factors") {
 		factors, _, err := okta.GetUserFactors(ctx, p.client, p.cfg.OktaDomain, p.getAuthToken(), u.ID, p.lim, p.logger)
 		if err != nil {
-			p.logger.Warnf("failed to get user factors for %s: %v", u.ID, err)
-		} else {
-			su.Factors = factors
+			factors = metadataAfterFailure(p.logger, prev.Factors, known, err, "factors", "user", u.ID)
 		}
+		su.Factors = factors
 	}
 	if slices.Contains(p.cfg.EnrichWith, "roles") || slices.Contains(p.cfg.EnrichWith, "perms") {
 		roles, _, err := okta.GetUserRoles(ctx, p.client, p.cfg.OktaDomain, p.getAuthToken(), u.ID, p.lim, p.logger)
 		if err != nil {
-			p.logger.Warnf("failed to get user roles for %s: %v", u.ID, err)
+			su.Roles = metadataAfterFailure(p.logger, prev.Roles, known, err, "roles", "user", u.ID)
 		} else {
 			if slices.Contains(p.cfg.EnrichWith, "perms") {
 				for i, role := range roles {
@@ -591,7 +732,8 @@ func (p *oktaInput) addUserMetadata(ctx context.Context, u okta.User, state *sta
 					if !cached {
 						perms, _, err = okta.GetRolePermissions(ctx, p.client, p.cfg.OktaDomain, p.getAuthToken(), role.RoleID, p.lim, p.logger)
 						if err != nil {
-							p.logger.Warnf("failed to get permissions for role %s: %v", role.RoleID, err)
+							stored, ok := storedPermissions(prev.Roles, role.RoleID)
+							roles[i].Permissions = metadataAfterFailure(p.logger, stored, ok, err, "permissions", "role", role.RoleID)
 							continue
 						}
 						permsCache[role.RoleID] = perms
@@ -605,12 +747,41 @@ func (p *oktaInput) addUserMetadata(ctx context.Context, u okta.User, state *sta
 	if slices.Contains(p.cfg.EnrichWith, "devices") {
 		devices, _, err := okta.GetUserDevices(ctx, p.client, p.cfg.OktaDomain, p.getAuthToken(), u.ID, p.lim, p.logger)
 		if err != nil {
-			p.logger.Warnf("failed to get enrolled devices for user %s: %v", u.ID, err)
-		} else {
-			su.Devices = devices
+			devices = metadataAfterFailure(p.logger, prev.Devices, known, err, "devices", "user", u.ID)
 		}
+		su.Devices = devices
 	}
 	return su
+}
+
+// metadataAfterFailure logs the failure err of a request for the metadata of the
+// given kind for the entity id, and returns the metadata to use instead:
+// stored, which an earlier sync stored if known is true, or nothing if Okta
+// reported that the metadata was not found.
+func metadataAfterFailure[T any](log *logp.Logger, stored T, known bool, err error, metadata, entity, id string) T {
+	var notFound okta.NotFoundError
+	switch {
+	case errors.As(err, &notFound):
+		log.Warnf("failed to get %s for %s %s, removing any stored: %v", metadata, entity, id, err)
+		var none T
+		return none
+	case known:
+		log.Warnf("failed to get %s for %s %s, keeping stored: %v", metadata, entity, id, err)
+	default:
+		log.Warnf("failed to get %s for %s %s: %v", metadata, entity, id, err)
+	}
+	return stored
+}
+
+// storedPermissions returns the permissions stored for the custom role
+// definition roleID in roles, and whether that role is stored.
+func storedPermissions(roles []okta.Role, roleID string) ([]okta.Permission, bool) {
+	for _, r := range roles {
+		if r.RoleID == roleID {
+			return r.Permissions, true
+		}
+	}
+	return nil, false
 }
 
 // assignSupervises derives the supervises relationship for every user in state

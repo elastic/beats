@@ -1150,6 +1150,17 @@ It also read roles permissions, only when the `perms` enrichment is enabled. In 
 
 Updates are tracked by the provider by retaining a record of the time of the last noted update in the returned user list. During provider updates the Okta provider makes use of the Okta API’s query filtering to only request records updated at or since the provider’s recorded last update.
 
+From 9.5.8 and 9.6.1, with `use_minimal_state: false`:
+
+* A request that fails with a server error or a network error is retried as the [`request.retry`](#_okta_request_retry_max_attempts) settings say, with API token and OAuth2 authentication alike. OAuth2 token requests are also retried after a 429 (Too Many Requests) response, and share a limit of 10 retries in any five minutes. Requests that enrich individual users share a limit of 20 retries in any five minutes.
+* An API request that receives a 429 response waits until the rate limit resets, as the `X-Rate-Limit-Reset` response header says, up to 30 minutes, also when `limit_fixed` is set. Without that header, it waits one second, doubling for each further 429 response. It tries again up to five times, and gives up at the sixth 429 response in a row.
+* With a JWK, the OAuth2 token is requested with the first API request, so a failure fails that synchronization, which is retried, and does not stop the input. A key that cannot be used is still reported when the input starts.
+* With OAuth2, the access token is sent to a redirect target only as the `request.redirect.*` settings allow.
+* An error from the Okta API includes the HTTP status of the response.
+* When a request to enrich a user fails, the user keeps the metadata of that kind from the previous synchronization, unless Okta reports that it was not found (404), in which case that metadata is removed. A failure that persists, such as a 403 after the application's permissions change, keeps the earlier metadata and is logged at each synchronization.
+
+In earlier versions, OAuth2 requests that failed with a server or network error were not retried, a 429 response to a request made with an API token was retried without waiting for the rate limit to reset, the OAuth2 access token was sent to every redirect target, a failure to get the first JWK token stopped the input, and a user whose enrichment request failed was stored and published without that metadata.
+
 
 #### Sending User Metadata to Elasticsearch [_sending_user_metadata_to_elasticsearch]
 
@@ -1570,6 +1581,21 @@ Set to `[]` to forward all headers regardless of the redirect target. Do this on
 #### `request.redirect.max_redirects` [_okta_request_redirect_max_redirects]
 
 The maximum number of redirects to follow for a request. Defaults to `10`.
+
+
+#### `request.retry.max_attempts` [_okta_request_retry_max_attempts]
+
+The number of times to retry a failed request after the first attempt. Defaults to `5`, so a request is made at most six times. It must be greater than zero. Used only when `use_minimal_state` is `false`.
+
+
+#### `request.retry.wait_min` [_okta_request_retry_wait_min]
+
+The time to wait before the first retry of a failed request. The wait doubles for each further retry, up to `request.retry.wait_max`. Defaults to `1s`. Used only when `use_minimal_state` is `false`.
+
+
+#### `request.retry.wait_max` [_okta_request_retry_wait_max]
+
+The longest time to wait before retrying a failed request. Defaults to `1m`. Used only when `use_minimal_state` is `false`.
 
 
 #### `tracer.enabled` [_tracer_enabled_2]
