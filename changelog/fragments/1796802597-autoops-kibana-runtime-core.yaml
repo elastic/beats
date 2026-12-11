@@ -1,0 +1,8 @@
+kind: feature
+summary: Add the runtime library of the upcoming `autoops_kibana` Metricbeat module (role, emission bucket, HTTP client, identity).
+description: |
+  Adds the package `x-pack/metricbeat/module/autoops_kibana/metricset`: how a Kibana
+  process resolves its role, the 30 second emission boundary, a size-limited HTTP client
+  with error classification, and the once-per-boundary identity request. The package is
+  a library, not registered as a module yet, so this change has no effect on a running Metricbeat.
+component: metricbeat
