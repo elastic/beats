@@ -35,7 +35,6 @@ import (
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/libbeat/tests/resources"
 	"github.com/elastic/beats/v7/pkg/logp/logptest"
-	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 const (
@@ -1525,7 +1524,7 @@ func newHarvesterRunnerOn(
 		testOpenStore(t, "test", nil),
 		nil, // ackCH: the fake sessions never publish, so no ACKs are produced
 		ident,
-		NewMetrics(monitoring.NewRegistry(), logger),
+		testMetrics(t),
 		"test-input",
 		eof,
 		DefaultBackoffConfig(),
@@ -1689,6 +1688,12 @@ func (s *fakeSession) Offset() int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.offset
+}
+
+func (s *fakeSession) ReadOffset() int64          { return s.Offset() }
+func (s *fakeSession) PendingDeadline() time.Time { return time.Time{} }
+func (s *fakeSession) Flush(v2.Context, Publisher) error {
+	return nil
 }
 
 func (s *fakeSession) IsGZIP() bool {

@@ -1582,6 +1582,20 @@ stack: ga 9.7+
 ::::{include} /reference/_snippets/filebeat-request-tracer-masking.md
 ::::
 
+The tracer also masks the values of these settings wherever they appear in the trace, including in headers, URLs, and request and response bodies of any type, if they are at least eight characters long:
+
+- `auth.basic.password`, `auth.digest.password`, and `auth.token.value`
+- `auth.oauth2.client.secret` and `auth.oauth2.password`
+- `auth.aws.secret_access_key` and `auth.aws.session_token`
+- `auth.jwt.client.secret`
+- Every value in `secret_state`
+- The values of the fields in the `state` setting that `redact.fields` lists
+
+The tracer does not know values that the program fetches while it runs.
+
+::::{include} /reference/_snippets/filebeat-request-tracer-secret-masking.md
+::::
+
 
 ### `resource.tracer.filename` [_resource_tracer_filename]
 
@@ -1654,6 +1668,8 @@ Note that fields under the `auth` configuration hierarchy are not exposed to the
 ### `redact.fields` [_redact_fields]
 
 This specifies fields in the `state` to be redacted prior to debug logging. Fields listed in this array will be either replaced with a `*` or deleted entirely from messages sent to debug logs.
+
+{applies_to}`stack: ga 9.7+` The values of these fields in the `state` setting are also masked in the request trace if they are at least eight characters long, so a value that is not a secret, such as a tenant identifier, is masked there too. See [Credential masking](#_resource_tracer_masking).
 
 
 ### `redact.delete` [_redact_delete]
