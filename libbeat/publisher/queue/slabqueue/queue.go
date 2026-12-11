@@ -111,6 +111,7 @@ type Queue[T any] struct {
 	// a batch. Together they tell tryReserve that the output is stuck. See
 	// reclaim.go.
 	releasedLive atomic.Int64
+	blocked      atomic.Bool // counted in the blocked-queues metric
 	lastAck      atomic.Int64
 }
 
@@ -160,8 +161,14 @@ func (q *Queue[T]) tryReserve() bool {
 	// to others must not take new slots: it would refill them and starve the
 	// queues they were released for. A slow output that still acknowledges is
 	// never blocked.
-	if q.releasedLive.Load() > 0 && q.outputStuck() {
-		return false
+	if q.releasedLive.Load() > 0 {
+		if q.outputStuck() {
+			if q.blocked.CompareAndSwap(false, true) {
+				q.pool.observer.BlockedQueues(1)
+			}
+			return false
+		}
+		q.clearBlocked()
 	}
 	for {
 		lim := q.limit.Load()
@@ -232,6 +239,16 @@ func (q *Queue[T]) reserveSlow(ctx context.Context) error {
 		}
 		if q.tryReserve() {
 			return nil
+		}
+	}
+}
+
+// clearBlocked ends this queue's contribution to the blocked-queues metric once
+// its output is acknowledging again or its released slots are all back.
+func (q *Queue[T]) clearBlocked() {
+	if q.releasedLive.Load() == 0 || !q.outputStuck() {
+		if q.blocked.CompareAndSwap(true, false) {
+			q.pool.observer.BlockedQueues(-1)
 		}
 	}
 }

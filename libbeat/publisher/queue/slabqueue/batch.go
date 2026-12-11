@@ -155,7 +155,9 @@ func (b *batch[T]) Done() {
 		pool.releaseSlots(b.indices)
 	} else {
 		pool.overflow.Add(-int64(n))
+		pool.observer.Overflow(-n)
 		b.queue.releasedLive.Add(-int64(n))
+		b.queue.clearBlocked()
 	}
 	// These events left circulation; return their per-queue budget so producers
 	// blocked on this queue's cap can proceed.
@@ -281,7 +283,9 @@ func (b *batch[T]) Release() {
 		pool.releaseSlots(b.indices)
 	} else {
 		pool.overflow.Add(-int64(n))
+		pool.observer.Overflow(-n)
 		b.queue.releasedLive.Add(-int64(n))
+		b.queue.clearBlocked()
 	}
 	// Return the per-queue budget for the abandoned events.
 	b.queue.releaseLive(n)

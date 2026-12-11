@@ -454,6 +454,9 @@ func (p *Pool[T]) disconnect(q *Queue[T]) {
 	delete(p.queues, q)
 	p.refreshSnapshotLocked()
 	p.mu.Unlock()
+	if q.blocked.CompareAndSwap(true, false) {
+		p.observer.BlockedQueues(-1)
+	}
 	// A departing queue may have held the largest per-queue cap; resize the pool
 	// to the new maximum so it tracks the connected queues.
 	p.syncTargetToQueues()

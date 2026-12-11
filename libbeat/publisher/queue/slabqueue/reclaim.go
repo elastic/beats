@@ -266,6 +266,8 @@ func (q *Queue[T]) reclaimStale(now, limit int64) {
 			s.next = -1
 		}
 		q.releasedLive.Add(n)
+		pool.observer.Overflow(int(n))
+		pool.observer.EarlyReleasedBatch()
 		if o := pool.overflow.Add(n); o > pool.overflowPeak.Load() {
 			pool.overflowPeak.Store(o)
 		}

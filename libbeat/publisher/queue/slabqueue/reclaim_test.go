@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/libbeat/publisher/queue"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 func withReclaim(t *testing.T, mode reclaimModeT, age time.Duration) {
@@ -188,4 +189,52 @@ func TestStarvedProducerGetsSlotsFromOldBatches(t *testing.T) {
 			assert.Equal(t, int64(0), OverflowNow(pool), "overflow returns to zero")
 		})
 	}
+}
+
+// The early-release metrics must show slots borrowed from a stalled queue, a
+// queue refused new events because its output is stuck, and return to zero once
+// the output acknowledges again.
+func TestEarlyReleaseMetrics(t *testing.T) {
+	withReclaim(t, reclaimFixed, 50*time.Millisecond)
+	reg := monitoring.NewRegistry()
+	const events = 400
+	pool := NewPool[int](Settings{Events: events}, queue.NewQueueObserver(reg))
+	t.Cleanup(pool.Shutdown)
+	stalled, healthy := pool.Connect(), pool.Connect()
+	stalled.SetTarget(events)
+	healthy.SetTarget(events)
+	ps := stalled.Producer(queue.ProducerConfig{})
+	for i := range events {
+		_, ok := ps.TryPublish(i)
+		require.True(t, ok, "publish %d", i)
+	}
+	var batches []queue.Batch[int]
+	for stalled.count > 0 {
+		b, err := stalled.TryGet(100)
+		require.NoError(t, err, "TryGet")
+		b.FreeEntries()
+		batches = append(batches, b)
+	}
+	metric := func(name string) uint64 {
+		return uint64(monitoring.CollectFlatSnapshot(reg, monitoring.Full, false).Ints["queue."+name])
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := healthy.Producer(queue.ProducerConfig{}).PublishContext(ctx, 1)
+	require.NoError(t, err, "healthy publish must succeed once stalled slots are released")
+	assert.Equal(t, uint64(events), metric("overflow.events"), "all stalled slots were released early")
+	assert.Positive(t, metric("overflow.released_batches"), "released batches are counted")
+
+	_, ok := ps.TryPublish(-1)
+	assert.False(t, ok, "the stalled queue must not refill the slots released from it")
+	assert.Equal(t, uint64(1), metric("blocked_queues"), "the stalled queue is counted as blocked")
+
+	for _, b := range batches {
+		b.Done()
+	}
+	assert.Equal(t, uint64(0), metric("overflow.events"), "late acknowledgements return the overflow to zero")
+	_, ok = ps.TryPublish(-1)
+	assert.True(t, ok, "the queue publishes again once its output acknowledges")
+	assert.Equal(t, uint64(0), metric("blocked_queues"), "the queue is no longer blocked")
 }
