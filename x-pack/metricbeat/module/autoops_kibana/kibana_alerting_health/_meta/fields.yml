@@ -1,0 +1,6 @@
+- name: kibana_alerting_health
+  type: group
+  release: beta
+  description: >
+    Health of the alerting framework of a Kibana process. Its metrics are in `autoops_kibana.otlp`.
+  fields: []
