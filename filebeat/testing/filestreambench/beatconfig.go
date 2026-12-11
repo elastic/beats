@@ -19,6 +19,7 @@ package filestreambench
 
 import (
 	"fmt"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -32,6 +33,8 @@ type beatConfig struct {
 	SinkDir    string
 	SinkBytes  int64 // expected size of the sink
 	HTTPPort   int
+	// ProfileRates turns on mutex and block profiling, which slows filebeat.
+	ProfileRates bool
 }
 
 // filebeatYML is filebeat.yml. The input sets only id and paths: everything
@@ -45,6 +48,11 @@ type filebeatYML struct {
 	HTTP    bool            `yaml:"http.enabled"`
 	Host    string          `yaml:"http.host"`
 	Port    int             `yaml:"http.port"`
+	// PProf serves profiles. Block and mutex profiling stay off unless
+	// asked for, so that it costs nothing until a profile is taken.
+	PProf     bool `yaml:"http.pprof.enabled"`
+	MutexRate int  `yaml:"http.pprof.mutex_profile_rate,omitempty"`
+	BlockRate int  `yaml:"http.pprof.block_profile_rate,omitempty"`
 }
 
 type filestreamYML struct {
@@ -64,7 +72,7 @@ type fileOutputYML struct {
 }
 
 func renderBeatConfig(c beatConfig) ([]byte, error) {
-	out, err := yaml.Marshal(filebeatYML{
+	y := filebeatYML{
 		Inputs: []filestreamYML{{Type: "filestream", ID: "filestreambench", Paths: []string{c.CorpusGlob}}},
 		Output: fileOutputYML{
 			Path:          c.SinkDir,
@@ -78,7 +86,13 @@ func renderBeatConfig(c beatConfig) ([]byte, error) {
 		HTTP:    true,
 		Host:    "localhost",
 		Port:    c.HTTPPort,
-	})
+		PProf:   true,
+	}
+	if c.ProfileRates {
+		// One mutex contention event in 100, and blocking of 10 ms or more.
+		y.MutexRate, y.BlockRate = 100, int((10 * time.Millisecond).Nanoseconds())
+	}
+	out, err := yaml.Marshal(y)
 	if err != nil {
 		return nil, fmt.Errorf("render filebeat.yml: %w", err)
 	}

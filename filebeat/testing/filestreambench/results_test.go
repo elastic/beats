@@ -46,16 +46,50 @@ func TestResultOutcome(t *testing.T) {
 	}
 }
 
+func TestResultOutcomeGoal(t *testing.T) {
+	tests := []struct {
+		goal   bool
+		reason Reason
+		want   Outcome
+	}{
+		{false, ReasonOOMKilled, OutcomeFailed},
+		{true, ReasonPass, OutcomePass},
+		{true, ReasonOOMKilled, OutcomeGoalMissed},
+		{true, ReasonTimeout, OutcomeGoalMissed},
+		{true, ReasonDuplicatedLines, OutcomeFailed},
+		{true, ReasonFilebeatExited, OutcomeFailed},
+		{true, ReasonHarnessError, OutcomeHarnessError},
+	}
+	for _, tc := range tests {
+		r := &Result{Config: RunConfig{Goal: tc.goal}, Reason: tc.reason}
+		assert.Equalf(t, tc.want, r.Outcome(), "goal %t, %s", tc.goal, tc.reason)
+	}
+	r := &Result{Config: RunConfig{Goal: true}, Reason: ReasonTimeout, Delivery: DeliveryReport{Duplicates: 1}}
+	assert.Equal(t, OutcomeFailed, r.Outcome(), "duplicates fail a goal run that also timed out")
+	assert.Equal(t, 3, OutcomeGoalMissed.ExitCode(), "a missed goal has its own exit code, for soft_fail")
+}
+
 func TestRunConfigKey(t *testing.T) {
 	c := RunConfig{
 		Files: 100_000, CPUs: 4, GOMEMLIMIT: GOMEMLIMITCap,
 		MemoryMax: 1 << 30, TimeLimit: Duration(5 * time.Minute), Repetition: 2,
 	}
-	assert.Equal(t, "100k-files_mem-1GiB_time-5m0s_cpus-4_gomemlimit-cap", c.Key())
-	assert.Equal(t, "100k-files_mem-1GiB_time-5m0s_cpus-4_gomemlimit-cap_rep-2", c.ID())
+	assert.Equal(t, "100k-files_mem-1GiB_cpus-4_gomemlimit-cap", c.Key())
+	assert.Equal(t, "100k-files_mem-1GiB_cpus-4_gomemlimit-cap_rep-2", c.ID())
 
-	uncapped := RunConfig{Files: 2500, GOMEMLIMIT: GOMEMLIMITOff, TimeLimit: Duration(time.Minute)}
-	assert.Equal(t, "2500-files_mem-uncapped_time-1m0s_cpus-all_gomemlimit-off", uncapped.Key())
+	uncapped := RunConfig{
+		Files: 2500, GOMEMLIMIT: GOMEMLIMITOff, TimeLimit: Duration(time.Minute),
+		WarmCache: true, NoStats: true, ProfileEvery: Duration(10 * time.Minute),
+	}
+	assert.Equal(t, "2500-files_mem-uncapped_cpus-all_gomemlimit-off_warm-cache_no-stats_profile-every-10m0s", uncapped.Key())
+
+	relaxed := c
+	relaxed.TimeLimit *= 2
+	assert.Equal(t, c.Key(), relaxed.Key(), "a new time limit continues the trend")
+
+	goal := c
+	goal.Goal = true
+	assert.Equal(t, c.Key(), goal.Key(), "marking a goal changes no measurement")
 }
 
 func TestWriteReadResult(t *testing.T) {

@@ -1,0 +1,63 @@
+{
+  "beat": {
+    "memstats": {
+      "gc_next": 3665958698,
+      "memory_alloc": 2009769952,
+      "memory_sys": 3243904392,
+      "memory_total": 3150396976,
+      "rss": 3337043968
+    },
+    "runtime": {
+      "goroutines": 60794
+    }
+  },
+  "filebeat": {
+    "harvester": {
+      "closed": 0,
+      "gzip_closed": 0,
+      "gzip_open_files": 0,
+      "gzip_running": 0,
+      "gzip_started": 0,
+      "open_files": 61250,
+      "running": 61250,
+      "skipped": 0,
+      "started": 61250
+    }
+  },
+  "libbeat": {
+    "pipeline": {
+      "clients": 61250,
+      "events": {
+        "active": 65279,
+        "dropped": 0,
+        "failed": 0,
+        "filtered": 0,
+        "published": 270400,
+        "retry": 0,
+        "total": 331175
+      },
+      "queue": {
+        "acked": 267200,
+        "added": {
+          "bytes": 0,
+          "events": 270400
+        },
+        "consumed": {
+          "bytes": 0,
+          "events": 270400
+        },
+        "filled": {
+          "bytes": 0,
+          "events": 3200,
+          "pct": 1
+        },
+        "max_bytes": 0,
+        "max_events": 3200,
+        "removed": {
+          "bytes": 0,
+          "events": 267200
+        }
+      }
+    }
+  }
+}
