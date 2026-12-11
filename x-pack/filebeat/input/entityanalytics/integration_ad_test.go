@@ -5,6 +5,7 @@
 package entityanalytics
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -16,6 +17,9 @@ import (
 	"github.com/go-ldap/ldap/v3"
 	"github.com/jimlambrt/gldap"
 
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider"
 	ecad "github.com/elastic/entcollect/provider/ad"
 )
 
@@ -88,7 +92,8 @@ func TestADIntegration_FullLifecycle(t *testing.T) {
 	}
 
 	// Assert bbolt state keys after first run.
-	assertBboltKey(t, tmpDir, "activedirectory", "ad.cursor.when_changed")
+	assertBboltKey(t, tmpDir, "activedirectory", "ad.cursor.user.when_changed")
+	assertBboltKey(t, tmpDir, "activedirectory", "ad.cursor.device.when_changed")
 	assertBboltKey(t, tmpDir, "activedirectory", "ad.users.idset.meta")
 	assertBboltKey(t, tmpDir, "activedirectory", "ad.devices.idset.meta")
 
@@ -239,11 +244,11 @@ func TestADIntegration_MissingCursor(t *testing.T) {
 	if got := len(client1.Events()); got != 1 {
 		t.Fatalf("first sync: got %d events, want 1", got)
 	}
-	assertBboltKey(t, tmpDir, "activedirectory", "ad.cursor.when_changed")
+	assertBboltKey(t, tmpDir, "activedirectory", "ad.cursor.user.when_changed")
 
 	// Delete the cursor from bbolt. The provider should treat the
 	// missing cursor as zero time and fetch all entities.
-	deleteBboltKey(t, tmpDir, "activedirectory", "ad.cursor.when_changed")
+	deleteBboltKey(t, tmpDir, "activedirectory", "ad.cursor.user.when_changed")
 
 	// Run incremental sync with missing cursor.
 	client2 := &fakeClient{}
@@ -254,6 +259,90 @@ func TestADIntegration_MissingCursor(t *testing.T) {
 	events := client2.Events()
 	if len(events) == 0 {
 		t.Error("incremental sync with missing cursor produced no events; want at least 1")
+	}
+}
+
+// TestADIntegration_GroupMemberList checks that the adapter passes
+// preserve_group_member_list to the provider: the member attribute of a
+// user's groups is removed unless the option is set.
+func TestADIntegration_GroupMemberList(t *testing.T) {
+	fix := &adFixture{
+		users: []adEntry{
+			{
+				dn: "cn=alice,dc=example,dc=com",
+				attrs: map[string][]string{
+					"cn":                {"alice"},
+					"distinguishedName": {"cn=alice,dc=example,dc=com"},
+					"memberOf":          {"cn=staff,dc=example,dc=com"},
+					"whenChanged":       {"20260101120000.0Z"},
+				},
+			},
+		},
+		groups: []adEntry{
+			{
+				dn: "cn=staff,dc=example,dc=com",
+				attrs: map[string][]string{
+					"cn":                {"staff"},
+					"distinguishedName": {"cn=staff,dc=example,dc=com"},
+					"member":            {"cn=alice,dc=example,dc=com"},
+					"whenChanged":       {"20260101120000.0Z"},
+				},
+			},
+		},
+	}
+	serverURL := startADIntegLDAPServer(t, fix)
+
+	newMS, err := provider.GetMinimalStateProvider("activedirectory")
+	if err != nil {
+		t.Fatalf("get activedirectory provider: %v", err)
+	}
+
+	for _, preserve := range []bool{false, true} {
+		t.Run(fmt.Sprintf("preserve_%t", preserve), func(t *testing.T) {
+			cfg := config.MustNewConfigFrom(map[string]any{
+				"ad_url":                     serverURL,
+				"ad_base_dn":                 "DC=example,DC=com",
+				"ad_user":                    "cn=admin,dc=example,dc=com",
+				"ad_password":                "pass",
+				"dataset":                    "users",
+				"preserve_group_member_list": preserve,
+			})
+			ms, err := newMS(cfg, logptest.NewTestingLogger(t, "ad"))
+			if err != nil {
+				t.Fatalf("create provider: %v", err)
+			}
+
+			client := &fakeClient{}
+			if err := runInputOnce(t, t.TempDir(), "activedirectory", ms.Provider, client); err != nil {
+				t.Fatalf("run failed: %v", err)
+			}
+
+			events := client.Events()
+			if len(events) != 1 {
+				t.Fatalf("got %d events, want 1", len(events))
+			}
+			ad, err := events[0].Fields.GetValue("activedirectory")
+			if err != nil {
+				t.Fatalf("event has no activedirectory field: %v", err)
+			}
+			b, err := json.Marshal(ad)
+			if err != nil {
+				t.Fatalf("marshal activedirectory field: %v", err)
+			}
+			var got struct {
+				Groups []map[string]any `json:"groups"`
+			}
+			if err := json.Unmarshal(b, &got); err != nil {
+				t.Fatalf("unmarshal activedirectory field: %v", err)
+			}
+			if len(got.Groups) != 1 {
+				t.Fatalf("got %d groups, want 1: %s", len(got.Groups), b)
+			}
+			_, hasMember := got.Groups[0]["member"]
+			if hasMember != preserve {
+				t.Errorf("group has member = %t, want %t: %s", hasMember, preserve, b)
+			}
+		})
 	}
 }
 
