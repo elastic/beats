@@ -25,13 +25,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
 	"github.com/stretchr/testify/require"
 
 	loginp "github.com/elastic/beats/v7/filebeat/input/filestream/internal/input-logfile"
@@ -63,7 +64,7 @@ func TestFilestreamDelete(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			env := newInputTestingEnvironment(t)
 			logfile := strings.ReplaceAll(t.Name(), "/", "_") + ".log"
-			conf["id"] = "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+			conf["id"] = "fake-ID-" + uuid.NewV4().String()
 			conf["paths"] = []string{env.abspath(logfile)}
 			inp := env.mustCreateInput(conf)
 
@@ -141,6 +142,8 @@ func TestFilestreamDeleteFile(t *testing.T) {
 				path string,
 				gracePeriod time.Duration,
 				checkInterval time.Duration,
+				openFi os.FileInfo,
+				resolvedPath string,
 				statFn func(string) (os.FileInfo, error),
 			) (bool, error) {
 				return tc.canDelete, tc.gracePeriodErr
@@ -161,7 +164,7 @@ func TestFilestreamDeleteFile(t *testing.T) {
 				Logger:      env.testLogger.Logger,
 			}
 
-			err := f.deleteFile(v2Ctx, v2Ctx.Logger, cur, logFile)
+			err := f.deleteFile(v2Ctx, v2Ctx.Logger, cur, logFile, nil, "")
 			if !tc.expectError && err != nil {
 				t.Fatalf("did not expect an error from 'deleteFile': %s", err)
 			} else if tc.expectError && err == nil {
@@ -184,6 +187,7 @@ func TestFilestreamDeleteFileRemoveRetries(t *testing.T) {
 			retryBackoff: 10 * time.Millisecond,
 		},
 		scannerCheckInterval: time.Millisecond,
+		statFn:               os.Stat,
 		waitGracePeriodFn: func(
 			ctx v2.Context,
 			logger *logp.Logger,
@@ -191,6 +195,8 @@ func TestFilestreamDeleteFileRemoveRetries(t *testing.T) {
 			path string,
 			gracePeriod time.Duration,
 			checkInterval time.Duration,
+			openFi os.FileInfo,
+			resolvedPath string,
 			statFn func(string) (os.FileInfo, error),
 		) (bool, error) {
 			return true, nil
@@ -214,6 +220,10 @@ func TestFilestreamDeleteFileRemoveRetries(t *testing.T) {
 
 	data := []byte("foo bar")
 	logFile := env.mustWriteToFile("log.log", data)
+	openFi, err := os.Stat(logFile)
+	require.NoError(t, err, "must stat logFile")
+	resolvedPath, err := filepath.EvalSymlinks(logFile)
+	require.NoError(t, err, "must resolve logFile")
 	cur := loginp.NewCursorForTest(
 		t.Name()+":"+logFile,
 		int64(len(data)),
@@ -235,7 +245,7 @@ func TestFilestreamDeleteFileRemoveRetries(t *testing.T) {
 		var deleteErr error
 		go func() {
 			defer wg.Done()
-			deleteErr = f.deleteFile(v2Ctx, env.testLogger.Logger, cur, logFile)
+			deleteErr = f.deleteFile(v2Ctx, env.testLogger.Logger, cur, logFile, openFi, resolvedPath)
 		}()
 
 		cancel()
@@ -275,7 +285,7 @@ func TestFilestreamDeleteFileRemoveRetries(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			defer deleteDone.Store(true)
-			deleteErr = f.deleteFile(v2Ctx, env.testLogger.Logger, cur, logFile)
+			deleteErr = f.deleteFile(v2Ctx, env.testLogger.Logger, cur, logFile, openFi, resolvedPath)
 		}()
 
 		tickChan <- time.Now()
@@ -327,7 +337,7 @@ func TestFilestreamDeleteFileRemoveRetries(t *testing.T) {
 		var gotErr error
 		go func() {
 			defer wg.Done()
-			gotErr = f.deleteFile(v2Ctx, env.testLogger.Logger, cur, logFile)
+			gotErr = f.deleteFile(v2Ctx, env.testLogger.Logger, cur, logFile, openFi, resolvedPath)
 		}()
 
 		// Run the retry loop
@@ -365,7 +375,7 @@ func TestFilestreamDeleteFileRemoveRetries(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			defer deleteDone.Store(true)
-			gotErr = f.deleteFile(v2Ctx, env.testLogger.Logger, cur, logFile)
+			gotErr = f.deleteFile(v2Ctx, env.testLogger.Logger, cur, logFile, openFi, resolvedPath)
 		}()
 
 		for i := range 9 {
@@ -450,6 +460,8 @@ func TestFilestreamDeleteFileReturnsError(t *testing.T) {
 				path string,
 				gracePeriod time.Duration,
 				checkInterval time.Duration,
+				openFi os.FileInfo,
+				resolvedPath string,
 				statFn func(string) (os.FileInfo, error),
 			) (bool, error) {
 				return true, tc.expectedErr
@@ -546,19 +558,26 @@ func TestFilestreamWaitGracePeriod(t *testing.T) {
 			env := newInputTestingEnvironment(t)
 			var logFile string
 
+			var openFi os.FileInfo
+			var resolvedPath string
 			if tc.doesNotExist {
 				logFile = "foo-bar"
 			} else {
 				logFile = env.mustWriteToFile("logfile.log", tc.data)
-			}
-
-			offset := tc.cursorOffset
-			if tc.realSize {
 				st, err := os.Stat(logFile)
 				if err != nil {
 					t.Fatalf("cannot stat %q: %s", logFile, err)
 				}
-				offset = st.Size()
+				openFi = st
+				resolvedPath, err = filepath.EvalSymlinks(logFile)
+				if err != nil {
+					t.Fatalf("cannot resolve %q: %s", logFile, err)
+				}
+			}
+
+			offset := tc.cursorOffset
+			if tc.realSize {
+				offset = openFi.Size()
 			}
 
 			cur := loginp.NewCursorForTest("foo-bar", offset, -1)
@@ -576,6 +595,8 @@ func TestFilestreamWaitGracePeriod(t *testing.T) {
 				logFile,
 				tc.gracePeriod,
 				10*time.Millisecond,
+				openFi,
+				resolvedPath,
 				os.Stat,
 			)
 			delta := time.Since(start)
@@ -605,6 +626,10 @@ func TestFilestreamWaitGracePeriodContextCancelled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cannot stat %q: %s", logFile, err)
 	}
+	resolvedPath, err := filepath.EvalSymlinks(logFile)
+	if err != nil {
+		t.Fatalf("cannot resolve %q: %s", logFile, err)
+	}
 	offset := st.Size()
 
 	cur := loginp.NewCursorForTest("foo-bar", offset, -1)
@@ -626,6 +651,8 @@ func TestFilestreamWaitGracePeriodContextCancelled(t *testing.T) {
 		logFile,
 		gracePeriod,
 		10*time.Millisecond,
+		st,
+		resolvedPath,
 		os.Stat,
 	)
 	if !errors.Is(err, context.Canceled) {
@@ -647,6 +674,10 @@ func TestFilestreamWaitGracePeriodStatError(t *testing.T) {
 	st, err := os.Stat(logFile)
 	if err != nil {
 		t.Fatalf("cannot stat %q: %s", logFile, err)
+	}
+	resolvedPath, err := filepath.EvalSymlinks(logFile)
+	if err != nil {
+		t.Fatalf("cannot resolve %q: %s", logFile, err)
 	}
 	offset := st.Size()
 
@@ -686,6 +717,8 @@ func TestFilestreamWaitGracePeriodStatError(t *testing.T) {
 				logFile,
 				tc.gracePeriod,
 				tc.scanInterval,
+				st,
+				resolvedPath,
 				statFn,
 			)
 			errMsg := fmt.Sprintf("cannot stat '%s': %s", logFile, statErr)

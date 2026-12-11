@@ -24,6 +24,7 @@ import (
 	"io"
 	"os"
 	"sync"
+	"sync/atomic"
 
 	"github.com/elastic/beats/v7/libbeat/reader"
 	"github.com/elastic/beats/v7/pkg/logp"
@@ -50,10 +51,11 @@ var (
 // end, ErrFileTruncate when the file shrank, or ErrWouldBlock when an active file
 // has nothing to read yet.
 type logFile struct {
-	file       File
-	log        *logp.Logger
-	readerCtx  context.Context
-	cancelFunc context.CancelFunc
+	file File
+	log  *logp.Logger
+
+	canceler context.Context
+	closed   atomic.Bool
 
 	closeOnEOF bool
 
@@ -73,15 +75,12 @@ func newFileReader(
 		return nil, err
 	}
 
-	ctx, cancel := context.WithCancel(canceler)
-
 	return &logFile{
 		file:       f,
 		log:        log,
 		closeOnEOF: closerConfig.Reader.OnEOF,
 		offset:     offset,
-		readerCtx:  ctx,
-		cancelFunc: cancel,
+		canceler:   canceler,
 	}, nil
 }
 
@@ -90,9 +89,9 @@ func newFileReader(
 //   - io.EOF when close_on_eof (or a GZIP file) reaches the end;
 //   - ErrFileTruncate when the file shrank;
 //   - ErrWouldBlock when an active file has no data right now;
-//   - ErrClosed when the reader's context was cancelled.
+//   - ErrClosed when the reader was closed or its canceler cancelled.
 func (f *logFile) Read(buf []byte) (int, error) {
-	if f.readerCtx.Err() != nil {
+	if f.closed.Load() || f.canceler.Err() != nil {
 		return 0, ErrClosed
 	}
 
@@ -189,7 +188,7 @@ func (f *logFile) handleEOF() error {
 // Close cancels the reader. It does NOT close the underlying file handle, which
 // is owned by the harvester session.
 func (f *logFile) Close() error {
-	f.cancelFunc()
+	f.closed.Store(true)
 	f.log.Debugf("Closed reader. Path='%s'", f.file.Name())
 	return nil
 }

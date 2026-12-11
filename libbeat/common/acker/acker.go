@@ -224,6 +224,8 @@ func (a *trackingACKer) ClientClosed() {}
 // If the output ACKs 3 events, then all events from index 0 to 6 will be reported because:
 // - the drop sequence for events 2 and 3 is in between the number of forwarded and ACKed events
 // - events 5-6 have been dropped as well, but event 7 is not ACKed yet
+//
+// data is only valid until fn returns, so fn must not keep the slice.
 func EventPrivateReporter(fn func(acked int, data []any)) beat.EventListener {
 	a := &eventDataACKer{fn: fn}
 	a.EventListener = TrackingCounter(a.onACK)
@@ -256,6 +258,9 @@ func (a *eventDataACKer) onACK(acked, total int) {
 
 	if len(data) > 0 {
 		a.fn(acked, data)
+		// a.data still shares the array, so without clearing the ACKed entries
+		// stay reachable until append reallocates it, which an idle client never does.
+		clear(data)
 	}
 }
 

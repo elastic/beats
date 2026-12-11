@@ -39,13 +39,18 @@ concurrency:
 
 jobs:
   unit-tests:
-    name: Unit tests ${{ matrix.os }}
+    name: Unit tests ${{ matrix.os }} (CGO_ENABLED=${{ matrix.cgo }})
     strategy:
       fail-fast: false
       matrix:
         os: [macos-15-intel, macos-15]
+        # pkg must stay buildable and tested without cgo so that binaries that
+        # use it, such as the Elastic Agent, can be built with CGO_ENABLED=0.
+        cgo: ["1", "0"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    env:
+      CGO_ENABLED: ${{ matrix.cgo }}
     steps:
       - uses: actions/checkout@v7
 
