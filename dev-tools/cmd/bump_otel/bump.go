@@ -165,7 +165,7 @@ func bump(dir string, t targets, r resolver) ([]change, error) {
 		}
 	}
 	for path, v := range parseManifestModules(manifest) {
-		if _, ok := current[path]; !ok && isOTel(path) {
+		if _, ok := current[path]; !ok && isOTel(path) && !replaced[path] {
 			current[path] = v
 		}
 	}

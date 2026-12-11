@@ -33,6 +33,9 @@ env:
 
 jobs:
   filter:
+    # Forks lack the token policy, so scheduled runs there would only fail.
+    # bump needs filter, so it is skipped too.
+    if: github.repository == 'elastic/beats'
     runs-on: ubuntu-slim
     timeout-minutes: 1
     outputs:

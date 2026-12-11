@@ -135,6 +135,7 @@ extensions:
     import: github.com/elastic/beats/v7/x-pack/otel/extension/beatsauthextension
 receivers:
   - gomod: go.opentelemetry.io/collector/receiver/otlpreceiver v0.166.0
+  - gomod: go.opentelemetry.io/collector/pinned v0.160.0
 processors:
   - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/processor/k8sattributesprocessor v1.5.0
 `
@@ -173,6 +174,8 @@ func TestBump(t *testing.T) {
 		coreModule + "/pdata/pprofile":                    {"v0.166.0", "v0.167.0"},
 		// Graduated to v1.x in this release, so v0.167.0 was never published.
 		coreModule + "/skipped": {"v0.166.0", "v1.73.0"},
+		// Replaced in go.mod, so it must stay pinned even though newer versions exist.
+		coreModule + "/pinned": {"v0.160.0", "v0.167.0"},
 	}}
 
 	changes, err := bump(dir, testTargets(t), r)
@@ -193,6 +196,7 @@ func TestBump(t *testing.T) {
 	assert.Contains(t, manifest, "otlpreceiver v1.73.0\n", "manifest module graduated upstream should take the upstream version")
 	assert.Contains(t, manifest, "k8sattributesprocessor v1.6.0\n", "manifest contrib v1 module should take the upstream version")
 	assert.Contains(t, manifest, "github.com/elastic/beats/v7 v7.0.0-alpha\n", "non-OTel manifest entries should be left alone")
+	assert.Contains(t, manifest, "go.opentelemetry.io/collector/pinned v0.160.0\n", "modules replaced in go.mod should be left alone in the manifest")
 
 	assert.Contains(t, readFile(t, dir, makefilePath), "OCB_VERSION ?= v0.167.0\n", "OCB_VERSION should be bumped")
 
