@@ -1,6 +1,6 @@
 module github.com/elastic/beats/v7
 
-go 1.26.11
+go 1.27.5
 
 require (
 	cloud.google.com/go/bigquery v1.86.0
