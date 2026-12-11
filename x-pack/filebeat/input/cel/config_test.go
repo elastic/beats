@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -21,7 +22,9 @@ import (
 	"golang.org/x/oauth2/google"
 
 	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
+	"github.com/elastic/beats/v7/x-pack/libbeat/common/identityfederation"
 )
 
 // testBoxPEMForConfig is the plain testBoxPlainKey reformatted for use in
@@ -608,6 +611,145 @@ var oAuth2ValidationTests = []struct {
 		},
 	},
 	{
+		name: "azure_with_use_cloud_connectors_does_not_need_client_secret",
+		input: map[string]any{
+			"auth.oauth2": map[string]any{
+				"provider":                   "azure",
+				"azure.tenant_id":            "a_tenant_id",
+				"azure.use_cloud_connectors": true,
+				"client.id":                  "a_client_id",
+				"scopes":                     []string{"https://management.azure.com/.default"},
+			},
+		},
+	},
+	{
+		name: "azure_with_use_cloud_connectors_accepts_token_url",
+		input: map[string]any{
+			"auth.oauth2": map[string]any{
+				"provider":                   "azure",
+				"token_url":                  "localhost",
+				"azure.use_cloud_connectors": true,
+				"client.id":                  "a_client_id",
+				"azure.resource":             "https://api.securitycenter.windows.com/",
+			},
+		},
+	},
+	{
+		name:    "azure_with_use_cloud_connectors_and_tenant_id_needs_scopes",
+		wantErr: errors.New("azure.use_cloud_connectors requires scopes, or token_url with azure.resource accessing 'auth.oauth2'"),
+		input: map[string]any{
+			"auth.oauth2": map[string]any{
+				"provider":                   "azure",
+				"azure.tenant_id":            "a_tenant_id",
+				"azure.use_cloud_connectors": true,
+				"client.id":                  "a_client_id",
+			},
+		},
+	},
+	{
+		name:    "azure_with_use_cloud_connectors_and_tenant_id_does_not_accept_only_resource",
+		wantErr: errors.New("azure.use_cloud_connectors requires scopes, or token_url with azure.resource accessing 'auth.oauth2'"),
+		input: map[string]any{
+			"auth.oauth2": map[string]any{
+				"provider":                   "azure",
+				"azure.tenant_id":            "a_tenant_id",
+				"azure.resource":             "https://management.azure.com/",
+				"azure.use_cloud_connectors": true,
+				"client.id":                  "a_client_id",
+			},
+		},
+	},
+	{
+		name:    "azure_with_use_cloud_connectors_rejects_client_secret",
+		wantErr: errors.New("client.secret can't be used with azure.use_cloud_connectors accessing 'auth.oauth2'"),
+		input: map[string]any{
+			"auth.oauth2": map[string]any{
+				"provider":                   "azure",
+				"azure.tenant_id":            "a_tenant_id",
+				"azure.use_cloud_connectors": true,
+				"client.id":                  "a_client_id",
+				"client.secret":              "a_client_secret",
+				"scopes":                     []string{"https://management.azure.com/.default"},
+			},
+		},
+	},
+	{
+		name:    "azure_with_use_cloud_connectors_rejects_a_sovereign_cloud_token_url",
+		wantErr: errors.New("identity federation supports only the Azure public cloud, and login.microsoftonline.us is a sovereign cloud Entra endpoint accessing 'auth.oauth2'"),
+		input: map[string]any{
+			"auth.oauth2": map[string]any{ //nolint:gosec // G101: not a credential
+				"provider":                   "azure",
+				"token_url":                  "https://login.microsoftonline.us/a_tenant_id/oauth2/v2.0/token",
+				"azure.use_cloud_connectors": true,
+				"client.id":                  "a_client_id",
+				"scopes":                     []string{"https://management.usgovcloudapi.net/.default"},
+			},
+		},
+	},
+	{
+		name:    "azure_with_use_cloud_connectors_rejects_a_sovereign_cloud_scope",
+		wantErr: errors.New("identity federation supports only the Azure public cloud, and management.usgovcloudapi.net is a sovereign cloud resource accessing 'auth.oauth2'"),
+		input: map[string]any{
+			"auth.oauth2": map[string]any{
+				"provider":                   "azure",
+				"azure.tenant_id":            "a_tenant_id",
+				"azure.use_cloud_connectors": true,
+				"client.id":                  "a_client_id",
+				"scopes":                     []string{"https://management.usgovcloudapi.net/.default"},
+			},
+		},
+	},
+	{
+		name:    "azure_with_use_cloud_connectors_rejects_a_sovereign_cloud_resource",
+		wantErr: errors.New("identity federation supports only the Azure public cloud, and management.chinacloudapi.cn is a sovereign cloud resource accessing 'auth.oauth2'"),
+		input: map[string]any{
+			"auth.oauth2": map[string]any{ //nolint:gosec // G101: not a credential
+				"provider":                   "azure",
+				"token_url":                  "https://login.microsoftonline.com/a_tenant_id/oauth2/token",
+				"azure.resource":             "https://management.chinacloudapi.cn/",
+				"azure.use_cloud_connectors": true,
+				"client.id":                  "a_client_id",
+			},
+		},
+	},
+	{
+		name:    "azure_with_use_cloud_connectors_rejects_a_secret_in_endpoint_params",
+		wantErr: errors.New("endpoint_params.client_secret can't be used with azure.use_cloud_connectors accessing 'auth.oauth2'"),
+		input: map[string]any{
+			"auth.oauth2": map[string]any{
+				"provider":                   "azure",
+				"azure.tenant_id":            "a_tenant_id",
+				"azure.use_cloud_connectors": true,
+				"client.id":                  "a_client_id",
+				"endpoint_params":            map[string]any{"client_secret": []string{"a_client_secret"}},
+				"scopes":                     []string{"https://management.azure.com/.default"},
+			},
+		},
+	},
+	{
+		name:    "use_cloud_connectors_requires_the_azure_provider",
+		wantErr: errors.New("azure.use_cloud_connectors requires provider: azure accessing 'auth.oauth2'"),
+		input: map[string]any{
+			"auth.oauth2": map[string]any{
+				"azure.use_cloud_connectors": true,
+				"client.id":                  "a_client_id",
+				"client.secret":              "",
+				"token_url":                  "localhost",
+			},
+		},
+	},
+	{
+		name:    "azure_with_use_cloud_connectors_needs_client_id",
+		wantErr: errors.New("client credentials must be provided accessing 'auth.oauth2'"),
+		input: map[string]any{
+			"auth.oauth2": map[string]any{
+				"provider":                   "azure",
+				"azure.tenant_id":            "a_tenant_id",
+				"azure.use_cloud_connectors": true,
+			},
+		},
+	},
+	{
 		name:    "google_can't_have_token_url_or_client_credentials_set",
 		wantErr: errors.New("none of token_url, client credentials, azure_tenant_id, azure_resource or endpoint_params can be used with the google provider; use google.credentials_file, google.jwt_file, google.credentials_json or ADC instead accessing 'auth.oauth2'"),
 		input: map[string]any{
@@ -1010,6 +1152,22 @@ func TestKeepAliveSetting(t *testing.T) {
 				t.Errorf("unexpected setting for %s: got: %#v\nwant:%#v", test.name, got, test.want)
 			}
 		})
+	}
+}
+
+func TestOAuth2AzureUseCloudConnectorsWithoutWIIEnvironment(t *testing.T) {
+	t.Setenv(identityfederation.WIIIssuerURLEnvVar, "")
+	cfg := oAuth2Config{
+		Provider:                oAuth2ProviderAzure,
+		ClientID:                "a_client_id",
+		AzureTenantID:           "a_tenant_id",
+		AzureUseCloudConnectors: true,
+	}
+
+	_, err := cfg.client(t.Context(), http.DefaultClient, logptest.NewTestingLogger(t, ""))
+	wantErr := fmt.Errorf("%s is not set", identityfederation.WIIIssuerURLEnvVar)
+	if !sameErrorOrContains(err, wantErr) {
+		t.Errorf("unexpected error: got=%q, want contains=%q", err, wantErr)
 	}
 }
 
