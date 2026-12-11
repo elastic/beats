@@ -86,6 +86,9 @@ func minimalConfig(cfg *config.C) (minimalConf, error) {
 		Dataset    string   `config:"dataset"`
 		EnrichWith []string `config:"enrich_with"`
 
+		CollectGroupAppRoles bool     `config:"collect_group_app_roles"`
+		GroupAppNames        []string `config:"group_app_names"`
+
 		BatchSize      int           `config:"batch_size"`
 		SyncInterval   time.Duration `config:"sync_interval"`
 		UpdateInterval time.Duration `config:"update_interval"`
@@ -114,17 +117,19 @@ func minimalConfig(cfg *config.C) (minimalConf, error) {
 	}
 
 	ec := ecokta.Config{
-		Domain:         lc.OktaDomain,
-		Token:          lc.OktaToken,
-		Dataset:        lc.Dataset,
-		EnrichWith:     lc.EnrichWith,
-		BatchSize:      lc.BatchSize,
-		SyncInterval:   lc.SyncInterval,
-		UpdateInterval: lc.UpdateInterval,
-		IDSetShards:    lc.IDSetShards,
-		LimitWindow:    lc.LimitWindow,
-		LimitFixed:     lc.LimitFixed,
-		ScratchDir:     lc.ScratchDir,
+		Domain:               lc.OktaDomain,
+		Token:                lc.OktaToken,
+		Dataset:              lc.Dataset,
+		EnrichWith:           lc.EnrichWith,
+		CollectGroupAppRoles: lc.CollectGroupAppRoles,
+		GroupAppNames:        lc.GroupAppNames,
+		BatchSize:            lc.BatchSize,
+		SyncInterval:         lc.SyncInterval,
+		UpdateInterval:       lc.UpdateInterval,
+		IDSetShards:          lc.IDSetShards,
+		LimitWindow:          lc.LimitWindow,
+		LimitFixed:           lc.LimitFixed,
+		ScratchDir:           lc.ScratchDir,
 	}
 
 	if lc.OAuth2.isEnabled() {

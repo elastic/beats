@@ -302,7 +302,8 @@ func (p *oktaInput) runFullSync(inputCtx v2.Context, store *kvstore.Store, clien
 
 	wantUsers := p.cfg.wantUsers()
 	wantDevices := p.cfg.wantDevices()
-	if wantUsers || wantDevices {
+	wantGroups := p.cfg.wantGroups()
+	if wantUsers || wantDevices || wantGroups {
 		ctx := inputCtx.Cancelation
 		p.logger.Debugf("Starting fetch...")
 
@@ -322,6 +323,14 @@ func (p *oktaInput) runFullSync(inputCtx v2.Context, store *kvstore.Store, clien
 		if wantDevices {
 			err = p.doFetchDevices(ctx, state, true, func(d *Device) {
 				p.publishDevice(d, state, inputCtx.ID, client, tracker)
+			})
+			if err != nil {
+				return err
+			}
+		}
+		if wantGroups {
+			err = p.doFetchGroups(ctx, state, true, func(g *Group) {
+				p.publishGroup(g, state, inputCtx.ID, client, tracker)
 			})
 			if err != nil {
 				return err
@@ -380,6 +389,15 @@ func (p *oktaInput) runIncrementalUpdate(inputCtx v2.Context, store *kvstore.Sto
 		p.logger.Debugf("Fetching changed devices...")
 		err = p.doFetchDevices(ctx, state, false, func(d *Device) {
 			p.publishDevice(d, state, inputCtx.ID, client, tracker)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	if p.cfg.wantGroups() {
+		p.logger.Debugf("Fetching changed groups...")
+		err = p.doFetchGroups(ctx, state, false, func(g *Group) {
+			p.publishGroup(g, state, inputCtx.ID, client, tracker)
 		})
 		if err != nil {
 			return err
@@ -561,7 +579,16 @@ func (p *oktaInput) addUserMetadata(ctx context.Context, u okta.User, state *sta
 		if err != nil {
 			p.logger.Warnf("failed to get user group membership for %s: %v", u.ID, err)
 		} else {
-			su.Groups = groups
+			// Only the identity and profile are kept. The endpoint returns the
+			// group's kind and timestamps too, but the user document has never
+			// carried them and the user data stream does not declare them, so
+			// retaining them here would change a shipped document's shape and
+			// add undeclared fields. The group document carries the full object.
+			membership := make([]okta.Group, 0, len(groups))
+			for _, g := range groups {
+				membership = append(membership, okta.Group{ID: g.ID, Profile: g.Profile})
+			}
+			su.Groups = membership
 		}
 	}
 	if slices.Contains(p.cfg.EnrichWith, "factors") {
@@ -792,6 +819,206 @@ func (p *oktaInput) doFetchDevices(ctx context.Context, state *stateStore, fullS
 	return nil
 }
 
+// doFetchGroups fetches the org's groups. If fullSync is true any stored
+// pagination cursor is ignored, forcing a full listing.
+//
+// The listing is org-wide rather than derived from the groups seen on each
+// user, because a group with no members appears in no user's membership and
+// would otherwise never be collected at all. The org-wide response also
+// carries the group's type and timestamps, which the per-user endpoint omits.
+func (p *oktaInput) doFetchGroups(ctx context.Context, state *stateStore, fullSync bool, publish func(g *Group)) error {
+	if !p.cfg.wantGroups() {
+		p.logger.Debugf("Skipping group collection from API: dataset=%s", p.cfg.Dataset)
+		return nil
+	}
+
+	var (
+		query url.Values
+		err   error
+	)
+	if !fullSync && state.nextGroups != "" {
+		query, err = url.ParseQuery(state.nextGroups)
+		if err != nil {
+			p.logger.Warnf("failed to parse next groups query: %v", err)
+		}
+	}
+	if query == nil {
+		query = url.Values{}
+	}
+	if p.cfg.BatchSize > 0 {
+		query.Set("limit", strconv.Itoa(p.cfg.BatchSize))
+	}
+
+	// The application assignments are fetched once for the whole sync, not
+	// once per group. A failure here is not fatal: the group nodes are still
+	// worth collecting without the roles they grant.
+	var appRoles *groupAppRoles
+	if p.cfg.wantGroupAppRoles() {
+		appRoles, err = p.fetchGroupAppRoles(ctx)
+		if err != nil {
+			p.logger.Warnf("failed to collect group application roles: %v", err)
+		}
+	}
+
+	var (
+		n           int
+		lastUpdated time.Time
+	)
+	for {
+		batch, h, err := okta.GetGroups(ctx, p.client, p.cfg.OktaDomain, p.getAuthToken(), query, p.lim, p.logger)
+		if err != nil {
+			p.logger.Debugf("received %d groups from API", n)
+			return err
+		}
+		p.logger.Debugf("received batch of %d groups from API", len(batch))
+
+		for _, g := range batch {
+			sg := state.storeGroup(g)
+			groupName, _ := g.Profile["name"].(string)
+			sg.AppAssignments = appRoles.forGroup(g.ID, groupName)
+			publish(sg)
+			n++
+			if g.LastUpdated != nil && g.LastUpdated.After(lastUpdated) {
+				lastUpdated = *g.LastUpdated
+			}
+		}
+
+		next, err := okta.Next(h)
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			p.logger.Debugf("received %d groups from API", n)
+			return err
+		}
+		query = next
+	}
+
+	// Prepare the query for the next update. The cursor tracks lastUpdated,
+	// which covers renames and profile edits. Membership changes move
+	// lastMembershipUpdated instead and are deliberately not tracked: the
+	// group document carries no members, membership reaches the graph from
+	// the user side.
+	if !lastUpdated.IsZero() {
+		query = url.Values{}
+		query.Add("search", fmt.Sprintf(`lastUpdated ge "%s"`, lastUpdated.Format(okta.ISO8601)))
+		state.nextGroups = query.Encode()
+	}
+
+	p.logger.Debugf("received %d groups from API", n)
+	return nil
+}
+
+// fetchGroupAppRoles returns, per group ID, the application assignments that
+// grant it roles. The listing is per application rather than per group: one
+// call finds the applications, then one paged listing per application returns
+// every group assigned to it. That keeps the cost proportional to the number
+// of federation applications, which is small, rather than to the number of
+// groups.
+func (p *oktaInput) fetchGroupAppRoles(ctx context.Context) (*groupAppRoles, error) {
+	out := &groupAppRoles{byGroupID: make(map[string][]okta.AppAssignment)}
+
+	for _, name := range p.cfg.groupAppNames() {
+		query := url.Values{}
+		query.Set("filter", fmt.Sprintf(`name eq %q`, name))
+		if p.cfg.BatchSize > 0 {
+			query.Set("limit", strconv.Itoa(p.cfg.BatchSize))
+		}
+
+		var apps []okta.App
+		for {
+			batch, h, err := okta.GetApps(ctx, p.client, p.cfg.OktaDomain, p.getAuthToken(), query, p.lim, p.logger)
+			if err != nil {
+				return nil, fmt.Errorf("failed to list %s applications: %w", name, err)
+			}
+			apps = append(apps, batch...)
+
+			next, err := okta.Next(h)
+			if err != nil {
+				if err == io.EOF {
+					break
+				}
+				return nil, err
+			}
+			query = next
+		}
+		if len(apps) == 0 {
+			p.logger.Infof("no %s application found, no group roles to collect", name)
+			continue
+		}
+
+		for _, app := range apps {
+			// With group mapping enabled the application derives roles from
+			// group names and stores nothing on the assignment, usually
+			// dropping the explicit assignment altogether. Listing its groups
+			// would return an empty set, so take the mapper instead.
+			mapper, err := okta.NewGroupRoleMapper(app)
+			if err != nil {
+				return nil, err
+			}
+			if mapper != nil {
+				p.logger.Infof("application %s maps roles from group names", app.ID)
+				out.mappers = append(out.mappers, mapper)
+				continue
+			}
+
+			groupQuery := url.Values{}
+			if p.cfg.BatchSize > 0 {
+				groupQuery.Set("limit", strconv.Itoa(p.cfg.BatchSize))
+			}
+			for {
+				batch, h, err := okta.GetAppGroupAssignments(ctx, p.client, p.cfg.OktaDomain, p.getAuthToken(), app.ID, groupQuery, p.lim, p.logger)
+				if err != nil {
+					return nil, fmt.Errorf("failed to list group assignments for application %s: %w", app.ID, err)
+				}
+				for _, a := range batch {
+					out.byGroupID[a.ID] = append(out.byGroupID[a.ID], okta.AppAssignment{
+						AppID:    app.ID,
+						AppName:  app.Name,
+						AppLabel: app.Label,
+						Profile:  a.Profile,
+						Roles:    okta.NormalizeSAMLRoles(a.Profile),
+					})
+				}
+
+				next, err := okta.Next(h)
+				if err != nil {
+					if err == io.EOF {
+						break
+					}
+					return nil, err
+				}
+				groupQuery = next
+			}
+		}
+	}
+
+	return out, nil
+}
+
+// groupAppRoles holds the result of reading the configured applications. The
+// two fields are the two ways an application can express what it grants a
+// group: byGroupID for applications that store roles on the assignment, and
+// mappers for those that derive them from the group's name.
+type groupAppRoles struct {
+	byGroupID map[string][]okta.AppAssignment
+	mappers   []*okta.GroupRoleMapper
+}
+
+// forGroup returns everything the configured applications grant one group.
+func (g *groupAppRoles) forGroup(id, name string) []okta.AppAssignment {
+	if g == nil {
+		return nil
+	}
+	assignments := g.byGroupID[id]
+	for _, m := range g.mappers {
+		if a := m.Assignment(name); a != nil {
+			assignments = append(assignments, *a)
+		}
+	}
+	return assignments
+}
+
 func cloneURLValues(a url.Values) url.Values {
 	b := make(url.Values, len(a))
 	for k, v := range a {
@@ -801,7 +1028,7 @@ func cloneURLValues(a url.Values) url.Values {
 }
 
 type entity interface {
-	*User | *Device | okta.User
+	*User | *Device | *Group | okta.User
 }
 
 // publishMarker will publish a write marker document using the given beat.Client.
@@ -892,6 +1119,36 @@ func (p *oktaInput) publishDevice(d *Device, state *stateStore, inputID string, 
 	tracker.Add()
 
 	p.logger.Debugf("Publishing device %q", d.ID)
+
+	client.Publish(event)
+}
+
+// publishGroup will publish a group document using the given beat.Client.
+func (p *oktaInput) publishGroup(g *Group, state *stateStore, inputID string, client beat.Client, tracker *kvstore.TxTracker) {
+	groupDoc := mapstr.M{}
+
+	_, _ = groupDoc.Put("okta", g.Group)
+	_, _ = groupDoc.Put("labels.identity_source", inputID)
+	_, _ = groupDoc.Put("group.id", g.ID)
+	_, _ = groupDoc.Put("app_assignments", g.AppAssignments)
+
+	switch g.State {
+	case Deleted:
+		_, _ = groupDoc.Put("event.action", "group-deleted")
+	case Discovered:
+		_, _ = groupDoc.Put("event.action", "group-discovered")
+	case Modified:
+		_, _ = groupDoc.Put("event.action", "group-modified")
+	}
+
+	event := beat.Event{
+		Timestamp: time.Now(),
+		Fields:    groupDoc,
+		Private:   tracker,
+	}
+	tracker.Add()
+
+	p.logger.Debugf("Publishing group %q", g.ID)
 
 	client.Publish(event)
 }
