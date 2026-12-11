@@ -19,6 +19,7 @@ package file
 
 import (
 	"os"
+	"path/filepath"
 
 	"github.com/elastic/beats/v7/pkg/logp"
 )
@@ -33,4 +34,66 @@ func IsSameFile(path string, info os.FileInfo, logger *logp.Logger) bool {
 	}
 
 	return os.SameFile(fileInfo, info)
+}
+
+// EvalSymlinkPath checks whether path or any of its ancestor components
+// is a symlink (excluding macOS top-level /var, /tmp, /etc symlinks) and,
+// if so, resolves the target path via filepath.EvalSymlinks.
+func EvalSymlinkPath(path string) (string, bool, error) {
+	cleanPath := filepath.Clean(path)
+	volLen := len(filepath.VolumeName(cleanPath))
+	cur := cleanPath
+	parent := filepath.Dir(cur)
+	isSymlink := false
+
+	for len(cur) > volLen {
+		if IsExemptSystemSymlink(cur) {
+			break
+		}
+		fi, err := os.Lstat(cur)
+		if err != nil {
+			if cur != cleanPath {
+				return evalSymlinkAncestorFallback(cleanPath, err)
+			}
+			return "", false, err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			isSymlink = true
+			break
+		}
+		if parent == cur {
+			break
+		}
+		nextParent := filepath.Dir(parent)
+		// A filesystem root ("/", "C:\", "\\server\share\", ".") cannot be a
+		// symlink, and the child Lstat above already verified it exists.
+		if nextParent == parent {
+			break
+		}
+		cur, parent = parent, nextParent
+	}
+
+	if !isSymlink {
+		return path, false, nil
+	}
+	resolved, err := EvalSymlinks(path)
+	if err != nil {
+		return "", true, err
+	}
+	return resolved, true, nil
+}
+
+// EvalSymlinks resolves symbolic links in path via filepath.EvalSymlinks,
+// falling back on Windows to handle-based kernel resolution when an ancestor
+// directory denies FILE_READ_ATTRIBUTES.
+func EvalSymlinks(path string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		cleanPath := filepath.Clean(path)
+		if resolvedFallback, _, fallbackErr := evalSymlinkAncestorFallback(cleanPath, err); fallbackErr == nil {
+			return resolvedFallback, nil
+		}
+		return "", err
+	}
+	return resolved, nil
 }
