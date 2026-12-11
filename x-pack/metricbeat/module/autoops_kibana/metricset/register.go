@@ -1,0 +1,142 @@
+// Copyright Elasticsearch B.V. and/or licensed to Elasticsearch B.V. under one
+// or more contributor license agreements. Licensed under the Elastic License;
+// you may not use this file except in compliance with the Elastic License.
+
+package metricset
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/elastic/beats/v7/metricbeat/mb"
+	"github.com/elastic/beats/v7/metricbeat/mb/parse"
+	"github.com/elastic/beats/v7/pkg/version"
+)
+
+// Spec describes a metricset of the module.
+type Spec struct {
+	Name string
+	// Floor is the first version that serves the endpoint of the metricset.
+	Floor *version.V
+	// TaskManager marks an endpoint that only a process that runs background
+	// tasks serves.
+	TaskManager bool
+	// Fetch requests the endpoint and returns the points to report, or the
+	// disposition and reason that say why there are none: a reason means failure.
+	Fetch func(ctx context.Context, m *MetricSet, info InstanceInfo) ([]Point, Disposition, Reason)
+}
+
+// Register adds the metricset of the spec to the module. A configuration that
+// names no metricset runs all of them, because Cloud may omit `metricsets`.
+func Register(spec Spec) {
+	mb.Registry.MustAddMetricSet(ModuleName, spec.Name, func(base mb.BaseMetricSet) (mb.MetricSet, error) {
+		module, ok := base.Module().(*Module)
+		if !ok {
+			return nil, fmt.Errorf("module %s is not created by the factory of the autoops_kibana package", base.Module().Name())
+		}
+		cfg := module.Config()
+		return &MetricSet{
+			BaseMetricSet: base,
+			spec:          spec,
+			module:        module,
+			state:         module.attach(base.Host()),
+			deadline:      min(cfg.Timeout, cfg.Period),
+			now:           time.Now,
+		}, nil
+	}, mb.WithHostParser(parse.URLHostParserBuilder{DefaultScheme: "http"}.Build()), mb.DefaultMetricSet())
+}
+
+// MetricSet reports once per 30 s boundary, in one event, what its Spec collects
+// from one Kibana process.
+type MetricSet struct {
+	mb.BaseMetricSet
+	spec     Spec
+	module   *Module
+	state    *HostState
+	client   *Client // of the Fetch in progress, for a Spec.Fetch to request with
+	emitter  Emitter
+	deadline time.Duration
+	now      func() time.Time
+}
+
+// Fetch emits at the first tick of each boundary and always returns nil: the
+// fault of an emission is a status point, not an error event. What runs after
+// the boundary check is guarded, the payload build included, because a point of
+// a Spec that does not fit its spec panics there; Metricbeat ends a metricset
+// that panics until the next reload.
+func (m *MetricSet) Fetch(ctx context.Context, r mb.ReporterV2) error {
+	boundary, ok := m.emitter.Due(m.now())
+	if !ok {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, m.deadline)
+	defer cancel()
+
+	err := Safe(func() error { return m.emit(r, boundary, m.points(ctx, boundary)) })
+	if errors.Is(err, ErrPanic) {
+		if m.module.limiter.Allow(ReasonPanic) {
+			m.Logger().Errorf("%s of %s: %v", m.Name(), m.Host(), err)
+		}
+		err = Safe(func() error {
+			return m.emit(r, boundary, []Point{StatusPoint(m.Name(), DispositionObservationUnavailable, ReasonPanic)})
+		})
+	}
+	if err != nil {
+		m.Logger().Errorf("%s of %s: %v", m.Name(), m.Host(), err)
+	}
+	return nil
+}
+
+// emit reports the points in one event stamped with the boundary.
+func (m *MetricSet) emit(r mb.ReporterV2, boundary time.Time, pts []Point) error {
+	payload, err := Build(m.state.Resource(m.Host(), m.module.role), m.Name(), boundary, boundary, pts)
+	if err != nil {
+		return err
+	}
+	r.Event(NewEvent(boundary, payload))
+	return nil
+}
+
+// Close lets the module know; the last metricset of the module closes its clients.
+func (m *MetricSet) Close() error {
+	m.module.release()
+	return nil
+}
+
+// points returns what the metricset emits at the boundary: the points of its
+// endpoint, or the one status point that says why there are none.
+func (m *MetricSet) points(ctx context.Context, boundary time.Time) []Point {
+	pts, d, r := m.collect(ctx, boundary)
+	if r == "" {
+		return pts
+	}
+	if m.module.limiter.Allow(r) {
+		m.Logger().Warnf("%s of %s reports %s: %s", m.Name(), m.Host(), d, r)
+	}
+	return []Point{StatusPoint(m.Name(), d, r)}
+}
+
+func (m *MetricSet) collect(ctx context.Context, boundary time.Time) ([]Point, Disposition, Reason) {
+	if m.spec.TaskManager && m.module.role == RoleUI {
+		return nil, DispositionRoleNotApplicable, m.module.roleSource
+	}
+
+	var err error
+	if m.client, err = m.module.client(m.HostData(), m.Logger()); err != nil {
+		d, r := Classify(err, 0)
+		return nil, d, r
+	}
+	info, err := m.state.Identity(ctx, m.client, boundary)
+	if err != nil {
+		// Identity only fails with an IdentityError.
+		var failure *IdentityError
+		errors.As(err, &failure)
+		return nil, failure.Disposition, failure.Reason
+	}
+	if info.Version.LessThanMajorMinor(m.spec.Floor) {
+		return nil, DispositionUnsupportedVersion, ReasonVersionBelowFloor
+	}
+	return m.spec.Fetch(ctx, m, info)
+}

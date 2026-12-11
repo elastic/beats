@@ -1,0 +1,9 @@
+kind: feature
+summary: Register the `autoops_kibana` Metricbeat module and the fetch pipeline of its metricsets.
+description: |
+  Registers the `autoops_kibana` module, a beta module for the Elastic AutoOps service, and adds
+  the pipeline every metricset of the module shares: one emission per 30 second boundary, the
+  identity request shared per Kibana host and port, the version and role checks, and a status
+  metric that says why a metricset could not collect. The module has no metricset yet, so this
+  change has no effect on a running Metricbeat.
+component: metricbeat
