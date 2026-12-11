@@ -152,6 +152,20 @@ func TestConfigUnpackUseCloudConnectorsCloud(t *testing.T) {
 			wantErr: "login.microsoftonline.us is a sovereign cloud Entra endpoint",
 		},
 		{
+			name:    "rejects the US Government cloud with the public Entra endpoint",
+			values:  map[string]any{"use_cloud_connectors": true, "resource_manager_endpoint": "https://management.usgovcloudapi.net/", "active_directory_endpoint": "https://login.microsoftonline.com/"},
+			wantErr: "https://management.usgovcloudapi.net/ is a sovereign cloud resource manager endpoint",
+		},
+		{
+			name:    "rejects the China cloud with the public Entra endpoint",
+			values:  map[string]any{"use_cloud_connectors": true, "resource_manager_endpoint": "https://management.chinacloudapi.cn/", "active_directory_endpoint": "https://login.microsoftonline.com/"},
+			wantErr: "https://management.chinacloudapi.cn/ is a sovereign cloud resource manager endpoint",
+		},
+		{
+			name:   "accepts a custom resource manager endpoint with the public Entra endpoint",
+			values: map[string]any{"use_cloud_connectors": true, "resource_manager_endpoint": "https://management.local.azurestack.external/", "active_directory_endpoint": "https://login.microsoftonline.com/"},
+		},
+		{
 			name:   "accepts the US Government cloud without use_cloud_connectors",
 			values: map[string]any{"resource_manager_endpoint": "https://management.usgovcloudapi.net/"},
 		},
