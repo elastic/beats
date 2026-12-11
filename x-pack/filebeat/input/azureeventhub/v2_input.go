@@ -109,7 +109,7 @@ func (in *eventHubInputV2) Run(
 	// When the input is initializing before attempting to connect to Azure Event Hub.
 	in.status.UpdateStatus(status.Starting, "Input starting")
 
-	ctx := v2.GoContextFromCanceler(inputContext.Cancelation)
+	ctx := inputContext.Cancelation
 
 	// Setup input metrics
 	inputMetrics := newInputMetrics(inputContext.MetricsRegistry, in.log)
@@ -721,6 +721,8 @@ func newWebSocketDialer(proxy httpcommon.HTTPClientProxySettings) func(ctx conte
 			return nil, err
 		}
 
-		return websocket.NetConn(ctx, wssConn, websocket.MessageBinary), nil
+		// NetConn uses its context for all reads and writes. The SDK's dial
+		// context can end after the handshake while the connection is in use.
+		return websocket.NetConn(context.WithoutCancel(ctx), wssConn, websocket.MessageBinary), nil
 	}
 }

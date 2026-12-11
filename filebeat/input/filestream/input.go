@@ -18,6 +18,7 @@
 package filestream
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -499,7 +500,7 @@ func initState(log *logp.Logger, c loginp.Cursor, s fileSource) state {
 // responsible for closing it.
 func (inp *filestream) buildPipeline(
 	log *logp.Logger,
-	canceler input.Canceler,
+	canceler context.Context,
 	f File,
 	encoding encoding.Encoding,
 	fs fileSource,
@@ -611,7 +612,7 @@ func (inp *filestream) openFile(
 	f, err := inp.newFile(rawFile)
 	if err != nil {
 		return nil, nil, false,
-			fmt.Errorf("failed to create a File from a os.File: %w", err)
+			fmt.Errorf("failed to create a File from an os.File: %w", err)
 	}
 
 =======
