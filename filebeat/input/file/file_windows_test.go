@@ -21,7 +21,6 @@ package file
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -230,27 +229,6 @@ func denyReadAttributesOnObject(t *testing.T, path string) {
 			nil,
 		)
 	})
-}
-
-// createDirectoryLink creates a directory symlink or falls back to an NTFS
-// directory junction ("mklink /J") when the test runs under a non-elevated
-// Windows account that lacks SeCreateSymbolicLinkPrivilege.
-func createDirectoryLink(t *testing.T, targetDir, linkDir string) {
-	t.Helper()
-
-	if err := os.Symlink(targetDir, linkDir); err == nil {
-		return
-	}
-	t.Log("Fallback to mklink")
-	out, err := exec.Command("cmd", "/c", "mklink", "/J", linkDir, targetDir).CombinedOutput()
-	require.NoError(
-		t,
-		err,
-		"must create directory junction %s -> %s: %s",
-		linkDir,
-		targetDir,
-		string(out),
-	)
 }
 
 // disableBackupPrivilegeForTest disables SeBackupPrivilege on the current
