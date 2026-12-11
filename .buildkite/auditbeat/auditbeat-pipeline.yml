@@ -288,8 +288,6 @@ steps:
           provider: "gcp"
           image: "{{matrix.image}}"
           machineType: "${GCP_DEFAULT_MACHINE_TYPE}"
-          # The integration tests load audit rules, which needs the kernel audit socket.
-          # The VM's own Auditbeat holds it, so turn that off for this step.
           disableAuditbeat: true
         artifact_paths:
           - "auditbeat/build/*.xml"
@@ -324,8 +322,6 @@ steps:
           provider: "aws"
           image: "{{matrix.image}}"
           instanceType: "${AWS_ARM_INSTANCE_TYPE}"
-          # The integration tests load audit rules, which needs the kernel audit socket.
-          # The VM's own Auditbeat holds it, so turn that off for this step.
           disableAuditbeat: true
         artifact_paths:
           - "auditbeat/build/*.xml"
