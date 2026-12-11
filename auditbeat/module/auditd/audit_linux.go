@@ -96,6 +96,10 @@ type MetricSet struct {
 		counter uint32
 	}
 	backpressureStrategy backpressureStrategy
+
+	// receiverDone is closed when the goroutine started by receiveEvents has
+	// returned. It is nil until that goroutine is started.
+	receiverDone chan struct{}
 }
 
 // New constructs a new MetricSet.
@@ -152,7 +156,13 @@ func newAuditClient(c *Config, log *logp.Logger) (*libaudit.AuditClient, error) 
 // Run initializes the audit client and receives audit messages from the
 // kernel until the reporter's done channel is closed.
 func (ms *MetricSet) Run(reporter mb.PushReporterV2) {
-	defer ms.client.Close()
+	// stop is closed when Run returns, whether the reporter is done or Run
+	// gives up early. It is what stops the receive goroutine.
+	stop := make(chan struct{})
+	defer func() {
+		close(stop)
+		ms.stopReceiver()
+	}()
 	defer ms.control.Close()
 
 	// Don't attempt to change configuration if audit rules are locked (enabled == 2).
@@ -175,7 +185,7 @@ func (ms *MetricSet) Run(reporter mb.PushReporterV2) {
 		return
 	}
 
-	out, err := ms.receiveEvents(reporter.Done())
+	out, err := ms.receiveEvents(stop)
 	if err != nil {
 		reporter.Error(err)
 		ms.log.Errorw("Failure receiving audit events", "error", err)
@@ -475,6 +485,57 @@ func newMonitorClient() (*libaudit.AuditClient, error) {
 	return libaudit.NewAuditClient(nil)
 }
 
+// receiverStopTimeout is how long stopReceiver waits for the receive goroutine
+// to stop and the data client to be closed. While the audit backlog is over
+// its limit the kernel was seen to hold the wake-up request for close to 6s
+// (kernel 7.0), so the timeout leaves room for that.
+const receiverStopTimeout = 15 * time.Second
+
+// stopReceiver waits for the receive goroutine and closes the data client.
+//
+// Closing a descriptor does not interrupt a recvfrom that is blocked on it. A
+// goroutine left in Receive when the client is closed returns only when the
+// next message arrives, and then reads from whatever the descriptor number
+// refers to by then. So the goroutine is woken and waited for first, and the
+// client is closed only once nothing reads from it.
+func (ms *MetricSet) stopReceiver() {
+	client, receiverDone := ms.client, ms.receiverDone
+	if receiverDone == nil {
+		// The receive goroutine was never started.
+		client.Close()
+		return
+	}
+
+	// One goroutine wakes the reader, waits for it and closes the client, in
+	// that order, so that the client is never used after it is closed.
+	// stopReceiver does not wait for it forever: the kernel makes a sender
+	// sleep while the audit backlog is over its limit, and a reply can be
+	// lost. The goroutine finishes on its own then. Until it does the client
+	// stays open, and a unicast client stays registered as the audit daemon:
+	// a metricset started in this process meanwhile fails to set the audit
+	// PID with EEXIST.
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		// The kernel answers a request on the socket it was sent from, with
+		// the status or, without CAP_AUDIT_CONTROL, with an error. Either
+		// makes Receive return, and the receive goroutine drops both.
+		if _, err := client.GetStatusAsync(false); err != nil {
+			ms.log.Warnw("Failure waking up the audit receive goroutine", "error", err)
+		}
+		<-receiverDone
+		client.Close()
+	}()
+
+	select {
+	case <-closed:
+	case <-time.After(receiverStopTimeout):
+		ms.log.Warn("Timed out waiting for the audit receive goroutine to stop. " +
+			"The audit data client is closed when it does and, " +
+			"with a unicast socket, keeps the audit PID until then.")
+	}
+}
+
 func (ms *MetricSet) receiveEvents(done <-chan struct{}) (<-chan []*auparse.AuditMessage, error) {
 	if err := ms.initClient(); err != nil {
 		return nil, err
@@ -497,16 +558,33 @@ func (ms *MetricSet) receiveEvents(done <-chan struct{}) (<-chan []*auparse.Audi
 	}
 	go maintain(done, reassembler)
 
+	receiverDone := make(chan struct{})
+	ms.receiverDone = receiverDone
 	go func() {
+		defer close(receiverDone)
 		defer ms.log.Debug("receiveEvents goroutine exited")
-		defer close(out)
+		// out is not closed as maintain() sends on it too and can still be doing
+		// that when this goroutine returns. Closing the channel risks a panic
+		// and since nobody waits on that, it's safe to leave it be.
 		defer reassembler.Close()
 
 		for {
+			// done is what stops this goroutine. Run closes it, and
+			// stopReceiver makes a blocked Receive return so that it gets here.
+			select {
+			case <-done:
+				return
+			default:
+			}
+
 			raw, err := ms.client.Receive(false)
 			if err != nil {
 				if errors.Is(err, syscall.EBADF) {
-					// Client has been closed.
+					// The descriptor is gone. stopReceiver closes the
+					// client only once this goroutine has returned, so
+					// this is not the way out on a normal stop. It keeps
+					// the loop from spinning if the client is closed by
+					// anything else.
 					break
 				}
 				continue
