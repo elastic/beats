@@ -142,7 +142,9 @@ func (client *Client) InitResources(fn mapResourceMetrics) error {
 }
 
 // GetMetricValues returns the metric values for the given cloud resources.
-func (client *Client) GetMetricValues(referenceTime time.Time, metrics []Metric, reporter mb.ReporterV2) []Metric {
+// It returns an error when a call to the Azure API fails; the metric values
+// collected before the failure are still returned.
+func (client *Client) GetMetricValues(referenceTime time.Time, metrics []Metric, reporter mb.ReporterV2) ([]Metric, error) {
 	var result []Metric
 
 	for _, metric := range metrics {
@@ -197,8 +199,8 @@ func (client *Client) GetMetricValues(referenceTime time.Time, metrics []Metric,
 			client.Log.Error(err)
 			reporter.Error(err)
 
-			// Skip this metric and continue with the next one.
-			break
+			// Skip the remaining metrics of this resource.
+			return result, err
 		}
 
 		// Update the metric registry with the latest timestamp and
@@ -237,7 +239,7 @@ func (client *Client) GetMetricValues(referenceTime time.Time, metrics []Metric,
 		}
 	}
 
-	return result
+	return result, nil
 }
 
 // CreateMetric function will create a client metric based on the resource and metrics configured
