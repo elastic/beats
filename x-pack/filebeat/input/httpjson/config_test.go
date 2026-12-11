@@ -480,6 +480,32 @@ func TestConfigOauth2Validation(t *testing.T) {
 			},
 		},
 		{
+			name:        "azure with use_cloud_connectors rejects a sovereign cloud scope",
+			expectedErr: "identity federation supports only the Azure public cloud, and management.usgovcloudapi.net is a sovereign cloud resource accessing 'auth.oauth2'",
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
+					"provider":                   "azure",
+					"azure.tenant_id":            "a_tenant_id",
+					"azure.use_cloud_connectors": true,
+					"client.id":                  "a_client_id",
+					"scopes":                     []string{"https://management.usgovcloudapi.net/.default"},
+				},
+			},
+		},
+		{
+			name:        "azure with use_cloud_connectors rejects a sovereign cloud resource",
+			expectedErr: "identity federation supports only the Azure public cloud, and management.chinacloudapi.cn is a sovereign cloud resource accessing 'auth.oauth2'",
+			input: map[string]any{
+				"auth.oauth2": map[string]any{ //nolint:gosec // G101: not a credential
+					"provider":                   "azure",
+					"token_url":                  "https://login.microsoftonline.com/a_tenant_id/oauth2/token",
+					"azure.resource":             "https://management.chinacloudapi.cn/",
+					"azure.use_cloud_connectors": true,
+					"client.id":                  "a_client_id",
+				},
+			},
+		},
+		{
 			name:        "azure with use_cloud_connectors rejects a secret in endpoint_params",
 			expectedErr: "endpoint_params.client_secret can't be used with azure.use_cloud_connectors accessing 'auth.oauth2'",
 			input: map[string]any{

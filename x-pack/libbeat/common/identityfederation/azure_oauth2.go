@@ -42,6 +42,25 @@ func AzureCheckPublicCloud(entraURL string) error {
 	return nil
 }
 
+// azureSovereignResourceDomains are the DNS domains of the resources (APIs) of the US Government
+// and China clouds.
+// shortcut: covers the main ARM, Graph, and Monitor domains only, extend it when a package uses another sovereign API.
+var azureSovereignResourceDomains = []string{"usgovcloudapi.net", "azure.us", "microsoft.us", "chinacloudapi.cn", "azure.cn"}
+
+// AzureCheckPublicCloudResource returns an error when resource, a scope or a token audience, is in a
+// sovereign cloud. Public cloud Entra gives no tokens for the resources of those clouds.
+func AzureCheckPublicCloudResource(resource string) error {
+	u, err := url.Parse(resource)
+	if err != nil {
+		return fmt.Errorf("parsing the Azure resource %q: %w", resource, err)
+	}
+	host := strings.ToLower(u.Hostname())
+	if slices.ContainsFunc(azureSovereignResourceDomains, func(d string) bool { return host == d || strings.HasSuffix(host, "."+d) }) {
+		return fmt.Errorf("identity federation supports only the Azure public cloud, and %s is a sovereign cloud resource", host)
+	}
+	return nil
+}
+
 // AzureNewWIIOAuth2TokenSourceFromEnv gets Entra tokens with a WII JWT as the client assertion.
 // It does not use azidentity, so it is also available in FIPS builds.
 func AzureNewWIIOAuth2TokenSourceFromEnv(ctx context.Context, tokenURL, clientID string, scopes []string, params url.Values, logger *logp.Logger) (oauth2.TokenSource, error) {

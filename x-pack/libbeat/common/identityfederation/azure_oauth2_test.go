@@ -104,3 +104,30 @@ func TestAzureCheckPublicCloud(t *testing.T) {
 		})
 	}
 }
+
+func TestAzureCheckPublicCloudResource(t *testing.T) {
+	tests := []struct {
+		resource string
+		wantErr  string
+	}{
+		{resource: ""},
+		{resource: "https://management.azure.com/.default"},
+		{resource: "https://graph.microsoft.com/.default"},
+		{resource: "api://a_client_id/.default"},
+		{resource: "00000003-0000-0000-c000-000000000000/.default"},
+		{resource: "https://management.usgovcloudapi.net/.default", wantErr: "management.usgovcloudapi.net is a sovereign cloud resource"},
+		{resource: "https://Graph.Microsoft.US/.default", wantErr: "graph.microsoft.us is a sovereign cloud resource"},
+		{resource: "https://management.chinacloudapi.cn/", wantErr: "management.chinacloudapi.cn is a sovereign cloud resource"},
+		{resource: "https://monitor.azure.cn", wantErr: "monitor.azure.cn is a sovereign cloud resource"},
+	}
+	for _, test := range tests {
+		t.Run(test.resource, func(t *testing.T) {
+			err := AzureCheckPublicCloudResource(test.resource)
+			if test.wantErr == "" {
+				assert.NoError(t, err, "expected the public cloud resource to be accepted")
+				return
+			}
+			assert.ErrorContains(t, err, test.wantErr, "expected the sovereign cloud resource to be rejected")
+		})
+	}
+}

@@ -166,6 +166,9 @@ func (conf *Config) Validate() error {
 		if base, _ := baseCloud(conf.ResourceManagerEndpoint); base.ActiveDirectoryAuthorityHost != cloud.AzurePublic.ActiveDirectoryAuthorityHost {
 			return fmt.Errorf("identity federation supports only the Azure public cloud, and %s is a sovereign cloud resource manager endpoint", conf.ResourceManagerEndpoint)
 		}
+		if err := identityfederation.AzureCheckPublicCloudResource(conf.ResourceManagerAudience); err != nil {
+			return err
+		}
 	}
 	return nil
 }

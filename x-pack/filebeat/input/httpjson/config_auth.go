@@ -501,6 +501,13 @@ func (o *oAuth2Config) validateAzureProvider() error {
 			return err
 		}
 	}
+	if o.AzureUseCloudConnectors {
+		for _, r := range append([]string{o.AzureResource}, o.Scopes...) {
+			if err := identityfederation.AzureCheckPublicCloudResource(r); err != nil {
+				return err
+			}
+		}
+	}
 
 	return nil
 }
