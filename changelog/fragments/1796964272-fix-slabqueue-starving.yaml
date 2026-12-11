@@ -19,17 +19,11 @@ summary: Stop a slow or stalled output from starving other receivers that share 
 # Long description; in case the summary is not enough to describe the change
 # this field accommodate a description without length limits.
 description: |
-  Receivers in shared mode draw events from one process-wide slab queue pool, so
-  an output that stopped acknowledging kept its slots and left receivers on
-  healthy outputs waiting, in the worst case for as long as the output stayed
-  stuck. Slots held by batches already handed to an output are now handed back
-  when a producer has waited 500ms or the batch is older than the output's
-  learned acknowledgement time, and a queue whose output has stopped
-  acknowledging cannot publish new events until it recovers. No events are lost:
-  the output keeps its batch and acknowledges it normally. While an output is
-  stuck or slow, the events queued can reach about twice the pool size. The new
-  metrics queue.overflow.events, queue.overflow.released_batches and
-  queue.blocked_queues report this.
+  A stalled or slow output no longer leaves receivers on other outputs waiting for
+  slots in the shared queue pool. Slots held by batches already handed to an output
+  are released early once they are older than its learned ack time, or older than
+  500ms when a producer is waiting, whichever is shorter. Queued events can reach
+  about twice the pool size meanwhile; see queue.overflow.events.
 
 # REQUIRED for breaking-change, deprecation, known-issue
 # impact:
