@@ -1,0 +1,3 @@
+The `kibana_stats` metricset reports the status levels, memory, event loop, CPU load and HTTP
+request statistics of a Kibana process. It reads `GET /api/stats?extended=true&exclude_usage=true`
+and the status levels of the `GET /api/status` request that every metricset of the module shares.

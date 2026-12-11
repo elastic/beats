@@ -1,0 +1,9 @@
+kind: feature
+summary: Add the `kibana_stats` metricset of the `autoops_kibana` Metricbeat module and package the module.
+description: |
+  Adds the `kibana_stats` metricset to the beta `autoops_kibana` module for the Elastic AutoOps
+  service. Every 30 seconds it reports the status levels, memory, event loop, CPU load and HTTP
+  request statistics of a Kibana process as one OTLP metrics payload in `autoops_kibana.otlp`, or a
+  status metric that says why it could not. The module ships with its configuration, fields and
+  documentation, and is disabled by default.
+component: metricbeat
