@@ -1,0 +1,174 @@
+---
+# Opens one pull request per active branch that updates the OpenTelemetry
+# Collector dependencies to the latest upstream release. Each branch is bumped
+# on its own instead of backporting a main bump, because backports of these
+# updates conflict on go.mod, go.sum and NOTICE.txt.
+#
+# Pull requests are opened with an ephemeral GitHub App token rather than
+# GITHUB_TOKEN, because pull requests created with GITHUB_TOKEN do not trigger
+# pull_request workflows such as golangci-lint. The token is granted by the
+# token-policy-cb50e9d6f92a TokenPolicy in elastic/catalog-info, bound to this
+# workflow file.
+name: bump-otel
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "OpenTelemetry Collector release tag, e.g. v0.167.0. Defaults to the latest release."
+        required: false
+        type: string
+  schedule:
+    # Daily, so that a new upstream release is picked up within a day.
+    - cron: "0 6 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+
+env:
+  JOB_URL: "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+jobs:
+  filter:
+    # Forks lack the token policy, so scheduled runs there would only fail.
+    # bump needs filter, so it is skipped too.
+    if: github.repository == 'elastic/beats'
+    runs-on: ubuntu-slim
+    timeout-minutes: 1
+    outputs:
+      matrix: ${{ steps.generator.outputs.matrix }}
+    permissions:
+      contents: read
+    steps:
+      - id: generator
+        uses: elastic/oblt-actions/elastic/active-branches@v1
+        with:
+          filter-branches: true
+
+  bump:
+    permissions:
+      contents: read
+      pull-requests: read
+      # OIDC for create-token. Writes use the ephemeral token, not GITHUB_TOKEN.
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    needs:
+      - filter
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.filter.outputs.matrix) }}
+    env:
+      BRANCH: ${{ matrix.branch }}
+      PR_BRANCH: bump-otel-${{ matrix.branch }}
+      BOT_NAME: github-actions[bot]
+      BOT_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+    steps:
+      # The workflow force-pushes its pull request branch on every run. Once
+      # someone pushes a fix to that branch, leave it alone so the fix is kept.
+      - name: Check for manual changes to an open pull request
+        id: guard
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$PR_BRANCH" --base "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          others=0
+          if [ -n "$pr" ]; then
+            others=$(gh pr view "$pr" --repo "$GITHUB_REPOSITORY" --json commits \
+              --jq "[.commits[].authors[].email | select(. != \"$BOT_EMAIL\")] | length")
+          fi
+          if [ "$others" != "0" ]; then
+            echo "::notice::Pull request #$pr has commits by other authors, not updating it."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The bump tool is taken from the workflow's own ref, so release branches
+      # do not need a copy of it.
+      - name: Check out the bump tool
+        if: steps.guard.outputs.skip == 'false'
+        uses: actions/checkout@v7
+        with:
+          path: tooling
+          persist-credentials: false
+          sparse-checkout: |
+            go.mod
+            go.sum
+            dev-tools/cmd/bump_otel
+          sparse-checkout-cone-mode: false
+
+      - name: Check out ${{ matrix.branch }}
+        if: steps.guard.outputs.skip == 'false'
+        uses: actions/checkout@v7
+        with:
+          path: beats
+          ref: ${{ matrix.branch }}
+
+      - uses: actions/setup-go@v7
+        if: steps.guard.outputs.skip == 'false'
+        with:
+          go-version-file: beats/.go-version
+          cache-dependency-path: beats/go.sum
+
+      - name: Update OpenTelemetry Collector dependencies
+        id: bump
+        if: steps.guard.outputs.skip == 'false'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE: ${{ inputs.release }}
+        run: |
+          go -C tooling build -o "$RUNNER_TEMP/bump-otel" ./dev-tools/cmd/bump_otel
+          cd beats
+          "$RUNNER_TEMP/bump-otel" -release "$RELEASE" -summary "$RUNNER_TEMP/summary.md"
+
+      - name: Update NOTICE.txt
+        if: steps.bump.outputs.changed == 'true'
+        run: make -C beats notice
+
+      - name: Write pull request description
+        if: steps.bump.outputs.changed == 'true'
+        run: |
+          {
+            cat "$RUNNER_TEMP/summary.md"
+            echo
+            echo "Created by the [bump-otel]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/main/.github/workflows/bump-otel.yml) workflow ([run]($JOB_URL)). Every active branch gets its own pull request, so do not backport this one."
+            echo
+            echo "The workflow updates this pull request daily until it is merged. If you push a commit to fix it, the workflow stops updating it."
+          } > "$RUNNER_TEMP/body.md"
+
+      - name: Create ephemeral GitHub token
+        id: github-token
+        if: steps.bump.outputs.changed == 'true'
+        uses: elastic/oblt-actions/github/create-token@v1
+
+      - name: Create or update pull request
+        if: steps.bump.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          path: beats
+          token: ${{ steps.github-token.outputs.token }}
+          author: ${{ env.BOT_NAME }} <${{ env.BOT_EMAIL }}>
+          committer: ${{ env.BOT_NAME }} <${{ env.BOT_EMAIL }}>
+          commit-message: "[${{ matrix.branch }}][Automation] Update OTel Collector to ${{ steps.bump.outputs.core_stable }}/${{ steps.bump.outputs.core_beta }}"
+          title: "[${{ matrix.branch }}][Automation] Update OTel Collector to ${{ steps.bump.outputs.core_stable }}/${{ steps.bump.outputs.core_beta }}"
+          body-path: ${{ runner.temp }}/body.md
+          branch: ${{ env.PR_BRANCH }}
+          base: ${{ matrix.branch }}
+          delete-branch: true
+          labels: |
+            automation
+            dependencies
+            skip-changelog
+            backport-skip
+            Team:Elastic-Agent-Data-Plane
+
+      - if: ${{ failure() }}
+        uses: elastic/oblt-actions/slack/send@v1
+        with:
+          bot-token: ${{ secrets.SLACK_BOT_TOKEN }}
+          channel-id: "#ingest-notifications"
+          message: ":traffic_cone: OTel Collector bump failed for `${{ github.repository }}`[${{ matrix.branch }}], please look what's going on <${{ env.JOB_URL }}|here>"
