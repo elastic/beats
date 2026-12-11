@@ -21,6 +21,7 @@ package file
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -89,11 +90,7 @@ func TestEvalSymlinkPathWithRestrictedAncestorDACL(t *testing.T) {
 		"must create parent directory for symlink",
 	)
 	linkDir := filepath.Join(parentDir, "link-dir")
-	require.NoError(
-		t,
-		os.Symlink(targetDir, linkDir),
-		"must create directory symlink",
-	)
+	createDirectoryLink(t, targetDir, linkDir)
 	fileViaLink := filepath.Join(
 		linkDir,
 		"restricted-subdir",
@@ -235,6 +232,27 @@ func denyReadAttributesOnObject(t *testing.T, path string) {
 	})
 }
 
+// createDirectoryLink creates a directory symlink or falls back to an NTFS
+// directory junction ("mklink /J") when the test runs under a non-elevated
+// Windows account that lacks SeCreateSymbolicLinkPrivilege.
+func createDirectoryLink(t *testing.T, targetDir, linkDir string) {
+	t.Helper()
+
+	if err := os.Symlink(targetDir, linkDir); err == nil {
+		return
+	}
+	t.Log("Fallback to mklink")
+	out, err := exec.Command("cmd", "/c", "mklink", "/J", linkDir, targetDir).CombinedOutput()
+	require.NoError(
+		t,
+		err,
+		"must create directory junction %s -> %s: %s",
+		linkDir,
+		targetDir,
+		string(out),
+	)
+}
+
 // disableBackupPrivilegeForTest disables SeBackupPrivilege on the current
 // process token for the duration of the test so DACLs are enforced even when
 // tests run inside an elevated WinRM/CI shell that enables SeBackupPrivilege.
@@ -356,11 +374,7 @@ func TestEvalSymlinkAncestorFallback(t *testing.T) {
 
 	t.Run("file under symlinked ancestor with simulated permission error", func(t *testing.T) {
 		linkDir := filepath.Join(base, "link-dir")
-		require.NoError(
-			t,
-			os.Symlink(subDir, linkDir),
-			"must create directory symlink",
-		)
+		createDirectoryLink(t, subDir, linkDir)
 		viaLink := filepath.Join(linkDir, "app.log")
 
 		resolved, isSymlink, err := evalSymlinkAncestorFallback(viaLink, os.ErrPermission)
