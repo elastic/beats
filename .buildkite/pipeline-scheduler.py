@@ -18,6 +18,7 @@ import os
 import sys
 import time
 import typing
+import urllib.error
 import urllib.request
 from ruamel.yaml import YAML
 
@@ -27,10 +28,6 @@ ACTIVE_BRANCHES_URL = "https://storage.googleapis.com/artifacts-api/snapshots/br
 
 class InputError(Exception):
     """ Exception raised for input errors """
-
-
-class UrlOpenError(Exception):
-    """ Exception raised when hitting errors retrieving content from a URL """
 
 
 def fail_with_error(msg):
@@ -58,7 +55,7 @@ def get_json_with_retries(uri, retries=3, delay=5) -> typing.Dict:
             with urllib.request.urlopen(uri) as response:
                 data = response.read().decode('utf-8')
                 return json.loads(data)
-        except UrlOpenError as e:
+        except urllib.error.URLError as e:  # also covers its subclass HTTPError
             print(f"Error: [{e}] when downloading from [{uri}]")
             print(f"Retrying in {delay} seconds ...")
             time.sleep(delay)
