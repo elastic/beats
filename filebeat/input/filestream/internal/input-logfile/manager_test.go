@@ -18,7 +18,6 @@
 package input_logfile
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"strings"
@@ -28,14 +27,13 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
 
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/statestore"
 	"github.com/elastic/beats/v7/libbeat/statestore/storetest"
 	"github.com/elastic/beats/v7/pkg/config"
 	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
 
 const testPluginName = "my_test_plugin"
@@ -195,7 +193,7 @@ func TestInputManager_Create(t *testing.T) {
 			testStore, err := storeReg.Get("test")
 			require.NoError(t, err)
 
-			log, buff := newBufferLogger()
+			log, logs := logptest.NewTestingLoggerWithObserver(t, "")
 
 			cim := &InputManager{
 				Logger:     log,
@@ -219,10 +217,8 @@ func TestInputManager_Create(t *testing.T) {
 			err = cim.Delete(cfg)
 			require.NoError(t, err)
 
-			assert.NotContains(t, buff.String(),
-				"filestream input with ID")
-			assert.NotContains(t, buff.String(),
-				"already exists")
+			assert.Empty(t, logs.FilterMessageSnippet("filestream input with ID").All())
+			assert.Empty(t, logs.FilterMessageSnippet("already exists").All())
 		})
 
 	t.Run("does not start an input with duplicated ID", func(t *testing.T) {
@@ -240,7 +236,7 @@ func TestInputManager_Create(t *testing.T) {
 				testStore, err := storeReg.Get("test")
 				require.NoError(t, err)
 
-				log, buff := newBufferLogger()
+				log, logs := logptest.NewTestingLoggerWithObserver(t, "")
 
 				cim := &InputManager{
 					Logger:     log,
@@ -275,10 +271,9 @@ paths:
 				_, err = cim.Create(cfg2)
 				require.Error(t, err, "filestream should not have created an input with a duplicated ID")
 
-				logs := buff.String()
 				// Assert the logs contain the correct log message
-				assert.Contains(t, logs,
-					fmt.Sprintf("filestream input ID '%s' is duplicated:", tc.id))
+				assert.NotEmpty(t, logs.FilterMessageSnippet(
+					fmt.Sprintf("filestream input ID '%s' is duplicated:", tc.id)).All())
 
 				// Assert the error contains the correct text
 				assert.Contains(t, err.Error(),
@@ -292,7 +287,7 @@ paths:
 		testStore, err := storeReg.Get("test")
 		require.NoError(t, err)
 
-		log, _ := newBufferLogger()
+		log := logptest.NewTestingLogger(t, "")
 
 		cim := &InputManager{
 			Logger:     log,
@@ -391,7 +386,7 @@ paths:
 		testStore, err := storeReg.Get("test")
 		require.NoError(t, err)
 
-		log, buff := newBufferLogger()
+		log, logs := logptest.NewTestingLoggerWithObserver(t, "")
 
 		cim := &InputManager{
 			Logger:     log,
@@ -426,12 +421,11 @@ paths:
 		_, err = cim.Create(cfg2)
 		require.NoError(t, err, "filestream should not have created an input with a duplicated ID")
 
-		logs := buff.String()
 		// Assert the logs contain the correct log message
-		assert.Contains(t, logs,
+		assert.NotEmpty(t, logs.FilterMessageSnippet(
 			"filestream input with ID 'duplicated-id' already exists, this "+
 				"will lead to data duplication, please use a different ID. Metrics "+
-				"collection has been disabled on this input.",
+				"collection has been disabled on this input."),
 			"did not find the expected message about the duplicated input ID")
 	})
 }
@@ -523,7 +517,7 @@ func TestInputManager_Create_BackoffConfig(t *testing.T) {
 		storeReg := statestore.NewRegistry(storetest.NewMemoryStoreBackend())
 		testStore, err := storeReg.Get("test")
 		require.NoError(t, err)
-		log, _ := newBufferLogger()
+		log := logptest.NewTestingLogger(t, "")
 		manager := &InputManager{
 			Logger:     log,
 			StateStore: testStateStore{Store: testStore},
@@ -582,7 +576,7 @@ func TestInputManager_Create_StateCheckInterval(t *testing.T) {
 		storeReg := statestore.NewRegistry(storetest.NewMemoryStoreBackend())
 		testStore, err := storeReg.Get("test")
 		require.NoError(t, err)
-		log, _ := newBufferLogger()
+		log := logptest.NewTestingLogger(t, "")
 		manager := &InputManager{
 			Logger:     log,
 			StateStore: testStateStore{Store: testStore},
@@ -627,17 +621,6 @@ close.on_state_change.check_interval: 20s
 		require.True(t, ok)
 		assert.Equal(t, 20*time.Second, mi.stateCheckInterval)
 	})
-}
-
-func newBufferLogger() (*logp.Logger, *bytes.Buffer) {
-	buf := &bytes.Buffer{}
-	encoderConfig := zap.NewProductionEncoderConfig()
-	encoder := zapcore.NewJSONEncoder(encoderConfig)
-	writeSyncer := zapcore.Lock(zapcore.AddSync(buf))
-	log := logp.NewLogger("", zap.WrapCore(func(_ zapcore.Core) zapcore.Core { //nolint:forbidigo // test helper builds a buffer-backed logger to assert on emitted logs
-		return zapcore.NewCore(encoder, writeSyncer, zapcore.DebugLevel)
-	}))
-	return log, buf
 }
 
 func TestTakeOverConfigUnpack(t *testing.T) {
