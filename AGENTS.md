@@ -54,11 +54,11 @@ go test -v -race -run TestName -tags integration ./path/to/package/...
 
 ```bash
 DEV=true mage build
-./filebeat -e --strict.perms=false -c filebeat.yml -path.home=<temp_dir>
+./filebeat -e --strict.perms=false -c filebeat.yml --path.home=<temp_dir>
 ```
 
 Always pass `--strict.perms=false` during development — it disables strict config
-file permission checks. Set `-path.home` to a temporary directory to avoid
+file permission checks. Set `--path.home` to a temporary directory to avoid
 writing data/logs into the source tree.
 
 ### Pre-Push Check
