@@ -82,6 +82,7 @@ require (
 	github.com/dop251/goja_nodejs v0.0.0-20171011081505-adff31b136e6
 	github.com/dustin/go-humanize v1.0.1
 	github.com/eapache/go-resiliency v1.7.0
+	github.com/ebitengine/purego v0.11.2
 	github.com/eclipse/paho.mqtt.golang v1.5.1
 	github.com/elastic/bayeux v1.0.5
 	github.com/elastic/elastic-agent-client/v7 v7.20.0
@@ -99,7 +100,7 @@ require (
 	github.com/elastic/go-seccomp-bpf v1.6.0
 	github.com/elastic/go-sfdc v0.0.0-20260504130806-a46e22d049d9
 	github.com/elastic/go-structform v0.0.12
-	github.com/elastic/go-sysinfo v1.15.5
+	github.com/elastic/go-sysinfo v1.16.0
 	github.com/elastic/go-ucfg v0.9.3
 	github.com/elastic/go-windows v1.0.2
 	github.com/elastic/gokrb5/v8 v8.0.0-20251105095404-23cc45e6a102
@@ -356,7 +357,6 @@ require (
 	github.com/docker/go-metrics v0.0.1 // indirect
 	github.com/eapache/go-xerial-snappy v0.0.0-20230731223053-c322873962e3 // indirect
 	github.com/eapache/queue v1.1.0 // indirect
-	github.com/ebitengine/purego v0.11.2 // indirect
 	github.com/elastic/elastic-agent-libs v0.7.2 // indirect
 	github.com/elastic/go-docappender/v2 v2.15.0 // indirect
 	github.com/elazarl/goproxy/ext v0.0.0-20240909085733-6741dbfc16a1 // indirect
