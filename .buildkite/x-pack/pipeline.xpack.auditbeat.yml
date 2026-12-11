@@ -103,6 +103,9 @@ steps:
           provider: "gcp"
           image: "${IMAGE_UBUNTU_X86_64}"
           machineType: "${GCP_DEFAULT_MACHINE_TYPE}"
+          # `mage test` runs the integration tests in a privileged container with host
+          # audit access, so keep the VM's own Auditbeat out of the way.
+          disableAuditbeat: true
         artifact_paths:
           - "x-pack/auditbeat/build/*.xml"
           - "x-pack/auditbeat/build/*.json"
