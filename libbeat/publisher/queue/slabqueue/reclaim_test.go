@@ -148,3 +148,44 @@ func TestLatencyEstimatorLearns(t *testing.T) {
 	rto2, _ := e.timeout()
 	assert.Greater(t, rto2, rto, "a late completion raises the estimate")
 }
+
+// A producer starved by another queue's slow (not stalled) output must not wait
+// for that output's learned latency: after the starvation wait it is given the
+// slots of batches that are merely old.
+func TestStarvedProducerGetsSlotsFromOldBatches(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		starveAfter time.Duration
+		wantWait    bool
+	}{
+		{"starvation rule on", 100 * time.Millisecond, true},
+		{"starvation rule off", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prev := reclaimDefaults
+			reclaimDefaults.mode = reclaimLearned
+			reclaimDefaults.unknownAge = time.Hour // as if the latency learned is huge
+			reclaimDefaults.starveAfter = tc.starveAfter
+			t.Cleanup(func() { reclaimDefaults = prev })
+
+			pool, _, healthy, batches, acked := stalledPool(t, 400)
+			ph := healthy.Producer(queue.ProducerConfig{})
+			ctx, cancel := context.WithTimeout(context.Background(), 700*time.Millisecond)
+			defer cancel()
+			start := time.Now()
+			_, err := ph.PublishContext(ctx, 1)
+			if tc.wantWait {
+				require.NoError(t, err, "starved producer must get a slot")
+				assert.GreaterOrEqual(t, time.Since(start), 90*time.Millisecond, "it should wait out the starvation period first")
+				assert.Greater(t, OverflowNow(pool), int64(0), "slots were handed back")
+			} else {
+				assert.ErrorIs(t, err, context.DeadlineExceeded, "without the rule the batches are not stale yet")
+			}
+			for _, b := range batches {
+				b.Done()
+			}
+			assert.Equal(t, int64(400), acked.Load(), "every event is still acknowledged once")
+			assert.Equal(t, int64(0), OverflowNow(pool), "overflow returns to zero")
+		})
+	}
+}

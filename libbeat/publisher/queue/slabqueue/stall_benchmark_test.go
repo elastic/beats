@@ -96,12 +96,15 @@ func BenchmarkStallAfterLearning(b *testing.B) {
 	}
 }
 
-// stallModes are the protections compared by the stall benchmarks.
-var stallModes = []string{"unprotected", "adaptive-freeze", "early-fixed-250ms", "early-fixed-2s", "early-learned"}
+// stallModes are the protections compared by the stall benchmarks. All but
+// early+starve run with the starvation rule off, so each row isolates one
+// mechanism.
+var stallModes = []string{"unprotected", "adaptive-freeze", "early-fixed-250ms", "early-fixed-2s", "early-learned", "early+starve"}
 
 // applyMode configures the package for a mode and returns a function undoing it.
 func applyMode(mode string) func() {
 	var undo []func()
+	undo = append(undo, slabqueue.SetTuningForTest(slabqueue.Tuning{StarveAfter: -1}))
 	switch mode {
 	case "unprotected", "adaptive-freeze":
 		undo = append(undo, slabqueue.SetReclaimForTest(slabqueue.ReclaimOff, 0, 0))
@@ -111,10 +114,12 @@ func applyMode(mode string) func() {
 		undo = append(undo, slabqueue.SetReclaimForTest(slabqueue.ReclaimFixed, 2*time.Second, 0))
 	case "early-learned":
 		undo = append(undo, slabqueue.SetReclaimForTest(slabqueue.ReclaimLearned, 0, 0))
+	case "early+starve":
+		undo = append(undo, slabqueue.SetTuningForTest(slabqueue.Tuning{EarlyRelease: true}))
 	}
 	return func() {
-		for _, f := range undo {
-			f()
+		for i := len(undo) - 1; i >= 0; i-- {
+			undo[i]()
 		}
 	}
 }
@@ -569,7 +574,7 @@ func BenchmarkStallRealisticTiming(b *testing.B) {
 // many batches early release gave back, and how much logs drained.
 func BenchmarkSlowButAliveOutput(b *testing.B) {
 	for _, drain := range []int{500, 2000, 8000, 32000} {
-		for _, mode := range []string{"unprotected", "early-learned"} {
+		for _, mode := range []string{"unprotected", "early-learned", "early+starve"} {
 			b.Run(fmt.Sprintf("drain=%dev/s/%s", drain, mode), func(b *testing.B) {
 				defer applyMode(mode)()
 				var sum [4]float64
@@ -625,9 +630,13 @@ func runSlowAlive(b *testing.B, drainRate int) [4]float64 {
 		receivers   = 12
 		burstEvents = 300
 		period      = 500 * time.Millisecond
-		warmup      = 3 * time.Second
 		measure     = 8 * time.Second
 	)
+	// The queue learns its rate from a few acknowledged batches, and the backlog
+	// that built up before then has to drain at that rate: allow for both, so
+	// the measurement is of steady state. (Cold start is a limitation, not what
+	// this benchmark is about.)
+	warmup := max(3*time.Second, time.Duration((1.3*poolEvents+4*1600)/float64(drainRate)*float64(time.Second)))
 	pool := slabqueue.NewPool[benchEvent](slabqueue.Settings{Events: poolEvents}, nil)
 	defer pool.Shutdown()
 	queues := make([]*slabqueue.Queue[benchEvent], receivers)
@@ -704,4 +713,85 @@ func runSlowAlive(b *testing.B, drainRate int) [4]float64 {
 		float64(rb),
 		acked / measure.Seconds(),
 	}
+}
+
+// BenchmarkHighLatencyHealthyOutput checks that the backlog cap does not
+// throttle an output that is healthy but slow to acknowledge. Sustaining a rate
+// R needs R x latency events in flight, so an output whose acknowledgements take
+// seconds (a large exporter flush interval, a slow bulk request) needs a big
+// share of the pool. Batches complete concurrently, as the otel output does, so
+// the output itself is never the bottleneck: throughput is pool / latency.
+//
+// A second queue is connected but silent, so the cap is in force. Reported:
+// events/s through the output against what an uncapped pool allows.
+func BenchmarkHighLatencyHealthyOutput(b *testing.B) {
+	for _, lat := range []time.Duration{100 * time.Millisecond, time.Second, 3 * time.Second} {
+		for _, mode := range []string{"unprotected", "early+starve"} {
+			b.Run(fmt.Sprintf("latency=%s/%s", lat, mode), func(b *testing.B) {
+				defer applyMode(mode)()
+				var sum float64
+				for range b.N {
+					sum += runHighLatency(b, lat)
+				}
+				b.ReportMetric(sum/float64(b.N), "events/s")
+			})
+		}
+	}
+}
+
+func runHighLatency(b *testing.B, latency time.Duration) float64 {
+	b.Helper()
+	const (
+		poolEvents = 6400
+		warmup     = 10 * time.Second
+		measure    = 10 * time.Second
+	)
+	pool := slabqueue.NewPool[benchEvent](slabqueue.Settings{Events: poolEvents}, nil)
+	defer pool.Shutdown()
+	q, silent := pool.Connect(), pool.Connect()
+	q.SetTarget(poolEvents)
+	silent.SetTarget(poolEvents)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	var acked atomic.Int64
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for {
+			batch, err := q.Get(1600)
+			if err != nil {
+				return
+			}
+			n := int64(batch.Count())
+			batch.FreeEntries()
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				time.Sleep(latency)
+				batch.Done()
+				acked.Add(n)
+			}()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		prod := q.Producer(queue.ProducerConfig{}).(interface {
+			PublishContext(context.Context, benchEvent) (queue.EntryID, error)
+		})
+		for ctx.Err() == nil {
+			_, _ = prod.PublishContext(ctx, benchEvent{})
+		}
+	}()
+
+	time.Sleep(warmup)
+	start := acked.Load()
+	t0 := time.Now()
+	time.Sleep(measure)
+	rate := float64(acked.Load()-start) / time.Since(t0).Seconds()
+	cancel()
+	_ = q.Close(true)
+	_ = silent.Close(true)
+	wg.Wait()
+	return rate
 }

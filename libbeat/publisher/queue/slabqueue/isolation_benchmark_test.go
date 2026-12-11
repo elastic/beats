@@ -305,3 +305,38 @@ func runFanout(b *testing.B, topo string, n, poolEvents int, window time.Duratio
 	}
 	return total, minRecv
 }
+
+// BenchmarkOutputIsolationSlowLong is the slow=20ms case of
+// BenchmarkOutputIsolation over a longer window, comparing the shared pool with
+// and without the starvation rule against the alone and isolated references.
+func BenchmarkOutputIsolationSlowLong(b *testing.B) {
+	const (
+		poolEvents = 4096
+		window     = 4 * time.Second
+		delay      = 20 * time.Millisecond
+	)
+	for _, tc := range []struct {
+		name, topo string
+		tuning     slabqueue.Tuning
+	}{
+		{"alone", "alone", slabqueue.Tuning{}},
+		{"shared-nostarve", "shared", slabqueue.Tuning{EarlyRelease: true, StarveAfter: -1}},
+		{"shared-starve", "shared", slabqueue.Tuning{EarlyRelease: true}},
+		{"isolated", "isolated", slabqueue.Tuning{}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			defer slabqueue.SetTuningForTest(tc.tuning)()
+			var healthyTotal, lateTotal, slowTotal int64
+			for range b.N {
+				h, l, s := runIsolation(b, tc.topo, poolEvents, window, delay, false)
+				healthyTotal += h
+				lateTotal += l
+				slowTotal += s
+			}
+			elapsed := float64(b.N) * window.Seconds()
+			b.ReportMetric(float64(healthyTotal)/elapsed, "healthy_events/s")
+			b.ReportMetric(float64(lateTotal)/(elapsed/2), "healthy_late_events/s")
+			b.ReportMetric(float64(slowTotal)/elapsed, "slow_events/s")
+		})
+	}
+}

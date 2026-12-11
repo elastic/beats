@@ -115,6 +115,7 @@ type Pool[T any] struct {
 	reclaiming   atomic.Bool
 	reclaimArmed atomic.Bool
 	reclaimCfg   reclaimConfig
+	waitSince    atomic.Int64 // monoNow() since producers have been waiting for slots, 0 = none
 }
 
 // NewPool returns an initialized pool with all slots free.
@@ -291,6 +292,9 @@ func (p *Pool[T]) acquireSlow(ctx context.Context, home int, closeCh <-chan stru
 			return 0, err
 		}
 		// Make sure a check for stalled batches is scheduled while we wait.
+		if p.reclaimCfg.mode != reclaimOff && p.waitSince.Load() == 0 {
+			p.waitSince.CompareAndSwap(0, monoNow())
+		}
 		p.armReclaim()
 		f.gcond.Wait()
 		f.waiters.Add(-1)

@@ -100,7 +100,9 @@ func (b *batch[T]) Done() {
 	if b.getAt != 0 {
 		// Learn this queue's normal ack latency; an early-released batch that
 		// finishes late teaches it a longer one. See reclaim.go.
-		b.queue.lat.observe(monoNow() - b.getAt)
+		now := monoNow()
+		b.queue.lat.observe(now - b.getAt)
+		b.queue.lastAck.Store(now)
 	}
 	// If the slots were already handed back early, only the acknowledgement
 	// bookkeeping is left; the per-producer counts were captured then.
@@ -153,6 +155,7 @@ func (b *batch[T]) Done() {
 		pool.releaseSlots(b.indices)
 	} else {
 		pool.overflow.Add(-int64(n))
+		b.queue.releasedLive.Add(-int64(n))
 	}
 	// These events left circulation; return their per-queue budget so producers
 	// blocked on this queue's cap can proceed.
@@ -278,6 +281,7 @@ func (b *batch[T]) Release() {
 		pool.releaseSlots(b.indices)
 	} else {
 		pool.overflow.Add(-int64(n))
+		b.queue.releasedLive.Add(-int64(n))
 	}
 	// Return the per-queue budget for the abandoned events.
 	b.queue.releaseLive(n)

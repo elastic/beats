@@ -72,6 +72,12 @@ type reclaimConfig struct {
 	// output is down from the start is reclaimed after this long.
 	minAge     time.Duration
 	unknownAge time.Duration
+	// starveAfter bounds how long a producer waits for a slot while other queues
+	// hold slots in batches already handed to their outputs: once a producer has
+	// waited this long, batches older than this are released whatever their
+	// queue's learned latency says. It makes the wait independent of why the
+	// output is slow (stalled, slow, or just slow to acknowledge). 0 disables it.
+	starveAfter time.Duration
 	// tick is how often, while producers wait for slots, the pool checks for
 	// stalled batches.
 	tick time.Duration
@@ -82,12 +88,13 @@ type reclaimConfig struct {
 // is not mistaken for a stalled one. It is a variable only so tests and
 // benchmarks can compare settings; change it before creating a pool.
 var reclaimDefaults = reclaimConfig{
-	mode:       reclaimLearned,
-	fixedAge:   2 * time.Second,
-	k:          2.0,
-	minAge:     50 * time.Millisecond,
-	unknownAge: 5 * time.Second,
-	tick:       25 * time.Millisecond,
+	mode:        reclaimLearned,
+	fixedAge:    2 * time.Second,
+	k:           2.0,
+	minAge:      50 * time.Millisecond,
+	unknownAge:  5 * time.Second,
+	starveAfter: 500 * time.Millisecond,
+	tick:        25 * time.Millisecond,
 }
 
 const (
@@ -150,6 +157,13 @@ func (q *Queue[T]) staleAfter() int64 {
 	return 1<<62 - 1
 }
 
+// outputStuck reports whether q's output has made no acknowledgement for longer
+// than a batch of q normally takes, so its released slots will not come back
+// soon.
+func (q *Queue[T]) outputStuck() bool {
+	return monoNow()-q.lastAck.Load() > q.staleAfter()
+}
+
 // armReclaim schedules a check for stalled batches unless one is already
 // scheduled. A producer calls it before it waits for a slot. The check re-arms
 // itself while anyone is still waiting, so when the pool never fills nothing
@@ -183,6 +197,13 @@ func (p *Pool[T]) reclaimStale() {
 	}
 	limit := p.target.Load()
 	now := monoNow()
+	// Track how long the pool has had waiting producers. The stamp is set when a
+	// producer starts waiting; this also repairs it if a race cleared it.
+	if p.free.waiters.Load() == 0 {
+		p.waitSince.Store(0)
+		return
+	}
+	p.waitSince.CompareAndSwap(0, now)
 	for _, q := range *qs {
 		if p.overflow.Load() >= limit {
 			return
@@ -196,6 +217,13 @@ func (p *Pool[T]) reclaimStale() {
 func (q *Queue[T]) reclaimStale(now, limit int64) {
 	pool := q.pool
 	threshold := q.staleAfter()
+	// A producer that has been starved for a while may take slots from batches
+	// that are merely old, not stalled.
+	if sa := int64(pool.reclaimCfg.starveAfter); sa > 0 {
+		if ws := pool.waitSince.Load(); ws != 0 && now-ws >= sa && sa < threshold {
+			threshold = sa
+		}
+	}
 	var released [][]int
 
 	q.mu.Lock()
@@ -237,6 +265,7 @@ func (q *Queue[T]) reclaimStale(now, limit int64) {
 			s.producer = nil
 			s.next = -1
 		}
+		q.releasedLive.Add(n)
 		if o := pool.overflow.Add(n); o > pool.overflowPeak.Load() {
 			pool.overflowPeak.Store(o)
 		}

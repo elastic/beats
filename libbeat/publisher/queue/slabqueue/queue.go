@@ -106,6 +106,12 @@ type Queue[T any] struct {
 	// lat learns how long this queue's batches normally take to be
 	// acknowledged; see reclaim.go.
 	lat latencyEstimator
+	// releasedLive counts this queue's events whose slots were handed back early
+	// and are not yet acknowledged; lastAck is when its output last acknowledged
+	// a batch. Together they tell tryReserve that the output is stuck. See
+	// reclaim.go.
+	releasedLive atomic.Int64
+	lastAck      atomic.Int64
 }
 
 func newQueue[T any](pool *Pool[T]) *Queue[T] {
@@ -150,6 +156,13 @@ func (q *Queue[T]) SetTarget(n int) {
 // cap, without blocking. It is the lock-free fast path: a CAS on the live
 // counter, with limit==0 meaning unlimited.
 func (q *Queue[T]) tryReserve() bool {
+	// A queue whose output has stopped acknowledging while its slots were handed
+	// to others must not take new slots: it would refill them and starve the
+	// queues they were released for. A slow output that still acknowledges is
+	// never blocked.
+	if q.releasedLive.Load() > 0 && q.outputStuck() {
+		return false
+	}
 	for {
 		lim := q.limit.Load()
 		if lim <= 0 {

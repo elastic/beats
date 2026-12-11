@@ -48,3 +48,43 @@ func ReclaimStats[T any](p *Pool[T]) (batches, peakSlots int64) {
 
 // OverflowNow reports the early-released slots currently outstanding.
 func OverflowNow[T any](p *Pool[T]) int64 { return p.overflow.Load() }
+
+// builtinReclaim is what production pools use, captured before any test changes it.
+var builtinReclaim = reclaimDefaults
+
+// Tuning selects which mechanisms are on and overrides their constants for
+// pools created afterwards. A zero constant keeps the built-in value.
+type Tuning struct {
+	EarlyRelease bool
+	ReclaimK     float64       // early release: stale after K x (srtt + 4 rttvar)
+	UnknownAge   time.Duration // early release: stale age before latency is learned
+	// StarveAfter is how long a producer may wait for a slot before old
+	// batches are released to it: 0 keeps the built-in value, negative disables.
+	StarveAfter time.Duration
+}
+
+// SetTuningForTest applies t and returns a function restoring the previous
+// settings.
+func SetTuningForTest(t Tuning) (restore func()) {
+	prev := reclaimDefaults
+	reclaimDefaults = builtinReclaim
+	if !t.EarlyRelease {
+		reclaimDefaults.mode = reclaimOff
+	}
+	if t.ReclaimK > 0 {
+		reclaimDefaults.k = t.ReclaimK
+	}
+	if t.UnknownAge > 0 {
+		reclaimDefaults.unknownAge = t.UnknownAge
+	}
+	switch {
+	case t.StarveAfter < 0:
+		reclaimDefaults.starveAfter = 0
+	case t.StarveAfter > 0:
+		reclaimDefaults.starveAfter = t.StarveAfter
+	}
+	return func() { reclaimDefaults = prev }
+}
+
+// QueueLive reports the events published to q and not yet released.
+func QueueLive[T any](q *Queue[T]) int64 { return q.live.Load() }
