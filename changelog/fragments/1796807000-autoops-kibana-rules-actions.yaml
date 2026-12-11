@@ -1,0 +1,9 @@
+kind: feature
+summary: Add the `kibana_node_rules_actions` and `kibana_cluster_rules_actions` metricsets to the `autoops_kibana` Metricbeat module.
+description: |
+  Adds two metricsets to the beta `autoops_kibana` module for the Elastic AutoOps service. Every 30
+  seconds `kibana_node_rules_actions` reports how many rule and action runs a Kibana process made,
+  failed and timed out, and `kibana_cluster_rules_actions` reports how many rule and action tasks of
+  the Kibana cluster are overdue and by how long. Each reads two endpoints and reports both or neither,
+  as one OTLP metrics payload in `autoops_kibana.otlp`, or a status metric that says why it could not.
+component: metricbeat

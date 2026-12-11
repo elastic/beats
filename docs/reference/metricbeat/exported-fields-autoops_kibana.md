@@ -32,6 +32,22 @@ stack: beta
 
 Health of the alerting framework of a Kibana process. Its metrics are in `autoops_kibana.otlp`.
 
+## kibana_cluster_rules_actions [_kibana_cluster_rules_actions]
+
+```{applies_to}
+stack: beta
+```
+
+Overdue rule and action tasks of the Kibana cluster. Its metrics are in `autoops_kibana.otlp`.
+
+## kibana_node_rules_actions [_kibana_node_rules_actions]
+
+```{applies_to}
+stack: beta
+```
+
+Rule and action runs of a Kibana process. Its metrics are in `autoops_kibana.otlp`.
+
 ## kibana_stats [_kibana_stats]
 
 ```{applies_to}

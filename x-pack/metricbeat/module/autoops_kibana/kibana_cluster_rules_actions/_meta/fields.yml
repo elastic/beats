@@ -1,0 +1,6 @@
+- name: kibana_cluster_rules_actions
+  type: group
+  release: beta
+  description: >
+    Overdue rule and action tasks of the Kibana cluster. Its metrics are in `autoops_kibana.otlp`.
+  fields: []
