@@ -23,8 +23,15 @@ type Spec struct {
 	// TaskManager marks an endpoint that only a process that runs background
 	// tasks serves.
 	TaskManager bool
+	// Window makes the metricset poll at every tick instead of once per boundary.
+	// At each boundary it reports the sum of the polls since the last one, stamped
+	// with the start of that window: delta sums and delta histograms add up and
+	// every other kind keeps the latest poll. A poll that fails counts against
+	// the window, see window.points.
+	Window bool
 	// Fetch requests the endpoint and returns the points to report, or the
 	// disposition and reason that say why there are none: a reason means failure.
+	// For a Window it returns the points of one poll.
 	Fetch func(ctx context.Context, m *MetricSet, info InstanceInfo) ([]Point, Disposition, Reason)
 }
 
@@ -56,17 +63,24 @@ type MetricSet struct {
 	module   *Module
 	state    *HostState
 	client   *Client // of the Fetch in progress, for a Spec.Fetch to request with
-	emitter  Emitter
+	emitter  Emitter // of a metricset that is not a Window
+	window   *window // of a Window, open once it has polled
+	seen     map[string]string
 	deadline time.Duration
 	now      func() time.Time
 }
 
-// Fetch emits at the first tick of each boundary and always returns nil: the
-// fault of an emission is a status point, not an error event. What runs after
-// the boundary check is guarded, the payload build included, because a point of
-// a Spec that does not fit its spec panics there; Metricbeat ends a metricset
+// Fetch emits at the first tick of each boundary, or for a Window flushes the
+// polls of the boundary that ended and polls. It always returns nil: the fault
+// of an emission is a status point, not an error event. What runs after the
+// boundary check is guarded, the payload build included, because a point of a
+// Spec that does not fit its spec panics there; Metricbeat ends a metricset
 // that panics until the next reload.
 func (m *MetricSet) Fetch(ctx context.Context, r mb.ReporterV2) error {
+	if m.spec.Window {
+		m.fetchWindow(ctx, r)
+		return nil
+	}
 	boundary, ok := m.emitter.Due(m.now())
 	if !ok {
 		return nil
@@ -74,24 +88,57 @@ func (m *MetricSet) Fetch(ctx context.Context, r mb.ReporterV2) error {
 	ctx, cancel := context.WithTimeout(ctx, m.deadline)
 	defer cancel()
 
-	err := Safe(func() error { return m.emit(r, boundary, m.points(ctx, boundary)) })
+	m.report(r, boundary, boundary, func() []Point { return m.points(ctx, boundary) })
+	return nil
+}
+
+// fetchWindow reports the window of the boundary that ended before it polls,
+// so that a poll that hangs does not hold the event back.
+func (m *MetricSet) fetchWindow(ctx context.Context, r mb.ReporterV2) {
+	boundary := m.now().Truncate(bucketInterval)
+	if w := m.window; w != nil && boundary.After(w.start) {
+		m.report(r, boundary, w.start, func() []Point { return w.points(m.Name()) })
+		m.window = nil
+	}
+	if m.window == nil {
+		m.window = newWindow(boundary)
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, m.deadline)
+	defer cancel()
+	var (
+		pts []Point
+		d   Disposition
+		why Reason
+	)
+	if err := Safe(func() error { pts, d, why = m.collect(ctx, boundary); return nil }); err != nil {
+		m.logPanic(err)
+		d, why = DispositionObservationUnavailable, ReasonPanic
+	} else if why != "" {
+		m.logFault(d, why)
+	}
+	m.window.add(pts, d, why)
+}
+
+// report emits the points that points returns, in one event stamped with the
+// boundary, and the status point instead when that panics.
+func (m *MetricSet) report(r mb.ReporterV2, boundary, start time.Time, points func() []Point) {
+	err := Safe(func() error { return m.emit(r, boundary, start, points()) })
 	if errors.Is(err, ErrPanic) {
-		if m.module.limiter.Allow(ReasonPanic) {
-			m.Logger().Errorf("%s of %s: %v", m.Name(), m.Host(), err)
-		}
+		m.logPanic(err)
 		err = Safe(func() error {
-			return m.emit(r, boundary, []Point{StatusPoint(m.Name(), DispositionObservationUnavailable, ReasonPanic)})
+			return m.emit(r, boundary, boundary, []Point{StatusPoint(m.Name(), DispositionObservationUnavailable, ReasonPanic)})
 		})
 	}
 	if err != nil {
 		m.Logger().Errorf("%s of %s: %v", m.Name(), m.Host(), err)
 	}
-	return nil
 }
 
-// emit reports the points in one event stamped with the boundary.
-func (m *MetricSet) emit(r mb.ReporterV2, boundary time.Time, pts []Point) error {
-	payload, err := Build(m.state.Resource(m.Host(), m.module.role), m.Name(), boundary, boundary, pts)
+// emit reports the points in one event stamped with the boundary. start is the
+// start of the points that are not gauges.
+func (m *MetricSet) emit(r mb.ReporterV2, boundary, start time.Time, pts []Point) error {
+	payload, err := Build(m.state.Resource(m.Host(), m.module.role), m.Name(), boundary, start, pts)
 	if err != nil {
 		return err
 	}
@@ -116,10 +163,36 @@ func (m *MetricSet) points(ctx context.Context, boundary time.Time) []Point {
 	if r == "" {
 		return pts
 	}
+	m.logFault(d, r)
+	return []Point{StatusPoint(m.Name(), d, r)}
+}
+
+// logFault and logPanic log once per reason per interval, so that a fault that
+// lasts does not log at every poll.
+func (m *MetricSet) logFault(d Disposition, r Reason) {
 	if m.module.limiter.Allow(r) {
 		m.Logger().Warnf("%s of %s reports %s: %s", m.Name(), m.Host(), d, r)
 	}
-	return []Point{StatusPoint(m.Name(), d, r)}
+}
+
+func (m *MetricSet) logPanic(err error) {
+	if m.module.limiter.Allow(ReasonPanic) {
+		m.Logger().Errorf("%s of %s: %v", m.Name(), m.Host(), err)
+	}
+}
+
+// Changed reports whether the stamp differs from the one the last call gave for
+// the key of this metricset. A Window that polls an endpoint that serves its
+// last snapshot until the next one is made uses it to add each snapshot once.
+func (m *MetricSet) Changed(key, stamp string) bool {
+	if m.seen[key] == stamp {
+		return false
+	}
+	if m.seen == nil {
+		m.seen = make(map[string]string)
+	}
+	m.seen[key] = stamp
+	return true
 }
 
 func (m *MetricSet) collect(ctx context.Context, boundary time.Time) ([]Point, Disposition, Reason) {
