@@ -44,11 +44,10 @@ func TestOTelObserver(t *testing.T) {
 	assert.Equal(t, scopeName, sm.Scope.Name, "unexpected instrumentation scope")
 
 	assert.Equal(t, map[string]int64{"": 1}, int64Sum(t, sm, metricBatches, ""), "batches")
-	assert.Equal(t, map[string]int64{"": 10}, int64Sum(t, sm, metricEventsPublished, ""), "published events")
-	assert.Equal(t,
-		map[string]int64{outcomeAcked: 7, outcomeRetryableError: 2, outcomePermanentError: 1},
-		int64Sum(t, sm, metricEventsProcessed, attrOutcome),
-		"processed events by outcome")
+	assert.Equal(t, map[string]int64{"": 10}, int64Sum(t, sm, metricEventsProcessed, ""), "processed events")
+	assert.Equal(t, map[string]int64{"": 7}, int64Sum(t, sm, metricEventsAcked, ""), "acked events")
+	assert.Equal(t, map[string]int64{"": 2}, int64Sum(t, sm, metricEventsFailed, ""), "failed events")
+	assert.Equal(t, map[string]int64{"": 1}, int64Sum(t, sm, metricEventsDropped, ""), "dropped events")
 	assert.Equal(t, map[string]int64{"": 0}, int64Sum(t, sm, metricEventsActive, ""),
 		"active events must return to zero once every event of the batch is processed")
 	assert.Equal(t,
@@ -90,7 +89,54 @@ func TestOTelObserverActiveEvents(t *testing.T) {
 	require.True(t, ok, "active events must be an int64 sum, got %T", active.Data)
 	assert.False(t, sum.IsMonotonic, "active events must be an UpDownCounter")
 	assert.Equal(t, map[string]int64{"": 4}, int64Sum(t, rm.ScopeMetrics[0], metricEventsActive, ""),
-		"4 of 8 published events are still in flight")
+		"4 of 8 processed events are still in flight")
+}
+
+func TestOTelObserverOutcomes(t *testing.T) {
+	tests := []struct {
+		name   string
+		record func(o *otelObserver, n int)
+		metric string
+	}{
+		{"acked", (*otelObserver).AckedEvents, metricEventsAcked},
+		{"retryable errors", (*otelObserver).RetryableErrors, metricEventsFailed},
+		{"permanent errors", (*otelObserver).PermanentErrors, metricEventsDropped},
+		{"duplicates", (*otelObserver).DuplicateEvents, metricEventsDuplicates},
+		{"dead letter", (*otelObserver).DeadLetterEvents, metricEventsDeadLetter},
+	}
+	outcomeMetrics := []string{metricEventsAcked, metricEventsFailed, metricEventsDropped, metricEventsDuplicates, metricEventsDeadLetter}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := sdkmetric.NewManualReader()
+			provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+			t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+
+			o, err := newOTelObserver(provider.Meter(scopeName))
+			require.NoError(t, err, "creating the observer must succeed")
+
+			o.NewBatch(3)
+			tc.record(o, 3)
+
+			var rm metricdata.ResourceMetrics
+			require.NoError(t, reader.Collect(context.Background(), &rm), "collecting metrics must succeed")
+			require.Len(t, rm.ScopeMetrics, 1, "all metrics must be reported under one scope")
+			sm := rm.ScopeMetrics[0]
+
+			assert.Equal(t, map[string]int64{"": 3}, int64Sum(t, sm, tc.metric, ""),
+				"the outcome must be recorded on %s", tc.metric)
+			assert.Equal(t, map[string]int64{"": 0}, int64Sum(t, sm, metricEventsActive, ""),
+				"the events must leave the active set")
+			for _, other := range outcomeMetrics {
+				if other == tc.metric {
+					continue
+				}
+				for _, m := range sm.Metrics {
+					assert.NotEqual(t, other, m.Name, "only %s must be recorded, but %s was reported", tc.metric, other)
+				}
+			}
+		})
+	}
 }
 
 func findMetric(t *testing.T, sm metricdata.ScopeMetrics, name string) metricdata.Metrics {

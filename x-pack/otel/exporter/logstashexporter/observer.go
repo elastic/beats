@@ -20,41 +20,38 @@ import (
 const scopeName = "github.com/elastic/beats/v7/x-pack/otel/exporter/logstashexporter"
 
 const (
-	metricBatches         = "otelcol.logstash.batches"
-	metricEventsPublished = "otelcol.logstash.events.published"
-	metricEventsProcessed = "otelcol.logstash.events.processed"
-	metricEventsActive    = "otelcol.logstash.events.active"
-	metricNetworkIO       = "otelcol.logstash.network.io"
-	metricNetworkErrors   = "otelcol.logstash.network.errors"
-	metricRequestDuration = "otelcol.logstash.request.duration"
+	metricBatches          = "otelcol.logstash.batches"
+	metricEventsProcessed  = "otelcol.logstash.events.processed"
+	metricEventsAcked      = "otelcol.logstash.events.acked"
+	metricEventsFailed     = "otelcol.logstash.events.failed"
+	metricEventsDropped    = "otelcol.logstash.events.dropped"
+	metricEventsDuplicates = "otelcol.logstash.events.duplicates"
+	metricEventsDeadLetter = "otelcol.logstash.events.dead_letter"
+	metricEventsActive     = "otelcol.logstash.events.active"
+	metricNetworkIO        = "otelcol.logstash.network.io"
+	metricNetworkErrors    = "otelcol.logstash.network.errors"
+	metricRequestDuration  = "otelcol.logstash.request.duration"
 
-	attrOutcome            = "outcome"
 	attrNetworkIODirection = "network.io.direction"
-)
-
-// Values of the outcome attribute on otelcol.logstash.events.processed.
-const (
-	outcomeAcked          = "acked"
-	outcomeRetryableError = "retryable_error"
-	outcomePermanentError = "permanent_error"
-	outcomeDuplicate      = "duplicate"
-	outcomeDeadLetter     = "dead_letter"
 )
 
 // otelObserver implements outputs.Observer by recording the Logstash client's
 // metrics on OTel instruments, so they are reported through the collector's
 // internal telemetry.
 type otelObserver struct {
-	batches         metric.Int64Counter
-	eventsPublished metric.Int64Counter
-	eventsProcessed metric.Int64Counter
-	eventsActive    metric.Int64UpDownCounter
-	networkIO       metric.Int64Counter
-	networkErrors   metric.Int64Counter
-	requestDuration metric.Float64Histogram
+	batches          metric.Int64Counter
+	eventsProcessed  metric.Int64Counter
+	eventsAcked      metric.Int64Counter
+	eventsFailed     metric.Int64Counter
+	eventsDropped    metric.Int64Counter
+	eventsDuplicates metric.Int64Counter
+	eventsDeadLetter metric.Int64Counter
+	eventsActive     metric.Int64UpDownCounter
+	networkIO        metric.Int64Counter
+	networkErrors    metric.Int64Counter
+	requestDuration  metric.Float64Histogram
 
-	acked, retryableError, permanentError, duplicate, deadLetter metric.AddOption
-	transmit, receive                                            metric.AddOption
+	transmit, receive metric.AddOption
 }
 
 var _ outputs.Observer = (*otelObserver)(nil)
@@ -68,19 +65,18 @@ func newOTelObserver(meter metric.Meter) (*otelObserver, error) {
 	}
 
 	o := &otelObserver{
-		batches:         int64Counter(metricBatches, "{batch}", "Number of batches handed to the Logstash clients."),
-		eventsPublished: int64Counter(metricEventsPublished, "{event}", "Number of events handed to the Logstash clients."),
-		eventsProcessed: int64Counter(metricEventsProcessed, "{event}", "Number of events that completed processing, by outcome."),
-		networkIO:       int64Counter(metricNetworkIO, "By", "Number of bytes transmitted to and received from Logstash."),
-		networkErrors:   int64Counter(metricNetworkErrors, "{error}", "Number of I/O errors while talking to Logstash."),
+		batches:          int64Counter(metricBatches, "{batch}", "Number of batches handed to the Logstash clients."),
+		eventsProcessed:  int64Counter(metricEventsProcessed, "{event}", "Number of events handed to the Logstash clients, including retries."),
+		eventsAcked:      int64Counter(metricEventsAcked, "{event}", "Number of events acknowledged by Logstash."),
+		eventsFailed:     int64Counter(metricEventsFailed, "{event}", "Number of events that failed with a retryable error."),
+		eventsDropped:    int64Counter(metricEventsDropped, "{event}", "Number of events dropped after a non-retryable error."),
+		eventsDuplicates: int64Counter(metricEventsDuplicates, "{event}", "Number of events rejected as duplicates."),
+		eventsDeadLetter: int64Counter(metricEventsDeadLetter, "{event}", "Number of events sent to the dead letter index."),
+		networkIO:        int64Counter(metricNetworkIO, "By", "Number of bytes transmitted to and received from Logstash."),
+		networkErrors:    int64Counter(metricNetworkErrors, "{error}", "Number of I/O errors while talking to Logstash."),
 
-		acked:          addAttr(attrOutcome, outcomeAcked),
-		retryableError: addAttr(attrOutcome, outcomeRetryableError),
-		permanentError: addAttr(attrOutcome, outcomePermanentError),
-		duplicate:      addAttr(attrOutcome, outcomeDuplicate),
-		deadLetter:     addAttr(attrOutcome, outcomeDeadLetter),
-		transmit:       addAttr(attrNetworkIODirection, "transmit"),
-		receive:        addAttr(attrNetworkIODirection, "receive"),
+		transmit: metric.WithAttributeSet(attribute.NewSet(attribute.String(attrNetworkIODirection, "transmit"))),
+		receive:  metric.WithAttributeSet(attribute.NewSet(attribute.String(attrNetworkIODirection, "receive"))),
 	}
 
 	var err error
@@ -102,27 +98,24 @@ func newOTelObserver(meter metric.Meter) (*otelObserver, error) {
 	return o, nil
 }
 
-func addAttr(key, value string) metric.AddOption {
-	return metric.WithAttributeSet(attribute.NewSet(attribute.String(key, value)))
-}
-
 func (o *otelObserver) NewBatch(n int) {
 	ctx := context.Background()
 	o.batches.Add(ctx, 1)
-	o.eventsPublished.Add(ctx, int64(n))
+	o.eventsProcessed.Add(ctx, int64(n))
 	o.eventsActive.Add(ctx, int64(n))
 }
 
-func (o *otelObserver) AckedEvents(n int)      { o.processed(n, o.acked) }
-func (o *otelObserver) RetryableErrors(n int)  { o.processed(n, o.retryableError) }
-func (o *otelObserver) PermanentErrors(n int)  { o.processed(n, o.permanentError) }
-func (o *otelObserver) DuplicateEvents(n int)  { o.processed(n, o.duplicate) }
-func (o *otelObserver) DeadLetterEvents(n int) { o.processed(n, o.deadLetter) }
+func (o *otelObserver) AckedEvents(n int)      { o.completed(o.eventsAcked, n) }
+func (o *otelObserver) RetryableErrors(n int)  { o.completed(o.eventsFailed, n) }
+func (o *otelObserver) PermanentErrors(n int)  { o.completed(o.eventsDropped, n) }
+func (o *otelObserver) DuplicateEvents(n int)  { o.completed(o.eventsDuplicates, n) }
+func (o *otelObserver) DeadLetterEvents(n int) { o.completed(o.eventsDeadLetter, n) }
 
-// processed records n events leaving the active set with the given outcome.
-func (o *otelObserver) processed(n int, outcome metric.AddOption) {
+// completed records n events leaving the active set on the counter of their
+// outcome.
+func (o *otelObserver) completed(outcome metric.Int64Counter, n int) {
 	ctx := context.Background()
-	o.eventsProcessed.Add(ctx, int64(n), outcome)
+	outcome.Add(ctx, int64(n))
 	o.eventsActive.Add(ctx, -int64(n))
 }
 
