@@ -22,11 +22,11 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"sync/atomic"
 	"time"
 
+	inputfile "github.com/elastic/beats/v7/filebeat/input/file"
 	loginp "github.com/elastic/beats/v7/filebeat/input/filestream/internal/input-logfile"
 	input "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/common/file"
@@ -150,7 +150,7 @@ func (inp *filestream) OpenSession(
 	// right after open), keep harvesting the open handle and disable deletion for
 	// this session.
 	if inp.deleterConfig.Enabled {
-		resolved, err := filepath.EvalSymlinks(fs.newPath)
+		resolved, err := inputfile.EvalSymlinks(fs.newPath)
 		if err != nil {
 			log.Warnf("cannot resolve path %q for deletion; disabling delete for this session: %v", fs.newPath, err)
 		} else {

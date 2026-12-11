@@ -19,6 +19,7 @@ package file
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -26,6 +27,32 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// createDirectoryLink creates a directory symlink or falls back on Windows to
+// an NTFS directory junction ("mklink /J") when the test runs under a
+// non-elevated account that lacks SeCreateSymbolicLinkPrivilege.
+func createDirectoryLink(t *testing.T, targetDir, linkDir string) {
+	t.Helper()
+
+	err := os.Symlink(targetDir, linkDir)
+	if err == nil {
+		return
+	}
+	if runtime.GOOS == "windows" {
+		t.Log("Fallback to mklink")
+		out, juncErr := exec.Command("cmd", "/c", "mklink", "/J", linkDir, targetDir).CombinedOutput()
+		require.NoError(
+			t,
+			juncErr,
+			"must create directory junction %s -> %s: %s",
+			linkDir,
+			targetDir,
+			string(out),
+		)
+		return
+	}
+	require.NoError(t, err, "must create directory symlink %s -> %s", linkDir, targetDir)
+}
 
 func TestEvalSymlinkPath(t *testing.T) {
 	base := t.TempDir()
@@ -56,11 +83,7 @@ func TestEvalSymlinkPath(t *testing.T) {
 	)
 
 	symlinkDir := filepath.Join(base, "link")
-	require.NoError(
-		t,
-		os.Symlink(filepath.Dir(regularFile), symlinkDir),
-		"must create directory symlink",
-	)
+	createDirectoryLink(t, filepath.Dir(regularFile), symlinkDir)
 	viaSymlinkDir := filepath.Join(symlinkDir, "app.log")
 	resolved, isSymlink, err = EvalSymlinkPath(viaSymlinkDir)
 	require.NoError(

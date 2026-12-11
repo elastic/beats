@@ -40,34 +40,26 @@ func IsSameFile(path string, info os.FileInfo, logger *logp.Logger) bool {
 // is a symlink (excluding macOS top-level /var, /tmp, /etc symlinks) and,
 // if so, resolves the target path via filepath.EvalSymlinks.
 func EvalSymlinkPath(path string) (string, bool, error) {
-	isSymlink, err := hasSymlinkComponent(path)
-	if err != nil {
-		return "", false, err
-	}
-	if !isSymlink {
-		return path, false, nil
-	}
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return "", true, err
-	}
-	return resolved, true, nil
-}
-
-func hasSymlinkComponent(path string) (bool, error) {
-	volLen := len(filepath.VolumeName(path))
-	cur := filepath.Clean(path)
+	cleanPath := filepath.Clean(path)
+	volLen := len(filepath.VolumeName(cleanPath))
+	cur := cleanPath
 	parent := filepath.Dir(cur)
+	isSymlink := false
+
 	for len(cur) > volLen {
 		if IsExemptSystemSymlink(cur) {
 			break
 		}
 		fi, err := os.Lstat(cur)
 		if err != nil {
-			return false, err
+			if cur != cleanPath {
+				return evalSymlinkAncestorFallback(cleanPath, err)
+			}
+			return "", false, err
 		}
 		if fi.Mode()&os.ModeSymlink != 0 {
-			return true, nil
+			isSymlink = true
+			break
 		}
 		if parent == cur {
 			break
@@ -80,5 +72,28 @@ func hasSymlinkComponent(path string) (bool, error) {
 		}
 		cur, parent = parent, nextParent
 	}
-	return false, nil
+
+	if !isSymlink {
+		return path, false, nil
+	}
+	resolved, err := EvalSymlinks(path)
+	if err != nil {
+		return "", true, err
+	}
+	return resolved, true, nil
+}
+
+// EvalSymlinks resolves symbolic links in path via filepath.EvalSymlinks,
+// falling back on Windows to handle-based kernel resolution when an ancestor
+// directory denies FILE_READ_ATTRIBUTES.
+func EvalSymlinks(path string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		cleanPath := filepath.Clean(path)
+		if resolvedFallback, _, fallbackErr := evalSymlinkAncestorFallback(cleanPath, err); fallbackErr == nil {
+			return resolvedFallback, nil
+		}
+		return "", err
+	}
+	return resolved, nil
 }
