@@ -97,6 +97,7 @@ func TestProspector_InitCleanIfRemoved(t *testing.T) {
 				identifier:   mustPathIdentifier(false),
 				cleanRemoved: testCase.cleanRemoved,
 				filewatcher:  newMockFileWatcherWithFiles(testCase.filesOnDisk),
+				preset:       &resolvedPreset{},
 			}
 			p.Init(testStore, newMockStoreUpdater(nil), func(loginp.Source) string { return "" })
 
@@ -165,6 +166,7 @@ func TestProspector_InitUpdateIdentifiers(t *testing.T) {
 				logger:      logp.NewNopLogger(),
 				identifier:  mustPathIdentifier(false),
 				filewatcher: newMockFileWatcherWithFiles(testCase.filesOnDisk),
+				preset:      &resolvedPreset{},
 			}
 			err := p.Init(testStore, newMockStoreUpdater(nil), func(loginp.Source) string { return testCase.newKey })
 			require.NoError(t, err, "prospector Init must succeed")
@@ -233,6 +235,7 @@ func TestProspector_UpdateIdentifiersOnlyForSameFiles(t *testing.T) {
 					map[string]loginp.FileDescriptor{
 						sourcePath: currentDescriptor,
 					}),
+				preset: &resolvedPreset{},
 			}
 
 			err = p.Init(newMockStoreUpdater(nil), globalStore, inputIdentifier.ID)
@@ -338,6 +341,7 @@ func TestMigrateRegistryToFingerprint(t *testing.T) {
 				logger:      logp.NewNopLogger(),
 				identifier:  tc.newIdentifier,
 				filewatcher: newMockFileWatcherWithFiles(filesOnDisk),
+				preset:      &resolvedPreset{},
 			}
 
 			err = p.Init(
@@ -450,6 +454,7 @@ func TestProspectorNewAndUpdatedFiles(t *testing.T) {
 	for name, test := range testCases {
 		t.Run(name, func(t *testing.T) {
 			p := fileProspector{
+				preset:      &resolvedPreset{},
 				logger:      logp.NewNopLogger(),
 				filewatcher: newMockFileWatcher(test.events, len(test.events)),
 				identifier:  mustPathIdentifier(false),
@@ -488,6 +493,7 @@ func TestProspectorHarvesterUpdateIgnoredFiles(t *testing.T) {
 
 	filewatcher := newMockFileWatcher([]loginp.FSEvent{eventCreate}, 2)
 	p := fileProspector{
+		preset:      &resolvedPreset{},
 		logger:      logp.NewNopLogger(),
 		filewatcher: filewatcher,
 		identifier:  mustPathIdentifier(false),
@@ -548,6 +554,7 @@ func TestProspectorDeletedFile(t *testing.T) {
 	for name, test := range testCases {
 		t.Run(name, func(t *testing.T) {
 			p := fileProspector{
+				preset:       &resolvedPreset{},
 				logger:       logp.NewNopLogger(),
 				filewatcher:  newMockFileWatcher(test.events, len(test.events)),
 				identifier:   mustPathIdentifier(false),
@@ -628,6 +635,7 @@ func TestProspectorRenamedFile(t *testing.T) {
 	for name, test := range testCases {
 		t.Run(name, func(t *testing.T) {
 			p := fileProspector{
+				preset:            &resolvedPreset{},
 				logger:            logp.NewNopLogger(),
 				filewatcher:       newMockFileWatcher(test.events, len(test.events)),
 				identifier:        mustPathIdentifier(test.trackRename),
@@ -876,6 +884,10 @@ func (mu *mockMetadataUpdater) FindCursorMeta(s loginp.Source, v any) error {
 	return typeconv.Convert(v, meta)
 }
 
+func (mu *mockMetadataUpdater) FindCursor(loginp.Source, any) (loginp.CursorInfo, error) {
+	return loginp.CursorInfo{}, nil
+}
+
 func (mu *mockMetadataUpdater) ResetCursor(s loginp.Source, cur any) error {
 	mu.mu.Lock()
 	defer mu.mu.Unlock()
@@ -1034,6 +1046,7 @@ func TestOnRenameFileIdentity(t *testing.T) {
 	for k, tc := range testCases {
 		t.Run(k, func(t *testing.T) {
 			p := fileProspector{
+				preset:            &resolvedPreset{},
 				logger:            logp.NewNopLogger(),
 				filewatcher:       newMockFileWatcher(tc.events, len(tc.events)),
 				identifier:        mustPathIdentifier(true),
@@ -1224,6 +1237,7 @@ func TestFileProspector_previousID(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			p := &fileProspector{
+				preset:                &resolvedPreset{},
 				logger:                logp.NewNopLogger(),
 				takeOver:              tc.takeOverConfig,
 				filestreamIdentifiers: filestreamFileIdentifiers(logp.NewNopLogger(), tc.takeOverConfig.Stream),
@@ -1388,6 +1402,7 @@ func TestFileProspector_takeOverFn(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			p := &fileProspector{
+				preset:     &resolvedPreset{},
 				logger:     logp.NewNopLogger(),
 				identifier: tc.identifier,
 				takeOver: loginp.TakeOverConfig{
@@ -1572,7 +1587,7 @@ func TestFindGrowingFingerprintMatch(t *testing.T) {
 			store := newMockMetadataUpdater()
 			maps.Copy(store.table, tc.storeEntries)
 
-			p := &fileProspector{logger: logptest.NewTestingLogger(t, "")}
+			p := &fileProspector{logger: logptest.NewTestingLogger(t, ""), preset: &resolvedPreset{}}
 			p.buildShortFingerprintSet(store)
 			event := loginp.FSEvent{
 				NewPath: tc.currentPath,
@@ -1624,6 +1639,7 @@ func TestHandleGrowingFingerprintLookup_KeyExistsFastPath(t *testing.T) {
 		store.table[oldKey] = growingMeta(currentPath, "aabb")
 
 		p := &fileProspector{
+			preset:     &resolvedPreset{},
 			logger:     logptest.NewTestingLogger(t, ""),
 			identifier: identifier,
 		}
@@ -1654,6 +1670,7 @@ func TestHandleGrowingFingerprintLookup_KeyExistsFastPath(t *testing.T) {
 		store.table[oldKey] = growingMeta(currentPath, "aabb")
 
 		p := &fileProspector{
+			preset:     &resolvedPreset{},
 			logger:     logptest.NewTestingLogger(t, ""),
 			identifier: identifier,
 		}
@@ -1714,6 +1731,7 @@ func TestOnFSEvent_GrowingFingerprintMigration(t *testing.T) {
 		store := newMockMetadataUpdater()
 		store.table[oldKey] = growingMeta(path, oldFingerprint)
 		p := &fileProspector{
+			preset:             &resolvedPreset{},
 			logger:             log,
 			identifier:         identifier,
 			shortFingerprints:  newShortFingerprintSet(),
@@ -1763,6 +1781,7 @@ func TestOnFSEvent_GrowingFingerprintMigration(t *testing.T) {
 		tbl := newFileStateTable()
 		h := publishHandle(tbl, "fingerprint::"+oldFingerprint, growingDesc(oldFingerprint))
 		p := &fileProspector{
+			preset:             &resolvedPreset{},
 			logger:             log,
 			identifier:         identifier,
 			shortFingerprints:  newShortFingerprintSet(),
@@ -1826,6 +1845,7 @@ func TestOnFSEvent_GrowingFingerprintMigration(t *testing.T) {
 		}
 		newKey = "filestream::" + inputID + "::fingerprint::" + desc.Fingerprint.Key()
 		p = &fileProspector{
+			preset:             &resolvedPreset{},
 			logger:             log,
 			identifier:         identifier,
 			shortFingerprints:  newShortFingerprintSet(),
@@ -1896,6 +1916,7 @@ func TestOnFSEvent_HarvesterStateTable(t *testing.T) {
 			tbl := newFileStateTable()
 			h := publishHandle(tbl, "path::"+path, growingDesc(""))
 			p := &fileProspector{
+				preset:         &resolvedPreset{},
 				logger:         log,
 				identifier:     mustPathIdentifier(false),
 				harvesterState: tbl,
@@ -1964,7 +1985,7 @@ func TestBuildShortFingerprintSet(t *testing.T) {
 		FingerprintLen: 2,
 	}
 
-	p := &fileProspector{logger: logptest.NewTestingLogger(t, "")}
+	p := &fileProspector{logger: logptest.NewTestingLogger(t, ""), preset: &resolvedPreset{}}
 	p.buildShortFingerprintSet(store)
 
 	require.Len(t, p.shortFingerprints.entries, 2, "expected both struct and map growing entries")
@@ -1996,6 +2017,7 @@ func TestShortFingerprintEntries_EventMaintenance(t *testing.T) {
 
 	t.Run("OpCreate with growing entry adds entry", func(t *testing.T) {
 		p := &fileProspector{
+			preset:            &resolvedPreset{},
 			logger:            logptest.NewTestingLogger(t, ""),
 			identifier:        identifier,
 			shortFingerprints: newShortFingerprintSet(),
@@ -2021,6 +2043,7 @@ func TestShortFingerprintEntries_EventMaintenance(t *testing.T) {
 		// short-fingerprint set: they cannot participate in prefix matching.
 		const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 		p := &fileProspector{
+			preset:            &resolvedPreset{},
 			logger:            logptest.NewTestingLogger(t, ""),
 			identifier:        identifier,
 			shortFingerprints: newShortFingerprintSet(),
@@ -2039,6 +2062,7 @@ func TestShortFingerprintEntries_EventMaintenance(t *testing.T) {
 	t.Run("OpDelete removes entry", func(t *testing.T) {
 		srcID := "filestream::input::fingerprint::aabb"
 		p := &fileProspector{
+			preset:            &resolvedPreset{},
 			logger:            logptest.NewTestingLogger(t, ""),
 			identifier:        identifier,
 			shortFingerprints: newShortFingerprintSet(),
@@ -2059,6 +2083,7 @@ func TestShortFingerprintEntries_EventMaintenance(t *testing.T) {
 	t.Run("OpRename updates source path", func(t *testing.T) {
 		srcID := "filestream::input::fingerprint::aabb"
 		p := &fileProspector{
+			preset:            &resolvedPreset{},
 			logger:            logptest.NewTestingLogger(t, ""),
 			identifier:        identifier,
 			shortFingerprints: newShortFingerprintSet(),
@@ -2092,6 +2117,7 @@ func TestShortFingerprintEntries_EventMaintenance(t *testing.T) {
 		// would stop prefix-matching after a restart.
 		srcID := "filestream::input::fingerprint::" + loginp.HashRawFingerprint("aabb")
 		p := &fileProspector{
+			preset:            &resolvedPreset{},
 			logger:            logptest.NewTestingLogger(t, ""),
 			identifier:        identifier,
 			shortFingerprints: newShortFingerprintSet(),
@@ -2126,6 +2152,7 @@ func TestShortFingerprintEntries_EventMaintenance(t *testing.T) {
 		// After truncation, the SrcID is based on the NEW (truncated) fingerprint
 		truncatedSrcID := "filestream::input::fingerprint::xx"
 		p := &fileProspector{
+			preset:            &resolvedPreset{},
 			logger:            logptest.NewTestingLogger(t, ""),
 			identifier:        identifier,
 			shortFingerprints: newShortFingerprintSet(),
@@ -2160,6 +2187,7 @@ func TestShortFingerprintEntries_MigrationMaintenance(t *testing.T) {
 		store.table[oldKey] = growingMeta(path, oldFingerprint)
 
 		p := &fileProspector{
+			preset:            &resolvedPreset{},
 			logger:            logptest.NewTestingLogger(t, ""),
 			identifier:        identifier,
 			shortFingerprints: newShortFingerprintSet(),
@@ -2202,6 +2230,7 @@ func TestShortFingerprintEntries_MigrationMaintenance(t *testing.T) {
 		store.table[oldKey] = growingMeta(path, oldFingerprint)
 
 		p := &fileProspector{
+			preset:            &resolvedPreset{},
 			logger:            logptest.NewTestingLogger(t, ""),
 			identifier:        identifier,
 			shortFingerprints: newShortFingerprintSet(),
@@ -2242,6 +2271,7 @@ func TestShortFingerprintEntries_MigrationMaintenance(t *testing.T) {
 		store.table[oldKey] = growingMeta(path, oldFingerprint)
 
 		p := &fileProspector{
+			preset:            &resolvedPreset{},
 			logger:            logptest.NewTestingLogger(t, ""),
 			identifier:        identifier,
 			shortFingerprints: newShortFingerprintSet(),
@@ -2288,6 +2318,7 @@ func TestShortFingerprintEntries_FullLifecycle(t *testing.T) {
 	}
 
 	p := &fileProspector{
+		preset:             &resolvedPreset{},
 		logger:             log,
 		identifier:         identifier,
 		shortFingerprints:  newShortFingerprintSet(),
@@ -2450,7 +2481,7 @@ func (c *countingWatcher) ScanOnce(_ unison.Canceler, _ loginp.FSEventSink, _ *l
 func TestProspectorScanLoop(t *testing.T) {
 	run := func(t *testing.T, interval time.Duration) (*countingWatcher, context.CancelFunc, <-chan struct{}) {
 		cw := &countingWatcher{}
-		p := fileProspector{filewatcher: cw, checkInterval: interval}
+		p := fileProspector{filewatcher: cw, preset: &resolvedPreset{checkInterval: interval}}
 		ctx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(cancel)
 		done := make(chan struct{})

@@ -1702,6 +1702,10 @@ func (s *fakeSession) IsGZIP() bool {
 	return s.gzip
 }
 
+func (s *fakeSession) EndedAtEOF() bool {
+	return false
+}
+
 func (s *fakeSession) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
