@@ -45,6 +45,7 @@ type HostState struct {
 	boundary time.Time
 	info     InstanceInfo
 	err      error
+	known    InstanceInfo // the last identity requested successfully
 }
 
 // Identity requests GET /api/status once for each boundary. Callers of the same
@@ -56,8 +57,29 @@ func (s *HostState) Identity(ctx context.Context, c *Client, boundary time.Time)
 	if !boundary.Equal(s.boundary) {
 		s.boundary = boundary
 		s.info, s.err = requestIdentity(ctx, c)
+		if s.err == nil {
+			s.known = s.info
+		}
 	}
 	return s.info, s.err
+}
+
+// Resource returns the resource of the payloads of the host. It describes the
+// process of the last successful identity request, so a payload that reports
+// a failed request still belongs to the series of its process. While no request
+// has succeeded, it is the configured host.
+func (s *HostState) Resource(host string, role Role) Resource {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.known.UUID == "" {
+		return Resource{InstanceID: host, NodeRoles: role.NodeRoles()}
+	}
+	return Resource{
+		InstanceID: s.known.UUID,
+		Version:    s.known.Version.String(),
+		Name:       s.known.Name,
+		NodeRoles:  role.NodeRoles(),
+	}
 }
 
 func requestIdentity(ctx context.Context, c *Client) (InstanceInfo, error) {
