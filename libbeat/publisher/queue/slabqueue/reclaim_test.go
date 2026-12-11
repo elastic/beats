@@ -75,7 +75,7 @@ func TestStalledInflightBatchesAreReclaimed(t *testing.T) {
 	_, err := ph.PublishContext(ctx, 1)
 	require.NoError(t, err, "healthy publish must succeed once stalled slots are reclaimed")
 	assert.Greater(t, time.Since(start), 40*time.Millisecond, "should have waited for the threshold")
-	assert.Greater(t, OverflowNow(pool), int64(0), "slots were handed back early")
+	assert.Positive(t, OverflowNow(pool), "slots were handed back early")
 
 	// The stalled queue is still charged for its events, so it cannot refill.
 	_, ok := stalled.Producer(queue.ProducerConfig{}).TryPublish(-1)
@@ -178,7 +178,7 @@ func TestStarvedProducerGetsSlotsFromOldBatches(t *testing.T) {
 			if tc.wantWait {
 				require.NoError(t, err, "starved producer must get a slot")
 				assert.GreaterOrEqual(t, time.Since(start), 90*time.Millisecond, "it should wait out the starvation period first")
-				assert.Greater(t, OverflowNow(pool), int64(0), "slots were handed back")
+				assert.Positive(t, OverflowNow(pool), "slots were handed back")
 			} else {
 				assert.ErrorIs(t, err, context.DeadlineExceeded, "without the rule the batches are not stale yet")
 			}
@@ -216,7 +216,7 @@ func TestEarlyReleaseMetrics(t *testing.T) {
 		batches = append(batches, b)
 	}
 	metric := func(name string) uint64 {
-		return uint64(monitoring.CollectFlatSnapshot(reg, monitoring.Full, false).Ints["queue."+name])
+		return uint64(max(monitoring.CollectFlatSnapshot(reg, monitoring.Full, false).Ints["queue."+name], 0))
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

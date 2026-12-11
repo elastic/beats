@@ -151,3 +151,18 @@ func BenchmarkBusyReceiverWithSilentReceivers(b *testing.B) {
 		})
 	}
 }
+
+// ctxPublisher is the context-aware publish method of the slabqueue producer.
+type ctxPublisher interface {
+	PublishContext(context.Context, benchEvent) (queue.EntryID, error)
+}
+
+// asCtxPublisher returns p as a ctxPublisher, failing the benchmark if it is not.
+func asCtxPublisher(b testing.TB, p queue.Producer[benchEvent]) ctxPublisher {
+	b.Helper()
+	cp, ok := p.(ctxPublisher)
+	if !ok {
+		b.Fatalf("producer %T does not support PublishContext", p)
+	}
+	return cp
+}

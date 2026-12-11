@@ -181,13 +181,11 @@ func fifoOutput(q *slabqueue.Queue[benchEvent], rate *atomic.Int64, latency func
 				last = now
 			}
 			lat := latency()
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				time.Sleep(lat)
 				batch.Done()
 				onAck(n)
-			}()
+			})
 		}
 	}()
 }
@@ -211,7 +209,7 @@ func runRealTime(b *testing.B, sc realScenario, cfgName string) {
 	for i := range queues {
 		queues[i] = pool.Connect()
 		queues[i].SetTarget(poolEvents)
-		if i > 1 && !(i == 2 && sc.second != nil) {
+		if i > 1 && (i != 2 || sc.second == nil) {
 			queues[i].Producer(queue.ProducerConfig{}) // silent receivers
 		}
 	}
@@ -253,26 +251,20 @@ func runRealTime(b *testing.B, sc realScenario, cfgName string) {
 	// Logs: flat out, the hardest case for the pool.
 	prodCtx, stopProducing := context.WithCancel(ctx)
 	var prodWG sync.WaitGroup
-	prodWG.Add(1)
-	go func() {
-		defer prodWG.Done()
-		prod := logsQ.Producer(queue.ProducerConfig{}).(interface {
-			PublishContext(context.Context, benchEvent) (queue.EntryID, error)
-		})
+	prodWG.Go(func() {
+		prod := asCtxPublisher(b, logsQ.Producer(queue.ProducerConfig{}))
 		for prodCtx.Err() == nil {
 			if _, err := prod.PublishContext(prodCtx, benchEvent{}); err == nil {
 				published.Add(1)
 			}
 		}
-	}()
+	})
 
 	t0 := time.Now()
 	// Phase changes.
 	var snapshots []string
 	var snapMu sync.Mutex
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		var at time.Duration
 		for i, p := range sc.phases {
 			if i > 0 {
@@ -298,7 +290,7 @@ func runRealTime(b *testing.B, sc realScenario, cfgName string) {
 				return
 			}
 		}
-	}()
+	})
 
 	// Logs acknowledgements, sampled each second.
 	ackedAt := make([]int64, 0, int(total/time.Second)+2)
@@ -309,9 +301,7 @@ func runRealTime(b *testing.B, sc realScenario, cfgName string) {
 	// the real memory, which may exceed the pool size once slots are borrowed.
 	liveAt := make([]int64, 0, int(total/time.Second)+2)
 	var ackMu sync.Mutex
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		tick := time.NewTicker(time.Second)
 		defer tick.Stop()
 		for {
@@ -331,28 +321,22 @@ func runRealTime(b *testing.B, sc realScenario, cfgName string) {
 				return
 			}
 		}
-	}()
+	})
 
 	if sc.second != nil {
-		prodWG.Add(1)
-		go func() {
-			defer prodWG.Done()
-			prod := queues[2].Producer(queue.ProducerConfig{}).(interface {
-				PublishContext(context.Context, benchEvent) (queue.EntryID, error)
-			})
+		prodWG.Go(func() {
+			prod := asCtxPublisher(b, queues[2].Producer(queue.ProducerConfig{}))
 			for prodCtx.Err() == nil {
 				if _, err := prod.PublishContext(prodCtx, benchEvent{}); err == nil {
 					published2.Add(1)
 				}
 			}
-		}()
+		})
 	}
 
 	// Metrics: a burst every burstEvery, timed from the first publish to the last.
 	var bursts []burstSample
-	metricsProd := metricsQ.Producer(queue.ProducerConfig{}).(interface {
-		PublishContext(context.Context, benchEvent) (queue.EntryID, error)
-	})
+	metricsProd := asCtxPublisher(b, metricsQ.Producer(queue.ProducerConfig{}))
 	for next := 5 * time.Second; next < total-5*time.Second; next += burstEvery {
 		time.Sleep(time.Until(t0.Add(next)))
 		bctx, bcancel := context.WithTimeout(ctx, 60*time.Second)
@@ -457,6 +441,7 @@ func runRealTime(b *testing.B, sc realScenario, cfgName string) {
 			snap = snapshots[i]
 		}
 		snapMu.Unlock()
+		//nolint:forbidigo // the results are parsed from stdout by the scripts that run this benchmark
 		fmt.Printf("RESULT|%s|%s|%s|rate=%d|bursts=%d|mean_ms=%.0f|max_ms=%.0f|late_gt1s=%d|late_gt5s=%d|logs_evs=%.0f|t80_s=%d|lost=%d|overflow_avg=%.0f|overflow_nonzero_pct=%.0f|live_avg=%.0f|live_max=%d|logs2_evs=%.0f|%s\n",
 			sc.name, cfgName, p.name, p.rate, n, float64(mean)/1e6, float64(max)/1e6, late, veryLate,
 			rate(int(start/time.Second)+1, int(end/time.Second)+1), t80, lost, ovAvg, ovPct, float64(liveSum)/float64(ovN+boolInt(ovN == 0)), liveMax,
@@ -468,6 +453,7 @@ func runRealTime(b *testing.B, sc realScenario, cfgName string) {
 	for sec := 10; sec+10 <= int(total/time.Second); sec += 10 {
 		tl = append(tl, fmt.Sprintf("%.0f", rate(sec+1, sec+11)))
 	}
+	//nolint:forbidigo // parsed from stdout, like the RESULT lines
 	fmt.Printf("TIMELINE|%s|%s|logs ev/s per 10s|%s\n", sc.name, cfgName, strings.Join(tl, ","))
 
 	cancel()

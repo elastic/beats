@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -130,6 +131,7 @@ func runIsolation(b *testing.B, topo string, poolEvents int, window, slowDelay t
 	consume := func(q *slabqueue.Queue[benchEvent], acked *atomic.Int64, delay time.Duration, stalled bool) {
 		defer wg.Done()
 		var held []queue.Batch[benchEvent]
+		defer func() { runtime.KeepAlive(held) }() // a hung output never completes its batches
 		_ = release
 		for {
 			batch, err := q.Get(128)
@@ -158,11 +160,9 @@ func runIsolation(b *testing.B, topo string, poolEvents int, window, slowDelay t
 	}
 	produce := func(q *slabqueue.Queue[benchEvent], published *atomic.Int64) {
 		defer wg.Done()
-		prod := q.Producer(queue.ProducerConfig{})
+		prod := asCtxPublisher(b, q.Producer(queue.ProducerConfig{}))
 		for ctx.Err() == nil {
-			if _, err := prod.(interface {
-				PublishContext(context.Context, benchEvent) (queue.EntryID, error)
-			}).PublishContext(ctx, benchEvent{}); err == nil {
+			if _, err := prod.PublishContext(ctx, benchEvent{}); err == nil {
 				published.Add(1)
 			}
 		}
@@ -255,6 +255,7 @@ func runFanout(b *testing.B, topo string, n, poolEvents int, window time.Duratio
 		go func() {
 			defer wg.Done()
 			var held []queue.Batch[benchEvent]
+			defer func() { runtime.KeepAlive(held) }()
 			for {
 				batch, err := q.Get(128)
 				if errors.Is(err, io.EOF) || err != nil {
@@ -270,11 +271,9 @@ func runFanout(b *testing.B, topo string, n, poolEvents int, window time.Duratio
 		}()
 		go func() {
 			defer wg.Done()
-			prod := q.Producer(queue.ProducerConfig{})
+			prod := asCtxPublisher(b, q.Producer(queue.ProducerConfig{}))
 			for ctx.Err() == nil {
-				if _, err := prod.(interface {
-					PublishContext(context.Context, benchEvent) (queue.EntryID, error)
-				}).PublishContext(ctx, benchEvent{}); err == nil {
+				if _, err := prod.PublishContext(ctx, benchEvent{}); err == nil {
 					published[i].Add(1)
 				}
 			}

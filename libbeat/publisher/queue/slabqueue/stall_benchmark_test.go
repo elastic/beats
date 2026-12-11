@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -118,8 +119,8 @@ func applyMode(mode string) func() {
 		undo = append(undo, slabqueue.SetTuningForTest(slabqueue.Tuning{EarlyRelease: true}))
 	}
 	return func() {
-		for i := len(undo) - 1; i >= 0; i-- {
-			undo[i]()
+		for _, u := range slices.Backward(undo) {
+			u()
 		}
 	}
 }
@@ -259,12 +260,8 @@ func runStallTiming(b *testing.B, rate int, mode string, tm stallTiming) stallRe
 
 	// Logs producer: a fixed rate, in 1ms steps.
 	perTick := max(rate/1000, 1)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		prod := logsQ.Producer(queue.ProducerConfig{}).(interface {
-			PublishContext(context.Context, benchEvent) (queue.EntryID, error)
-		})
+	wg.Go(func() {
+		prod := asCtxPublisher(b, logsQ.Producer(queue.ProducerConfig{}))
 		tick := time.NewTicker(time.Millisecond)
 		defer tick.Stop()
 		for {
@@ -279,15 +276,13 @@ func runStallTiming(b *testing.B, rate int, mode string, tm stallTiming) stallRe
 				}
 			}
 		}
-	}()
+	})
 
 	// Controller modelling an adaptive limit: freeze the logs queue when its
 	// acknowledgements stop for much longer than they ever did while healthy.
 	var frozenAt atomic.Int64
 	if mode == "adaptive-freeze" {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			tick := time.NewTicker(5 * time.Millisecond)
 			defer tick.Stop()
 			for {
@@ -307,12 +302,10 @@ func runStallTiming(b *testing.B, rate int, mode string, tm stallTiming) stallRe
 					logsQ.SetTarget(int(live))
 				}
 			}
-		}()
+		})
 	}
 
-	metricsProd := metricsQ.Producer(queue.ProducerConfig{}).(interface {
-		PublishContext(context.Context, benchEvent) (queue.EntryID, error)
-	})
+	metricsProd := asCtxPublisher(b, metricsQ.Producer(queue.ProducerConfig{}))
 	burst := func() (time.Duration, bool) {
 		bctx, bcancel := context.WithTimeout(ctx, 4*period)
 		defer bcancel()
@@ -442,12 +435,8 @@ func runSaturated(b *testing.B, mode string) [6]float64 {
 	batchingOutput(metricsQ, &never2, 1600, flush, latency, func(int) {}, &wg)
 
 	perTick := rate / 1000
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		prod := logsQ.Producer(queue.ProducerConfig{}).(interface {
-			PublishContext(context.Context, benchEvent) (queue.EntryID, error)
-		})
+	wg.Go(func() {
+		prod := asCtxPublisher(b, logsQ.Producer(queue.ProducerConfig{}))
 		tick := time.NewTicker(time.Millisecond)
 		defer tick.Stop()
 		for {
@@ -460,14 +449,12 @@ func runSaturated(b *testing.B, mode string) [6]float64 {
 				_, _ = prod.PublishContext(ctx, benchEvent{})
 			}
 		}
-	}()
+	})
 
 	// Sample the overflow outstanding every 10ms during the measured window.
 	var ovSum, ovN float64
 	var sampling atomic.Bool
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		t := time.NewTicker(10 * time.Millisecond)
 		defer t.Stop()
 		for {
@@ -481,11 +468,9 @@ func runSaturated(b *testing.B, mode string) [6]float64 {
 				}
 			}
 		}
-	}()
-
-	metricsProd := metricsQ.Producer(queue.ProducerConfig{}).(interface {
-		PublishContext(context.Context, benchEvent) (queue.EntryID, error)
 	})
+
+	metricsProd := asCtxPublisher(b, metricsQ.Producer(queue.ProducerConfig{}))
 	burst := func() (time.Duration, bool) {
 		bctx, bcancel := context.WithTimeout(ctx, 2*time.Second)
 		defer bcancel()
@@ -656,20 +641,14 @@ func runSlowAlive(b *testing.B, drainRate int) [4]float64 {
 	var healthy atomic.Bool
 	batchingOutput(metricsQ, &healthy, 1600, 500*time.Millisecond, 50*time.Millisecond, func(int) {}, &wg)
 
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		prod := logsQ.Producer(queue.ProducerConfig{}).(interface {
-			PublishContext(context.Context, benchEvent) (queue.EntryID, error)
-		})
+	wg.Go(func() {
+		prod := asCtxPublisher(b, logsQ.Producer(queue.ProducerConfig{}))
 		for ctx.Err() == nil {
 			_, _ = prod.PublishContext(ctx, benchEvent{})
 		}
-	}()
-
-	metricsProd := metricsQ.Producer(queue.ProducerConfig{}).(interface {
-		PublishContext(context.Context, benchEvent) (queue.EntryID, error)
 	})
+
+	metricsProd := asCtxPublisher(b, metricsQ.Producer(queue.ProducerConfig{}))
 	burst := func() (time.Duration, bool) {
 		bctx, bcancel := context.WithTimeout(ctx, 4*period)
 		defer bcancel()
@@ -765,20 +744,16 @@ func runHighLatency(b *testing.B, latency time.Duration) float64 {
 			}
 			n := int64(batch.Count())
 			batch.FreeEntries()
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				time.Sleep(latency)
 				batch.Done()
 				acked.Add(n)
-			}()
+			})
 		}
 	}()
 	go func() {
 		defer wg.Done()
-		prod := q.Producer(queue.ProducerConfig{}).(interface {
-			PublishContext(context.Context, benchEvent) (queue.EntryID, error)
-		})
+		prod := asCtxPublisher(b, q.Producer(queue.ProducerConfig{}))
 		for ctx.Err() == nil {
 			_, _ = prod.PublishContext(ctx, benchEvent{})
 		}
