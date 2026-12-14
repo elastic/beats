@@ -34,31 +34,12 @@ import (
 
 func TestFileScannerLiteralUnderRestrictedImmediateParent(t *testing.T) {
 	logger := logptest.NewTestingLogger(t, "")
-	base := t.TempDir()
-
-	restrictedParent := filepath.Join(base, "restricted-parent")
-	require.NoError(
-		t,
-		os.MkdirAll(restrictedParent, 0o700),
-		"must create restricted parent directory",
-	)
+	restrictedParent := filepath.Join(t.TempDir(), "restricted-parent")
 	regularFile := filepath.Join(restrictedParent, "app.log")
-	require.NoError(
-		t,
-		os.WriteFile(regularFile, []byte("hello\n"), 0o600),
-		"must write regular log file",
-	)
+	require.NoError(t, os.MkdirAll(restrictedParent, 0o700), "must create parent dir")
+	require.NoError(t, os.WriteFile(regularFile, []byte("hello\n"), 0o600), "must write log")
 
 	winacltest.DenyReadAttributes(t, restrictedParent)
-	winacltest.DisableBackupPrivilege(t)
-
-	_, lstatErr := os.Lstat(restrictedParent)
-	require.ErrorIs(
-		t,
-		lstatErr,
-		os.ErrPermission,
-		"os.Lstat on immediate parent must fail with ErrPermission",
-	)
 
 	cfg := fileScannerConfig{
 		Symlinks:    false,

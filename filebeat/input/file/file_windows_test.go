@@ -33,289 +33,97 @@ import (
 )
 
 func TestEvalSymlinkPathWithRestrictedAncestorDACL(t *testing.T) {
-	// Directory structure created under base:
-	//   <base>/
-	//   ├── restricted-ancestor/             (DACL denies FILE_READ_ATTRIBUTES)
-	//   │   └── child/
-	//   │       └── app.log                  (regularFile)
-	//   ├── parent-dir/
-	//   │   └── link-dir -> <base>/target-dir
-	//   │       └── restricted-subdir/       (DACL denies FILE_READ_ATTRIBUTES)
-	//   │           └── nested-dir/
-	//   │               └── other.log        (fileViaLink)
-	//   └── target-dir/
-	//       └── restricted-subdir/           (DACL denies FILE_READ_ATTRIBUTES)
-	//           └── nested-dir/
-	//               └── other.log            (targetFile)
+	// Layout under base:
+	//   target-dir/restricted-ancestor/child/app.log  (restricted-ancestor denies Lstat)
+	//   link-dir -> target-dir
 	base := t.TempDir()
-	restrictedAncestor := filepath.Join(base, "restricted-ancestor")
-	childDir := filepath.Join(restrictedAncestor, "child")
-	require.NoError(
-		t,
-		os.MkdirAll(childDir, 0o700),
-		"must create nested directory",
-	)
-	regularFile := filepath.Join(childDir, "app.log")
-	require.NoError(
-		t,
-		os.WriteFile(regularFile, []byte("log"), 0o600),
-		"must write regular file",
-	)
-	expectedRegularResolved, err := filepath.EvalSymlinks(regularFile)
-	require.NoError(
-		t,
-		err,
-		"EvalSymlinks must succeed on regular file before restricting DACL",
-	)
-
 	targetDir := filepath.Join(base, "target-dir")
-	restrictedSubdir := filepath.Join(targetDir, "restricted-subdir")
-	nestedDir := filepath.Join(restrictedSubdir, "nested-dir")
-	require.NoError(
-		t,
-		os.MkdirAll(nestedDir, 0o700),
-		"must create symlink target nested directory",
-	)
-	targetFile := filepath.Join(nestedDir, "other.log")
-	require.NoError(
-		t,
-		os.WriteFile(targetFile, []byte("other"), 0o600),
-		"must write target file",
-	)
-	expectedTargetResolved, err := filepath.EvalSymlinks(targetFile)
-	require.NoError(
-		t,
-		err,
-		"EvalSymlinks must succeed on target file before restricting DACL",
-	)
+	restrictedAncestor := filepath.Join(targetDir, "restricted-ancestor")
+	childDir := filepath.Join(restrictedAncestor, "child")
+	regularFile := filepath.Join(childDir, "app.log")
+	require.NoError(t, os.MkdirAll(childDir, 0o700), "must create nested dir")
+	require.NoError(t, os.WriteFile(regularFile, []byte("log"), 0o600), "must write log")
 
-	parentDir := filepath.Join(base, "parent-dir")
-	require.NoError(
-		t,
-		os.MkdirAll(parentDir, 0o700),
-		"must create parent directory for symlink",
-	)
-	linkDir := filepath.Join(parentDir, "link-dir")
+	expectedResolved, err := filepath.EvalSymlinks(regularFile)
+	require.NoError(t, err, "EvalSymlinks must succeed before restricting DACL")
+
+	linkDir := filepath.Join(base, "link-dir")
 	createDirectoryLink(t, targetDir, linkDir)
-	fileViaLink := filepath.Join(
-		linkDir,
-		"restricted-subdir",
-		"nested-dir",
-		"other.log",
-	)
+	fileViaLink := filepath.Join(linkDir, "restricted-ancestor", "child", "app.log")
 
-	// Capture 8.3 short paths before restricting DACLs, since GetShortPathNameW
-	// requires listing parent directories.
+	// Capture 8.3 short name before restricting DACLs (requires parent listing).
 	shortComp := filepath.Base(shortPathName(t, restrictedAncestor))
-	shortSubComp := filepath.Base(shortPathName(t, restrictedSubdir))
-	shortNamesDisabled := strings.EqualFold(shortComp, filepath.Base(restrictedAncestor)) ||
-		strings.EqualFold(shortSubComp, filepath.Base(restrictedSubdir))
-	shortRegularFile := filepath.Join(
-		filepath.Dir(restrictedAncestor),
-		shortComp,
-		"child",
-		"app.log",
-	)
-	fileViaLinkShort := filepath.Join(
-		linkDir,
-		shortSubComp,
-		"nested-dir",
-		"other.log",
-	)
-
-	substDrive := mapSubstDrive(t, base)
-	substRegular := filepath.Join(substDrive+`\`, "restricted-ancestor", "child", "app.log")
-	substViaLink := filepath.Join(
-		substDrive+`\`,
-		"parent-dir",
-		"link-dir",
-		"restricted-subdir",
-		"nested-dir",
-		"other.log",
-	)
-
-	winacltest.DenyReadAttributes(t, restrictedAncestor)
-	winacltest.DenyReadAttributes(t, restrictedSubdir)
-	winacltest.DisableBackupPrivilege(t)
-
-	_, lstatErr := os.Lstat(restrictedAncestor)
-	require.ErrorIs(
-		t,
-		lstatErr,
-		os.ErrPermission,
-		"os.Lstat on restricted ancestor must fail with ErrPermission",
-	)
-	_, subLstatErr := os.Lstat(filepath.Dir(filepath.Dir(fileViaLink)))
-	require.ErrorIs(
-		t,
-		subLstatErr,
-		os.ErrPermission,
-		"os.Lstat on restricted subdirectory must fail with ErrPermission",
-	)
-
 	shortSkip := ""
-	if shortNamesDisabled {
+	if strings.EqualFold(shortComp, filepath.Base(restrictedAncestor)) {
 		shortSkip = "8.3 short names are disabled on this volume"
 	}
+	shortRegular := filepath.Join(targetDir, shortComp, "child", "app.log")
+	shortViaLink := filepath.Join(linkDir, shortComp, "child", "app.log")
+
+	substDrive := mapSubstDrive(t, base)
 	substSkip := ""
 	if substDrive == "" {
 		substSkip = "no free drive letter available for subst test"
 	}
+	substRegular := filepath.Join(substDrive+`\`, "target-dir", "restricted-ancestor", "child", "app.log")
+	substViaLink := filepath.Join(substDrive+`\`, "link-dir", "restricted-ancestor", "child", "app.log")
 
-	evalPathCases := []struct {
-		name         string
-		input        string
-		chdir        string
-		wantSymlink  bool
-		wantResolved string
-		skipReason   string
+	winacltest.DenyReadAttributes(t, restrictedAncestor)
+
+	cases := []struct {
+		name        string
+		input       string
+		chdir       string
+		wantSymlink bool
+		skip        string
 	}{
+		{name: "regular file", input: regularFile},
+		{name: "lowercase regular", input: strings.ToLower(regularFile)},
 		{
-			name:         "regular file under unreadable ancestor",
-			input:        regularFile,
-			wantSymlink:  false,
-			wantResolved: regularFile,
+			name:  "relative regular",
+			input: filepath.Join("target-dir", "restricted-ancestor", "child", "app.log"),
+			chdir: base,
 		},
+		{name: "symlink above restricted dir", input: fileViaLink, wantSymlink: true},
 		{
-			name:         "lowercase regular path",
-			input:        strings.ToLower(regularFile),
-			wantSymlink:  false,
-			wantResolved: strings.ToLower(regularFile),
+			name:        "relative symlink",
+			input:       filepath.Join("link-dir", "restricted-ancestor", "child", "app.log"),
+			chdir:       base,
+			wantSymlink: true,
 		},
-		{
-			name:         "relative regular path",
-			input:        filepath.Join("restricted-ancestor", "child", "app.log"),
-			chdir:        base,
-			wantSymlink:  false,
-			wantResolved: filepath.Join("restricted-ancestor", "child", "app.log"),
-		},
-		{
-			name:         "symlink above restricted subdirectory",
-			input:        fileViaLink,
-			wantSymlink:  true,
-			wantResolved: expectedTargetResolved,
-		},
-		{
-			name:         "relative symlink path",
-			input:        filepath.Join("parent-dir", "link-dir", "restricted-subdir", "nested-dir", "other.log"),
-			chdir:        base,
-			wantSymlink:  true,
-			wantResolved: expectedTargetResolved,
-		},
-		{
-			name:         "8.3 short-name regular path",
-			input:        shortRegularFile,
-			wantSymlink:  false,
-			wantResolved: shortRegularFile,
-			skipReason:   shortSkip,
-		},
-		{
-			name:         "8.3 short-name symlink path",
-			input:        fileViaLinkShort,
-			wantSymlink:  true,
-			wantResolved: expectedTargetResolved,
-			skipReason:   shortSkip,
-		},
-		{
-			name:         "extended-length regular path",
-			input:        `\\?\` + regularFile,
-			wantSymlink:  false,
-			wantResolved: `\\?\` + regularFile,
-		},
-		{
-			name:         "extended-length symlink path",
-			input:        `\\?\` + fileViaLink,
-			wantSymlink:  true,
-			wantResolved: expectedTargetResolved,
-		},
-		{
-			name:         "subst drive regular path",
-			input:        substRegular,
-			wantSymlink:  false,
-			wantResolved: substRegular,
-			skipReason:   substSkip,
-		},
-		{
-			name:         "subst drive symlink path",
-			input:        substViaLink,
-			wantSymlink:  true,
-			wantResolved: expectedTargetResolved,
-			skipReason:   substSkip,
-		},
+		{name: "8.3 short-name regular", input: shortRegular, skip: shortSkip},
+		{name: "8.3 short-name symlink", input: shortViaLink, wantSymlink: true, skip: shortSkip},
+		{name: "extended-length regular", input: `\\?\` + regularFile},
+		{name: "extended-length symlink", input: `\\?\` + fileViaLink, wantSymlink: true},
+		{name: "subst drive regular", input: substRegular, skip: substSkip},
+		{name: "subst drive symlink", input: substViaLink, wantSymlink: true, skip: substSkip},
 	}
 
-	for _, tc := range evalPathCases {
-		t.Run("EvalSymlinkPath/"+tc.name, func(t *testing.T) {
-			if tc.skipReason != "" {
-				t.Skip(tc.skipReason)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.skip != "" {
+				t.Skip(tc.skip)
 			}
 			if tc.chdir != "" {
 				t.Chdir(tc.chdir)
 			}
+
 			resolved, isSymlink, err := EvalSymlinkPath(tc.input)
-			require.NoError(
-				t,
-				err,
-				"EvalSymlinkPath(%q) must succeed",
-				tc.input,
-			)
-			assert.Equal(
-				t,
-				tc.wantSymlink,
-				isSymlink,
-				"isSymlink mismatch for %q",
-				tc.input,
-			)
-			assert.Equal(
-				t,
-				tc.wantResolved,
-				resolved,
-				"resolved path mismatch for %q",
-				tc.input,
-			)
-		})
-	}
+			require.NoError(t, err, "EvalSymlinkPath(%q) must succeed", tc.input)
+			assert.Equal(t, tc.wantSymlink, isSymlink, "isSymlink mismatch for %q", tc.input)
 
-	evalSymlinksCases := []struct {
-		name       string
-		input      string
-		want       string
-		skipReason string
-	}{
-		{
-			name:  "lowercase regular path",
-			input: strings.ToLower(regularFile),
-			want:  expectedRegularResolved,
-		},
-		{
-			name:  "symlink above restricted subdir",
-			input: fileViaLink,
-			want:  expectedTargetResolved,
-		},
-		{
-			name:       "8.3 short-name regular path",
-			input:      shortRegularFile,
-			want:       expectedRegularResolved,
-			skipReason: shortSkip,
-		},
-	}
-
-	for _, tc := range evalSymlinksCases {
-		t.Run("EvalSymlinks/"+tc.name, func(t *testing.T) {
-			if tc.skipReason != "" {
-				t.Skip(tc.skipReason)
+			wantPath := tc.input
+			if tc.wantSymlink {
+				wantPath = expectedResolved
 			}
-			resolved, err := EvalSymlinks(tc.input)
-			require.NoError(
-				t,
-				err,
-				"EvalSymlinks(%q) must succeed under restricted ancestor",
-				tc.input,
-			)
+			assert.Equal(t, wantPath, resolved, "EvalSymlinkPath(%q) path mismatch", tc.input)
+
+			canonical, err := EvalSymlinks(tc.input)
+			require.NoError(t, err, "EvalSymlinks(%q) must succeed", tc.input)
 			assert.Equal(
 				t,
-				tc.want,
-				resolved,
+				expectedResolved,
+				canonical,
 				"EvalSymlinks(%q) must return canonical path",
 				tc.input,
 			)
@@ -324,17 +132,8 @@ func TestEvalSymlinkPathWithRestrictedAncestorDACL(t *testing.T) {
 
 	t.Run("non-permission error is returned as-is", func(t *testing.T) {
 		_, isSymlink, err := evalSymlinkAncestorFallback(regularFile, os.ErrNotExist)
-		require.ErrorIs(
-			t,
-			err,
-			os.ErrNotExist,
-			"non-permission error must be propagated",
-		)
-		assert.False(
-			t,
-			isSymlink,
-			"non-permission error must not flag path as symlink",
-		)
+		require.ErrorIs(t, err, os.ErrNotExist, "non-permission error must propagate")
+		assert.False(t, isSymlink, "non-permission error must not flag as symlink")
 
 		_, err = evalSymlinksFallback(regularFile, os.ErrNotExist)
 		require.ErrorIs(
@@ -397,47 +196,24 @@ func shortPathName(t *testing.T, path string) string {
 
 func TestStripExtendedPrefix(t *testing.T) {
 	testCases := []struct {
-		name string
 		in   string
 		want string
 	}{
-		{
-			name: "DOS extended prefix",
-			in:   `\\?\C:\Users\vagrant\AppData\Local\Temp\log.log`,
-			want: `C:\Users\vagrant\AppData\Local\Temp\log.log`,
-		},
-		{
-			name: "NT global prefix",
-			in:   `\??\C:\Users\vagrant\log.log`,
-			want: `C:\Users\vagrant\log.log`,
-		},
-		{
-			name: "UNC extended prefix",
-			in:   `\\?\UNC\server\share\dir\log.log`,
-			want: `\\server\share\dir\log.log`,
-		},
-		{
-			name: "NT UNC prefix",
-			in:   `\??\UNC\server\share\dir\log.log`,
-			want: `\\server\share\dir\log.log`,
-		},
-		{
-			name: "already plain path",
-			in:   `C:\Users\vagrant\log.log`,
-			want: `C:\Users\vagrant\log.log`,
-		},
+		{`\\?\C:\Users\vagrant\log.log`, `C:\Users\vagrant\log.log`},
+		{`\??\C:\Users\vagrant\log.log`, `C:\Users\vagrant\log.log`},
+		{`\\?\UNC\server\share\dir\log.log`, `\\server\share\dir\log.log`},
+		{`\??\UNC\server\share\dir\log.log`, `\\server\share\dir\log.log`},
+		{`C:\Users\vagrant\log.log`, `C:\Users\vagrant\log.log`},
 	}
 
 	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(
-				t,
-				tc.want,
-				stripExtendedPrefix(tc.in),
-				"stripExtendedPrefix(%q) must return %q",
-				tc.in,
-				tc.want,
-			)
-		})
+		assert.Equal(
+			t,
+			tc.want,
+			stripExtendedPrefix(tc.in),
+			"stripExtendedPrefix(%q) must return %q",
+			tc.in,
+			tc.want,
+		)
 	}
 }

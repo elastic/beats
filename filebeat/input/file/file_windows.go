@@ -24,9 +24,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"golang.org/x/sys/windows"
+)
+
+const (
+	volumeNameDOS  = 0x0
+	fileNameOpened = 0x8
 )
 
 func evalSymlinkAncestorFallback(cleanPath string, ancestorErr error) (string, bool, error) {
@@ -34,16 +38,11 @@ func evalSymlinkAncestorFallback(cleanPath string, ancestorErr error) (string, b
 		return "", false, ancestorErr
 	}
 
-	h, err := openPathMetadata(cleanPath)
+	h, finalPath, err := resolvePathByHandle(cleanPath)
 	if err != nil {
 		return "", false, ancestorErr
 	}
 	defer windows.CloseHandle(h)
-
-	finalPath, err := getFinalPathByHandle(h, volumeNameDOS)
-	if err != nil {
-		return "", false, ancestorErr
-	}
 
 	stripped := stripExtendedPrefix(cleanPath)
 	if !filepath.IsAbs(stripped) {
@@ -54,21 +53,18 @@ func evalSymlinkAncestorFallback(cleanPath string, ancestorErr error) (string, b
 		stripped = absPath
 	}
 	lexicalPath := expandSubstDrive(stripped)
-	normLexical := normalizeReadableComponents(lexicalPath)
-	if strings.EqualFold(normLexical, finalPath) {
+	if strings.EqualFold(lexicalPath, finalPath) {
 		return cleanPath, false, nil
 	}
 
-	// An 8.3 short-name component whose parent denies FILE_LIST_DIRECTORY cannot
-	// be expanded by normalizeReadableComponents, while FILE_NAME_NORMALIZED
-	// expands it in kernel mode. Compare against FILE_NAME_OPENED on the same
-	// handle: because CreateFile resolves symlinks/junctions before creating the
-	// FILE_OBJECT, FILE_NAME_OPENED still points to the target for links while
-	// preserving as-opened 8.3 names for non-symlink paths.
-	if openedPath, err := getFinalPathByHandle(h, volumeNameDOS|fileNameOpened); err == nil {
-		if strings.EqualFold(lexicalPath, openedPath) || strings.EqualFold(normLexical, openedPath) {
-			return cleanPath, false, nil
-		}
+	// 8.3 short-name components are expanded by FILE_NAME_NORMALIZED, so compare
+	// against FILE_NAME_OPENED on the same handle. Because CreateFile resolves
+	// symlinks/junctions before creating the FILE_OBJECT, FILE_NAME_OPENED still
+	// points to the target for links while preserving as-opened 8.3 names for
+	// non-symlink paths.
+	if openedPath, err := getFinalPathByHandle(h, volumeNameDOS|fileNameOpened); err == nil &&
+		strings.EqualFold(lexicalPath, openedPath) {
+		return cleanPath, false, nil
 	}
 
 	return finalPath, true, nil
@@ -79,35 +75,26 @@ func evalSymlinksFallback(cleanPath string, origErr error) (string, error) {
 		return "", origErr
 	}
 
-	h, err := openPathMetadata(cleanPath)
+	h, finalPath, err := resolvePathByHandle(cleanPath)
 	if err != nil {
 		return "", origErr
 	}
-	defer windows.CloseHandle(h)
-
-	finalPath, err := getFinalPathByHandle(h, volumeNameDOS)
-	if err != nil {
-		return "", origErr
-	}
+	_ = windows.CloseHandle(h)
 	return finalPath, nil
 }
 
-const (
-	volumeNameDOS  = 0x0
-	fileNameOpened = 0x8
-)
-
-// openPathMetadata opens path with metadata-only access (desired access 0)
+// resolvePathByHandle opens path with metadata-only access (desired access 0)
 // without FILE_FLAG_OPEN_REPARSE_POINT so the Windows kernel resolves any
 // intermediate symlinks or junctions without requiring FILE_READ_ATTRIBUTES on
-// restricted ancestor directories.
-func openPathMetadata(path string) (windows.Handle, error) {
-	p, err := syscall.UTF16PtrFromString(path)
+// restricted ancestor directories, then returns the open handle and its
+// normalized DOS path.
+func resolvePathByHandle(path string) (windows.Handle, string, error) {
+	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 
-	return windows.CreateFile(
+	h, err := windows.CreateFile(
 		p,
 		0,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
@@ -116,18 +103,27 @@ func openPathMetadata(path string) (windows.Handle, error) {
 		windows.FILE_FLAG_BACKUP_SEMANTICS,
 		0,
 	)
+	if err != nil {
+		return 0, "", err
+	}
+
+	finalPath, err := getFinalPathByHandle(h, volumeNameDOS)
+	if err != nil {
+		_ = windows.CloseHandle(h)
+		return 0, "", err
+	}
+	return h, finalPath, nil
 }
 
 func getFinalPathByHandle(h windows.Handle, flags uint32) (string, error) {
-	buf := make([]uint16, syscall.MAX_PATH)
+	buf := make([]uint16, windows.MAX_PATH)
 	for {
 		n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), flags)
 		if err != nil {
 			return "", err
 		}
 		if n < uint32(len(buf)) {
-			resolved := syscall.UTF16ToString(buf[:n])
-			return stripExtendedPrefix(resolved), nil
+			return stripExtendedPrefix(windows.UTF16ToString(buf[:n])), nil
 		}
 		buf = make([]uint16, n)
 	}
@@ -173,60 +169,20 @@ func expandSubstDrive(p string) string {
 }
 
 func queryDosDevice(device string) (string, error) {
-	devPtr, err := syscall.UTF16PtrFromString(device)
+	devPtr, err := windows.UTF16PtrFromString(device)
 	if err != nil {
 		return "", err
 	}
 	const maxBuf = 32768
-	for size := syscall.MAX_PATH; size <= maxBuf; size *= 2 {
+	for size := windows.MAX_PATH; size <= maxBuf; size *= 2 {
 		buf := make([]uint16, size)
 		n, err := windows.QueryDosDevice(devPtr, &buf[0], uint32(len(buf)))
 		if err == nil && n > 0 {
-			return syscall.UTF16ToString(buf[:n]), nil
+			return windows.UTF16ToString(buf[:n]), nil
 		}
 		if !errors.Is(err, windows.ERROR_INSUFFICIENT_BUFFER) {
 			return "", err
 		}
 	}
 	return "", windows.ERROR_INSUFFICIENT_BUFFER
-}
-
-// normalizeReadableComponents expands 8.3 short names (such as BUILDK~1) on
-// components whose parent directory allows FindFirstFileW, while preserving
-// components whose parent directory denies listing.
-func normalizeReadableComponents(cleanPath string) string {
-	vol := filepath.VolumeName(cleanPath)
-	rest := cleanPath[len(vol):]
-	if len(vol) == 2 && vol[1] == ':' {
-		vol = strings.ToUpper(vol)
-	}
-	if rest == "" || rest == `\` || rest == "." {
-		return vol + rest
-	}
-
-	trimmed := strings.TrimPrefix(rest, `\`)
-	parts := strings.Split(trimmed, `\`)
-	cur := vol + `\`
-	for i, part := range parts {
-		candidate := filepath.Join(cur, part)
-		if longName, err := findLongComponentName(candidate); err == nil && longName != "" {
-			parts[i] = longName
-		}
-		cur = filepath.Join(cur, parts[i])
-	}
-	return vol + `\` + strings.Join(parts, `\`)
-}
-
-func findLongComponentName(path string) (string, error) {
-	p, err := syscall.UTF16PtrFromString(path)
-	if err != nil {
-		return "", err
-	}
-	var data syscall.Win32finddata
-	h, err := syscall.FindFirstFile(p, &data)
-	if err != nil {
-		return "", err
-	}
-	_ = syscall.FindClose(h)
-	return syscall.UTF16ToString(data.FileName[:]), nil
 }

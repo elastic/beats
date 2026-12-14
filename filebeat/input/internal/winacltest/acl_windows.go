@@ -20,6 +20,7 @@
 package winacltest
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 	"unsafe"
@@ -28,58 +29,64 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// DenyReadAttributes applies a protected DACL to path that denies
-// FILE_READ_ATTRIBUTES (0x80) on path itself without inheritance, and denies
-// FILE_LIST_DIRECTORY (0x1, SDDL "CC") on the parent directory of path so
-// GetFileAttributesExW cannot read path's attributes via the parent directory
-// entry while child paths remain reachable via bypass traverse checking
-// (SeChangeNotifyPrivilege). Both DACLs are restored on test cleanup.
-func DenyReadAttributes(t *testing.T, path string) {
+// DenyReadAttributes applies a protected DACL to each path that denies
+// FILE_READ_ATTRIBUTES (0x80) without inheritance and denies
+// FILE_LIST_DIRECTORY (0x1, SDDL "CC") on its parent directory so
+// GetFileAttributesExW fails while child paths remain reachable via bypass
+// traverse checking (SeChangeNotifyPrivilege). It also disables
+// SeBackupPrivilege on the process token so DACLs are enforced in elevated
+// shells, verifies os.Lstat fails with os.ErrPermission, and restores all
+// DACLs and privileges on test cleanup.
+func DenyReadAttributes(t *testing.T, paths ...string) {
 	t.Helper()
 
-	apply := func(target, sddl string) error {
-		sd, err := windows.SecurityDescriptorFromString(sddl)
-		if err != nil {
-			return err
-		}
-		dacl, _, err := sd.DACL()
-		if err != nil {
-			return err
-		}
-		return windows.SetNamedSecurityInfo(
-			target,
-			windows.SE_FILE_OBJECT,
-			windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
-			nil,
-			nil,
-			dacl,
-			nil,
-		)
+	for _, path := range paths {
+		parent := filepath.Dir(path)
+		err := setDACL(path, "D:P(D;;0x80;;;WD)(A;OICI;GA;;;WD)")
+		require.NoError(t, err, "must apply restrictive DACL to %s", path)
+		err = setDACL(parent, "D:P(D;;CC;;;WD)(A;OICI;GA;;;WD)")
+		require.NoError(t, err, "must apply restrictive DACL to parent %s", parent)
+		t.Cleanup(func() {
+			_ = setDACL(parent, "D:P(A;OICI;GA;;;WD)")
+			_ = setDACL(path, "D:P(A;OICI;GA;;;WD)")
+		})
 	}
 
-	parent := filepath.Dir(path)
-	require.NoError(
-		t,
-		apply(path, "D:P(D;;0x80;;;WD)(A;OICI;GA;;;WD)"),
-		"must apply restrictive DACL to %s",
-		path,
-	)
-	require.NoError(
-		t,
-		apply(parent, "D:P(D;;CC;;;WD)(A;OICI;GA;;;WD)"),
-		"must apply restrictive DACL to parent %s",
-		parent,
-	)
-	t.Cleanup(func() {
-		_ = apply(parent, "D:P(A;OICI;GA;;;WD)")
-		_ = apply(path, "D:P(A;OICI;GA;;;WD)")
-	})
+	disableBackupPrivilege(t)
+
+	for _, path := range paths {
+		_, err := os.Lstat(path)
+		require.ErrorIs(
+			t,
+			err,
+			os.ErrPermission,
+			"os.Lstat(%s) must fail with ErrPermission",
+			path,
+		)
+	}
 }
 
-// DisableBackupPrivilege disables SeBackupPrivilege on the current process
-// token for the duration of the test so DACLs are enforced even inside an
-// elevated WinRM/CI shell that enables SeBackupPrivilege.
-func DisableBackupPrivilege(t *testing.T) {
+func setDACL(target, sddl string) error {
+	sd, err := windows.SecurityDescriptorFromString(sddl)
+	if err != nil {
+		return err
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return err
+	}
+	return windows.SetNamedSecurityInfo(
+		target,
+		windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+		nil,
+		nil,
+		dacl,
+		nil,
+	)
+}
+
+func disableBackupPrivilege(t *testing.T) {
 	t.Helper()
 
 	var token windows.Token
@@ -89,9 +96,7 @@ func DisableBackupPrivilege(t *testing.T) {
 		&token,
 	)
 	require.NoError(t, err, "must open current process token")
-	t.Cleanup(func() {
-		_ = token.Close()
-	})
+	t.Cleanup(func() { _ = token.Close() })
 
 	var luid windows.LUID
 	privName, err := windows.UTF16PtrFromString("SeBackupPrivilege")
@@ -103,17 +108,10 @@ func DisableBackupPrivilege(t *testing.T) {
 	var returnLen uint32
 	disable := windows.Tokenprivileges{
 		PrivilegeCount: 1,
-		Privileges: [1]windows.LUIDAndAttributes{
-			{Luid: luid, Attributes: 0},
-		},
+		Privileges:     [1]windows.LUIDAndAttributes{{Luid: luid}},
 	}
 	err = windows.AdjustTokenPrivileges(
-		token,
-		false,
-		&disable,
-		uint32(unsafe.Sizeof(prev)),
-		&prev,
-		&returnLen,
+		token, false, &disable, uint32(unsafe.Sizeof(prev)), &prev, &returnLen,
 	)
 	require.NoError(t, err, "must disable SeBackupPrivilege on process token")
 
