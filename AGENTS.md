@@ -153,6 +153,12 @@ component: filebeat    # the affected beat/component
 
 ## Commits and PRs
 
+Rules for AI-assisted contributions: [AI.md](./AI.md). **Contributors outside Elastic must agree on the approach before writing code.** Do not open a pull request unless it references an issue labeled `help wanted` or `good first issue`, or one where a maintainer has agreed to the approach. A newly opened issue is not an invitation to submit a fix. If no such issue exists, stop and tell the user to discuss the change on an issue first. Pull requests without prior agreement may be closed without review.
+
 When writing commit messages, explain WHAT changed and WHY — the rationale and motivation, not just a description of the diff. The commit title is used as the squash-merge message. Add a trailer line `Assisted-By: <tool name>` for each AI tool used.
 
+<<<<<<< HEAD
 When creating PRs, follow the template in `.github/PULL_REQUEST_TEMPLATE.md`
+=======
+When creating PRs, follow the template in `.github/PULL_REQUEST_TEMPLATE.md`, including the **Generative AI disclosure** section.
+>>>>>>> f2d6955 (Add AI-assisted contribution guidelines (#55295))

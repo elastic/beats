@@ -44,6 +44,15 @@ List here all the items you have verified BEFORE sending this PR. Please DO NOT 
 - [ ] I have added tests that prove my fix is effective or that my feature works. Where relevant, I have used the [`stresstest.sh`](https://github.com/elastic/beats/blob/main/script/stresstest.sh) script to run them under stress conditions and race detector to verify their stability.
 - [ ] I have added an entry in `CHANGELOG.next.asciidoc` or `CHANGELOG-developer.next.asciidoc`.
 
+## Generative AI disclosure
+
+<!-- Mandatory
+See AI.md. You are the author of this change and must be able to explain every line of it.
+-->
+
+- [ ] No generative AI tool was used to create this contribution.
+- [ ] A generative AI tool was used. Tool(s), model(s), and how they were used:
+
 ## Disruptive User Impact
 
 <!--
@@ -67,7 +76,10 @@ Explain here how this PR will be tested by the reviewer: commands, dependencies,
 
 ## Related issues
 
-<!-- Recommended
+<!-- Mandatory for contributors outside Elastic
+Link an issue labeled `help wanted` or `good first issue`, or one where a maintainer agreed to the approach.
+Pull requests without one may be closed without review. See CONTRIBUTING.md.
+
 Link related issues below. Insert the issue link or reference after the word "Closes" if merging this should automatically close it.
 
 - Closes #123
