@@ -23,12 +23,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"time"
 
 	"golang.org/x/text/transform"
 
-	inputfile "github.com/elastic/beats/v7/filebeat/input/file"
 	loginp "github.com/elastic/beats/v7/filebeat/input/filestream/internal/input-logfile"
 	input "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/common/cfgwarn"
@@ -77,7 +75,6 @@ type filestream struct {
 	includeFileOwnerGroupName bool
 	includeFileFingerprint    bool
 	hasLineFilter             bool
-	symlinks                  bool
 
 	// sliceBudget, when > 0, bounds how long a single ReadSlice call keeps
 	// reading a file that never runs dry, so Poll still runs on schedule for a
@@ -94,8 +91,6 @@ type filestream struct {
 		cursor loginp.Cursor,
 		path string,
 		gracePeriod, checkInterval time.Duration,
-		openFi os.FileInfo,
-		resolvedPath string,
 		statFn func(string) (os.FileInfo, error),
 	) (bool, error)
 	tickFn   func(time.Duration) <-chan time.Time
@@ -194,7 +189,6 @@ func configure(
 		includeFileOwnerGroupName: c.IncludeFileOwnerGroupName,
 		includeFileFingerprint:    c.IncludeFileFingerprint && c.FileWatcher.Scanner.Fingerprint.Enabled,
 		hasLineFilter:             len(c.Reader.IncludeLines) > 0 || len(c.Reader.ExcludeLines) > 0,
-		symlinks:                  c.FileWatcher.Scanner.Symlinks,
 		deleterConfig:             c.Delete,
 		harvesterState:            harvesterState,
 		waitGracePeriodFn:         waitGracePeriod,
@@ -259,7 +253,7 @@ func (inp *filestream) Test(src loginp.Source, ctx input.TestContext) error {
 
 	// Validate the source can be opened and the reader pipeline built. The file
 	// handle is owned here (not by a session), so it must be closed explicitly.
-	f, enc, _, err := inp.openFile(ctx.Logger, fs.newPath, 0, fs.desc.Info)
+	f, enc, _, err := inp.openFile(ctx.Logger, fs.newPath, 0)
 	if err != nil {
 		return err
 	}
@@ -277,8 +271,6 @@ func (inp *filestream) deleteFile(
 	logger *logp.Logger,
 	cursor loginp.Cursor,
 	path string,
-	openFi os.FileInfo,
-	resolvedPath string,
 ) error {
 	// We can only try deleting the file if all events have been published.
 	// There are some cases when not all events have been published:
@@ -298,11 +290,6 @@ func (inp *filestream) deleteFile(
 		"all events from '%s' have been published, waiting for %s grace period",
 		path, inp.deleterConfig.GracePeriod.String())
 
-	st := state{}
-	if err := cursor.Unpack(&st); err != nil {
-		return fmt.Errorf("cannot unpack cursor from '%s' to read offset: %w", path, err)
-	}
-
 	canRemove, err := inp.waitGracePeriodFn(
 		ctx,
 		logger,
@@ -310,8 +297,6 @@ func (inp *filestream) deleteFile(
 		path,
 		inp.deleterConfig.GracePeriod,
 		inp.scannerCheckInterval,
-		openFi,
-		resolvedPath,
 		inp.statFn,
 	)
 	if err != nil {
@@ -343,15 +328,7 @@ func (inp *filestream) deleteFile(
 
 			case <-tickerChan:
 				retries++
-				ok, err := canDeleteFile(logger, path, st.Offset, openFi, resolvedPath, inp.statFn)
-				if err != nil {
-					lastErr = err
-					break
-				}
-				if !ok {
-					return nil
-				}
-				err = inp.removeFn(path)
+				err := inp.removeFn(path)
 				if err == nil {
 					logger.Infof("'%s' removed", path)
 					return nil
@@ -386,8 +363,6 @@ func waitGracePeriod(
 	cursor loginp.Cursor,
 	path string,
 	gracePeriod, checkInterval time.Duration,
-	openFi os.FileInfo,
-	resolvedPath string,
 	statFn func(string) (os.FileInfo, error),
 ) (bool, error) {
 	// Check if file grows during the grace period
@@ -411,8 +386,8 @@ func waitGracePeriod(
 			case <-ctx.Cancelation.Done():
 				return false, ctx.Cancelation.Err()
 			case <-checkIntervalTickerChan:
-				canDelete, err := canDeleteFile(logger, path, st.Offset, openFi, resolvedPath, statFn)
-				if !canDelete || err != nil {
+				canDelete, err := canDeleteFile(logger, path, st.Offset, statFn)
+				if err != nil && !canDelete {
 					return false, err
 				}
 			case <-graceTimerChan:
@@ -421,18 +396,16 @@ func waitGracePeriod(
 		}
 	}
 
-	return canDeleteFile(logger, path, st.Offset, openFi, resolvedPath, statFn)
+	return canDeleteFile(logger, path, st.Offset, statFn)
 }
 
-// canDeleteFile returns true if the file size and identity have not changed and
+// canDeleteFile returns true if the file size has not changed and
 // the file can be removed. If the file does not exist, false is returned.
 // If there is an error reading the file size, false and an error are returned.
 func canDeleteFile(
 	logger *logp.Logger,
 	path string,
 	expectedSize int64,
-	openFi os.FileInfo,
-	resolvedPath string,
 	statFn func(string) (os.FileInfo, error),
 ) (bool, error) {
 
@@ -445,28 +418,6 @@ func canDeleteFile(
 		}
 		// Return the error and cause the harvester to close
 		return false, fmt.Errorf("cannot stat '%s': %w", path, err)
-	}
-
-	if !os.SameFile(openFi, stat) {
-		logger.Warnf("'%s' was replaced, won't remove. Closing harvester", path)
-		return false, nil
-	}
-
-	currentResolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
-		}
-		return false, fmt.Errorf("cannot resolve '%s': %w", path, err)
-	}
-	if currentResolved != resolvedPath {
-		logger.Warnf(
-			"'%s' resolved path changed from '%s' to '%s', won't remove. Closing harvester",
-			path,
-			resolvedPath,
-			currentResolved,
-		)
-		return false, nil
 	}
 
 	// If the file has been written to, close the harvester so the filewatcher
@@ -581,26 +532,16 @@ func (inp *filestream) openFile(
 	log *logp.Logger,
 	path string,
 	offset int64,
-	expectedInfo file.ExtendedFileInfo,
 ) (File, encoding.Encoding, bool, error) {
-	_, isSymlink, err := inputfile.EvalSymlinkPath(path)
+	fi, err := os.Stat(path)
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("failed to evaluate symlinks for %s: %w", path, err)
-	}
-
-	if isSymlink && !inp.symlinks {
-		return nil, nil, false, fmt.Errorf("failed to open file %s: file is a symlink and symlinks are disabled", path)
-	}
-
-	statFi, err := os.Stat(path)
-	if err != nil {
-		return nil, nil, false, fmt.Errorf("failed to stat file %s: %w", path, err)
+		return nil, nil, false, fmt.Errorf("failed to stat source file %s: %w", path, err)
 	}
 
 	// it must be checked if the file is not a named pipe before we try to open it
 	// if it is a named pipe os.OpenFile fails, so there is no need to try opening it.
-	if statFi.Mode()&os.ModeNamedPipe != 0 {
-		return nil, nil, false, fmt.Errorf("failed to open file %s, named pipes are not supported", statFi.Name())
+	if fi.Mode()&os.ModeNamedPipe != 0 {
+		return nil, nil, false, fmt.Errorf("failed to open file %s, named pipes are not supported", fi.Name())
 	}
 
 	rawFile, err := file.ReadOpen(path)
@@ -608,33 +549,23 @@ func (inp *filestream) openFile(
 		return nil, nil, false, fmt.Errorf("failed opening %s: %w", path, err)
 	}
 
-	ok := false
-	defer cleanup.IfNot(&ok, cleanup.IgnoreError(rawFile.Close))
+	f, err := inp.newFile(rawFile)
+	if err != nil {
+		return nil, nil, false,
+			fmt.Errorf("failed to create a File from an os.File: %w", err)
+	}
 
-	fi, err := rawFile.Stat()
+	ok := false
+	defer cleanup.IfNot(&ok, cleanup.IgnoreError(f.Close))
+
+	fi, err = f.Stat()
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("failed to stat source file %s: %w", path, err)
-	}
-
-	if !os.SameFile(statFi, fi) {
-		return nil, nil, false, fmt.Errorf("file %s changed while opening", path)
-	}
-
-	if expectedInfo != nil {
-		if expectedOS := expectedInfo.GetOSState(); expectedOS != (file.StateOS{}) && !expectedOS.IsSame(file.GetOSState(fi)) {
-			return nil, nil, false, fmt.Errorf("file %s changed since it was scanned", path)
-		}
 	}
 
 	err = checkFileBeforeOpening(fi)
 	if err != nil {
 		return nil, nil, false, err
-	}
-
-	f, err := inp.newFile(rawFile)
-	if err != nil {
-		return nil, nil, false,
-			fmt.Errorf("failed to create a File from an os.File: %w", err)
 	}
 
 	truncated := false

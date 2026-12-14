@@ -19,7 +19,6 @@ package file
 
 import (
 	"os"
-	"path/filepath"
 
 	"github.com/elastic/beats/v7/pkg/logp"
 )
@@ -34,51 +33,4 @@ func IsSameFile(path string, info os.FileInfo, logger *logp.Logger) bool {
 	}
 
 	return os.SameFile(fileInfo, info)
-}
-
-// EvalSymlinkPath checks whether path or any of its ancestor components
-// is a symlink (excluding macOS top-level /var, /tmp, /etc symlinks) and,
-// if so, resolves the target path via filepath.EvalSymlinks.
-func EvalSymlinkPath(path string) (string, bool, error) {
-	isSymlink, err := hasSymlinkComponent(path)
-	if err != nil {
-		return "", false, err
-	}
-	if !isSymlink {
-		return path, false, nil
-	}
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return "", true, err
-	}
-	return resolved, true, nil
-}
-
-func hasSymlinkComponent(path string) (bool, error) {
-	volLen := len(filepath.VolumeName(path))
-	cur := filepath.Clean(path)
-	parent := filepath.Dir(cur)
-	for len(cur) > volLen {
-		if IsExemptSystemSymlink(cur) {
-			break
-		}
-		fi, err := os.Lstat(cur)
-		if err != nil {
-			return false, err
-		}
-		if fi.Mode()&os.ModeSymlink != 0 {
-			return true, nil
-		}
-		if parent == cur {
-			break
-		}
-		nextParent := filepath.Dir(parent)
-		// A filesystem root ("/", "C:\", "\\server\share\", ".") cannot be a
-		// symlink, and the child Lstat above already verified it exists.
-		if nextParent == parent {
-			break
-		}
-		cur, parent = parent, nextParent
-	}
-	return false, nil
 }
