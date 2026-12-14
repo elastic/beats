@@ -10,12 +10,7 @@ entries:
         instead of silently falling back to the defaults.
       component: libbeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
+        - https://github.com/elastic/beats/pull/55153
       issue:
         - https://github.com/elastic/beats/issues/42570
       impact: ""
@@ -33,15 +28,7 @@ entries:
         and go_import_hash fields remain unavailable in FIPS builds.
       component: auditbeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
-      issue:
-        - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/pull/54824
       impact: ""
       action: ""
       timestamp: 1793577838
@@ -53,15 +40,7 @@ entries:
       description: ""
       component: auditbeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
-      issue:
-        - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/pull/54824
       impact: ""
       action: ""
       timestamp: 1793577839
@@ -73,15 +52,7 @@ entries:
       description: ""
       component: auditbeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
-      issue:
-        - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/pull/54824
       impact: ""
       action: ""
       timestamp: 1793578497
@@ -93,15 +64,7 @@ entries:
       description: ""
       component: heartbeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
-      issue:
-        - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/pull/54838
       impact: ""
       action: ""
       timestamp: 1794327145
@@ -121,15 +84,9 @@ entries:
         start with https://.
       component: filebeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
+        - https://github.com/elastic/beats/pull/54939
       issue:
-        - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/issues/54443
       impact: ""
       action: ""
       timestamp: 1794561990
@@ -147,15 +104,7 @@ entries:
         default itself does not change.
       component: auditbeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
-      issue:
-        - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/pull/54821
       impact: ""
       action: ""
       timestamp: 1794772295
@@ -171,15 +120,7 @@ entries:
         toutoumomoma library is updated to a version that handles these files.
       component: auditbeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
-      issue:
-        - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/pull/54824
       impact: ""
       action: ""
       timestamp: 1794774013
@@ -194,15 +135,7 @@ entries:
         (for example by the decode_json_fields processor) has changed.
       component: all
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
-      issue:
-        - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/pull/54943
       impact: ""
       action: ""
       timestamp: 1794912885
@@ -214,12 +147,7 @@ entries:
       description: ""
       component: metricbeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
+        - https://github.com/elastic/beats/pull/54843
       issue:
         - https://github.com/elastic/elastic-agent/issues/17936
       impact: ""
@@ -234,15 +162,7 @@ entries:
         On Windows, system.cpu.cores, the per-core list, and the system.cpu totals only covered the CPUs in the process affinity mask or in a single processor group. gosigar is updated so CPU times are collected for every processor group, and the totals are summed from every CPU. The Idle process CPU time in the process metricset and host.cpu.count in the perfmon and IIS application_pool metricsets now use the system-wide CPU count. A warning is logged when the process can run on fewer CPUs than the system has.
       component: metricbeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
-      issue:
-        - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/pull/55126
       impact: ""
       action: ""
       timestamp: 1795100000
@@ -260,15 +180,7 @@ entries:
         values, which were previously skipped entirely, are handled the same way.
       component: libbeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
-      issue:
-        - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/pull/54904
       impact: ""
       action: ""
       timestamp: 1795176000
@@ -295,15 +207,7 @@ entries:
         that is too short.
       component: filebeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
-      issue:
-        - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/pull/55068
       impact: ""
       action: ""
       timestamp: 1795378882
@@ -316,15 +220,7 @@ entries:
         On Windows with a non-English display language, the expanded performance counter paths are localized, so the worker process ID counter was not recognized and application_pool events contained only the pool name. The process ID counter is now identified by its registered field instead of its English counter path.
       component: metricbeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
-      issue:
-        - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/pull/55203
       impact: ""
       action: ""
       timestamp: 1795454500
@@ -341,12 +237,7 @@ entries:
         ingestion continues normally.
       component: filebeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
+        - https://github.com/elastic/beats/pull/54918
       issue:
         - https://github.com/elastic/beats/issues/36684
       impact: ""
@@ -360,15 +251,7 @@ entries:
       description: ""
       component: filebeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
-      issue:
-        - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/pull/55054
       impact: ""
       action: ""
       timestamp: 1795554950
@@ -384,15 +267,7 @@ entries:
         values nested more than 64 levels deep are now dropped.
       component: packetbeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
-      issue:
-        - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/pull/54986
       impact: ""
       action: ""
       timestamp: 1795555000
@@ -408,12 +283,7 @@ entries:
         after an RPC_S_INVALID_BOUND error is kept for later reads.
       component: winlogbeat, filebeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
+        - https://github.com/elastic/beats/pull/55089
       issue:
         - https://github.com/elastic/beats/issues/53655
       impact: ""
@@ -432,15 +302,7 @@ entries:
         enable_tables now takes precedence in that case, as it already did in the others.
       component: osquerybeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
-      issue:
-        - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/pull/54948
       impact: ""
       action: ""
       timestamp: 1795636670
@@ -452,15 +314,9 @@ entries:
       description: ""
       component: filebeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
+        - https://github.com/elastic/beats/pull/55019
       issue:
-        - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/issues/54495
       impact: ""
       action: ""
       timestamp: 1795642620
@@ -476,15 +332,7 @@ entries:
         messages that nest arrays more than 32 levels deep.
       component: packetbeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
-      issue:
-        - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/pull/54959
       impact: ""
       action: ""
       timestamp: 1795661169
@@ -501,15 +349,7 @@ entries:
         as an unsigned number.
       component: winlogbeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
-      issue:
-        - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/pull/55038
       impact: ""
       action: ""
       timestamp: 1795692072
@@ -527,12 +367,7 @@ entries:
         supported.
       component: metricbeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
+        - https://github.com/elastic/beats/pull/55138
       issue:
         - https://github.com/elastic/elastic-agent/issues/17523
       impact: ""
@@ -554,15 +389,7 @@ entries:
         is raised. Blobs read without a codec are not limited.
       component: filebeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
-      issue:
-        - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/pull/55140
       impact: ""
       action: ""
       timestamp: 1795700000
@@ -574,15 +401,7 @@ entries:
       description: ""
       component: heartbeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
-      issue:
-        - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/pull/55003
       impact: ""
       action: ""
       timestamp: 1795711267
@@ -602,15 +421,7 @@ entries:
         cut only in the span attributes.
       component: filebeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
-      issue:
-        - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/pull/55028
       impact: ""
       action: ""
       timestamp: 1795953138
@@ -622,15 +433,9 @@ entries:
       description: ""
       component: filebeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
+        - https://github.com/elastic/beats/pull/55052
       issue:
-        - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/issues/54434
       impact: ""
       action: ""
       timestamp: 1795988093
@@ -642,15 +447,7 @@ entries:
       description: ""
       component: metricbeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
-      issue:
-        - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/pull/55041
       impact: ""
       action: ""
       timestamp: 1796000000
@@ -670,15 +467,9 @@ entries:
         not affected.
       component: filebeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
+        - https://github.com/elastic/beats/pull/55061
       issue:
-        - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/issues/54441
       impact: ""
       action: ""
       timestamp: 1796003166
@@ -693,12 +484,7 @@ entries:
         Older versions, which do not report the subset, are unchanged.
       component: metricbeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
+        - https://github.com/elastic/beats/pull/55035
       issue:
         - https://github.com/elastic/beats/issues/54950
       impact: ""
@@ -712,15 +498,7 @@ entries:
       description: ""
       component: metricbeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
-      issue:
-        - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/pull/55031
       impact: ""
       action: ""
       timestamp: 1796047032
@@ -736,15 +514,7 @@ entries:
         these inputs already reported, and appears in its log messages.
       component: filebeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
-      issue:
-        - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/pull/55084
       impact: ""
       action: ""
       timestamp: 1796084577
@@ -760,15 +530,7 @@ entries:
         reports degraded. Stopping the input no longer waits for the store.
       component: filebeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
-      issue:
-        - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/pull/55112
       impact: ""
       action: ""
       timestamp: 1796094171
@@ -790,12 +552,7 @@ entries:
         of being silently ignored.
       component: osquerybeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
+        - https://github.com/elastic/beats/pull/55073
       issue:
         - https://github.com/elastic/beats/issues/54999
       impact: ""
@@ -814,15 +571,7 @@ entries:
         IP address and invalid values are removed.
       component: filebeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
-      issue:
-        - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/pull/55064
       impact: ""
       action: ""
       timestamp: 1796138609
@@ -841,15 +590,9 @@ entries:
         file.selinux.category has been added to the field definitions.
       component: auditbeat
       pr:
-        - https://github.com/elastic/beats/pull/55182
-        - https://github.com/elastic/beats/pull/54050
-        - https://github.com/elastic/beats/pull/55245
-        - https://github.com/elastic/beats/pull/55299
-        - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55193
+        - https://github.com/elastic/beats/pull/55145
       issue:
-        - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/issues/55105
       impact: ""
       action: ""
       timestamp: 1796333390

@@ -7,7 +7,7 @@
 
 **Filebeat**
 
-* Add JWT authentication to the CEL input. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#54437](https://github.com/elastic/beats/issues/54437) [#54439](https://github.com/elastic/beats/issues/54439)
+* Add JWT authentication to the CEL input. [#55068](https://github.com/elastic/beats/pull/55068) 
 
   The new auth.jwt block signs a JWT with a configured private key, with an
   optional passphrase for encrypted PKCS#8 keys. In direct mode the JWT is sent
@@ -25,7 +25,7 @@
   returns an error instead of panicking when the key was encrypted with a salt
   that is too short.
   
-* Add sync metrics to the entity analytics input when use_minimal_state is true. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#54437](https://github.com/elastic/beats/issues/54437) [#54439](https://github.com/elastic/beats/issues/54439)
+* Add sync metrics to the entity analytics input when use_minimal_state is true. [#55084](https://github.com/elastic/beats/pull/55084) 
 
   The input is now named with the provider, as it is when use_minimal_state is
   false, for example entity-analytics-okta instead of entity-analytics. The
@@ -35,14 +35,14 @@
 
 **Metricbeat**
 
-* Collect the serverless.search.low_watermark.data_size, high_watermark.data_size and high_watermark.hysteresis_percentage cluster settings as numbers in the AutoOps ES cluster_settings metricset. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#54437](https://github.com/elastic/beats/issues/54437) [#54439](https://github.com/elastic/beats/issues/54439)
-* Exclude version conflicts from index_failed in the AutoOps ES module. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#54950](https://github.com/elastic/beats/issues/54950)
+* Collect the serverless.search.low_watermark.data_size, high_watermark.data_size and high_watermark.hysteresis_percentage cluster settings as numbers in the AutoOps ES cluster_settings metricset. [#55041](https://github.com/elastic/beats/pull/55041) 
+* Exclude version conflicts from index_failed in the AutoOps ES module. [#55035](https://github.com/elastic/beats/pull/55035) [#54950](https://github.com/elastic/beats/issues/54950)
 
   Elasticsearch 8.18&#43; reports indexing.index_failed_due_to_version_conflict as a subset of indexing.index_failed.
   The node_stats and cat_shards metricsets now report index_failed minus that subset, so expected optimistic-concurrency conflicts are no longer counted as indexing failures.
   Older versions, which do not report the subset, are unchanged.
   
-* Collect cluster.routing.use_adaptive_replica_selection in the autoops_es cluster_settings metricset. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#54437](https://github.com/elastic/beats/issues/54437) [#54439](https://github.com/elastic/beats/issues/54439)
+* Collect cluster.routing.use_adaptive_replica_selection in the autoops_es cluster_settings metricset. [#55031](https://github.com/elastic/beats/pull/55031) 
 
 
 ### Fixes [beats-9.5.8-fixes]
@@ -50,16 +50,16 @@
 
 **Auditbeat**
 
-* Restore executable import file parser fields that do not use MD5 in FIPS builds of the file_integrity module. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#54437](https://github.com/elastic/beats/issues/54437) [#54439](https://github.com/elastic/beats/issues/54439)
+* Restore executable import file parser fields that do not use MD5 in FIPS builds of the file_integrity module. [#54824](https://github.com/elastic/beats/pull/54824) 
 
   The imports, imports_names_entropy, imports_names_var_entropy, go_imports,
   go_imports_names_entropy and go_imports_names_var_entropy file_parsers fields
   are now available in FIPS builds. The MD5-based import_hash, imphash, symhash
   and go_import_hash fields remain unavailable in FIPS builds.
   
-* Fix go_imports_names_var_entropy not being populated when requested in file_integrity file_parsers. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#54437](https://github.com/elastic/beats/issues/54437) [#54439](https://github.com/elastic/beats/issues/54439)
-* Fix go_stripped not being populated for non-Go executables when Go symbol fields are also requested. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#54437](https://github.com/elastic/beats/issues/54437) [#54439](https://github.com/elastic/beats/issues/54439)
-* Fix the file_integrity reference configuration and docs for FIPS builds. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#54437](https://github.com/elastic/beats/issues/54437) [#54439](https://github.com/elastic/beats/issues/54439)
+* Fix go_imports_names_var_entropy not being populated when requested in file_integrity file_parsers. [#54824](https://github.com/elastic/beats/pull/54824) 
+* Fix go_stripped not being populated for non-Go executables when Go symbol fields are also requested. [#54824](https://github.com/elastic/beats/pull/54824) 
+* Fix the file_integrity reference configuration and docs for FIPS builds. [#54821](https://github.com/elastic/beats/pull/54821) 
 
   The reference configuration and the module docs set hash_types to sha1,
   which FIPS builds do not support, so using them in a FIPS build stopped
@@ -68,14 +68,14 @@
   the default is sha1 in standard builds and sha256 in FIPS builds. The
   default itself does not change.
   
-* Fix the executable file parsers for Windows executables built with Go 1.26 or later. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#54437](https://github.com/elastic/beats/issues/54437) [#54439](https://github.com/elastic/beats/issues/54439)
+* Fix the executable file parsers for Windows executables built with Go 1.26 or later. [#54824](https://github.com/elastic/beats/pull/54824) 
 
   Analysing a Windows executable built with Go 1.26 or later when the
   go_stripped field was requested caused a panic in the executable file
   parser, which was reported as an error and left go_stripped unset. The
   toutoumomoma library is updated to a version that handles these files.
   
-* Emit `file.selinux` from the `file_integrity` module as an object so events for labelled files are indexed. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#54437](https://github.com/elastic/beats/issues/54437) [#54439](https://github.com/elastic/beats/issues/54439)
+* Emit `file.selinux` from the `file_integrity` module as an object so events for labelled files are indexed. [#55145](https://github.com/elastic/beats/pull/55145) [#55105](https://github.com/elastic/beats/issues/55105)
 
   The file_integrity module sent the raw security.selinux extended attribute as a
   single string, but Auditbeat&#39;s index template maps file.selinux as an object, as
@@ -88,7 +88,7 @@
 
 **Filebeat**
 
-* Fix entity analytics minimal-state enrichment, retries, timeouts and config checks. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#54437](https://github.com/elastic/beats/issues/54437) [#54439](https://github.com/elastic/beats/issues/54439)
+* Fix entity analytics minimal-state enrichment, retries, timeouts and config checks. [#54939](https://github.com/elastic/beats/pull/54939) [#54443](https://github.com/elastic/beats/issues/54443)
 
   With use_minimal_state, Entra ID MFA and sign-in activity are published
   under azure_ad.mfa and azure_ad.signInActivity, where the integration
@@ -99,7 +99,7 @@
   Active Directory settings are rejected at startup, and okta_domain may
   start with https://.
   
-* Fix Filebeat Kafka input panic when expand_event_list_from_field yields no events. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#36684](https://github.com/elastic/beats/issues/36684)
+* Fix Filebeat Kafka input panic when expand_event_list_from_field yields no events. [#54918](https://github.com/elastic/beats/pull/54918) [#36684](https://github.com/elastic/beats/issues/36684)
 
   When `expand_event_list_from_field` was configured and a Kafka message
   expanded to zero events (for example, an empty list, a missing or non-array
@@ -107,9 +107,9 @@
   message, causing a crash loop on restart. Filebeat now skips these messages so
   ingestion continues normally.
   
-* Prevent Okta entity analytics provider from holding connections longer than necessary during detail collection loop. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#54437](https://github.com/elastic/beats/issues/54437) [#54439](https://github.com/elastic/beats/issues/54439)
-* Retry failed full syncs and recover sync panics in legacy entity analytics providers. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#54437](https://github.com/elastic/beats/issues/54437) [#54439](https://github.com/elastic/beats/issues/54439)
-* Limit the size of blobs decoded by the Azure Blob Storage input codecs. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#54437](https://github.com/elastic/beats/issues/54437) [#54439](https://github.com/elastic/beats/issues/54439)
+* Prevent Okta entity analytics provider from holding connections longer than necessary during detail collection loop. [#55054](https://github.com/elastic/beats/pull/55054) 
+* Retry failed full syncs and recover sync panics in legacy entity analytics providers. [#55019](https://github.com/elastic/beats/pull/55019) [#54495](https://github.com/elastic/beats/issues/54495)
+* Limit the size of blobs decoded by the Azure Blob Storage input codecs. [#55140](https://github.com/elastic/beats/pull/55140) 
 
   The Azure Blob Storage input read the whole of a blob into memory when the
   parquet codec was configured, with no size limit. A very large blob could
@@ -120,7 +120,7 @@
   is not marked as processed, so it is read again at each poll until the limit
   is raised. Blobs read without a codec are not limited.
   
-* Fix the CEL input cutting HTTP header values longer than 1024 bytes. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#54437](https://github.com/elastic/beats/issues/54437) [#54439](https://github.com/elastic/beats/issues/54439)
+* Fix the CEL input cutting HTTP header values longer than 1024 bytes. [#55028](https://github.com/elastic/beats/pull/55028) 
 
   The CEL input&#39;s OpenTelemetry tracing cuts HTTP header values longer than
   1024 bytes to record them as span attributes, but it also cut them in the
@@ -131,8 +131,8 @@
   of its token and the download failed with a 403 error. Header values are now
   cut only in the span attributes.
   
-* Fail an entity analytics input that shares its ID instead of hanging on the state file. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#54437](https://github.com/elastic/beats/issues/54437) [#54439](https://github.com/elastic/beats/issues/54439)
-* Reject Active Directory ssl settings with an ldap:// URL instead of ignoring them. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#54437](https://github.com/elastic/beats/issues/54437) [#54439](https://github.com/elastic/beats/issues/54439)
+* Fail an entity analytics input that shares its ID instead of hanging on the state file. [#55052](https://github.com/elastic/beats/pull/55052) [#54434](https://github.com/elastic/beats/issues/54434)
+* Reject Active Directory ssl settings with an ldap:// URL instead of ignoring them. [#55061](https://github.com/elastic/beats/pull/55061) [#54441](https://github.com/elastic/beats/issues/54441)
 
   An Active Directory entity analytics input that enables ssl with an
   ldap:// ad_url now fails at startup with &#34;ssl is set, but ad_url does
@@ -143,14 +143,14 @@
   The Fleet integration&#39;s default ssl value holds only comments and is
   not affected.
   
-* Fix entity analytics input hang when its Elasticsearch state store is never ready. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#54437](https://github.com/elastic/beats/issues/54437) [#54439](https://github.com/elastic/beats/issues/54439)
+* Fix entity analytics input hang when its Elasticsearch state store is never ready. [#55112](https://github.com/elastic/beats/pull/55112) 
 
   With the Elasticsearch state store, a sync with use_minimal_state: true now
   waits at most 30 seconds for the store to receive an Elasticsearch output
   configuration and connect. If it doesn&#39;t, the sync fails and the input
   reports degraded. Stopping the input no longer waits for the store.
   
-* Drop non-IP values such as the &#34;&#43;N more not shown&#34; truncation marker from dns.resolved_ip and related.ip in the Fortinet firewall fileset. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#54437](https://github.com/elastic/beats/issues/54437) [#54439](https://github.com/elastic/beats/issues/54439)
+* Drop non-IP values such as the &#34;&#43;N more not shown&#34; truncation marker from dns.resolved_ip and related.ip in the Fortinet firewall fileset. [#55064](https://github.com/elastic/beats/pull/55064) 
 
   FortiGate truncates long DNS answer lists in the ipaddr field and appends a
   &#34;&#43;N more not shown&#34; element. The firewall fileset copied this element into the
@@ -161,11 +161,11 @@
 
 **Heartbeat**
 
-* Fix the Heartbeat BEAT_SETUID_AS errors to report the requested user name on lookup failure and the GID on GID parse failure. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#54437](https://github.com/elastic/beats/issues/54437) [#54439](https://github.com/elastic/beats/issues/54439)
+* Fix the Heartbeat BEAT_SETUID_AS errors to report the requested user name on lookup failure and the GID on GID parse failure. [#55003](https://github.com/elastic/beats/pull/55003) 
 
 **Libbeat**
 
-* Redact list values under sensitive keys, such as `tokens`, in diagnostics. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#54437](https://github.com/elastic/beats/issues/54437) [#54439](https://github.com/elastic/beats/issues/54439)
+* Redact list values under sensitive keys, such as `tokens`, in diagnostics. [#54904](https://github.com/elastic/beats/pull/54904) 
 
   `pkg/redact` replaced string values under keys like `token` or `password` with
   `REDACTED`, but for list values it only removed credentials embedded in URLs.
@@ -174,7 +174,7 @@
   is now redacted, and map items are still redacted recursively. `[]string`
   values, which were previously skipped entirely, are handled the same way.
   
-* Apply the dns processor success_cache and failure_cache settings, which were silently ignored. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#42570](https://github.com/elastic/beats/issues/42570)
+* Apply the dns processor success_cache and failure_cache settings, which were silently ignored. [#55153](https://github.com/elastic/beats/pull/55153) [#42570](https://github.com/elastic/beats/issues/42570)
 
   Since 8.11.0 the success_cache and failure_cache settings, including their
   enabled options, had no effect and the defaults were always used. They are
@@ -185,16 +185,16 @@
 
 **Metricbeat**
 
-* Stop the system and linux modules from setting HOST_PROC, HOST_SYS and HOST_ETC process-wide when hostfs is set. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#17936](https://github.com/elastic/elastic-agent/issues/17936)
-* Metricbeat, fix Windows CPU counting when process affinity mask is set. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#54437](https://github.com/elastic/beats/issues/54437) [#54439](https://github.com/elastic/beats/issues/54439)
+* Stop the system and linux modules from setting HOST_PROC, HOST_SYS and HOST_ETC process-wide when hostfs is set. [#54843](https://github.com/elastic/beats/pull/54843) [#17936](https://github.com/elastic/elastic-agent/issues/17936)
+* Metricbeat, fix Windows CPU counting when process affinity mask is set. [#55126](https://github.com/elastic/beats/pull/55126) 
 
   On Windows, system.cpu.cores, the per-core list, and the system.cpu totals only covered the CPUs in the process affinity mask or in a single processor group. gosigar is updated so CPU times are collected for every processor group, and the totals are summed from every CPU. The Idle process CPU time in the process metricset and host.cpu.count in the perfmon and IIS application_pool metricsets now use the system-wide CPU count. A warning is logged when the process can run on fewer CPUs than the system has.
   
-* Fix iis application_pool metrics missing on non-english windows. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#54437](https://github.com/elastic/beats/issues/54437) [#54439](https://github.com/elastic/beats/issues/54439)
+* Fix iis application_pool metrics missing on non-english windows. [#55203](https://github.com/elastic/beats/pull/55203) 
 
   On Windows with a non-English display language, the expanded performance counter paths are localized, so the worker process ID counter was not recognized and application_pool events contained only the pool name. The process ID counter is now identified by its registered field instead of its English counter path.
   
-* Fix a goroutine leak in the autoops_es module that made memory grow on every fetch. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#17523](https://github.com/elastic/elastic-agent/issues/17523)
+* Fix a goroutine leak in the autoops_es module that made memory grow on every fetch. [#55138](https://github.com/elastic/beats/pull/55138) [#17523](https://github.com/elastic/elastic-agent/issues/17523)
 
   Every fetch of every `autoops_es` metricset started a goroutine that waited for an
   Elasticsearch version mismatch. When the version was supported, which is the normal
@@ -206,7 +206,7 @@
 
 **Osquerybeat**
 
-* Fix a table in both disable_tables and enable_tables staying disabled in osquerybeat. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#54437](https://github.com/elastic/beats/issues/54437) [#54439](https://github.com/elastic/beats/issues/54439)
+* Fix a table in both disable_tables and enable_tables staying disabled in osquerybeat. [#54948](https://github.com/elastic/beats/pull/54948) 
 
   When osquerybeat combined the disable_tables and enable_tables flags with its
   default disabled tables, a comparison typo let the raw disable_tables value
@@ -214,7 +214,7 @@
   table was also enabled, so a table named in both flags remained disabled.
   enable_tables now takes precedence in that case, as it already did in the others.
   
-* Fix osquerybeat failing with exit status 78 when installed under a path that contains spaces. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#54999](https://github.com/elastic/beats/issues/54999)
+* Fix osquerybeat failing with exit status 78 when installed under a path that contains spaces. [#55073](https://github.com/elastic/beats/pull/55073) [#54999](https://github.com/elastic/beats/issues/54999)
 
   Osquerybeat dropped every osqueryd flag whose value contained a space. Since the
   osqueryd data path became absolute, the extensions_autoload, database_path,
@@ -230,14 +230,14 @@
 
 **Packetbeat**
 
-* Limit nesting depth in the Packetbeat Thrift parser. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#54437](https://github.com/elastic/beats/issues/54437) [#54439](https://github.com/elastic/beats/issues/54439)
+* Limit nesting depth in the Packetbeat Thrift parser. [#54986](https://github.com/elastic/beats/pull/54986) 
 
   The Thrift parser followed nested structs, lists, sets and maps without
   limit. A stream with very deep nesting could overflow the stack,
   which is a fatal error that terminated Packetbeat. Messages containing
   values nested more than 64 levels deep are now dropped.
   
-* Limit array nesting depth in the Packetbeat Redis parser. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#54437](https://github.com/elastic/beats/issues/54437) [#54439](https://github.com/elastic/beats/issues/54439)
+* Limit array nesting depth in the Packetbeat Redis parser. [#54959](https://github.com/elastic/beats/pull/54959) 
 
   The Redis parser recurred once for each level of array nesting with no limit.
   A stream of deeply nested arrays could overflow the stack, which is a fatal
@@ -247,7 +247,7 @@
 
 **Winlogbeat**
 
-* Fix the value of Sysmon registry QWORD data in the winlogbeat sysmon module. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#54437](https://github.com/elastic/beats/issues/54437) [#54439](https://github.com/elastic/beats/issues/54439)
+* Fix the value of Sysmon registry QWORD data in the winlogbeat sysmon module. [#55038](https://github.com/elastic/beats/pull/55038) 
 
   The sysmon ingest pipeline built registry.data.strings for a QWORD value
   (QWORD (0xHHHHHHHH-0xLLLLLLLL)) by shifting the high 32 bits by 8 instead
@@ -258,7 +258,7 @@
 
 **Winlogbeat, filebeat**
 
-* Log stale bookmark recovery and reduce recovery delays in the Windows event log reader. [#55182](https://github.com/elastic/beats/pull/55182) [#54050](https://github.com/elastic/beats/pull/54050) [#55245](https://github.com/elastic/beats/pull/55245) [#55299](https://github.com/elastic/beats/pull/55299) [#55192](https://github.com/elastic/beats/pull/55192) [#55193](https://github.com/elastic/beats/pull/55193) [#53655](https://github.com/elastic/beats/issues/53655)
+* Log stale bookmark recovery and reduce recovery delays in the Windows event log reader. [#55089](https://github.com/elastic/beats/pull/55089) [#53655](https://github.com/elastic/beats/issues/53655)
 
   The reader now logs a warning when the bookmarked event is not found and it
   restarts at the oldest record. The read-error backoff starts again at the
