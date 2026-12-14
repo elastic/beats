@@ -510,9 +510,13 @@ func (inp *filestream) buildPipeline(
 	}
 	r = readfile.NewFilemeta(r, fs.newPath, fs.desc.Info, inp.includeFileOwnerName, inp.includeFileOwnerGroupName, fingerprintFn, offset)
 
-	r = inp.parsers.Create(r, log)
+	p, err := inp.parsers.Create(r, log)
+	if err != nil {
+		_ = r.Close()
+		return nil, nil, err
+	}
 
-	r = readfile.NewLimitReader(r, inp.readerConfig.MaxBytes)
+	r = readfile.NewLimitReader(p, inp.readerConfig.MaxBytes)
 
 	if f.IsGZIP() {
 		r = NewEOFLookaheadReader(r, io.EOF)
