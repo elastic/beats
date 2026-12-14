@@ -285,7 +285,10 @@ func (s *fileScanner) GetFiles(opts loginp.FileScanOptions) loginp.ScanResults {
 		}
 		var dirIsSymlink bool
 		if fi.Mode()&os.ModeSymlink == 0 {
-			_, dirIsSymlink, err = file.EvalSymlinkPath(filepath.Dir(lit))
+			// Pass lit, not filepath.Dir(lit): on Windows, if the immediate
+			// parent denies FILE_READ_ATTRIBUTES, EvalSymlinkPath needs the
+			// readable target path to invoke the ancestor-permission fallback.
+			_, dirIsSymlink, err = file.EvalSymlinkPath(lit)
 			if err != nil {
 				st.recordPathError(lit, err)
 				continue

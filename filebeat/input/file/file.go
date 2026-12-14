@@ -89,11 +89,7 @@ func EvalSymlinkPath(path string) (string, bool, error) {
 func EvalSymlinks(path string) (string, error) {
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		cleanPath := filepath.Clean(path)
-		if resolvedFallback, _, fallbackErr := evalSymlinkAncestorFallback(cleanPath, err); fallbackErr == nil {
-			return resolvedFallback, nil
-		}
-		return "", err
+		return evalSymlinksFallback(filepath.Clean(path), err)
 	}
 	return resolved, nil
 }

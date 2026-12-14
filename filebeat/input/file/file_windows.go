@@ -65,6 +65,24 @@ func evalSymlinkAncestorFallback(cleanPath string, ancestorErr error) (string, b
 	return finalPath, true, nil
 }
 
+func evalSymlinksFallback(cleanPath string, origErr error) (string, error) {
+	if !errors.Is(origErr, os.ErrPermission) {
+		return "", origErr
+	}
+
+	h, err := openPathMetadata(cleanPath)
+	if err != nil {
+		return "", origErr
+	}
+	defer windows.CloseHandle(h)
+
+	finalPath, err := getFinalPathByHandle(h, volumeNameDOS)
+	if err != nil {
+		return "", origErr
+	}
+	return finalPath, nil
+}
+
 const (
 	volumeNameDOS  = 0x0
 	fileNameOpened = 0x8

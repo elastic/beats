@@ -22,3 +22,7 @@ package file
 func evalSymlinkAncestorFallback(_ string, ancestorErr error) (string, bool, error) {
 	return "", false, ancestorErr
 }
+
+func evalSymlinksFallback(_ string, origErr error) (string, error) {
+	return "", origErr
+}

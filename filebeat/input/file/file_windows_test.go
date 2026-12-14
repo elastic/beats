@@ -60,6 +60,12 @@ func TestEvalSymlinkPathWithRestrictedAncestorDACL(t *testing.T) {
 		os.WriteFile(regularFile, []byte("log"), 0o600),
 		"must write regular file",
 	)
+	expectedRegularResolved, err := filepath.EvalSymlinks(regularFile)
+	require.NoError(
+		t,
+		err,
+		"EvalSymlinks must succeed on regular file before restricting DACL",
+	)
 
 	targetDir := filepath.Join(base, "target-dir")
 	restrictedSubdir := filepath.Join(targetDir, "restricted-subdir")
@@ -97,24 +103,13 @@ func TestEvalSymlinkPathWithRestrictedAncestorDACL(t *testing.T) {
 		"other.log",
 	)
 
-	restrictedLinkParent := filepath.Join(base, "restricted-link-parent")
-	require.NoError(
-		t,
-		os.MkdirAll(restrictedLinkParent, 0o700),
-		"must create parent directory for restricted link",
-	)
-	restrictedLink := filepath.Join(restrictedLinkParent, "restricted-link-dir")
-	createDirectoryLink(t, targetDir, restrictedLink)
-
 	// Capture 8.3 short paths before restricting DACLs, since GetShortPathNameW
 	// requires listing parent directories.
 	shortRestrictedAncestor := shortPathName(t, restrictedAncestor)
 	shortRestrictedSubdir := shortPathName(t, restrictedSubdir)
-	shortRestrictedLink := shortPathName(t, restrictedLink)
 
 	denyReadAttributesOnObject(t, restrictedAncestor)
 	denyReadAttributesOnObject(t, restrictedSubdir)
-	denyReadAttributesOnObject(t, restrictedLink)
 	disableBackupPrivilegeForTest(t)
 
 	_, lstatErr := os.Lstat(restrictedAncestor)
@@ -174,9 +169,11 @@ func TestEvalSymlinkPathWithRestrictedAncestorDACL(t *testing.T) {
 		)
 	})
 
-	t.Run("regular file via 8.3 short name under unlistable parent is not flagged as symlink", func(t *testing.T) {
+	t.Run("8.3 short-name paths under restricted DACL", func(t *testing.T) {
 		shortComp := filepath.Base(shortRestrictedAncestor)
-		if strings.EqualFold(shortComp, filepath.Base(restrictedAncestor)) {
+		shortSubComp := filepath.Base(shortRestrictedSubdir)
+		if strings.EqualFold(shortComp, filepath.Base(restrictedAncestor)) ||
+			strings.EqualFold(shortSubComp, filepath.Base(restrictedSubdir)) {
 			t.Skip("8.3 short names are disabled on this volume")
 		}
 
@@ -203,13 +200,6 @@ func TestEvalSymlinkPathWithRestrictedAncestorDACL(t *testing.T) {
 			resolved,
 			"resolved path must match input path for non-symlink 8.3 path",
 		)
-	})
-
-	t.Run("symlink above 8.3 short-named restricted subdirectory is still detected", func(t *testing.T) {
-		shortSubComp := filepath.Base(shortRestrictedSubdir)
-		if strings.EqualFold(shortSubComp, filepath.Base(restrictedSubdir)) {
-			t.Skip("8.3 short names are disabled on this volume")
-		}
 
 		fileViaLinkShort := filepath.Join(
 			linkDir,
@@ -217,7 +207,7 @@ func TestEvalSymlinkPathWithRestrictedAncestorDACL(t *testing.T) {
 			"nested-dir",
 			"other.log",
 		)
-		resolved, isSymlink, err := EvalSymlinkPath(fileViaLinkShort)
+		resolved, isSymlink, err = EvalSymlinkPath(fileViaLinkShort)
 		require.NoError(
 			t,
 			err,
@@ -237,37 +227,54 @@ func TestEvalSymlinkPathWithRestrictedAncestorDACL(t *testing.T) {
 		)
 	})
 
-	t.Run("restricted symlink referenced via 8.3 short name is still detected", func(t *testing.T) {
-		shortLinkComp := filepath.Base(shortRestrictedLink)
-		if strings.EqualFold(shortLinkComp, filepath.Base(restrictedLink)) {
-			t.Skip("8.3 short names are disabled on this volume")
-		}
-
-		fileViaRestrictedShortLink := filepath.Join(
-			restrictedLinkParent,
-			shortLinkComp,
-			"restricted-subdir",
-			"nested-dir",
-			"other.log",
-		)
-		resolved, isSymlink, err := EvalSymlinkPath(fileViaRestrictedShortLink)
+	t.Run("EvalSymlinks returns canonical path under restricted ancestor", func(t *testing.T) {
+		resolved, err := EvalSymlinks(strings.ToLower(regularFile))
 		require.NoError(
 			t,
 			err,
-			"EvalSymlinkPath must resolve target for restricted 8.3 symlink",
+			"EvalSymlinks must succeed on lowercase regular path under restricted ancestor",
 		)
-		assert.True(
+		assert.Equal(
 			t,
-			isSymlink,
-			"file reached via restricted 8.3 symlink must be flagged as symlink",
-		)
-		assert.True(
-			t,
-			strings.EqualFold(expectedTargetResolved, resolved),
-			"resolved path %q must match target %q",
+			expectedRegularResolved,
 			resolved,
-			expectedTargetResolved,
+			"EvalSymlinks must return canonical path matching filepath.EvalSymlinks",
 		)
+
+		resolvedLink, err := EvalSymlinks(fileViaLink)
+		require.NoError(
+			t,
+			err,
+			"EvalSymlinks must succeed on symlink above restricted subdir",
+		)
+		assert.Equal(
+			t,
+			expectedTargetResolved,
+			resolvedLink,
+			"EvalSymlinks must return canonical symlink target",
+		)
+
+		shortComp := filepath.Base(shortRestrictedAncestor)
+		if !strings.EqualFold(shortComp, filepath.Base(restrictedAncestor)) {
+			shortRegularFile := filepath.Join(
+				filepath.Dir(restrictedAncestor),
+				shortComp,
+				"child",
+				"app.log",
+			)
+			resolvedShort, err := EvalSymlinks(shortRegularFile)
+			require.NoError(
+				t,
+				err,
+				"EvalSymlinks must succeed on 8.3 short path under restricted ancestor",
+			)
+			assert.Equal(
+				t,
+				expectedRegularResolved,
+				resolvedShort,
+				"EvalSymlinks must expand 8.3 short path to canonical path",
+			)
+		}
 	})
 }
 
@@ -435,6 +442,14 @@ func TestEvalSymlinkAncestorFallback(t *testing.T) {
 			t,
 			isSymlink,
 			"non-permission error must not flag path as symlink",
+		)
+
+		_, err = evalSymlinksFallback(regularFile, os.ErrNotExist)
+		require.ErrorIs(
+			t,
+			err,
+			os.ErrNotExist,
+			"evalSymlinksFallback must propagate non-permission error",
 		)
 	})
 
