@@ -45,7 +45,8 @@ func evalSymlinkAncestorFallback(cleanPath string, ancestorErr error) (string, b
 		return "", false, ancestorErr
 	}
 
-	normLexical := normalizeReadableComponents(cleanPath)
+	strippedClean := stripExtendedPrefix(cleanPath)
+	normLexical := normalizeReadableComponents(strippedClean)
 	if strings.EqualFold(normLexical, finalPath) {
 		return cleanPath, false, nil
 	}
@@ -57,7 +58,7 @@ func evalSymlinkAncestorFallback(cleanPath string, ancestorErr error) (string, b
 	// FILE_OBJECT, FILE_NAME_OPENED still points to the target for links while
 	// preserving as-opened 8.3 names for non-symlink paths.
 	if openedPath, err := getFinalPathByHandle(h, volumeNameDOS|fileNameOpened); err == nil {
-		if strings.EqualFold(cleanPath, openedPath) || strings.EqualFold(normLexical, openedPath) {
+		if strings.EqualFold(strippedClean, openedPath) || strings.EqualFold(normLexical, openedPath) {
 			return cleanPath, false, nil
 		}
 	}
@@ -126,7 +127,7 @@ func getFinalPathByHandle(h windows.Handle, flags uint32) (string, error) {
 
 func stripExtendedPrefix(p string) string {
 	switch {
-	case strings.HasPrefix(p, `\\?\UNC\`) || strings.HasPrefix(p, `\\?\unc\`):
+	case len(p) >= 8 && strings.EqualFold(p[:8], `\\?\UNC\`):
 		return `\` + p[7:]
 	case strings.HasPrefix(p, `\\?\`) || strings.HasPrefix(p, `\??\`):
 		return p[4:]

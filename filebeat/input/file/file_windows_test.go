@@ -276,6 +276,47 @@ func TestEvalSymlinkPathWithRestrictedAncestorDACL(t *testing.T) {
 			)
 		}
 	})
+
+	t.Run("extended-length prefix paths under restricted ancestor", func(t *testing.T) {
+		extRegular := `\\?\` + regularFile
+		resolved, isSymlink, err := EvalSymlinkPath(extRegular)
+		require.NoError(
+			t,
+			err,
+			"EvalSymlinkPath must succeed on extended-length regular path",
+		)
+		assert.False(
+			t,
+			isSymlink,
+			"extended-length regular path must not be flagged as symlink",
+		)
+		assert.Equal(
+			t,
+			extRegular,
+			resolved,
+			"extended-length non-symlink path must be returned unchanged",
+		)
+
+		extViaLink := `\\?\` + fileViaLink
+		resolved, isSymlink, err = EvalSymlinkPath(extViaLink)
+		require.NoError(
+			t,
+			err,
+			"EvalSymlinkPath must succeed on extended-length symlink path",
+		)
+		assert.True(
+			t,
+			isSymlink,
+			"extended-length path via symlink must still be flagged as symlink",
+		)
+		assert.True(
+			t,
+			strings.EqualFold(expectedTargetResolved, resolved),
+			"resolved path %q must match target %q",
+			resolved,
+			expectedTargetResolved,
+		)
+	})
 }
 
 func shortPathName(t *testing.T, path string) string {
