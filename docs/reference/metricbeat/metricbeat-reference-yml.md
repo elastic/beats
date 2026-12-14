@@ -164,7 +164,6 @@ metricbeat.modules:
 
   # This option enables the use of performance counters to collect data for cpu/core metricset.
   # Only effective for Windows.
-  # You should use this option if running beats on machins with more than 64 cores.
   #use_performance_counters: false
 
 #------------------------------ Aerospike Module ------------------------------
@@ -293,7 +292,7 @@ metricbeat.modules:
   # If set to true, replace dots in labels with `_`.
   #labels.dedot: true
 
-  # Docker module supports metrics collection from podman's docker compatible API. In case of podman set to true.
+  # Docker module supports metrics collection from Podman's Docker-compatible API. In case of Podman, set to true.
   # podman: false
 
   # Skip metrics for certain device major numbers in docker/diskio.
@@ -2523,7 +2522,7 @@ logging.files:
 # sensitive information) together with other log messages, a different
 # log file, only for log entries containing raw events, is used. It will
 # use the same level, selectors and all other configurations from the
-# default logger, but it will have it's own file configuration.
+# default logger, but it will have its own file configuration.
 #
 # Having a different log file for raw events also prevents event data
 # from drowning out the regular log files.

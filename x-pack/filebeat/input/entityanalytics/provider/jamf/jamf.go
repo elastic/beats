@@ -60,8 +60,7 @@ type jamfInput struct {
 	client *http.Client
 	token  jamf.Token
 
-	metrics *inputMetrics
-	logger  *logp.Logger
+	logger *logp.Logger
 }
 
 // New creates a new instance of an Jamf entity provider.
@@ -99,7 +98,7 @@ func (*jamfInput) Test(v2.TestContext) error { return nil }
 func (p *jamfInput) Run(inputCtx v2.Context, store *kvstore.Store, client beat.Client) error {
 	inputCtx.UpdateStatus(status.Starting, "")
 	p.logger = inputCtx.Logger.With("provider", Name, "tenant", p.cfg.JamfTenant)
-	p.metrics = newMetrics(inputCtx.MetricsRegistry, p.logger)
+	metrics := provider.NewSyncMetrics(inputCtx.MetricsRegistry, p.logger)
 
 	lastSyncTime, _ := getLastSync(store)
 	lastUpdateTime, _ := getLastUpdate(store)
@@ -120,7 +119,7 @@ func (p *jamfInput) Run(inputCtx v2.Context, store *kvstore.Store, client beat.C
 
 	loop := provider.SyncLoop{
 		Logger:         p.logger,
-		Metrics:        p.metrics.syncMetrics(),
+		Metrics:        metrics,
 		SyncInterval:   p.cfg.SyncInterval,
 		UpdateInterval: p.cfg.UpdateInterval,
 		LastSync:       lastSyncTime,
@@ -184,7 +183,9 @@ func requestTrace(ctx context.Context, cli *http.Client, cfg conf, log *logp.Log
 	traceLogger := zap.New(core)
 
 	maxBodyLen := cfg.Tracer.MaxSize * 1e6 / 10 // 10% of file max
-	cli.Transport = httplog.NewLoggingRoundTripper(cli.Transport, traceLogger, maxBodyLen, []string{"Authorization"}, log)
+	trace := httplog.NewLoggingRoundTripper(cli.Transport, traceLogger, maxBodyLen, []string{"Authorization"}, log)
+	trace.SetSecrets(cfg.JamfPassword)
+	cli.Transport = trace
 	return cli
 }
 

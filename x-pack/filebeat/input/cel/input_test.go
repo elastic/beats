@@ -62,6 +62,7 @@ var inputTests = []struct {
 	wantFile            string
 	wantNoFile          string
 	wantTraceNotContain []string
+	wantTraceContain    []string
 }{
 	// Autonomous tests (no FS or net dependency).
 	{
@@ -2575,7 +2576,8 @@ var inputTests = []struct {
 			},
 		},
 		wantFile:            filepath.Join("cel", "logs", "http-request-trace-test_id_trace_sanitize_basic_auth.ndjson"),
-		wantTraceNotContain: []string{"Authorization"},
+		wantTraceNotContain: []string{base64.StdEncoding.EncodeToString([]byte("test_client:secret_password")), "secret_password"},
+		wantTraceContain:    []string{"REDACTED"},
 	},
 	{
 		name: "trace_sanitize_token_auth",
@@ -2617,7 +2619,8 @@ var inputTests = []struct {
 			},
 		},
 		wantFile:            filepath.Join("cel", "logs", "http-request-trace-test_id_trace_sanitize_token_auth.ndjson"),
-		wantTraceNotContain: []string{"Authorization"},
+		wantTraceNotContain: []string{"sssh_super_secret_token"},
+		wantTraceContain:    []string{"REDACTED"},
 	},
 	{
 		name: "trace_sanitize_oauth2",
@@ -2655,7 +2658,81 @@ var inputTests = []struct {
 			{"hello": "world"},
 		},
 		wantFile:            filepath.Join("cel", "logs", "http-request-trace-test_id_trace_sanitize_oauth2.ndjson"),
-		wantTraceNotContain: []string{"Authorization"},
+		wantTraceNotContain: []string{"a_client_secret", "Bearer abcd"},
+		wantTraceContain:    []string{"REDACTED"},
+	},
+	{
+		name: "trace_secret_value_in_body",
+		server: func(t *testing.T, h http.HandlerFunc, config map[string]any) {
+			s := httptest.NewServer(h)
+			config["resource.url"] = s.URL
+			t.Cleanup(s.Close)
+		},
+		config: map[string]any{ //nolint:gosec // fake credential in a test
+			"interval":                 1,
+			"auth.basic.user":          "test_client",
+			"auth.basic.password":      "a_long_basic_password",
+			"resource.tracer.enabled":  true,
+			"resource.tracer.filename": "cel/logs/http-request-trace-*.ndjson",
+			"program": `
+	get(state.url).Body.as(body, {
+		"events": [body.decode_json()]
+	})
+	`,
+		},
+		handler: func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"echo":"a_long_basic_password","other":"visible"}`))
+		},
+		want: []map[string]any{
+			{"echo": "a_long_basic_password", "other": "visible"},
+		},
+		wantFile:            filepath.Join("cel", "logs", "http-request-trace-test_id_trace_secret_value_in_body.ndjson"),
+		wantTraceNotContain: []string{"a_long_basic_password"},
+		wantTraceContain:    []string{"visible", "REDACTED"},
+	},
+
+	{
+		name: "trace_secret_in_state",
+		server: func(t *testing.T, h http.HandlerFunc, config map[string]any) {
+			s := httptest.NewServer(h)
+			config["resource.url"] = s.URL
+			t.Cleanup(s.Close)
+		},
+		config: map[string]any{
+			"interval":                 1,
+			"state":                    map[string]any{"auth_token": "a_long_state_token_value"},
+			"redact.fields":            []string{"auth_token"},
+			"resource.tracer.enabled":  true,
+			"resource.tracer.filename": "cel/logs/http-request-trace-*.ndjson",
+			"program": `
+	get_request(state.url).with({
+		"Header": {
+			"SEC": [state.auth_token]
+		}
+	}).do_request().Body.as(body, {
+		"events": [body.decode_json()]
+	})
+	`,
+		},
+		handler: func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("SEC") != "a_long_state_token_value" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			defaultHandler(http.MethodGet, "")(w, r)
+		},
+		want: []map[string]any{
+			{
+				"hello": []any{
+					map[string]any{"world": "moon"},
+					map[string]any{"space": []any{map[string]any{"cake": "pumpkin"}}},
+				},
+			},
+		},
+		wantFile:            filepath.Join("cel", "logs", "http-request-trace-test_id_trace_secret_in_state.ndjson"),
+		wantTraceNotContain: []string{"a_long_state_token_value"},
+		wantTraceContain:    []string{"SEC", "REDACTED"},
 	},
 
 	// Multi-step requests.
@@ -3121,7 +3198,7 @@ func TestInput(t *testing.T) {
 					t.Errorf("unexpected files found: %v", paths)
 				}
 			}
-			if len(test.wantTraceNotContain) > 0 && test.wantFile != "" {
+			if (len(test.wantTraceNotContain) > 0 || len(test.wantTraceContain) > 0) && test.wantFile != "" {
 				traceData, err := os.ReadFile(filepath.Join(tempDir, test.wantFile))
 				if err != nil {
 					t.Fatalf("failed to read trace file for content check: %v", err)
@@ -3129,6 +3206,11 @@ func TestInput(t *testing.T) {
 				for _, s := range test.wantTraceNotContain {
 					if bytes.Contains(traceData, []byte(s)) {
 						t.Errorf("trace log must not contain %q", s)
+					}
+				}
+				for _, s := range test.wantTraceContain {
+					if !bytes.Contains(traceData, []byte(s)) {
+						t.Errorf("trace log must contain %q", s)
 					}
 				}
 			}

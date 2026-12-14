@@ -17,6 +17,7 @@ import (
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/monitoring"
+	"github.com/elastic/beats/v7/pkg/monitoring/adapter"
 )
 
 // SyncLoop schedules the full syncs and incremental updates of a provider
@@ -46,12 +47,29 @@ type SyncLoop struct {
 
 // SyncMetrics holds the metrics that a SyncLoop updates.
 type SyncMetrics struct {
-	SyncTotal            *monitoring.Uint
-	SyncError            *monitoring.Uint
-	SyncProcessingTime   metrics.Sample
-	UpdateTotal          *monitoring.Uint
-	UpdateError          *monitoring.Uint
-	UpdateProcessingTime metrics.Sample
+	SyncTotal            *monitoring.Uint // The total number of full synchronizations.
+	SyncError            *monitoring.Uint // The number of full synchronizations that failed due to an error.
+	SyncProcessingTime   metrics.Sample   // Histogram of the elapsed full synchronization times in nanoseconds (time of API contact to items sent to output).
+	UpdateTotal          *monitoring.Uint // The total number of incremental updates.
+	UpdateError          *monitoring.Uint // The number of incremental updates that failed due to an error.
+	UpdateProcessingTime metrics.Sample   // Histogram of the elapsed incremental update times in nanoseconds (time of API contact to items sent to output).
+}
+
+// NewSyncMetrics returns SyncMetrics registered in reg as sync_total,
+// sync_error, sync_processing_time, update_total, update_error and
+// update_processing_time. It panics if reg already holds any of them.
+func NewSyncMetrics(reg *monitoring.Registry, log *logp.Logger) SyncMetrics {
+	m := SyncMetrics{
+		SyncTotal:            monitoring.NewUint(reg, "sync_total"),
+		SyncError:            monitoring.NewUint(reg, "sync_error"),
+		SyncProcessingTime:   metrics.NewUniformSample(1024),
+		UpdateTotal:          monitoring.NewUint(reg, "update_total"),
+		UpdateError:          monitoring.NewUint(reg, "update_error"),
+		UpdateProcessingTime: metrics.NewUniformSample(1024),
+	}
+	adapter.NewGoMetrics(reg, "sync_processing_time", log, adapter.Accept).Register("histogram", metrics.NewHistogram(m.SyncProcessingTime))     //nolint:errcheck // A unique namespace is used so name collisions are impossible.
+	adapter.NewGoMetrics(reg, "update_processing_time", log, adapter.Accept).Register("histogram", metrics.NewHistogram(m.UpdateProcessingTime)) //nolint:errcheck // A unique namespace is used so name collisions are impossible.
+	return m
 }
 
 // Run runs syncs until inputCtx is cancelled, reporting the input's status.

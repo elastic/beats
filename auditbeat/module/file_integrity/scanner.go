@@ -29,10 +29,14 @@ import (
 	"github.com/elastic/beats/v7/pkg/logp"
 )
 
-// scannerID is used as a global monotonically increasing counter for assigning
-// a unique name to each scanner instance for logging purposes. Use
-// atomic.AddUint32() to get a new value.
-var scannerID uint32
+var (
+	// scannerID is used as a global monotonically increasing counter for assigning
+	// a unique name to each scanner instance for logging purposes. Use
+	// atomic.AddUint32() to get a new value.
+	scannerID uint32
+
+	errScanDone = errors.New("scan done")
+)
 
 type scanner struct {
 	fileCount   uint64
@@ -90,11 +94,17 @@ func (s *scanner) Start(done <-chan struct{}) (<-chan Event, error) {
 // scan iterates over the configured paths and generates events for each file.
 func (s *scanner) scan() {
 	s.log.Debugw("File system scanner is starting", "file_path", s.config.Paths, "new_path", s.newPaths)
-	defer s.log.Debug("File system scanner is stopping")
 	defer close(s.eventC)
+	defer s.log.Debug("File system scanner is stopping")
 	startTime := time.Now()
 
 	for _, path := range s.config.Paths {
+		select {
+		case <-s.done:
+			return
+		default:
+		}
+
 		// Resolve symlinks and ensure we have an absolute path.
 		evalPath, err := filepath.EvalSymlinks(path)
 		if err != nil {
@@ -113,7 +123,9 @@ func (s *scanner) scan() {
 			action = InitialScan
 		}
 
-		if err = s.walkDir(evalPath, action); err != nil {
+		if err = s.walkDir(evalPath, action); errors.Is(err, errScanDone) {
+			return
+		} else if err != nil {
 			s.log.Warnw("Failed to scan", "file_path", evalPath, "error", err)
 		}
 	}
@@ -131,9 +143,14 @@ func (s *scanner) scan() {
 }
 
 func (s *scanner) walkDir(dir string, action Action) error {
-	errDone := errors.New("done")
 	startTime := time.Now()
-	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+	return filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		select {
+		case <-s.done:
+			return errScanDone
+		default:
+		}
+
 		if err != nil {
 			if !os.IsNotExist(err) {
 				s.log.Warnw("Scanner is skipping a path because of an error",
@@ -160,7 +177,7 @@ func (s *scanner) walkDir(dir string, action Action) error {
 		select {
 		case s.eventC <- event:
 		case <-s.done:
-			return errDone
+			return errScanDone
 		}
 
 		// Throttle reading and hashing rate.
@@ -182,10 +199,6 @@ func (s *scanner) walkDir(dir string, action Action) error {
 
 		return nil
 	})
-	if err == errDone { //nolint:errorlint // Bad linter! This is never wrapped.
-		err = nil
-	}
-	return err
 }
 
 func (s *scanner) throttle(fileSize uint64) {
