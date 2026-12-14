@@ -81,25 +81,41 @@ func (w *cwWorker) Start(ctx context.Context, workReq chan struct{}, workRsp cha
 		}
 
 		w.log.Infof("aws-cloudwatch input worker for log group: '%v' has started", work.logGroupId)
-		workedCount := w.run(ctx, work.logGroupId, work.startTime, work.endTime)
-		w.log.Infof("aws-cloudwatch input worker for log group '%v' has completed.", work.logGroupId)
+		for {
+			workedCount, err := w.run(ctx, work.logGroupId, work.startTime, work.endTime)
 
-		select {
-		case <-ctx.Done():
-			w.log.Debugf("context completed before acknowledging delivery for log group '%v'", work.logGroupId)
-		case <-w.tracker.waitFor(workedCount):
-			handler.WorkComplete(work.endTime.UnixMilli())
-			w.log.Debugf("all events (%d) acknowledged for log group '%v'", workedCount, work.logGroupId)
+			// Drain acknowledgements for this attempt, including any pages published
+			// before a failure, so they cannot count toward the next attempt.
+			select {
+			case <-ctx.Done():
+				w.log.Debugf("context completed before acknowledging delivery for log group '%v'", work.logGroupId)
+				return
+			case <-w.tracker.waitFor(workedCount):
+			}
+			if err == nil {
+				handler.WorkComplete(work.endTime.UnixMilli())
+				w.log.Debugf("all events (%d) acknowledged for log group '%v'", workedCount, work.logGroupId)
+				break
+			}
+
+			// Retry the same window before requesting newer work. Replaying a page
+			// preserves its event IDs, while skipping the window can lose unread logs.
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(w.config.ScanFrequency):
+			}
 		}
+		w.log.Infof("aws-cloudwatch input worker for log group '%v' has completed.", work.logGroupId)
 	}
 }
 
-func (w *cwWorker) run(ctx context.Context, logGroupId string, startTime, endTime time.Time) int {
+func (w *cwWorker) run(ctx context.Context, logGroupId string, startTime, endTime time.Time) (int, error) {
 	count, err := w.getLogEventsFromCloudWatch(ctx, logGroupId, startTime, endTime)
 	if err == nil {
 		// return fast for non-errors
 		w.status.UpdateStatus(status.Running, "Input is running")
-		return count
+		return count, nil
 	}
 
 	// handle errors
@@ -114,11 +130,11 @@ func (w *cwWorker) run(ctx context.Context, logGroupId string, startTime, endTim
 	if errors.As(err, &rspError) && rspError.Response != nil {
 		// update status with context details if Response is available
 		w.status.UpdateStatus(status.Degraded, fmt.Sprintf("Log group listing failed, status: %d, error: %s", rspError.Response.StatusCode, rspError.Error()))
-		return count
+		return count, err
 	}
 
 	w.status.UpdateStatus(status.Degraded, fmt.Sprintf("Log group listing failed, error: %s", err.Error()))
-	return count
+	return count, err
 }
 
 // getLogEventsFromCloudWatch uses FilterLogEvents API to collect logs from CloudWatch
@@ -130,7 +146,7 @@ func (w *cwWorker) getLogEventsFromCloudWatch(ctx context.Context, logGroupId st
 	for paginator.HasMorePages() && ctx.Err() == nil {
 		filterLogEventsOutput, err := paginator.NextPage(ctx)
 		if err != nil {
-			return 0, fmt.Errorf("error FilterLogEvents with Paginator: %w", err)
+			return logCount, fmt.Errorf("error FilterLogEvents with Paginator: %w", err)
 		}
 
 		w.metrics.apiCallsTotal.Inc()
@@ -147,7 +163,7 @@ func (w *cwWorker) getLogEventsFromCloudWatch(ctx context.Context, logGroupId st
 		logCount += len(logEvents)
 	}
 
-	return logCount, nil
+	return logCount, ctx.Err()
 }
 
 func (w *cwWorker) constructFilterLogEventsInput(startTime, endTime time.Time, logGroupId string) *cloudwatchlogs.FilterLogEventsInput {

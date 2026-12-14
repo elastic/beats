@@ -1,0 +1,3 @@
+kind: bug-fix
+summary: Retry failed AWS CloudWatch log scans before advancing the checkpoint.
+component: filebeat
