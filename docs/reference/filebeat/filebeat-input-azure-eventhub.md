@@ -126,6 +126,7 @@ When using `managed_identity` authentication, the managed identity must have the
 stack: ga =9.5
 ```
 
+For the 9.5 release series, this example requires {{filebeat}} 9.5.8 or later.
 For the prerequisites and the identity settings you need to set, refer to [Workload identity federation](#_workload_identity).
 
 ```yaml
@@ -161,7 +162,7 @@ stack: ga =9.5
 
 Use workload identity federation to read Event Hubs and write Blob checkpoints from Kubernetes, including clusters outside Azure, without client secrets or connection strings.
 
-Workload identity federation is also available in {{filebeat}} 9.7 and later.
+For the 9.5 release series, workload identity federation is available starting in {{filebeat}} 9.5.8. It is also available in {{filebeat}} 9.7 and later.
 
 Before starting {{filebeat}}:
 
