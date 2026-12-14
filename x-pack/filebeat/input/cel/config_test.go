@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1007,6 +1008,59 @@ func TestKeepAliveSetting(t *testing.T) {
 			got := conf.Resource.KeepAlive.settings()
 			if got != test.want {
 				t.Errorf("unexpected setting for %s: got: %#v\nwant:%#v", test.name, got, test.want)
+			}
+		})
+	}
+}
+
+func TestConfigStateSecrets(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  config
+		want []string
+	}{
+		{name: "none", cfg: config{}, want: nil},
+		{
+			name: "secret_state",
+			cfg:  config{SecretState: secretState{m: map[string]any{"token": "secret-state-token", "nested": map[string]any{"k": "nested-secret-value"}}}},
+			want: []string{"nested-secret-value", "secret-state-token"},
+		},
+		{
+			name: "redact_fields_in_state",
+			cfg: config{
+				State:  map[string]any{"auth_token": "state-auth-token", "other": "not-secret-value", "creds": map[string]any{"password": "state-password"}}, //nolint:gosec // fake credential in a test
+				Redact: &redact{Fields: []string{"auth_token", "creds.password", "missing", "creds.password.deeper"}},
+			},
+			want: []string{"state-auth-token", "state-password"},
+		},
+		{
+			name: "redact_whole_map_and_list",
+			cfg: config{
+				State:  map[string]any{"creds": map[string]any{"a": "first-secret-value", "b": []any{"second-secret-value", 3}}},
+				Redact: &redact{Fields: []string{"creds"}},
+			},
+			want: []string{"first-secret-value", "second-secret-value"},
+		},
+		{
+			// A path goes through the elements of a list without using up a
+			// name, as the walk over the logged state does.
+			name: "redact_fields_through_list",
+			cfg: config{
+				State: map[string]any{"accounts": []any{
+					map[string]any{"password": "first-array-password", "id": "not-secret-value"},
+					map[string]any{"password": "second-array-password"},
+				}},
+				Redact: &redact{Fields: []string{"accounts.password"}},
+			},
+			want: []string{"first-array-password", "second-array-password"},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := test.cfg.stateSecrets()
+			slices.Sort(got)
+			if !slices.Equal(got, test.want) {
+				t.Errorf("stateSecrets() = %q; want %q", got, test.want)
 			}
 		})
 	}
