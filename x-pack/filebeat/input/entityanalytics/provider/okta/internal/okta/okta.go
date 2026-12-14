@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -458,9 +459,6 @@ func getDetails[E entity](ctx context.Context, cli *http.Client, u *url.URL, end
 	const maxRetries = 5
 
 	for {
-		if retryCount > maxRetries {
-			return nil, nil, fmt.Errorf("maximum retries (%d) finished without success", maxRetries)
-		}
 		if retryCount > 0 {
 			log.Warnw("retrying...", "retry", retryCount, "max", maxRetries)
 		}
@@ -513,7 +511,7 @@ func getDetails[E entity](ctx context.Context, cli *http.Client, u *url.URL, end
 				return err
 			}
 			if n == 0 {
-				return errors.New("empty response body")
+				return fmt.Errorf("%s: empty response body", resp.Status)
 			}
 
 			return nil
@@ -524,11 +522,24 @@ func getDetails[E entity](ctx context.Context, cli *http.Client, u *url.URL, end
 		if resp.StatusCode == http.StatusTooManyRequests {
 			log.Warnw("received 429 Too Many Requests")
 			retryCount++
+			if retryCount > maxRetries {
+				return nil, nil, fmt.Errorf("maximum retries (%d) finished without success: %s", maxRetries, resp.Status)
+			}
+			// The rate limiter also waits for the reset when it has the
+			// rate limit headers, but not with a fixed limit.
+			err = sleep(ctx, rateLimitWait(resp.Header, retryCount, time.Now()))
+			if err != nil {
+				return nil, nil, err
+			}
 			continue
 		}
 
 		if resp.StatusCode != http.StatusOK {
-			return nil, resp.Header, recoverError(body.Bytes())
+			err = responseError(resp.Status, body.Bytes())
+			if resp.StatusCode == http.StatusNotFound {
+				err = NotFoundError{err}
+			}
+			return nil, resp.Header, err
 		}
 
 		if all {
@@ -536,7 +547,7 @@ func getDetails[E entity](ctx context.Context, cli *http.Client, u *url.URL, end
 			var e []E
 			err = json.Unmarshal(body.Bytes(), &e)
 			if err != nil {
-				err = recoverError(body.Bytes())
+				err = decodeError(resp.Status, body.Bytes(), err)
 			}
 			return e, resp.Header, err
 		}
@@ -544,22 +555,84 @@ func getDetails[E entity](ctx context.Context, cli *http.Client, u *url.URL, end
 		var e [1]E
 		err = json.Unmarshal(body.Bytes(), &e[0])
 		if err != nil {
-			err = recoverError(body.Bytes())
+			err = decodeError(resp.Status, body.Bytes(), err)
 		}
 		return e[:], resp.Header, err
 	}
 }
 
-// recoverError returns an error based on the returned Okta API error. Error
-// detection here depends on Okta errors being a JSON object while we are
-// requesting a JSON array.
-func recoverError(msg []byte) error {
-	var e Error
-	err := json.Unmarshal(msg, &e)
+// rateLimitWait returns how long to wait after the retry-th 429 response in
+// a row, with header h, before trying again. It is the time until the rate
+// limit resets, given by the X-Rate-Limit-Reset header, up to maxWait. The
+// reset time is in the server's clock, so it is measured from h's Date
+// header when there is one. Without a reset time, the wait starts at one
+// second and doubles with each retry.
+func rateLimitWait(h http.Header, retry int, now time.Time) time.Duration {
+	secs, err := strconv.ParseInt(h.Get("X-Rate-Limit-Reset"), 10, 64)
 	if err != nil {
-		return err
+		return min(time.Second<<(retry-1), maxWait)
 	}
-	return &e
+	if date, err := http.ParseTime(h.Get("Date")); err == nil {
+		now = date
+	}
+	return min(max(time.Unix(secs, 0).Sub(now), 0), maxWait)
+}
+
+// sleep waits for d, or until ctx is done.
+func sleep(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// NotFoundError is the error for a 404 (Not Found) response.
+type NotFoundError struct {
+	err error
+}
+
+func (e NotFoundError) Error() string { return e.err.Error() }
+func (e NotFoundError) Unwrap() error { return e.err }
+
+// responseError returns an error for a failed response with the given
+// status and body. It wraps the Okta API error in body if there is one, and
+// otherwise includes the start of body, marked as truncated if it is cut
+// short.
+func responseError(status string, body []byte) error {
+	if e := oktaError(body); e != nil {
+		return fmt.Errorf("%s: %w", status, e)
+	}
+	const maxBody = 256
+	if len(body) > maxBody {
+		// Drop invalid UTF-8, including a character split by the cut.
+		return fmt.Errorf("%s: %s (truncated)", status, strings.ToValidUTF8(string(body[:maxBody]), ""))
+	}
+	return fmt.Errorf("%s: %s", status, strings.ToValidUTF8(string(body), ""))
+}
+
+// decodeError returns an error for a successful response with the given
+// status and body that could not be decoded, with the decoding error err.
+// It wraps the Okta API error in body if there is one. It does not include
+// body otherwise, because a successful response may hold user details.
+func decodeError(status string, body []byte, err error) error {
+	if e := oktaError(body); e != nil {
+		return fmt.Errorf("%s: %w", status, e)
+	}
+	return fmt.Errorf("%s: decode response: %w", status, err)
+}
+
+// oktaError returns the Okta API error in body, or nil if body does not
+// hold one.
+func oktaError(body []byte) *Error {
+	var e Error
+	if err := json.Unmarshal(body, &e); err == nil && e.Summary != "" {
+		return &e
+	}
+	return nil
 }
 
 // Error is an Okta API error value.
