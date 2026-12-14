@@ -91,7 +91,7 @@ require (
 	github.com/elastic/go-concert v0.3.1
 	github.com/elastic/go-elasticsearch/v8 v8.19.7
 	github.com/elastic/go-freelru v0.16.0
-	github.com/elastic/go-libaudit/v2 v2.6.2
+	github.com/elastic/go-libaudit/v2 v2.6.3
 	github.com/elastic/go-licenser v0.4.2
 	github.com/elastic/go-lookslike v1.0.1
 	github.com/elastic/go-lumber v0.2.0
