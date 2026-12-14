@@ -165,6 +165,7 @@ func TestEvalSymlinkPathWithRestrictedAncestorDACL(t *testing.T) {
 	evalPathCases := []struct {
 		name         string
 		input        string
+		chdir        string
 		wantSymlink  bool
 		wantResolved string
 		skipReason   string
@@ -182,8 +183,22 @@ func TestEvalSymlinkPathWithRestrictedAncestorDACL(t *testing.T) {
 			wantResolved: strings.ToLower(regularFile),
 		},
 		{
+			name:         "relative regular path",
+			input:        filepath.Join("restricted-ancestor", "child", "app.log"),
+			chdir:        base,
+			wantSymlink:  false,
+			wantResolved: filepath.Join("restricted-ancestor", "child", "app.log"),
+		},
+		{
 			name:         "symlink above restricted subdirectory",
 			input:        fileViaLink,
+			wantSymlink:  true,
+			wantResolved: expectedTargetResolved,
+		},
+		{
+			name:         "relative symlink path",
+			input:        filepath.Join("parent-dir", "link-dir", "restricted-subdir", "nested-dir", "other.log"),
+			chdir:        base,
 			wantSymlink:  true,
 			wantResolved: expectedTargetResolved,
 		},
@@ -233,6 +248,9 @@ func TestEvalSymlinkPathWithRestrictedAncestorDACL(t *testing.T) {
 		t.Run("EvalSymlinkPath/"+tc.name, func(t *testing.T) {
 			if tc.skipReason != "" {
 				t.Skip(tc.skipReason)
+			}
+			if tc.chdir != "" {
+				t.Chdir(tc.chdir)
 			}
 			resolved, isSymlink, err := EvalSymlinkPath(tc.input)
 			require.NoError(

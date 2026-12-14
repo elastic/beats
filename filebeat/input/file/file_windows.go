@@ -45,7 +45,15 @@ func evalSymlinkAncestorFallback(cleanPath string, ancestorErr error) (string, b
 		return "", false, ancestorErr
 	}
 
-	lexicalPath := expandSubstDrive(stripExtendedPrefix(cleanPath))
+	stripped := stripExtendedPrefix(cleanPath)
+	if !filepath.IsAbs(stripped) {
+		absPath, err := filepath.Abs(stripped)
+		if err != nil {
+			return "", false, ancestorErr
+		}
+		stripped = absPath
+	}
+	lexicalPath := expandSubstDrive(stripped)
 	normLexical := normalizeReadableComponents(lexicalPath)
 	if strings.EqualFold(normLexical, finalPath) {
 		return cleanPath, false, nil
