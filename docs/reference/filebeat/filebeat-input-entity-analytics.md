@@ -488,18 +488,6 @@ The `/delta` endpoint will provide changes that have occurred since the last cal
 
 The group metadata will be used to enrich users and devices with group membership information. Direct memberships, along with transitive memberships, will be provided for users and devices.
 
-From 9.5.8 and 9.6.1, with `use_minimal_state: false`:
-
-* A full synchronization replaces the stored users, devices and groups with those Azure Active Directory lists. Memberships that no longer exist are removed, and a user or device that is no longer listed is sent once as deleted. If the listing has no users, no devices or no groups, while more than one is stored, an unexpected empty response is more likely than a directory with all of them removed, so the stored entities of that kind are kept rather than all reported as deleted. When groups are kept, users and devices already stored keep their stored groups. The rest is sent and stored, and the synchronization then fails. To remove every user, device or group on purpose, remove all but one, let a full synchronization run, and then remove the last one.
-* A user or device deleted in an incremental update is sent once as deleted and then removed from state, and a deleted group is removed from its members' group memberships.
-* Groups that a user or device belongs to only through a nested group are listed among its transitive groups but not its direct groups, and with `dataset: devices` the transitive groups include nested groups.
-* When Azure Active Directory no longer accepts a delta token, the provider lists all users, devices or groups again. Entities deleted, and memberships removed, since the token was issued are found by the next full synchronization.
-* A request that fails with a server error, a network error or a 429 (Too Many Requests) response is tried up to five times, waiting as long as a `Retry-After` header says, but no longer than 30 minutes before trying again. After a 401 (Unauthorized) response, the provider gets a new token and tries once more. Token requests are not retried. Retries of the requests for devices' registered owners and users share a limit of 20 in any five minutes, across all devices; a device whose owners or users could not be fetched keeps its stored ones in a full synchronization.
-* Requests time out after 90 seconds unless `timeout` is set.
-* MFA and sign-in activity are published from the latest enrichment only.
-
-In earlier versions, a full synchronization only added to the stored state, so removed memberships, and users and devices deleted between updates, were kept; deleted users and devices were sent as deleted again in every full synchronization; transitive groups could be stored as direct groups; incremental updates failed after a delta token expired until the next full synchronization; a failed request for users, devices or groups failed the synchronization, with no retry; requests had no timeout unless `timeout` was set; and MFA and sign-in activity from an earlier enrichment could stay in published users. The first full synchronization after an upgrade corrects the stored state.
-
 {applies_to}`{stack: preview 9.4+, serverless: preview}` When the `enrich_with: ["mfa"]` option is set, an additional call is made each sync/update cycle to:
 
 * [/reports/authenticationMethods/userRegistrationDetails](https://learn.microsoft.com/en-us/graph/api/authenticationmethodsroot-list-userregistrationdetails?view=graph-rest-1.0&tabs=http)
@@ -516,6 +504,17 @@ This endpoint returns the last sign-in timestamps for all users. The `signInActi
 
 Note that sign-in activity enrichment is **best-effort** and follows the same semantics as MFA enrichment: a sign-in event alone will not trigger an incremental user update. Updated sign-in activity is only included in a published user event when that user is already being published due to an identity delta. A full synchronization will always include the latest sign-in timestamps for all users.
 
+From 9.5.8 and 9.6.1, with `use_minimal_state: false`:
+
+* A full synchronization replaces the stored users, devices and groups with those Azure Active Directory lists. Memberships that no longer exist are removed, and a user or device that is no longer listed is sent once as deleted. If the listing has no users, no devices or no groups, while more than one is stored, an unexpected empty response is more likely than a directory with all of them removed, so the stored entities of that kind are kept rather than all reported as deleted. When groups are kept, users and devices already stored keep their stored groups. The rest is sent and stored, and the synchronization then fails. To remove every user, device or group on purpose, remove all but one, let a full synchronization run, and then remove the last one.
+* A user or device deleted in an incremental update is sent once as deleted and then removed from state, and a deleted group is removed from its members' group memberships.
+* Groups that a user or device belongs to only through a nested group are listed among its transitive groups but not its direct groups, and with `dataset: devices` the transitive groups include nested groups.
+* When Azure Active Directory no longer accepts a delta token, the provider lists all users, devices or groups again. Entities deleted, and memberships removed, since the token was issued are found by the next full synchronization.
+* A request that fails with a server error, a network error or a 429 (Too Many Requests) response is tried up to five times, waiting as long as a `Retry-After` header says, but no longer than 30 minutes before trying again. After a 401 (Unauthorized) response, the provider gets a new token and tries once more. Token requests are not retried. Retries of the requests for devices' registered owners and users share a limit of 20 in any five minutes, across all devices; a device whose owners or users could not be fetched keeps its stored ones in a full synchronization.
+* Requests time out after 90 seconds unless `timeout` is set.
+* MFA and sign-in activity are published from the latest enrichment only.
+
+In earlier versions, a full synchronization only added to the stored state, so removed memberships, and users and devices deleted between updates, were kept; deleted users and devices were sent as deleted again in every full synchronization; transitive groups could be stored as direct groups; incremental updates failed after a delta token expired until the next full synchronization; a failed request for users, devices or groups failed the synchronization, with no retry; requests had no timeout unless `timeout` was set; and MFA and sign-in activity from an earlier enrichment could stay in published users. The first full synchronization after an upgrade corrects the stored state.
 
 #### Sending User and Device Metadata to Elasticsearch [_sending_user_and_device_metadata_to_elasticsearch_2]
 
