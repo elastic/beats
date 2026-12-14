@@ -902,7 +902,16 @@ The provider periodically retrieves changes to user/device metadata from the Jam
 
 * [/api/preview/computers](https://developer.jamf.com/jamf-pro/reference/get_preview-computers)
 
-Updates are tracked by the provider by retaining a record of the time of the last noted update in the returned user list. During provider updates the Jamf provider makes use of the Jamf API’s query filtering to only request records updated at or since the provider’s recorded last update.
+The computers-preview API has no filter for changed records, so each update fetches all computers. With `use_minimal_state: false`, an update sends only the computers that changed since they were last stored. With `use_minimal_state: true`, it sends all of them.
+
+From 9.5.8 and 9.6.1, with `use_minimal_state: false`:
+
+* A computer that Jamf reports as unmanaged, or without a managed flag, is sent as deleted, and a managed computer is sent as modified when it changes.
+* All pages of computers are fetched when `page_size` is not set.
+* The API token is renewed when it is about to expire.
+* An error response from the Jamf API, or an empty response, fails the synchronization with an error that includes the HTTP status.
+
+In earlier versions, every known computer with a managed flag, managed or not, was sent as deleted from the first time it was fetched again: at the first incremental update, or during the first full synchronization when there were more than 100 computers. A managed computer stored that way is sent once as modified after the upgrade. Also in earlier versions, a known computer without a managed flag made the synchronization fail, only the first page of computers (100 by default) was fetched unless `page_size` was set, an expiring API token could fail a synchronization instead of being renewed, and an error response with an empty body was treated as no computers.
 
 
 #### Sending Computer Metadata to Elasticsearch [_sending_computer_metadata_to_elasticsearch]
@@ -1007,7 +1016,14 @@ The Jamf user password, used for authentication. Field is required.
 
 The number of computer records to collect with each API request. Defaults to [API default](https://developer.jamf.com/jamf-pro/reference/get_preview-computers).
 
-{applies_to}`stack: preview 9.5.8+` When `use_minimal_state` is `true`, a negative value is rejected at startup.
+{applies_to}`stack: preview 9.5.8+` A negative value is rejected at startup.
+
+
+#### `token_grace_period` [_token_grace_period]
+
+How long before the Jamf API token expires a new token is requested. Expressed as a duration string (e.g., 30s, 5m). Defaults to `1m` (1 minute).
+
+{applies_to}`stack: preview 9.5.8+` A negative value is rejected at startup. A value equal to or longer than the token's lifetime makes every request get a new token.
 
 
 #### `sync_interval` [_sync_interval_3]

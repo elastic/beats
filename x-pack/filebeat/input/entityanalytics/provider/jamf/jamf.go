@@ -152,6 +152,9 @@ func newClient(ctx context.Context, cfg conf, log *logp.Logger) (*http.Client, e
 		RetryMax:     cfg.Request.Retry.getMaxAttempts(),
 		CheckRetry:   retryablehttp.DefaultRetryPolicy,
 		Backoff:      retryablehttp.DefaultBackoff,
+		// Return the last response when the retries run out, so that its
+		// status is reported.
+		ErrorHandler: retryablehttp.PassthroughErrorHandler,
 	}
 	return client.StandardClient(), nil
 }
@@ -366,11 +369,10 @@ func (p *jamfInput) runIncrementalUpdate(inputCtx v2.Context, store *kvstore.Sto
 func (p *jamfInput) doFetchComputers(ctx context.Context, state *stateStore, fullSync bool) ([]*Computer, error) {
 	var (
 		computers []*Computer
-		query     url.Values
+		query     = make(url.Values)
 		err       error
 	)
 	if p.cfg.PageSize > 0 {
-		query = make(url.Values)
 		query.Set("page-size", strconv.Itoa(p.cfg.PageSize))
 	}
 	for page, n := 0, 0; ; page++ {
@@ -381,9 +383,7 @@ func (p *jamfInput) doFetchComputers(ctx context.Context, state *stateStore, ful
 			}
 		}
 
-		if query != nil {
-			query.Set("page", strconv.Itoa(page))
-		}
+		query.Set("page", strconv.Itoa(page))
 		resp, err := jamf.GetComputers(ctx, p.client, p.cfg.JamfTenant, p.token, query)
 		if err != nil {
 			p.logger.Debugf("received %d computers from API", len(computers))
