@@ -437,6 +437,30 @@ Set of values that will be sent on each request to the `token_url`. Each param k
 ```
 
 
+### `auth.oauth2.auth_style` [_auth_oauth2_auth_style_2]
+
+```{applies_to}
+stack: ga 9.7+
+```
+
+Sets how the client ID and client secret are sent in the request to the `token_url`. It is optional. It applies to the client credentials grant, which the default provider and the `azure` provider use, and to the password grant, which the default provider uses. Setting it with the `google` or `okta` provider is a configuration error. The values are case-sensitive. These are the values:
+
+- `in_header`: The client ID and client secret are sent in an HTTP Basic `Authorization` header.
+- `in_params`: The client ID and client secret are sent in the request body, with the other parameters.
+- `auto_detect`: The input tries `in_header` first. If that request fails, it tries `in_params`, and it keeps using the style that worked until the input restarts. This is the default.
+
+A server that does not accept credentials in the header therefore sees one failed request each time the input starts. Set `in_params` to avoid it.
+
+```yaml
+- type: httpjson
+  auth.oauth2:
+    client.id: a23fcea2643868ef1a41565a1a8a1c7c
+    client.secret: c3VwZXJzZWNyZXQ
+    token_url: https://example.com/oauth2/token
+    auth_style: in_params
+```
+
+
 ### `auth.oauth2.azure.tenant_id` [_auth_oauth2_azure_tenant_id_2]
 
 Used for authentication when using `azure` provider. Since it is used in the process to generate the `token_url`, it can’t be used in combination with it. It is not required.
