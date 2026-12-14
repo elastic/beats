@@ -26,8 +26,14 @@ import (
 	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
+func testMetrics(t *testing.T) *Metrics {
+	m := NewMetrics(monitoring.NewRegistry(), logp.NewNopLogger())
+	t.Cleanup(m.Cleanup)
+	return m
+}
+
 func TestFileScanMetricsUpdate(t *testing.T) {
-	metrics := NewMetrics(monitoring.NewRegistry(), logp.NewNopLogger())
+	metrics := testMetrics(t)
 
 	// Create an "empty" baseline because these gauges live in the shared
 	// filebeat.filestream registry and may already contain values.
@@ -76,7 +82,7 @@ func TestFileScanMetricsUpdate(t *testing.T) {
 }
 
 func TestHarvesterMetricsUpdate(t *testing.T) {
-	metrics := NewMetrics(monitoring.NewRegistry(), logp.NewNopLogger())
+	metrics := testMetrics(t)
 
 	// Simulate the Harvester registering files and the ingested offset.
 	// The offsets are all at boundary value.
@@ -188,7 +194,7 @@ func TestHarvesterMetricsAddFile(t *testing.T) {
 }
 
 func TestHarvesterOffsetRegistration(t *testing.T) {
-	metrics := NewMetrics(monitoring.NewRegistry(), logp.NewNopLogger())
+	metrics := testMetrics(t)
 
 	firstOffset, cleanupFirstOffset := metrics.RegisterHarvesterOffset("test-id", 10)
 	assert.NotNil(t, firstOffset, "registered harvester offset should not be nil")
@@ -217,7 +223,7 @@ func TestHarvesterOffsetRegistration(t *testing.T) {
 }
 
 func TestMetricsCleanup(t *testing.T) {
-	metrics := NewMetrics(monitoring.NewRegistry(), logp.NewNopLogger())
+	metrics := testMetrics(t)
 
 	metrics.UpdateFileScanMetrics(FileScanMetrics{
 		FilesMatched:        5,
@@ -240,10 +246,8 @@ func TestMetricsCleanup(t *testing.T) {
 }
 
 func TestAggregateGaugeLifecycle(t *testing.T) {
-	inputOneMetrics := NewMetrics(monitoring.NewRegistry(), logp.NewNopLogger())
-	inputTwoMetrics := NewMetrics(monitoring.NewRegistry(), logp.NewNopLogger())
-	t.Cleanup(inputOneMetrics.Cleanup)
-	t.Cleanup(inputTwoMetrics.Cleanup)
+	inputOneMetrics := testMetrics(t)
+	inputTwoMetrics := testMetrics(t)
 
 	baseline := snapshotAggregateGauges(inputOneMetrics)
 

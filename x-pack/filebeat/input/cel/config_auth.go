@@ -5,12 +5,8 @@
 package cel
 
 import (
-	"bytes"
 	"context"
-	"crypto"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -20,13 +16,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/youmark/pkcs8"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/clientcredentials"
 	"golang.org/x/oauth2/endpoints"
 	"golang.org/x/oauth2/google"
 
 	"github.com/elastic/beats/v7/libbeat/common"
+	"github.com/elastic/beats/v7/x-pack/filebeat/input/internal/jwtauth"
 	"github.com/elastic/beats/v7/x-pack/libbeat/common/aws"
 )
 
@@ -36,6 +32,7 @@ type authConfig struct {
 	Digest *digestAuthConfig      `config:"digest"`
 	File   *fileAuthConfig        `config:"file"`
 	OAuth2 *oAuth2Config          `config:"oauth2"`
+	JWT    *jwtAuthConfig         `config:"jwt"`
 	AWS    *aws.SignerInputConfig `config:"aws"`
 }
 
@@ -61,6 +58,9 @@ func (c authConfig) Validate() error {
 	if c.OAuth2.isEnabled() {
 		n++
 	}
+	if c.JWT.isEnabled() {
+		n++
+	}
 	if c.AWS.IsEnabled() {
 		n++
 	}
@@ -68,6 +68,37 @@ func (c authConfig) Validate() error {
 		return errors.New("only one kind of auth can be enabled")
 	}
 	return nil
+}
+
+// secrets returns the secret values in the authentication configuration, so
+// that the request tracer can mask them.
+//
+// Signing keys (okta.jwk_pem, okta.dpop_key_pem, box.private_key and the
+// Google credentials and JWT JSON) are left out. They sign locally, so only
+// the signed result is sent, in fields that the tracer masks by name, such as
+// client_assertion and assertion. The client secret in a Box or Google
+// credentials file is masked by name in the same way.
+func (c authConfig) secrets() []string {
+	var s []string
+	if c.Basic != nil {
+		s = append(s, c.Basic.Password)
+	}
+	if c.Token != nil {
+		s = append(s, c.Token.Value)
+	}
+	if c.Digest != nil {
+		s = append(s, c.Digest.Password)
+	}
+	if c.OAuth2 != nil {
+		s = append(s, maybeString(c.OAuth2.ClientSecret), c.OAuth2.Password)
+	}
+	if c.AWS != nil {
+		s = append(s, c.AWS.SecretAccessKey, c.AWS.SessionToken)
+	}
+	if c.JWT != nil {
+		s = append(s, c.JWT.ClientSecret)
+	}
+	return s
 }
 
 type basicAuthConfig struct {
@@ -462,7 +493,7 @@ func (o *oAuth2Config) validateOktaProvider() error {
 	}
 	// jwk_pem
 	if o.OktaJWKPEM != "" {
-		_, err := pemPKCS8PrivateKey([]byte(o.OktaJWKPEM), "")
+		_, err := jwtauth.ParsePrivateKey([]byte(o.OktaJWKPEM), "")
 		if err != nil {
 			return fmt.Errorf("okta validation error: %w", err)
 		}
@@ -478,41 +509,6 @@ func (o *oAuth2Config) validateOktaProvider() error {
 	}
 
 	return fmt.Errorf("okta validation error: no authentication credentials were configured or detected")
-}
-
-// pemPKCS8PrivateKey decodes a PEM block and parses it as a PKCS#8 private key.
-// If the block type is "ENCRYPTED PRIVATE KEY" it is decrypted using pass before
-// parsing. pass may be empty for unencrypted keys.
-func pemPKCS8PrivateKey(pemdata []byte, pass string) (crypto.Signer, error) {
-	blk, rest := pem.Decode(pemdata)
-	if blk == nil {
-		return nil, errors.New("no PEM data")
-	}
-	if rest := bytes.TrimSpace(rest); len(rest) != 0 {
-		return nil, fmt.Errorf("PEM text has trailing data: %d bytes", len(rest))
-	}
-
-	var (
-		key any
-		err error
-	)
-	if blk.Type == "ENCRYPTED PRIVATE KEY" {
-		key, err = pkcs8.ParsePKCS8PrivateKey(blk.Bytes, []byte(pass))
-		if err != nil {
-			return nil, fmt.Errorf("decrypting private key: %w", err)
-		}
-	} else {
-		key, err = x509.ParsePKCS8PrivateKey(blk.Bytes)
-		if err != nil {
-			return nil, fmt.Errorf("parsing private key: %w", err)
-		}
-	}
-
-	signer, ok := key.(crypto.Signer)
-	if !ok {
-		return nil, fmt.Errorf("key is not a signer: %T", key)
-	}
-	return signer, nil
 }
 
 func populateJSONFromFile(file string, dst *common.JSONBlob) error {

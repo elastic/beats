@@ -50,10 +50,11 @@ type JSONShard struct {
 	GetMissingTotal json.Number `json:"gmto"`
 	// IndexingDeleteTime  json.Number  `json:"idti"`
 	// IndexingDeleteTotal json.Number  `json:"idto"`
-	IndexingIndexFailed json.Number `json:"iif"`
-	IndexingIndexTime   json.Number `json:"iiti"`
-	IndexingIndexTotal  json.Number `json:"iito"`
-	MergeTotal          json.Number `json:"mt"`
+	IndexingIndexFailed                     json.Number `json:"iif"`
+	IndexingIndexFailedDueToVersionConflict json.Number `json:"iifvc"`
+	IndexingIndexTime                       json.Number `json:"iiti"`
+	IndexingIndexTotal                      json.Number `json:"iito"`
+	MergeTotal                              json.Number `json:"mt"`
 	// MergeTotalSize      json.Number `json:"mts"`
 	MergeTotalTime   json.Number `json:"mtt"`
 	Store            json.Number `json:"sto"`

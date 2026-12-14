@@ -58,14 +58,13 @@ func scanDuringChange(s *fileScanner, around func(path string, process func())) 
 }
 
 // watchScan feeds one scan result through the watcher's event logic.
-func watchScan(w *testWatcher, result loginp.ScanResults) []loginp.FSEvent {
+func watchScan(t *testing.T, w *testWatcher, result loginp.ScanResults) []loginp.FSEvent {
 	w.scanner = &queuedScanner{scans: []scanResult{{
 		files:        result.Files,
 		unobservable: result.Unobservable,
 		vanished:     result.Vanished,
 	}}}
-	metrics := newTestMetrics()
-	defer metrics.Cleanup()
+	metrics := testMetrics(t)
 	w.watch(context.Background(), metrics, 0, time.Time{})
 	return drainPendingFSEvents(w.events)
 }
@@ -78,7 +77,7 @@ func trackedWatcher(t *testing.T, s *fileScanner, want ...string) *testWatcher {
 	for i, path := range want {
 		expected[i] = loginp.FSEvent{Op: loginp.OpCreate, NewPath: path}
 	}
-	requireEventSignatures(t, watchScan(w, s.GetFiles(loginp.FileScanOptions{})), expected)
+	requireEventSignatures(t, watchScan(t, w, s.GetFiles(loginp.FileScanOptions{})), expected)
 	return w
 }
 
@@ -160,20 +159,20 @@ func TestFileWatcherRenameDuringScan(t *testing.T) {
 				assert.Equal(t, []string{oldPath}, inconsistent.Vanished, "listed-but-missing file must be preserved")
 				assert.Empty(t, inconsistent.Unobservable, "a rename is not an observation failure")
 				assert.Zero(t, inconsistent.Metrics.ScanErrors, "a rename must not be counted as a scan error")
-				assert.Empty(t, watchScan(w, inconsistent), "an inconsistent scan must not delete the old state")
+				assert.Empty(t, watchScan(t, w, inconsistent), "an inconsistent scan must not delete the old state")
 				assert.Contains(t, w.prev, oldPath, "previous descriptor must survive until rename detection")
 
 				if dc != nil {
 					// A repeat of the stale listing must not cause deletion either.
-					assert.Empty(t, watchScan(w, s.GetFiles(loginp.FileScanOptions{})), "keep state while the cache remains stale")
+					assert.Empty(t, watchScan(t, w, s.GetFiles(loginp.FileScanOptions{})), "keep state while the cache remains stale")
 					dc.entry(dir).fetched.Store(0)
 				}
-				requireEventSignatures(t, watchScan(w, s.GetFiles(loginp.FileScanOptions{})), []loginp.FSEvent{
+				requireEventSignatures(t, watchScan(t, w, s.GetFiles(loginp.FileScanOptions{})), []loginp.FSEvent{
 					{Op: loginp.OpRename, OldPath: oldPath, NewPath: newPath},
 				})
 				assert.NotContains(t, w.prev, oldPath, "renamed descriptor must not remain under its old path")
 				assert.Contains(t, w.prev, newPath, "new path must now be tracked")
-				assert.Empty(t, watchScan(w, s.GetFiles(loginp.FileScanOptions{})), "rename must not be emitted twice")
+				assert.Empty(t, watchScan(t, w, s.GetFiles(loginp.FileScanOptions{})), "rename must not be emitted twice")
 			})
 		}
 	}
@@ -202,12 +201,12 @@ func TestFileWatcherDeleteDuringScan(t *testing.T) {
 				process()
 			})
 			assert.Zero(t, inconsistent.Metrics.ScanErrors, "an ordinary delete must not be counted as a scan error")
-			assert.Empty(t, watchScan(w, inconsistent), "deletion needs a consistent scan to be confirmed")
+			assert.Empty(t, watchScan(t, w, inconsistent), "deletion needs a consistent scan to be confirmed")
 			if dc != nil {
-				assert.Empty(t, watchScan(w, s.GetFiles(loginp.FileScanOptions{})), "deletion must remain deferred while the listing is stale")
+				assert.Empty(t, watchScan(t, w, s.GetFiles(loginp.FileScanOptions{})), "deletion must remain deferred while the listing is stale")
 				dc.entry(dir).fetched.Store(0)
 			}
-			requireEventSignatures(t, watchScan(w, s.GetFiles(loginp.FileScanOptions{})), []loginp.FSEvent{{Op: loginp.OpDelete, OldPath: path}})
+			requireEventSignatures(t, watchScan(t, w, s.GetFiles(loginp.FileScanOptions{})), []loginp.FSEvent{{Op: loginp.OpDelete, OldPath: path}})
 			assert.Empty(t, w.prev, "confirmed deletion must release previous state")
 		})
 	}
@@ -233,8 +232,8 @@ func TestFileWatcherRenameBeforeFingerprintOpen(t *testing.T) {
 	inconsistent := st.results()
 	assert.Equal(t, []string{oldPath}, inconsistent.Vanished, "the path must be held for the next scan")
 	assert.Zero(t, inconsistent.Metrics.ScanErrors, "a vanished path must not be counted as a scan error")
-	assert.Empty(t, watchScan(w, inconsistent), "failed fingerprint open must not delete previous state")
-	requireEventSignatures(t, watchScan(w, s.GetFiles(loginp.FileScanOptions{})), []loginp.FSEvent{{Op: loginp.OpRename, OldPath: oldPath, NewPath: newPath}})
+	assert.Empty(t, watchScan(t, w, inconsistent), "failed fingerprint open must not delete previous state")
+	requireEventSignatures(t, watchScan(t, w, s.GetFiles(loginp.FileScanOptions{})), []loginp.FSEvent{{Op: loginp.OpRename, OldPath: oldPath, NewPath: newPath}})
 }
 
 func TestFileWatcherDirectoryRenameDuringScan(t *testing.T) {
@@ -258,8 +257,8 @@ func TestFileWatcherDirectoryRenameDuringScan(t *testing.T) {
 	})
 	assert.Contains(t, inconsistent.Vanished, oldDir, "missing listed directory must preserve its subtree")
 	assert.Zero(t, inconsistent.Metrics.ScanErrors, "a renamed directory must not be counted as a scan error")
-	assert.Empty(t, watchScan(w, inconsistent), "inconsistent descent must not delete tracked files")
-	requireEventSignatures(t, watchScan(w, s.GetFiles(loginp.FileScanOptions{})), []loginp.FSEvent{{Op: loginp.OpRename, OldPath: oldPath, NewPath: newPath}})
+	assert.Empty(t, watchScan(t, w, inconsistent), "inconsistent descent must not delete tracked files")
+	requireEventSignatures(t, watchScan(t, w, s.GetFiles(loginp.FileScanOptions{})), []loginp.FSEvent{{Op: loginp.OpRename, OldPath: oldPath, NewPath: newPath}})
 }
 
 func TestFileWatcherDanglingSymlinkIsRemoved(t *testing.T) {
@@ -280,7 +279,7 @@ func TestFileWatcherDanglingSymlinkIsRemoved(t *testing.T) {
 	assert.Empty(t, result.Vanished, "a permanently dangling symlink must not defer deletion forever")
 	assert.Empty(t, result.Unobservable, "a dangling symlink target is not an observation failure")
 	assert.Zero(t, result.Metrics.ScanErrors, "a dangling symlink must not be counted as a scan error")
-	requireEventSignatures(t, watchScan(w, result), []loginp.FSEvent{{Op: loginp.OpDelete, OldPath: link}})
+	requireEventSignatures(t, watchScan(t, w, result), []loginp.FSEvent{{Op: loginp.OpDelete, OldPath: link}})
 	assert.Empty(t, w.prev, "dangling symlink state must be released")
 }
 
@@ -296,7 +295,7 @@ func TestFileScannerMissingLiteralIsRemoved(t *testing.T) {
 	assert.Empty(t, result.Vanished, "a literal absent at initial discovery must not be deferred")
 	assert.Empty(t, result.Unobservable, "an absent literal is not an observation failure")
 	assert.Zero(t, result.Metrics.ScanErrors, "an absent literal is not an inconsistent observation")
-	requireEventSignatures(t, watchScan(w, result), []loginp.FSEvent{{Op: loginp.OpDelete, OldPath: path}})
+	requireEventSignatures(t, watchScan(t, w, result), []loginp.FSEvent{{Op: loginp.OpDelete, OldPath: path}})
 }
 
 // TestHarvesterClosedDuringScan runs HarvesterClosed from other goroutines while
@@ -316,8 +315,9 @@ func TestHarvesterClosedDuringScan(t *testing.T) {
 			}
 		})
 	}
+	metrics := testMetrics(t)
 	for range 20 {
-		fw.ScanOnce(t.Context(), func(loginp.FSEvent) {}, newTestMetrics(), 0, time.Time{})
+		fw.ScanOnce(t.Context(), func(loginp.FSEvent) {}, metrics, 0, time.Time{})
 	}
 	wg.Wait()
 }

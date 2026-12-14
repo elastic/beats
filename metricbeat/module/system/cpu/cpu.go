@@ -29,6 +29,7 @@ import (
 	"github.com/elastic/beats/v7/metricbeat/mb/parse"
 	"github.com/elastic/beats/v7/pkg/mapstr"
 	metrics "github.com/elastic/beats/v7/pkg/systemmetrics/metric/cpu"
+	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/numcpu"
 	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/resolve"
 )
 
@@ -67,6 +68,10 @@ func New(base mb.BaseMetricSet) (mb.MetricSet, error) {
 	sys, ok := base.Module().(resolve.Resolver)
 	if !ok {
 		return nil, fmt.Errorf("unexpected module type: %T", base.Module())
+	}
+
+	if total, usable := numcpu.NumCPUWithLogger(base.Logger()), runtime.NumCPU(); total != usable {
+		base.Logger().Warnf("this process can run on %d of %d CPUs; system.cpu.cores reports %d", usable, total, total)
 	}
 
 	cpuOpts := make([]metrics.OptionFunc, 0)
