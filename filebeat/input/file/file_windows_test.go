@@ -97,8 +97,24 @@ func TestEvalSymlinkPathWithRestrictedAncestorDACL(t *testing.T) {
 		"other.log",
 	)
 
+	restrictedLinkParent := filepath.Join(base, "restricted-link-parent")
+	require.NoError(
+		t,
+		os.MkdirAll(restrictedLinkParent, 0o700),
+		"must create parent directory for restricted link",
+	)
+	restrictedLink := filepath.Join(restrictedLinkParent, "restricted-link-dir")
+	createDirectoryLink(t, targetDir, restrictedLink)
+
+	// Capture 8.3 short paths before restricting DACLs, since GetShortPathNameW
+	// requires listing parent directories.
+	shortRestrictedAncestor := shortPathName(t, restrictedAncestor)
+	shortRestrictedSubdir := shortPathName(t, restrictedSubdir)
+	shortRestrictedLink := shortPathName(t, restrictedLink)
+
 	denyReadAttributesOnObject(t, restrictedAncestor)
 	denyReadAttributesOnObject(t, restrictedSubdir)
+	denyReadAttributesOnObject(t, restrictedLink)
 	disableBackupPrivilegeForTest(t)
 
 	_, lstatErr := os.Lstat(restrictedAncestor)
@@ -157,6 +173,119 @@ func TestEvalSymlinkPathWithRestrictedAncestorDACL(t *testing.T) {
 			expectedTargetResolved,
 		)
 	})
+
+	t.Run("regular file via 8.3 short name under unlistable parent is not flagged as symlink", func(t *testing.T) {
+		shortComp := filepath.Base(shortRestrictedAncestor)
+		if strings.EqualFold(shortComp, filepath.Base(restrictedAncestor)) {
+			t.Skip("8.3 short names are disabled on this volume")
+		}
+
+		shortRegularFile := filepath.Join(
+			filepath.Dir(restrictedAncestor),
+			shortComp,
+			"child",
+			"app.log",
+		)
+		resolved, isSymlink, err := EvalSymlinkPath(shortRegularFile)
+		require.NoError(
+			t,
+			err,
+			"EvalSymlinkPath must succeed for 8.3 short name under unlistable parent",
+		)
+		assert.False(
+			t,
+			isSymlink,
+			"regular file via 8.3 short name under unlistable parent must not be flagged as symlink",
+		)
+		assert.Equal(
+			t,
+			shortRegularFile,
+			resolved,
+			"resolved path must match input path for non-symlink 8.3 path",
+		)
+	})
+
+	t.Run("symlink above 8.3 short-named restricted subdirectory is still detected", func(t *testing.T) {
+		shortSubComp := filepath.Base(shortRestrictedSubdir)
+		if strings.EqualFold(shortSubComp, filepath.Base(restrictedSubdir)) {
+			t.Skip("8.3 short names are disabled on this volume")
+		}
+
+		fileViaLinkShort := filepath.Join(
+			linkDir,
+			shortSubComp,
+			"nested-dir",
+			"other.log",
+		)
+		resolved, isSymlink, err := EvalSymlinkPath(fileViaLinkShort)
+		require.NoError(
+			t,
+			err,
+			"EvalSymlinkPath must resolve target for symlink above 8.3 restricted subdir",
+		)
+		assert.True(
+			t,
+			isSymlink,
+			"file reached via symlink above 8.3 restricted subdir must be flagged as symlink",
+		)
+		assert.True(
+			t,
+			strings.EqualFold(expectedTargetResolved, resolved),
+			"resolved path %q must match target %q",
+			resolved,
+			expectedTargetResolved,
+		)
+	})
+
+	t.Run("restricted symlink referenced via 8.3 short name is still detected", func(t *testing.T) {
+		shortLinkComp := filepath.Base(shortRestrictedLink)
+		if strings.EqualFold(shortLinkComp, filepath.Base(restrictedLink)) {
+			t.Skip("8.3 short names are disabled on this volume")
+		}
+
+		fileViaRestrictedShortLink := filepath.Join(
+			restrictedLinkParent,
+			shortLinkComp,
+			"restricted-subdir",
+			"nested-dir",
+			"other.log",
+		)
+		resolved, isSymlink, err := EvalSymlinkPath(fileViaRestrictedShortLink)
+		require.NoError(
+			t,
+			err,
+			"EvalSymlinkPath must resolve target for restricted 8.3 symlink",
+		)
+		assert.True(
+			t,
+			isSymlink,
+			"file reached via restricted 8.3 symlink must be flagged as symlink",
+		)
+		assert.True(
+			t,
+			strings.EqualFold(expectedTargetResolved, resolved),
+			"resolved path %q must match target %q",
+			resolved,
+			expectedTargetResolved,
+		)
+	})
+}
+
+func shortPathName(t *testing.T, path string) string {
+	t.Helper()
+
+	p, err := windows.UTF16PtrFromString(path)
+	require.NoError(t, err, "must convert %q to UTF16", path)
+
+	buf := make([]uint16, len(path)+1)
+	for {
+		n, err := windows.GetShortPathName(p, &buf[0], uint32(len(buf)))
+		require.NoError(t, err, "GetShortPathName(%q) must succeed", path)
+		if n < uint32(len(buf)) {
+			return windows.UTF16ToString(buf[:n])
+		}
+		buf = make([]uint16, n)
+	}
 }
 
 // denyReadAttributesOnObject applies a protected DACL to path that denies

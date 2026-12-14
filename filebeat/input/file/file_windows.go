@@ -34,7 +34,13 @@ func evalSymlinkAncestorFallback(cleanPath string, ancestorErr error) (string, b
 		return "", false, ancestorErr
 	}
 
-	finalPath, err := getFinalPath(cleanPath)
+	h, err := openPathMetadata(cleanPath)
+	if err != nil {
+		return "", false, ancestorErr
+	}
+	defer windows.CloseHandle(h)
+
+	finalPath, err := getFinalPathByHandle(h, volumeNameDOS)
 	if err != nil {
 		return "", false, ancestorErr
 	}
@@ -43,24 +49,38 @@ func evalSymlinkAncestorFallback(cleanPath string, ancestorErr error) (string, b
 	if strings.EqualFold(normLexical, finalPath) {
 		return cleanPath, false, nil
 	}
+
+	// An 8.3 short-name component whose parent denies FILE_LIST_DIRECTORY cannot
+	// be expanded by normalizeReadableComponents, while FILE_NAME_NORMALIZED
+	// expands it in kernel mode. Compare against FILE_NAME_OPENED on the same
+	// handle: because CreateFile resolves symlinks/junctions before creating the
+	// FILE_OBJECT, FILE_NAME_OPENED still points to the target for links while
+	// preserving as-opened 8.3 names for non-symlink paths.
+	if openedPath, err := getFinalPathByHandle(h, volumeNameDOS|fileNameOpened); err == nil {
+		if strings.EqualFold(cleanPath, openedPath) || strings.EqualFold(normLexical, openedPath) {
+			return cleanPath, false, nil
+		}
+	}
+
 	return finalPath, true, nil
 }
 
-const volumeNameDOS = 0x0
+const (
+	volumeNameDOS  = 0x0
+	fileNameOpened = 0x8
+)
 
-// getFinalPath opens path with metadata-only access (desired access 0) and
-// queries the Windows kernel for its canonical resolved DOS path via
-// GetFinalPathNameByHandle. Because the leaf was already verified by os.Lstat
-// before any ancestor check, opening it without FILE_FLAG_OPEN_REPARSE_POINT
-// resolves any intermediate symlinks or junctions in kernel mode without
-// requiring FILE_READ_ATTRIBUTES on restricted ancestor directories.
-func getFinalPath(path string) (string, error) {
+// openPathMetadata opens path with metadata-only access (desired access 0)
+// without FILE_FLAG_OPEN_REPARSE_POINT so the Windows kernel resolves any
+// intermediate symlinks or junctions without requiring FILE_READ_ATTRIBUTES on
+// restricted ancestor directories.
+func openPathMetadata(path string) (windows.Handle, error) {
 	p, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
-		return "", err
+		return 0, err
 	}
 
-	h, err := windows.CreateFile(
+	return windows.CreateFile(
 		p,
 		0,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
@@ -69,14 +89,12 @@ func getFinalPath(path string) (string, error) {
 		windows.FILE_FLAG_BACKUP_SEMANTICS,
 		0,
 	)
-	if err != nil {
-		return "", err
-	}
-	defer windows.CloseHandle(h)
+}
 
+func getFinalPathByHandle(h windows.Handle, flags uint32) (string, error) {
 	buf := make([]uint16, syscall.MAX_PATH)
 	for {
-		n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), volumeNameDOS)
+		n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), flags)
 		if err != nil {
 			return "", err
 		}
