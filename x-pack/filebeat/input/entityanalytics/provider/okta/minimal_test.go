@@ -26,7 +26,7 @@ import (
 //     not covered here; the request and tracer settings are covered by
 //     TestMinimalConfigRequest.
 func TestMinimalConfigRoundTrip(t *testing.T) {
-	const wantFields = 12
+	const wantFields = 14
 	if got := reflect.TypeFor[ecokta.Config]().NumField(); got != wantFields {
 		t.Fatalf("ecokta.Config has %d exported fields, want %d; "+
 			"update localConf inside minimalConfig and this test", got, wantFields)

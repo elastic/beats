@@ -17,12 +17,14 @@ import (
 var (
 	usersBucket   = []byte("users")
 	devicesBucket = []byte("devices")
+	groupsBucket  = []byte("groups")
 	stateBucket   = []byte("state")
 
 	lastSyncKey    = []byte("last_sync")
 	lastUpdateKey  = []byte("last_update")
 	usersLinkKey   = []byte("users_link")
 	devicesLinkKey = []byte("devices_link")
+	groupsLinkKey  = []byte("groups_link")
 )
 
 //go:generate stringer -type State
@@ -50,6 +52,12 @@ type Device struct {
 	State       State `json:"state"`
 }
 
+type Group struct {
+	okta.Group     `json:"properties"`
+	AppAssignments []okta.AppAssignment `json:"app_assignments,omitempty"`
+	State          State                `json:"state"`
+}
+
 // stateStore wraps a kvstore.Transaction and provides convenience methods for
 // accessing and store relevant data within the kvstore database.
 type stateStore struct {
@@ -60,6 +68,7 @@ type stateStore struct {
 	// rather than encoding/json.
 	nextUsers   string
 	nextDevices string
+	nextGroups  string
 
 	// lastSync and lastUpdate are the times of the first update
 	// or sync operation of users/devices.
@@ -67,6 +76,7 @@ type stateStore struct {
 	lastUpdate time.Time
 	users      map[string]*User
 	devices    map[string]*Device
+	groups     map[string]*Group
 }
 
 // newStateStore creates a new instance of stateStore. It will open a new write
@@ -83,6 +93,7 @@ func newStateStore(store *kvstore.Store) (*stateStore, error) {
 	s := stateStore{
 		users:   make(map[string]*User),
 		devices: make(map[string]*Device),
+		groups:  make(map[string]*Group),
 		tx:      tx,
 	}
 
@@ -101,6 +112,10 @@ func newStateStore(store *kvstore.Store) (*stateStore, error) {
 	err = s.tx.Get(stateBucket, devicesLinkKey, &s.nextDevices)
 	if err != nil && !errIsItemNotFound(err) {
 		return nil, fmt.Errorf("unable to get devices link from state: %w", err)
+	}
+	err = s.tx.Get(stateBucket, groupsLinkKey, &s.nextGroups)
+	if err != nil && !errIsItemNotFound(err) {
+		return nil, fmt.Errorf("unable to get groups link from state: %w", err)
 	}
 
 	err = s.tx.ForEach(usersBucket, func(key, value []byte) error {
@@ -129,6 +144,20 @@ func newStateStore(store *kvstore.Store) (*stateStore, error) {
 	})
 	if err != nil && !errIsItemNotFound(err) {
 		return nil, fmt.Errorf("unable to get devices from state: %w", err)
+	}
+
+	err = s.tx.ForEach(groupsBucket, func(key, value []byte) error {
+		var g Group
+		err = json.Unmarshal(value, &g)
+		if err != nil {
+			return fmt.Errorf("unable to unmarshal group from state: %w", err)
+		}
+		s.groups[g.ID] = &g
+
+		return nil
+	})
+	if err != nil && !errIsItemNotFound(err) {
+		return nil, fmt.Errorf("unable to get groups from state: %w", err)
 	}
 
 	return &s, nil
@@ -162,6 +191,21 @@ func (s *stateStore) storeDevice(d okta.Device) *Device {
 		s.devices[d.ID] = &du
 	}
 	return &du
+}
+
+// storeGroup stores a group. If the group does not exist in the store, then the
+// group will be marked as discovered. Otherwise, the group will be marked
+// as modified.
+func (s *stateStore) storeGroup(g okta.Group) *Group {
+	sg := Group{Group: g}
+	if existing, ok := s.groups[g.ID]; ok {
+		sg.State = Modified
+		*existing = sg
+		return existing
+	}
+	sg.State = Discovered
+	s.groups[g.ID] = &sg
+	return &sg
 }
 
 // close will close out the stateStore. If commit is true, the staged values on the
@@ -210,6 +254,12 @@ func (s *stateStore) close(commit bool) (err error) {
 			return fmt.Errorf("unable to save devices link to state: %w", err)
 		}
 	}
+	if s.nextGroups != "" {
+		err = s.tx.Set(stateBucket, groupsLinkKey, &s.nextGroups)
+		if err != nil {
+			return fmt.Errorf("unable to save groups link to state: %w", err)
+		}
+	}
 
 	for key, value := range s.users {
 		err = s.tx.Set(usersBucket, []byte(key), value)
@@ -221,6 +271,12 @@ func (s *stateStore) close(commit bool) (err error) {
 		err = s.tx.Set(devicesBucket, []byte(key), value)
 		if err != nil {
 			return fmt.Errorf("unable to save device %q to state: %w", key, err)
+		}
+	}
+	for key, value := range s.groups {
+		err = s.tx.Set(groupsBucket, []byte(key), value)
+		if err != nil {
+			return fmt.Errorf("unable to save group %q to state: %w", key, err)
 		}
 	}
 

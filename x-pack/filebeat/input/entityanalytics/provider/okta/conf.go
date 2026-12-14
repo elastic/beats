@@ -55,8 +55,11 @@ type conf struct {
 	OAuth2 *oAuth2Config `config:"oauth2"`
 
 	// Dataset specifies the datasets to collect from
-	// the API. It can be ""/"all", "users", or
-	// "devices".
+	// the API. It can be ""/"all", "users", "devices"
+	// or "groups". Groups are gated here rather than
+	// through EnrichWith because EnrichWith decorates
+	// the user document, while a group is an entity
+	// kind of its own.
 	Dataset string `config:"dataset"`
 	// EnrichWith specifies the additional data that
 	// will be used to enrich user data. It can include
@@ -67,6 +70,16 @@ type conf struct {
 	// If it is a single element with "none", no
 	// enrichment is performed.
 	EnrichWith []string `config:"enrich_with"`
+
+	// CollectGroupAppRoles enables reading the roles an application grants to
+	// each group. For a cloud federation application this is the only record
+	// anywhere of which groups can assume which cloud roles: the cloud's own
+	// trust policy names the federation provider, never the group.
+	CollectGroupAppRoles bool `config:"collect_group_app_roles"`
+
+	// GroupAppNames limits which applications are read when
+	// CollectGroupAppRoles is set. Empty uses defaultGroupAppNames.
+	GroupAppNames []string `config:"group_app_names"`
 
 	// SyncInterval is the time between full
 	// synchronisation operations.
@@ -295,9 +308,9 @@ func (c *conf) Validate() error {
 		return errSyncBeforeUpdate
 	}
 	switch strings.ToLower(c.Dataset) {
-	case "", "all", "users", "devices":
+	case "", "all", "users", "devices", "groups":
 	default:
-		return errors.New("dataset must be 'all', 'users', 'devices' or empty")
+		return errors.New("dataset must be 'all', 'users', 'devices', 'groups' or empty")
 	}
 
 	// Validate authentication configuration
@@ -337,6 +350,32 @@ func (c *conf) wantUsers() bool {
 func (c *conf) wantDevices() bool {
 	switch strings.ToLower(c.Dataset) {
 	case "", "all", "devices":
+		return true
+	default:
+		return false
+	}
+}
+
+// defaultGroupAppNames is the Okta application name of the AWS Account
+// Federation integration, which is the app this was written for. It is
+// configurable because the same assignment shape is used by other cloud
+// federation applications.
+var defaultGroupAppNames = []string{"amazon_aws"}
+
+func (c *conf) groupAppNames() []string {
+	if len(c.GroupAppNames) == 0 {
+		return defaultGroupAppNames
+	}
+	return c.GroupAppNames
+}
+
+func (c *conf) wantGroupAppRoles() bool {
+	return c.CollectGroupAppRoles && c.wantGroups()
+}
+
+func (c *conf) wantGroups() bool {
+	switch strings.ToLower(c.Dataset) {
+	case "", "all", "groups":
 		return true
 	default:
 		return false

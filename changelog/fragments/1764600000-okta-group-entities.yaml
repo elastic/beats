@@ -1,0 +1,12 @@
+kind: feature
+summary: Collect Okta groups as entities in the entity-analytics Okta provider
+description: >-
+  The Okta provider can now emit a document per group, selected with
+  `dataset: groups` or `dataset: all`. Groups are read from the org-wide group
+  listing rather than derived from each user's membership, because a group with
+  no members appears in no user's membership and the per-user response carries
+  neither the group's type nor its timestamps. Setting
+  `collect_group_app_roles` additionally records the roles a cloud federation
+  application grants to each group, which the cloud itself cannot report.
+component: filebeat
+pr: https://github.com/elastic/beats/pull/0
