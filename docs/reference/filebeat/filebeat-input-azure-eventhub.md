@@ -123,10 +123,10 @@ When using `managed_identity` authentication, the managed identity must have the
 ### Workload identity federation (processor v2)
 
 ```{applies_to}
-stack: ga 9.7
+stack: ga 9.5+
 ```
 
-For the prerequisites and the identity settings you need to set, refer to [Workload identity federation](#_workload_identity).
+Set `processor_version: v2` and `auth_type: workload_identity`. Check [Workload identity federation](#_workload_identity) for the required {{filebeat}} version and identity settings.
 
 ```yaml
 filebeat.inputs:
@@ -151,20 +151,22 @@ The following authentication types are supported:
 - **`connection_string`** (default if `auth_type` is not specified): Uses Azure Event Hubs and Storage Account connection strings.
 - {applies_to}`stack: ga 9.3.0` **`client_secret`**: Uses Azure Active Directory service principal with client secret credentials.
 - {applies_to}`stack: ga 9.2.6+` {applies_to}`stack: ga 8.19.12+` **`managed_identity`**: Uses Azure Managed Identity. Supports both system-assigned and user-assigned managed identities. Available starting from {{filebeat}} 9.2.6 and later, 9.3.1 and later, 9.4.0 and later, and {{stack}} 8.19.12 and later.
-- {applies_to}`stack: ga 9.7` **`workload_identity`**: Uses a projected Kubernetes service account token for [workload identity federation](#_workload_identity). Requires processor v2.
+- {applies_to}`stack: ga 9.5+` **`workload_identity`**: Uses a projected Kubernetes service account token for [workload identity federation](#_workload_identity). Requires processor v2.
 
 ### Workload identity federation [_workload_identity]
 
 ```{applies_to}
-stack: ga 9.7
+stack: ga 9.5+
 ```
 
-Use workload identity federation to read Event Hubs and write Blob checkpoints from Kubernetes, including clusters outside Azure, without client secrets or connection strings.
+Use workload identity federation with processor v2 to read Event Hubs and write Blob checkpoints from Kubernetes, including clusters outside Azure, without client secrets or connection strings.
+
+Workload identity federation is available starting with {{filebeat}} 9.5.8 in the 9.5 series and 9.6.1 in the 9.6 series. It is also available in 9.7 and later, and starting with 8.19.27 in the 8.19 series.
 
 Before starting {{filebeat}}:
 
 1. Configure an Entra app registration or user-assigned managed identity to trust your cluster's OpenID Connect (OIDC) issuer, service account subject, and token audience. For setup instructions, refer to [Configure an app to trust an external identity provider](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation-create-trust).
-2. Project a Kubernetes service account token into the {{filebeat}} container. For Azure Public Cloud, use the `api://AzureADTokenExchange` audience. For sovereign clouds, use the audience required by your Microsoft Entra cloud. The token audience must match the audience in your federated credential. Kubernetes rotates the file as tokens expire, so keep it mounted for the lifetime of the input.
+2. Project a Kubernetes service account token into the {{filebeat}} container. For Azure Public Cloud, use the `api://AzureADTokenExchange` audience. For sovereign clouds, use the audience required by your Microsoft Entra cloud. Set the same audience in the Kubernetes token projection and the Microsoft Entra federated credential. Kubernetes rotates the file as tokens expire, so keep it mounted for the lifetime of the input. For an example that uses `api://AzureADTokenExchangeUSGov`, refer to [Microsoft's Azure US Government OIDC example](https://learn.microsoft.com/en-us/azure/developer/github/connect-from-azure-openid-connect#connect-to-azure-government-clouds-and-azure-stack-hub-clouds).
 3. Grant the identity the [required Event Hubs and Blob Storage permissions](#_required_permissions).
 4. Set the identity values in the following table.
 
@@ -182,7 +184,7 @@ This authentication method uses the projected token directly and does not requir
 
 ### Required permissions [_required_permissions]
 
-When using credential-based authentication, assign these built-in Azure RBAC roles to the identity:
+Assign the following built-in Azure RBAC roles to the identity when you use credential-based authentication.
 
 - Assign `Azure Event Hubs Data Receiver` at the Event Hub or Event Hubs namespace scope.
 - Assign `Storage Blob Data Contributor` at the checkpoint container or storage account scope. Container scope limits access to that container and its blobs. You can assign the role at the container scope before the container exists. The input creates the container if needed. Storage account scope grants access to all containers in the account.
@@ -219,7 +221,7 @@ Valid values include:
 - `connection_string` (default): Uses connection string authentication. You _must_ provide a [`connection_string`](#_connection_string).
 - `client_secret`: Uses Azure Active Directory service principal with client secret credentials.
 - {applies_to}`stack: ga 9.2.6+` {applies_to}`stack: ga 8.19.12+` `managed_identity`: Uses Azure Managed Identity. Ideal for workloads running on Azure infrastructure. Available starting from {{filebeat}} 9.2.6 and later, 9.3.1 and later, 9.4.0 and later, and {{stack}} 8.19.12 and later.
-- {applies_to}`stack: ga 9.7` `workload_identity`: Uses [workload identity federation](#_workload_identity) for both Event Hubs and Blob Storage. Requires processor v2.
+- {applies_to}`stack: ga 9.5+` `workload_identity`: Uses [workload identity federation](#_workload_identity) for both Event Hubs and Blob Storage. Requires processor v2.
 
 ### `connection_string` [_connection_string]
 
@@ -248,7 +250,7 @@ stack: ga 9.3.0
 
 The Azure Active Directory tenant ID. Required when using `client_secret` authentication for Event Hub or Storage Account.
 
-{applies_to}`stack: ga 9.7` With `workload_identity`, refer to [identity settings](#_workload_identity).
+{applies_to}`stack: ga 9.5+` With `workload_identity`, refer to [identity settings](#_workload_identity).
 
 ### `client_id` [_client_id]
 
@@ -258,12 +260,12 @@ stack: ga 9.3.0
 
 The Azure Active Directory application (client) ID. Required when using `client_secret` authentication for Event Hub or Storage Account.
 
-{applies_to}`stack: ga 9.7` With `workload_identity`, refer to [identity settings](#_workload_identity).
+{applies_to}`stack: ga 9.5+` With `workload_identity`, refer to [identity settings](#_workload_identity).
 
 ### `federated_token_file` [_federated_token_file]
 
 ```{applies_to}
-stack: ga 9.7
+stack: ga 9.5+
 ```
 
 The path to the projected Kubernetes service account token file inside the {{filebeat}} container. Used only with `auth_type: workload_identity`. If you don't set this option, {{filebeat}} reads the path from the `AZURE_FEDERATED_TOKEN_FILE` environment variable. For identity settings and deployment prerequisites, refer to [Workload identity federation](#_workload_identity).
@@ -377,7 +379,7 @@ stack: ga 9.4+
 
 The Azure Blob Storage connection string for checkpoints when using processor v2 with `auth_type: connection_string`. If you omit this setting in that mode, {{filebeat}} builds the connection string from `storage_account` and [`storage_account_key`](#_storage_account_key) if you provide both.
 
-With credential-based authentication in processor v2, omit this setting. {{filebeat}} uses the same identity for Event Hubs and Blob Storage.
+With processor v2 and credential-based authentication, including workload identity, {{filebeat}} uses the same identity for Event Hubs and Blob Storage. You can omit both this setting and [`storage_account_key`](#_storage_account_key).
 
 ## Metrics [_metrics_3]
 
