@@ -74,6 +74,7 @@ type harvestSession struct {
 	pendingClose  bool      // a close condition was met while pipeline held buffered state: flush it, then finish
 	openedAt      time.Time // when the session was opened; for close.reader.after_interval
 	lastData      time.Time // last time the file produced data to read; for close_inactive
+	budgetCut     bool      // the last slice stopped on its budget, before the end of the data
 
 	// pipeline and logReader are the reader pipeline retained across slices
 	// while its parsers hold buffered state for an incomplete message; both are
@@ -168,6 +169,7 @@ func (s *harvestSession) ReadSlice(
 	ctx input.Context,
 	p loginp.Publisher,
 ) (loginp.SliceVerdict, error) {
+	s.budgetCut = false
 	if s.done || s.file == nil {
 		return loginp.SliceDone, nil
 	}
@@ -234,6 +236,7 @@ func (s *harvestSession) ReadSlice(
 	for ctx.Cancelation.Err() == nil {
 		if !deadline.IsZero() && time.Now().After(deadline) {
 			retain()
+			s.budgetCut = true
 			s.log.Debugf("Slice time budget reached: %s; yielding.", s.src.newPath)
 			return loginp.SliceBudget, nil
 		}
@@ -525,10 +528,11 @@ func (s *harvestSession) Poll() loginp.PollResult {
 	}
 
 	// GZIP offsets are tracked on the decompressed stream, so a size comparison
-	// is invalid; resume until the session reads to EOF (SliceDone). A buffered
-	// message past its deadline also resumes, to be flushed: the file may not
-	// have changed at all.
-	if s.src.desc.GZIP || fi.Size() != s.readOffset || timedOut {
+	// is invalid; resume until the session reads to EOF (SliceDone). A slice cut
+	// by its budget resumes too: its read-ahead may hold unpublished lines, or it
+	// stopped short of EOF. A buffered message past its deadline also resumes,
+	// to be flushed: the file may not have changed at all.
+	if s.src.desc.GZIP || s.budgetCut || fi.Size() != s.readOffset || timedOut {
 		return loginp.PollResume
 	}
 
