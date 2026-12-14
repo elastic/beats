@@ -6,6 +6,7 @@ package awss3
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -199,7 +200,10 @@ func (in *inputV2) processSQSMessage(ctx context.Context, disc *sqsDiscoveryV2, 
 		publishCount++
 	})
 
-	if publishCount == 0 {
+	if publishCount == 0 || errors.Is(result.err, context.Canceled) {
+		// Nothing to wait for. A cancelled message is returned to the queue
+		// now: a client that is closing may not have accepted every event,
+		// so its ACKs may never add up.
 		result.Done()
 	} else {
 		acks.Add(publishCount, result.Done)

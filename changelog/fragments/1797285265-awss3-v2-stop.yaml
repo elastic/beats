@@ -1,0 +1,3 @@
+kind: bug-fix
+summary: Fix the aws-s3 V2 input deleting, delaying or skipping the SQS message or S3 object it was processing when it stopped.
+component: filebeat

@@ -149,6 +149,18 @@ func (r sqsResultV2) Done() {
 	}
 
 	procErr := r.err
+	if errors.Is(procErr, context.Canceled) {
+		// The input stopped while processing the message. That says nothing
+		// about the message, so it must not count towards max_receive_count,
+		// which would delete it as a poison pill. Make it visible again now
+		// rather than after the visibility timeout, so the next receiver
+		// takes it over at once.
+		if err := d.sqs.ChangeMessageVisibility(context.Background(), r.msg, 0); err != nil {
+			d.log.Warnw("Failed to return SQS message after the input stopped; it returns after the visibility timeout.", "error", err)
+		}
+		d.metrics.sqsMessagesReturnedTotal.Inc()
+		return
+	}
 	if d.maxReceiveCount > 0 && r.receiveCount >= d.maxReceiveCount {
 		procErr = nonRetryableErrorWrap(fmt.Errorf(
 			"sqs ApproximateReceiveCount <%v> exceeds threshold %v: %w",

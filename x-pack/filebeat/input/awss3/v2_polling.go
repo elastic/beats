@@ -153,6 +153,15 @@ func (p *pollingDiscoveryV2) worker(ctx context.Context, pipeline beat.Pipeline,
 		_ = n
 		p.metrics.s3EventsPerObject.Update(int64(publishCount))
 
+		if procErr != nil && ctx.Err() != nil {
+			// The input stopped while reading the object. That says nothing
+			// about the object, so it is not recorded as failed: the next
+			// poll reads it again.
+			if err := p.registry.UnmarkObjectInFlight(st.Key); err != nil {
+				p.log.Errorf("failed to unmark object in-flight: %v", err)
+			}
+			continue
+		}
 		if errors.Is(procErr, errS3DownloadFailed) {
 			p.status.UpdateStatus(status.Degraded, fmt.Sprintf("S3 download failure: %s/%s: %s", st.Bucket, st.Key, procErr))
 			if err := p.registry.UnmarkObjectInFlight(st.Key); err != nil {

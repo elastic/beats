@@ -158,6 +158,14 @@ func (op *objectProcessorV2) ProcessObject(ctx context.Context, log *logp.Logger
 		}
 	}
 
+	// A pipeline client stops accepting events when the input is cancelled,
+	// and Publish cannot say so. An object read to its end after the
+	// cancellation may therefore not have been published to its end: it was
+	// cancelled, not processed.
+	if err := ctx.Err(); err != nil {
+		return eventCount, err
+	}
+
 	op.metrics.s3ObjectSizeInBytes.Update(mReader.totalBytesReadCurrent)
 	return eventCount, nil
 }
