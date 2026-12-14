@@ -23,6 +23,7 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	publishertest "github.com/elastic/beats/v7/libbeat/publisher/testing"
 	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
 
 func TestLastSyncCheckpointAfterPageFailure(t *testing.T) {
@@ -34,7 +35,7 @@ func TestLastSyncCheckpointAfterPageFailure(t *testing.T) {
 	cfg.LogGroupName = "test-group"
 	cfg.ScanFrequency = time.Millisecond
 	cfg.APISleep = 0
-	log := logp.NewLogger("test")
+	log := logptest.NewTestingLogger(t, "test")
 	store := createTestInputStore()
 	t.Cleanup(store.Close)
 	handler, err := newStateHandler(log, cfg, store, "test-input")
