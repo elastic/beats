@@ -176,6 +176,12 @@ func TestEvalSymlinkPathWithRestrictedAncestorDACL(t *testing.T) {
 			wantResolved: regularFile,
 		},
 		{
+			name:         "lowercase regular path",
+			input:        strings.ToLower(regularFile),
+			wantSymlink:  false,
+			wantResolved: strings.ToLower(regularFile),
+		},
+		{
 			name:         "symlink above restricted subdirectory",
 			input:        fileViaLink,
 			wantSymlink:  true,
@@ -242,22 +248,13 @@ func TestEvalSymlinkPathWithRestrictedAncestorDACL(t *testing.T) {
 				"isSymlink mismatch for %q",
 				tc.input,
 			)
-			if tc.wantSymlink {
-				assert.True(
-					t,
-					strings.EqualFold(tc.wantResolved, resolved),
-					"resolved path %q must match target %q",
-					resolved,
-					tc.wantResolved,
-				)
-			} else {
-				assert.Equal(
-					t,
-					tc.wantResolved,
-					resolved,
-					"non-symlink path must be returned unchanged",
-				)
-			}
+			assert.Equal(
+				t,
+				tc.wantResolved,
+				resolved,
+				"resolved path mismatch for %q",
+				tc.input,
+			)
 		})
 	}
 
@@ -306,6 +303,29 @@ func TestEvalSymlinkPathWithRestrictedAncestorDACL(t *testing.T) {
 			)
 		})
 	}
+
+	t.Run("non-permission error is returned as-is", func(t *testing.T) {
+		_, isSymlink, err := evalSymlinkAncestorFallback(regularFile, os.ErrNotExist)
+		require.ErrorIs(
+			t,
+			err,
+			os.ErrNotExist,
+			"non-permission error must be propagated",
+		)
+		assert.False(
+			t,
+			isSymlink,
+			"non-permission error must not flag path as symlink",
+		)
+
+		_, err = evalSymlinksFallback(regularFile, os.ErrNotExist)
+		require.ErrorIs(
+			t,
+			err,
+			os.ErrNotExist,
+			"evalSymlinksFallback must propagate non-permission error",
+		)
+	})
 }
 
 func mapSubstDrive(t *testing.T, target string) string {
@@ -355,117 +375,6 @@ func shortPathName(t *testing.T, path string) string {
 		}
 		buf = make([]uint16, n)
 	}
-}
-
-func TestEvalSymlinkAncestorFallback(t *testing.T) {
-	base := t.TempDir()
-	subDir := filepath.Join(base, "restricted-parent-dir", "child")
-	require.NoError(
-		t,
-		os.MkdirAll(subDir, 0o700),
-		"must create nested directory",
-	)
-	regularFile := filepath.Join(subDir, "app.log")
-	require.NoError(
-		t,
-		os.WriteFile(regularFile, []byte("log"), 0o600),
-		"must write regular file",
-	)
-
-	t.Run("non-permission error is returned as-is", func(t *testing.T) {
-		_, isSymlink, err := evalSymlinkAncestorFallback(regularFile, os.ErrNotExist)
-		require.ErrorIs(
-			t,
-			err,
-			os.ErrNotExist,
-			"non-permission error must be propagated",
-		)
-		assert.False(
-			t,
-			isSymlink,
-			"non-permission error must not flag path as symlink",
-		)
-
-		_, err = evalSymlinksFallback(regularFile, os.ErrNotExist)
-		require.ErrorIs(
-			t,
-			err,
-			os.ErrNotExist,
-			"evalSymlinksFallback must propagate non-permission error",
-		)
-	})
-
-	t.Run("regular file with simulated ancestor permission error", func(t *testing.T) {
-		resolved, isSymlink, err := evalSymlinkAncestorFallback(regularFile, os.ErrPermission)
-		require.NoError(
-			t,
-			err,
-			"fallback must succeed when leaf handle can be opened",
-		)
-		assert.False(
-			t,
-			isSymlink,
-			"regular file must not be flagged as symlink when kernel path matches",
-		)
-		assert.Equal(
-			t,
-			regularFile,
-			resolved,
-			"resolved path must match input path for non-symlink",
-		)
-	})
-
-	t.Run("case-insensitive drive and component comparison", func(t *testing.T) {
-		lowerPath := strings.ToLower(regularFile)
-		resolved, isSymlink, err := evalSymlinkAncestorFallback(lowerPath, os.ErrPermission)
-		require.NoError(
-			t,
-			err,
-			"fallback must succeed on lowercase path",
-		)
-		assert.False(
-			t,
-			isSymlink,
-			"case differences must not flag regular file as symlink",
-		)
-		assert.Equal(
-			t,
-			lowerPath,
-			resolved,
-			"resolved path must preserve input path when not a symlink",
-		)
-	})
-
-	t.Run("file under symlinked ancestor with simulated permission error", func(t *testing.T) {
-		linkDir := filepath.Join(base, "link-dir")
-		createDirectoryLink(t, subDir, linkDir)
-		viaLink := filepath.Join(linkDir, "app.log")
-
-		resolved, isSymlink, err := evalSymlinkAncestorFallback(viaLink, os.ErrPermission)
-		require.NoError(
-			t,
-			err,
-			"fallback must resolve target path via kernel handle",
-		)
-		assert.True(
-			t,
-			isSymlink,
-			"file under symlinked ancestor must be flagged as symlink",
-		)
-		expectedResolved, err := filepath.EvalSymlinks(regularFile)
-		require.NoError(
-			t,
-			err,
-			"EvalSymlinks must succeed on target file",
-		)
-		assert.True(
-			t,
-			strings.EqualFold(expectedResolved, resolved),
-			"kernel-resolved path %q must match target %q",
-			resolved,
-			expectedResolved,
-		)
-	})
 }
 
 func TestStripExtendedPrefix(t *testing.T) {
