@@ -23,13 +23,12 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"unsafe"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"golang.org/x/sys/windows"
 
 	loginp "github.com/elastic/beats/v7/filebeat/input/filestream/internal/input-logfile"
+	"github.com/elastic/beats/v7/filebeat/input/internal/winacltest"
 	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
 
@@ -50,8 +49,8 @@ func TestFileScannerLiteralUnderRestrictedImmediateParent(t *testing.T) {
 		"must write regular log file",
 	)
 
-	denyReadAttributesForScannerTest(t, restrictedParent)
-	disableBackupPrivilegeForScannerTest(t)
+	winacltest.DenyReadAttributes(t, restrictedParent)
+	winacltest.DisableBackupPrivilege(t)
 
 	_, lstatErr := os.Lstat(restrictedParent)
 	require.ErrorIs(
@@ -85,91 +84,4 @@ func TestFileScannerLiteralUnderRestrictedImmediateParent(t *testing.T) {
 		res.Metrics.ScanErrors,
 		"reachable literal file must not increment scan errors",
 	)
-}
-
-func denyReadAttributesForScannerTest(t *testing.T, path string) {
-	t.Helper()
-
-	apply := func(target, sddl string) error {
-		sd, err := windows.SecurityDescriptorFromString(sddl)
-		if err != nil {
-			return err
-		}
-		dacl, _, err := sd.DACL()
-		if err != nil {
-			return err
-		}
-		return windows.SetNamedSecurityInfo(
-			target,
-			windows.SE_FILE_OBJECT,
-			windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
-			nil,
-			nil,
-			dacl,
-			nil,
-		)
-	}
-
-	parent := filepath.Dir(path)
-	require.NoError(
-		t,
-		apply(path, "D:P(D;;0x80;;;WD)(A;OICI;GA;;;WD)"),
-		"must apply restrictive DACL to %s",
-		path,
-	)
-	require.NoError(
-		t,
-		apply(parent, "D:P(D;;CC;;;WD)(A;OICI;GA;;;WD)"),
-		"must apply restrictive DACL to parent %s",
-		parent,
-	)
-	t.Cleanup(func() {
-		_ = apply(parent, "D:P(A;OICI;GA;;;WD)")
-		_ = apply(path, "D:P(A;OICI;GA;;;WD)")
-	})
-}
-
-func disableBackupPrivilegeForScannerTest(t *testing.T) {
-	t.Helper()
-
-	var token windows.Token
-	err := windows.OpenProcessToken(
-		windows.CurrentProcess(),
-		windows.TOKEN_ADJUST_PRIVILEGES|windows.TOKEN_QUERY,
-		&token,
-	)
-	require.NoError(t, err, "must open current process token")
-	t.Cleanup(func() {
-		_ = token.Close()
-	})
-
-	var luid windows.LUID
-	privName, err := windows.UTF16PtrFromString("SeBackupPrivilege")
-	require.NoError(t, err, "must convert SeBackupPrivilege to UTF16")
-	err = windows.LookupPrivilegeValue(nil, privName, &luid)
-	require.NoError(t, err, "must look up SeBackupPrivilege LUID")
-
-	var prev windows.Tokenprivileges
-	var returnLen uint32
-	disable := windows.Tokenprivileges{
-		PrivilegeCount: 1,
-		Privileges: [1]windows.LUIDAndAttributes{
-			{Luid: luid, Attributes: 0},
-		},
-	}
-	err = windows.AdjustTokenPrivileges(
-		token,
-		false,
-		&disable,
-		uint32(unsafe.Sizeof(prev)),
-		&prev,
-		&returnLen,
-	)
-	require.NoError(t, err, "must disable SeBackupPrivilege on process token")
-
-	t.Cleanup(func() {
-		if prev.PrivilegeCount > 0 {
-			_ = windows.AdjustTokenPrivileges(token, false, &prev, 0, nil, nil)
-		}
-	})
 }
