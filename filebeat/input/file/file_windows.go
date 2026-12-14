@@ -45,8 +45,8 @@ func evalSymlinkAncestorFallback(cleanPath string, ancestorErr error) (string, b
 		return "", false, ancestorErr
 	}
 
-	strippedClean := stripExtendedPrefix(cleanPath)
-	normLexical := normalizeReadableComponents(strippedClean)
+	lexicalPath := expandSubstDrive(stripExtendedPrefix(cleanPath))
+	normLexical := normalizeReadableComponents(lexicalPath)
 	if strings.EqualFold(normLexical, finalPath) {
 		return cleanPath, false, nil
 	}
@@ -58,7 +58,7 @@ func evalSymlinkAncestorFallback(cleanPath string, ancestorErr error) (string, b
 	// FILE_OBJECT, FILE_NAME_OPENED still points to the target for links while
 	// preserving as-opened 8.3 names for non-symlink paths.
 	if openedPath, err := getFinalPathByHandle(h, volumeNameDOS|fileNameOpened); err == nil {
-		if strings.EqualFold(strippedClean, openedPath) || strings.EqualFold(normLexical, openedPath) {
+		if strings.EqualFold(lexicalPath, openedPath) || strings.EqualFold(normLexical, openedPath) {
 			return cleanPath, false, nil
 		}
 	}
@@ -127,13 +127,60 @@ func getFinalPathByHandle(h windows.Handle, flags uint32) (string, error) {
 
 func stripExtendedPrefix(p string) string {
 	switch {
-	case len(p) >= 8 && strings.EqualFold(p[:8], `\\?\UNC\`):
+	case len(p) >= 8 && (strings.EqualFold(p[:8], `\\?\UNC\`) || strings.EqualFold(p[:8], `\??\UNC\`)):
 		return `\` + p[7:]
 	case strings.HasPrefix(p, `\\?\`) || strings.HasPrefix(p, `\??\`):
 		return p[4:]
 	default:
 		return p
 	}
+}
+
+// expandSubstDrive resolves Windows subst drive mappings (whose DOS device
+// target starts with `\??\`) in p so lexical comparison against
+// GetFinalPathNameByHandle does not misclassify subst drives as symlinks.
+func expandSubstDrive(p string) string {
+	const maxSubstDepth = 8
+	for range maxSubstDepth {
+		if len(p) < 2 || p[1] != ':' {
+			return p
+		}
+		drive := p[0]
+		if !((drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z')) {
+			return p
+		}
+		target, err := queryDosDevice(p[:2])
+		if err != nil || !strings.HasPrefix(target, `\??\`) {
+			return p
+		}
+		base := stripExtendedPrefix(target)
+		rest := p[2:]
+		if rest == "" {
+			p = filepath.Clean(base)
+		} else {
+			p = filepath.Clean(strings.TrimRight(base, `\`) + `\` + strings.TrimLeft(rest, `\`))
+		}
+	}
+	return p
+}
+
+func queryDosDevice(device string) (string, error) {
+	devPtr, err := syscall.UTF16PtrFromString(device)
+	if err != nil {
+		return "", err
+	}
+	const maxBuf = 32768
+	for size := syscall.MAX_PATH; size <= maxBuf; size *= 2 {
+		buf := make([]uint16, size)
+		n, err := windows.QueryDosDevice(devPtr, &buf[0], uint32(len(buf)))
+		if err == nil && n > 0 {
+			return syscall.UTF16ToString(buf[:n]), nil
+		}
+		if !errors.Is(err, windows.ERROR_INSUFFICIENT_BUFFER) {
+			return "", err
+		}
+	}
+	return "", windows.ERROR_INSUFFICIENT_BUFFER
 }
 
 // normalizeReadableComponents expands 8.3 short names (such as BUILDK~1) on

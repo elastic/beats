@@ -317,6 +317,88 @@ func TestEvalSymlinkPathWithRestrictedAncestorDACL(t *testing.T) {
 			expectedTargetResolved,
 		)
 	})
+
+	t.Run("subst drive paths under restricted ancestor", func(t *testing.T) {
+		drive := mapSubstDrive(t, base)
+
+		substRegular := filepath.Join(drive+`\`, "restricted-ancestor", "child", "app.log")
+		resolved, isSymlink, err := EvalSymlinkPath(substRegular)
+		require.NoError(
+			t,
+			err,
+			"EvalSymlinkPath must succeed on regular file via subst drive",
+		)
+		assert.False(
+			t,
+			isSymlink,
+			"regular file via subst drive must not be flagged as symlink",
+		)
+		assert.Equal(
+			t,
+			substRegular,
+			resolved,
+			"non-symlink subst path must be returned unchanged",
+		)
+
+		substViaLink := filepath.Join(
+			drive+`\`,
+			"parent-dir",
+			"link-dir",
+			"restricted-subdir",
+			"nested-dir",
+			"other.log",
+		)
+		resolved, isSymlink, err = EvalSymlinkPath(substViaLink)
+		require.NoError(
+			t,
+			err,
+			"EvalSymlinkPath must succeed on symlinked path via subst drive",
+		)
+		assert.True(
+			t,
+			isSymlink,
+			"symlink inside subst drive must still be flagged as symlink",
+		)
+		assert.True(
+			t,
+			strings.EqualFold(expectedTargetResolved, resolved),
+			"resolved path %q must match target %q",
+			resolved,
+			expectedTargetResolved,
+		)
+	})
+}
+
+func mapSubstDrive(t *testing.T, target string) string {
+	t.Helper()
+
+	var drive string
+	for c := byte('Z'); c >= 'D'; c-- {
+		candidate := string([]byte{c, ':'})
+		if _, err := queryDosDevice(candidate); err != nil {
+			drive = candidate
+			break
+		}
+	}
+	if drive == "" {
+		t.Skip("no free drive letter available for subst test")
+	}
+
+	devPtr, err := windows.UTF16PtrFromString(drive)
+	require.NoError(t, err, "must convert drive %q to UTF16", drive)
+	targetPtr, err := windows.UTF16PtrFromString(target)
+	require.NoError(t, err, "must convert target %q to UTF16", target)
+
+	err = windows.DefineDosDevice(windows.DDD_NO_BROADCAST_SYSTEM, devPtr, targetPtr)
+	require.NoError(t, err, "DefineDosDevice(%s -> %s) must succeed", drive, target)
+	t.Cleanup(func() {
+		_ = windows.DefineDosDevice(
+			windows.DDD_REMOVE_DEFINITION|windows.DDD_EXACT_MATCH_ON_REMOVE|windows.DDD_NO_BROADCAST_SYSTEM,
+			devPtr,
+			targetPtr,
+		)
+	})
+	return drive
 }
 
 func shortPathName(t *testing.T, path string) string {
@@ -586,6 +668,11 @@ func TestStripExtendedPrefix(t *testing.T) {
 		{
 			name: "UNC extended prefix",
 			in:   `\\?\UNC\server\share\dir\log.log`,
+			want: `\\server\share\dir\log.log`,
+		},
+		{
+			name: "NT UNC prefix",
+			in:   `\??\UNC\server\share\dir\log.log`,
 			want: `\\server\share\dir\log.log`,
 		},
 		{
