@@ -6,9 +6,9 @@ package cyberark
 
 import (
 	"errors"
-	"github.com/elastic/beats/v7/heartbeat/monitors/secretstores"
 	"strings"
 
+	"github.com/elastic/beats/v7/heartbeat/monitors/secretstores"
 	"github.com/elastic/beats/v7/pkg/transport/tlscommon"
 )
 

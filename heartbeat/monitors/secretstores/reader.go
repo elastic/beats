@@ -232,8 +232,7 @@ func IsRetryable(err error) bool {
 
 // ConnectionCause returns the cause of a ConnectionError, or "".
 func ConnectionCause(err error) string {
-	var c *ConnectionError
-	if errors.As(err, &c) {
+	if c, ok := errors.AsType[*ConnectionError](err); ok {
 		return c.Cause
 	}
 	return ""

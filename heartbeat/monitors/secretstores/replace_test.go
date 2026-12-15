@@ -49,7 +49,7 @@ func TestSchemeReplacer(t *testing.T) {
 		return "<" + content + ">", nil
 	}
 
-	ntlmBase64 := base64.StdEncoding.EncodeToString([]byte(`{"domain": "${SECRETSTORES_TEST_ENV}", "password": "demo://main@safe/item#pw"}`))
+	ntlmBase64 := base64.StdEncoding.EncodeToString([]byte(`{"domain": "${SECRETSTORES_TEST_ENV}", "username": "demo://main@safe/item#user"}`))
 	script := "step('login', () => page.fill('#pw', 'demo://main@bad'))"
 
 	raw := map[string]any{
@@ -71,7 +71,7 @@ func TestSchemeReplacer(t *testing.T) {
 	assert.Equal(t, map[string]any{
 		"header": "Bearer <safe/item#tok>",
 		"env":    "<safe/item#user>",
-		"ntlm":   map[string]any{"domain": "from-env", "password": "<safe/item#pw>"},
+		"ntlm":   map[string]any{"domain": "from-env", "username": "<safe/item#user>"},
 		"source": map[string]any{"inline": map[string]any{"script": script}},
 	}, resolved, "unexpected resolved config")
 }
