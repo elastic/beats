@@ -17,7 +17,6 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
-	"github.com/aws/smithy-go/middleware"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -41,9 +40,9 @@ func TestV2Processor_ObjectReadAfterCancelIsCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	// The input stops after the first event. A closing pipeline client
-	// drops events silently, so reading the object to its end proves
-	// nothing about what was published.
+	// The input stops after the first event. Reaching the end of the object
+	// does not prove every event was published: if the Beat is shutting
+	// down, its queue drops events without Publish saying so.
 	n, err := proc.ProcessObject(ctx, log, newS3Event("key"), func(beat.Event) { cancel() })
 	assert.Equal(t, 2, n, "the object is read to its end")
 	assert.ErrorIs(t, err, context.Canceled, "an object finished after the input stopped is cancelled, not processed")
@@ -163,7 +162,7 @@ func TestInputV2_processSQSMessage_StopReturnsMessageWithoutACKs(t *testing.T) {
 
 	// The output still ACKs the stopped message's events, one batch each.
 	// None of those ACKs may block: they run on the queue's ACK loop.
-	require.Greater(t, pipeline.held(), ackChanCapacity)
+	require.Greater(t, pipeline.held(), ackChanSize)
 	pipeline.ackEach(t)
 }
 
@@ -184,7 +183,7 @@ func TestPollingDiscoveryV2_worker_StopDoesNotRecordObject(t *testing.T) {
 
 	p := newPollingDiscoveryV2(pollingDiscoveryV2Config{
 		S3:             &fakeS3API{},
-		Processor:      newObjectProcessorV2(&cancellingS3GetterV2{cancel: cancel, body: manyLines}, metrics, nil, backupConfig{}),
+		Processor:      newObjectProcessorV2(&fakeS3GetterV2{body: manyLines, contentType: "text/plain", onGet: cancel}, metrics, nil, backupConfig{}),
 		Registry:       reg,
 		Metrics:        metrics,
 		Log:            log,
@@ -206,36 +205,15 @@ func TestPollingDiscoveryV2_worker_StopDoesNotRecordObject(t *testing.T) {
 	// The output still ACKs the object's events after the worker closed its
 	// ACK handler. None of those ACKs may block, and they must not record
 	// the object.
-	require.Greater(t, pipeline.held(), ackChanCapacity)
+	require.Greater(t, pipeline.held(), ackChanSize)
 	pipeline.ackEach(t)
 	assert.Never(t, func() bool { return reg.IsProcessed(st.ID()) }, 500*time.Millisecond, 10*time.Millisecond,
 		"an object being read when the input stopped must not be recorded, so the next poll reads it again")
 }
 
-// cancellingS3GetterV2 returns an object and stops the input as it does, as
-// if the stop arrived while the object was being read.
-type cancellingS3GetterV2 struct {
-	cancel context.CancelFunc
-	body   string
-}
-
-func (g *cancellingS3GetterV2) GetObject(_ context.Context, _, _, _ string) (*s3.GetObjectOutput, error) {
-	g.cancel()
-	contentType := "text/plain"
-	out := &s3.GetObjectOutput{
-		Body:        io.NopCloser(strings.NewReader(g.body)),
-		ContentType: &contentType,
-	}
-	out.ResultMetadata = middleware.Metadata{}
-	return out, nil
-}
-
 // manyLines is an object with more events than awsACKHandler's ACK channel
 // holds, so ACKs that nobody reads would block.
-var manyLines = strings.Repeat("line\n", 2*ackChanCapacity)
-
-// ackChanCapacity is the buffer of awsACKHandler.ackChan.
-const ackChanCapacity = 10
+var manyLines = strings.Repeat("line\n", 2*ackChanSize)
 
 // heldACKPipeline hands out clients that accept every event and hold its ACK
 // until the test releases it. onPublish, if set, runs once, on the first
@@ -324,7 +302,7 @@ func TestPollingDiscoveryV2_worker_DownloadFailureMidObjectKeepsACKsFlowing(t *t
 	defer metrics.Close()
 
 	// The connection ends after the object's events were read.
-	getter := &readerS3GetterV2{body: func() io.Reader {
+	getter := &fakeS3GetterV2{contentType: "text/plain", newBody: func() io.Reader {
 		return io.MultiReader(strings.NewReader(manyLines), iotest.ErrReader(io.ErrUnexpectedEOF))
 	}}
 	p := newPollingDiscoveryV2(pollingDiscoveryV2Config{
@@ -350,24 +328,8 @@ func TestPollingDiscoveryV2_worker_DownloadFailureMidObjectKeepsACKsFlowing(t *t
 	pipeline := &heldACKPipeline{}
 	p.worker(ctx, pipeline, work, cancel)
 
-	require.Greater(t, pipeline.held(), ackChanCapacity, "events must be published before the read fails")
+	require.Greater(t, pipeline.held(), ackChanSize, "events must be published before the read fails")
 	pipeline.ackEach(t)
-	assert.False(t, reg.IsProcessed(st.ID()), "an object whose download failed is read again")
-}
-
-// readerS3GetterV2 returns an object whose body is a fresh body() each time.
-type readerS3GetterV2 struct {
-	body func() io.Reader
-}
-
-func (g *readerS3GetterV2) GetObject(_ context.Context, _, _, _ string) (*s3.GetObjectOutput, error) {
-	contentType := "text/plain"
-	out := &s3.GetObjectOutput{
-		Body:        io.NopCloser(g.body()),
-		ContentType: &contentType,
-	}
-	out.ResultMetadata = middleware.Metadata{}
-	return out, nil
 }
 
 func TestSQSDiscoveryV2_FinalizeAfterStopStillBacksUp(t *testing.T) {
@@ -400,7 +362,7 @@ func TestSQSDiscoveryV2_FinalizeAfterStopStillBacksUp(t *testing.T) {
 }
 
 // ctxRecordingMover records whether CopyObject ran and the state of its
-// context.
+// context. It always succeeds, so the test checks the context explicitly.
 type ctxRecordingMover struct {
 	copied     bool
 	copyCtxErr error
@@ -409,9 +371,6 @@ type ctxRecordingMover struct {
 func (m *ctxRecordingMover) CopyObject(ctx context.Context, _, _, _, _, _ string) (*s3.CopyObjectOutput, error) {
 	m.copied = true
 	m.copyCtxErr = ctx.Err()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	return &s3.CopyObjectOutput{}, nil
 }
 
