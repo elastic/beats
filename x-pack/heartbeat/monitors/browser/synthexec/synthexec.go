@@ -22,6 +22,7 @@ import (
 
 	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/oblt-cli/pkg/logger"
 
 	"github.com/elastic/beats/v7/heartbeat/ecserr"
 	"github.com/elastic/beats/v7/heartbeat/monitors/jobs"
@@ -308,14 +309,8 @@ func runCmd(
 		<-ctx.Done()
 
 		err := cmd.Process.Kill()
-<<<<<<< HEAD
-		if err != nil {
-			//nolint:forbidigo // pre-existing global logger use; logger threading is out of scope here
-			logp.L().Warnf("could not kill synthetics process: %s", err)
-=======
 		if err != nil && !errors.Is(err, os.ErrProcessDone) {
 			logger.Warnf("could not kill synthetics process: %s", err)
->>>>>>> 84595c1 (Isolate synthetics runtime files to prevent Agent permission collisions (#53985))
 		}
 	}()
 
