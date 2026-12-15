@@ -2,6 +2,7 @@
 import argparse
 from subprocess import check_call
 
+
 def main():
     parser = argparse.ArgumentParser(
         description="Used to promote doc version and branch. Doesn't commit changes.")
@@ -23,13 +24,14 @@ def main():
         if line.startswith(":stack-version:"):
             lines[i] = ":stack-version: {}\n".format(version)
         if line.startswith(":branch:"):
-          lines[i] = ":branch: {}\n".format(branch)
+            lines[i] = ":branch: {}\n".format(branch)
         if line.startswith(":doc-branch:"):
-          lines[i] = ":doc-branch: {}\n".format(branch)
+            lines[i] = ":doc-branch: {}\n".format(branch)
     with open("libbeat/docs/version.asciidoc", "w") as f:
         f.writelines(lines)
 
     check_call("make update", shell=True)
+
 
 if __name__ == "__main__":
     main()

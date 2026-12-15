@@ -78,7 +78,7 @@ def main():
 
     if not vars(args)["continue"]:
         if not args.yes and input("This will destroy all local changes. " +
-                                      "Continue? [y/n]: ") != "y":
+                                  "Continue? [y/n]: ") != "y":
             return 1
         check_call("git reset --hard", shell=True)
         check_call("git clean -df", shell=True)
@@ -189,6 +189,7 @@ def main():
         print("\nDone. PR created: {}".format(new_pr["html_url"]))
         print("Please go and check it and add the review tags")
 
+
 def get_version(beats_dir):
     pattern = re.compile(r'(const\s|)\w*(v|V)ersion\s=\s"(?P<version>.*)"')
     with open(os.path.join(beats_dir, "libbeat/version/version.go"), "r") as f:
@@ -197,6 +198,7 @@ def get_version(beats_dir):
             if match:
                 return match.group('version')
 
+
 def zube_team_labels(pr):
     teams = []
     for label in pr.get('labels', []):
@@ -204,6 +206,7 @@ def zube_team_labels(pr):
         if name.startswith('Team:'):
             teams.append(name)
     return teams
+
 
 if __name__ == "__main__":
     sys.exit(main())

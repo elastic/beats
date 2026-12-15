@@ -23,6 +23,7 @@ def get_rootfolder():
     # Libbeat detected
     return os.path.dirname(script_directory)
 
+
 def replace_in_file(filename, varname, version):
     new_lines = []
     with open(filename, 'r') as f:
@@ -35,7 +36,8 @@ def replace_in_file(filename, varname, version):
     with open(filename, 'w') as f:
         for line in new_lines:
             f.write(line)
-    print ("Set version {} in file {}".format(version, filename))
+    print("Set version {} in file {}".format(version, filename))
+
 
 def main():
     parser = argparse.ArgumentParser(
@@ -47,15 +49,15 @@ def main():
 
     is_libbeat = vendored_libbeat not in os.path.realpath(__file__)
     if is_libbeat:
-        goversion_filepath  = os.path.join(get_rootfolder(), "libbeat", "version", "version.go")
+        goversion_filepath = os.path.join(get_rootfolder(), "libbeat", "version", "version.go")
         go_var = goversion_var_libbeat
     else:
-        goversion_filepath  = os.path.join(get_rootfolder(), "version.go")
+        goversion_filepath = os.path.join(get_rootfolder(), "version.go")
         go_var = goversion_var
 
     # Create version.go and version.yml files
     replace_in_file(goversion_filepath, go_var, version)
 
+
 if __name__ == "__main__":
     main()
-
