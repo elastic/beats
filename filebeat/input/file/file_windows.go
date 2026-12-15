@@ -34,11 +34,19 @@ const (
 )
 
 func evalSymlinkAncestorFallback(cleanPath string, ancestorErr error) (string, bool, error) {
+	return evalSymlinkAncestorFallbackWith(cleanPath, ancestorErr, getFinalPathByHandle)
+}
+
+func evalSymlinkAncestorFallbackWith(
+	cleanPath string,
+	ancestorErr error,
+	queryFinalPath func(windows.Handle, uint32) (string, error),
+) (string, bool, error) {
 	if !errors.Is(ancestorErr, os.ErrPermission) {
 		return "", false, ancestorErr
 	}
 
-	h, finalPath, err := resolvePathByHandle(cleanPath)
+	h, err := openPathMetadata(cleanPath)
 	if err != nil {
 		return "", false, ancestorErr
 	}
@@ -53,20 +61,27 @@ func evalSymlinkAncestorFallback(cleanPath string, ancestorErr error) (string, b
 		stripped = absPath
 	}
 	lexicalPath := expandSubstDrive(stripped)
-	if strings.EqualFold(lexicalPath, finalPath) {
+
+	finalPath, normErr := queryFinalPath(h, volumeNameDOS)
+	if normErr == nil && strings.EqualFold(lexicalPath, finalPath) {
 		return cleanPath, false, nil
 	}
 
-	// 8.3 short-name components are expanded by FILE_NAME_NORMALIZED, so compare
-	// against FILE_NAME_OPENED on the same handle. Because CreateFile resolves
-	// symlinks/junctions before creating the FILE_OBJECT, FILE_NAME_OPENED still
-	// points to the target for links while preserving as-opened 8.3 names for
-	// non-symlink paths.
-	if openedPath, err := getFinalPathByHandle(h, volumeNameDOS|fileNameOpened); err == nil &&
-		strings.EqualFold(lexicalPath, openedPath) {
-		return cleanPath, false, nil
+	// Try FILE_NAME_OPENED when FILE_NAME_NORMALIZED either differed (e.g.,
+	// 8.3 short names) or was denied (e.g., SMB shares whose ancestor denies
+	// normalized lookup). Because CreateFile resolves symlinks/junctions before
+	// creating the FILE_OBJECT, FILE_NAME_OPENED still points to the target for
+	// links while preserving as-opened names for non-symlink paths.
+	if normErr == nil || errors.Is(normErr, os.ErrPermission) {
+		if openedPath, err := queryFinalPath(h, volumeNameDOS|fileNameOpened); err == nil &&
+			strings.EqualFold(lexicalPath, openedPath) {
+			return cleanPath, false, nil
+		}
 	}
 
+	if normErr != nil {
+		return "", false, ancestorErr
+	}
 	return finalPath, true, nil
 }
 
@@ -75,26 +90,30 @@ func evalSymlinksFallback(cleanPath string, origErr error) (string, error) {
 		return "", origErr
 	}
 
-	h, finalPath, err := resolvePathByHandle(cleanPath)
+	h, err := openPathMetadata(cleanPath)
 	if err != nil {
 		return "", origErr
 	}
-	_ = windows.CloseHandle(h)
+	defer windows.CloseHandle(h)
+
+	finalPath, err := getFinalPathByHandle(h, volumeNameDOS)
+	if err != nil {
+		return "", origErr
+	}
 	return finalPath, nil
 }
 
-// resolvePathByHandle opens path with metadata-only access (desired access 0)
+// openPathMetadata opens path with metadata-only access (desired access 0)
 // without FILE_FLAG_OPEN_REPARSE_POINT so the Windows kernel resolves any
 // intermediate symlinks or junctions without requiring FILE_READ_ATTRIBUTES on
-// restricted ancestor directories, then returns the open handle and its
-// normalized DOS path.
-func resolvePathByHandle(path string) (windows.Handle, string, error) {
-	p, err := windows.UTF16PtrFromString(path)
+// restricted ancestor directories.
+func openPathMetadata(cleanPath string) (windows.Handle, error) {
+	p, err := windows.UTF16PtrFromString(addExtendedPrefix(cleanPath))
 	if err != nil {
-		return 0, "", err
+		return 0, err
 	}
 
-	h, err := windows.CreateFile(
+	return windows.CreateFile(
 		p,
 		0,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
@@ -103,16 +122,33 @@ func resolvePathByHandle(path string) (windows.Handle, string, error) {
 		windows.FILE_FLAG_BACKUP_SEMANTICS,
 		0,
 	)
-	if err != nil {
-		return 0, "", err
+}
+
+// addExtendedPrefix prepends \\?\ (or \\?\UNC\ for UNC paths) when cleanPath
+// resolves to >= 248 bytes (MAX_PATH - 12), matching Go's os.fixLongPath so
+// raw CreateFile calls succeed on Windows hosts without LongPathsEnabled.
+func addExtendedPrefix(cleanPath string) string {
+	if strings.HasPrefix(cleanPath, `\\?\`) ||
+		strings.HasPrefix(cleanPath, `\??\`) ||
+		strings.HasPrefix(cleanPath, `\\.\`) {
+		return cleanPath
 	}
 
-	finalPath, err := getFinalPathByHandle(h, volumeNameDOS)
-	if err != nil {
-		_ = windows.CloseHandle(h)
-		return 0, "", err
+	abs := cleanPath
+	if !filepath.IsAbs(abs) {
+		var err error
+		abs, err = filepath.Abs(abs)
+		if err != nil {
+			return cleanPath
+		}
 	}
-	return h, finalPath, nil
+	if len(abs) < 248 {
+		return cleanPath
+	}
+	if strings.HasPrefix(abs, `\\`) {
+		return `\\?\UNC\` + abs[2:]
+	}
+	return `\\?\` + abs
 }
 
 func getFinalPathByHandle(h windows.Handle, flags uint32) (string, error) {

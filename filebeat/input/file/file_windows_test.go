@@ -35,6 +35,7 @@ import (
 func TestEvalSymlinkPathWithRestrictedAncestorDACL(t *testing.T) {
 	// Layout under base:
 	//   target-dir/restricted-ancestor/child/app.log  (restricted-ancestor denies Lstat)
+	//   target-dir/restricted-ancestor/<long...>/app.log  (> MAX_PATH)
 	//   link-dir -> target-dir
 	base := t.TempDir()
 	targetDir := filepath.Join(base, "target-dir")
@@ -47,9 +48,37 @@ func TestEvalSymlinkPathWithRestrictedAncestorDACL(t *testing.T) {
 	expectedResolved, err := filepath.EvalSymlinks(regularFile)
 	require.NoError(t, err, "EvalSymlinks must succeed before restricting DACL")
 
+	longSeg := strings.Repeat("a", 60)
+	longRel := filepath.Join(longSeg, longSeg, longSeg, longSeg, "app.log")
+	longRegularFile := filepath.Join(restrictedAncestor, longRel)
+	require.Greater(
+		t,
+		len(longRegularFile),
+		windows.MAX_PATH,
+		"long path must exceed MAX_PATH",
+	)
+	require.NoError(
+		t,
+		os.MkdirAll(filepath.Dir(longRegularFile), 0o700),
+		"must create long dir",
+	)
+	require.NoError(
+		t,
+		os.WriteFile(longRegularFile, []byte("log"), 0o600),
+		"must write long log",
+	)
+
+	expectedLongResolved, err := filepath.EvalSymlinks(longRegularFile)
+	require.NoError(
+		t,
+		err,
+		"EvalSymlinks must succeed on long path before restricting DACL",
+	)
+
 	linkDir := filepath.Join(base, "link-dir")
 	createDirectoryLink(t, targetDir, linkDir)
 	fileViaLink := filepath.Join(linkDir, "restricted-ancestor", "child", "app.log")
+	longViaLink := filepath.Join(linkDir, "restricted-ancestor", longRel)
 
 	// Capture 8.3 short name before restricting DACLs (requires parent listing).
 	shortComp := filepath.Base(shortPathName(t, restrictedAncestor))
@@ -71,11 +100,12 @@ func TestEvalSymlinkPathWithRestrictedAncestorDACL(t *testing.T) {
 	winacltest.DenyReadAttributes(t, restrictedAncestor)
 
 	cases := []struct {
-		name        string
-		input       string
-		chdir       string
-		wantSymlink bool
-		skip        string
+		name          string
+		input         string
+		chdir         string
+		wantSymlink   bool
+		wantCanonical string
+		skip          string
 	}{
 		{name: "regular file", input: regularFile},
 		{name: "lowercase regular", input: strings.ToLower(regularFile)},
@@ -95,6 +125,13 @@ func TestEvalSymlinkPathWithRestrictedAncestorDACL(t *testing.T) {
 		{name: "8.3 short-name symlink", input: shortViaLink, wantSymlink: true, skip: shortSkip},
 		{name: "extended-length regular", input: `\\?\` + regularFile},
 		{name: "extended-length symlink", input: `\\?\` + fileViaLink, wantSymlink: true},
+		{name: "long path (>MAX_PATH) regular", input: longRegularFile, wantCanonical: expectedLongResolved},
+		{
+			name:          "long path (>MAX_PATH) symlink",
+			input:         longViaLink,
+			wantSymlink:   true,
+			wantCanonical: expectedLongResolved,
+		},
 		{name: "subst drive regular", input: substRegular, skip: substSkip},
 		{name: "subst drive symlink", input: substViaLink, wantSymlink: true, skip: substSkip},
 	}
@@ -108,13 +145,18 @@ func TestEvalSymlinkPathWithRestrictedAncestorDACL(t *testing.T) {
 				t.Chdir(tc.chdir)
 			}
 
+			wantCanonical := tc.wantCanonical
+			if wantCanonical == "" {
+				wantCanonical = expectedResolved
+			}
+
 			resolved, isSymlink, err := EvalSymlinkPath(tc.input)
 			require.NoError(t, err, "EvalSymlinkPath(%q) must succeed", tc.input)
 			assert.Equal(t, tc.wantSymlink, isSymlink, "isSymlink mismatch for %q", tc.input)
 
 			wantPath := tc.input
 			if tc.wantSymlink {
-				wantPath = expectedResolved
+				wantPath = wantCanonical
 			}
 			assert.Equal(t, wantPath, resolved, "EvalSymlinkPath(%q) path mismatch", tc.input)
 
@@ -122,13 +164,48 @@ func TestEvalSymlinkPathWithRestrictedAncestorDACL(t *testing.T) {
 			require.NoError(t, err, "EvalSymlinks(%q) must succeed", tc.input)
 			assert.Equal(
 				t,
-				expectedResolved,
+				wantCanonical,
 				canonical,
 				"EvalSymlinks(%q) must return canonical path",
 				tc.input,
 			)
 		})
 	}
+
+	t.Run("normalized lookup denied falls back to FILE_NAME_OPENED", func(t *testing.T) {
+		denyNormalized := func(h windows.Handle, flags uint32) (string, error) {
+			if flags&fileNameOpened == 0 {
+				return "", windows.ERROR_ACCESS_DENIED
+			}
+			return getFinalPathByHandle(h, flags)
+		}
+
+		resolved, isSymlink, err := evalSymlinkAncestorFallbackWith(
+			regularFile,
+			os.ErrPermission,
+			denyNormalized,
+		)
+		require.NoError(
+			t,
+			err,
+			"regular file must succeed via FILE_NAME_OPENED when normalized lookup is denied",
+		)
+		assert.False(t, isSymlink, "regular file must not be flagged as symlink")
+		assert.Equal(t, regularFile, resolved, "regular file path must be returned unchanged")
+
+		_, isSymlink, err = evalSymlinkAncestorFallbackWith(
+			fileViaLink,
+			os.ErrPermission,
+			denyNormalized,
+		)
+		require.ErrorIs(
+			t,
+			err,
+			os.ErrPermission,
+			"symlink must fail closed when normalized lookup is denied",
+		)
+		assert.False(t, isSymlink, "failed lookup must not flag path as symlink")
+	})
 
 	t.Run("non-permission error is returned as-is", func(t *testing.T) {
 		_, isSymlink, err := evalSymlinkAncestorFallback(regularFile, os.ErrNotExist)
@@ -194,8 +271,8 @@ func shortPathName(t *testing.T, path string) string {
 	}
 }
 
-func TestStripExtendedPrefix(t *testing.T) {
-	testCases := []struct {
+func TestExtendedPrefixHelpers(t *testing.T) {
+	stripCases := []struct {
 		in   string
 		want string
 	}{
@@ -205,13 +282,35 @@ func TestStripExtendedPrefix(t *testing.T) {
 		{`\??\UNC\server\share\dir\log.log`, `\\server\share\dir\log.log`},
 		{`C:\Users\vagrant\log.log`, `C:\Users\vagrant\log.log`},
 	}
-
-	for _, tc := range testCases {
+	for _, tc := range stripCases {
 		assert.Equal(
 			t,
 			tc.want,
 			stripExtendedPrefix(tc.in),
 			"stripExtendedPrefix(%q) must return %q",
+			tc.in,
+			tc.want,
+		)
+	}
+
+	longTail := strings.Repeat(`a\`, 130) + "app.log"
+	addCases := []struct {
+		in   string
+		want string
+	}{
+		{`C:\short\app.log`, `C:\short\app.log`},
+		{`C:\` + longTail, `\\?\C:\` + longTail},
+		{`\\server\share\` + longTail, `\\?\UNC\server\share\` + longTail},
+		{`\\?\C:\` + longTail, `\\?\C:\` + longTail},
+		{`\??\C:\` + longTail, `\??\C:\` + longTail},
+		{`\\.\pipe\` + longTail, `\\.\pipe\` + longTail},
+	}
+	for _, tc := range addCases {
+		assert.Equal(
+			t,
+			tc.want,
+			addExtendedPrefix(tc.in),
+			"addExtendedPrefix(%q) must return %q",
 			tc.in,
 			tc.want,
 		)
