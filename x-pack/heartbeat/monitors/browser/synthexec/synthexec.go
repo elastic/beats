@@ -22,7 +22,6 @@ import (
 
 	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/mapstr"
-	"github.com/elastic/oblt-cli/pkg/logger"
 
 	"github.com/elastic/beats/v7/heartbeat/ecserr"
 	"github.com/elastic/beats/v7/heartbeat/monitors/jobs"
@@ -142,7 +141,8 @@ func runCmd(
 	}
 	cleanup := func() {
 		if err := os.RemoveAll(workdir); err != nil {
-			logger.Warnf("could not remove synthetics work directory %q: %s", workdir, err)
+			//nolint:forbidigo // pre-existing global logger use; logger threading is out of scope here
+			logp.L().Warnf("could not remove synthetics work directory %q: %s", workdir, err)
 		}
 	}
 	started := false
@@ -291,6 +291,7 @@ func runCmd(
 				break
 			}
 			if err != nil {
+				//nolint:forbidigo // pre-existing global logger use; logger threading is out of scope here
 				logp.L().Warnf("error decoding json for test json results: %v", err)
 			}
 
@@ -307,7 +308,7 @@ func runCmd(
 
 		err := cmd.Process.Kill()
 		if err != nil && !errors.Is(err, os.ErrProcessDone) {
-			logger.Warnf("could not kill synthetics process: %s", err)
+			logp.L().Warnf("could not kill synthetics process: %s", err)
 		}
 	}()
 
