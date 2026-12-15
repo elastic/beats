@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -502,7 +503,8 @@ func (o *oAuth2Config) validateAzureProvider() error {
 		}
 	}
 	if o.AzureUseCloudConnectors {
-		for _, r := range append([]string{o.AzureResource}, o.Scopes...) {
+		// getEndpointParams gives the resource the token request sends: azure.resource, or else endpoint_params.resource.
+		for _, r := range slices.Concat(o.getEndpointParams()["resource"], o.Scopes) {
 			if err := identityfederation.AzureCheckPublicCloudResource(r); err != nil {
 				return err
 			}
