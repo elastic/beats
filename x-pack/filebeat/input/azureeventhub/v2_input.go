@@ -331,8 +331,8 @@ func parseProcessorStartPosition(position, version string) (azeventhubs.StartPos
 
 	startTime, err := time.Parse(time.RFC3339, position)
 	if err != nil {
-		return azeventhubs.StartPosition{}, fmt.Errorf("invalid processor_start_position %q: expected %q, %q, or an RFC 3339 timestamp",
-			position, startPositionEarliest, startPositionLatest)
+		return azeventhubs.StartPosition{}, fmt.Errorf("invalid processor_start_position %q: expected %q, %q, or an RFC 3339 timestamp: %w",
+			position, startPositionEarliest, startPositionLatest, err)
 	}
 	if version != processorV2 {
 		return azeventhubs.StartPosition{}, fmt.Errorf("a timestamp in processor_start_position requires processor_version %q", processorV2)

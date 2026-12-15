@@ -112,6 +112,7 @@ func TestCreateProcessorOptionsWithoutValidation(t *testing.T) {
 	cfg.ProcessorStartPosition = "invalid"
 	options, err = createProcessorOptions(cfg)
 	assert.ErrorContains(t, err, "invalid processor_start_position", "an invalid position should fail without running config validation")
+	assert.ErrorAs(t, err, new(*time.ParseError), "the option error should preserve the timestamp parse error")
 	assert.Nil(t, options, "an invalid position should not produce SDK options")
 }
 
