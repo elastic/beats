@@ -21,7 +21,6 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/pkg/config"
-	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/logp/logptest"
 	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/x-pack/heartbeat/monitors/browser/synthexec"
@@ -37,13 +36,11 @@ func TestProjectMonitorReadOnlyFilesystem(t *testing.T) {
 			t.Skip("unshare is required to create a private mount namespace")
 		}
 		args := []string{"--user", "--map-current-user", "--keep-caps", "--mount", "--propagation", "private"}
-		//nolint:gosec // unshare comes from the test environment.
 		if output, err := exec.CommandContext(t.Context(), unshare, append(args, "true")...).CombinedOutput(); err != nil {
 			t.Skipf("cannot create a private mount namespace: %v\n%s", err, output)
 		}
 		exe, err := os.Executable()
 		require.NoError(t, err, "find the test executable")
-		//nolint:gosec // Re-run this test in the private mount namespace.
 		cmd := exec.CommandContext(t.Context(), unshare, append(args, exe, "-test.run=^TestProjectMonitorReadOnlyFilesystem$", "-test.v")...)
 		cmd.Env = append(os.Environ(), child+"=1")
 		output, err := cmd.CombinedOutput()
@@ -51,7 +48,6 @@ func TestProjectMonitorReadOnlyFilesystem(t *testing.T) {
 		return
 	}
 
-	require.NoError(t, logp.TestingSetup(), "enable monitor and npm logs")
 	t.Setenv("TMPDIR", "/tmp")
 	t.Setenv("ELASTIC_SYNTHETICS_OFFLINE", "false")
 	t.Setenv("npm_config_bin_links", "true")
@@ -69,7 +65,6 @@ func TestProjectMonitorReadOnlyFilesystem(t *testing.T) {
 	prefix := t.TempDir()
 	packageDir := filepath.Join(prefix, "lib", "node_modules", "@elastic", "synthetics")
 	require.NoError(t, os.MkdirAll(filepath.Dir(packageDir), 0755), "create the bundled package directory")
-	//nolint:gosec // Copy the installed test package so the test can set its permissions.
 	output, err := exec.CommandContext(t.Context(), "cp", "-a", "--reflink=auto", installed, packageDir).CombinedOutput()
 	require.NoError(t, err, "copy the installed Synthetics package\n%s", output)
 	cli := filepath.Join(packageDir, "dist", "cli.js")
