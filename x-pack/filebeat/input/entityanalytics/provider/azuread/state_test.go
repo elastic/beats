@@ -13,7 +13,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
-	"uuid"
+
+	"github.com/gofrs/uuid/v5"
 
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/beat"
@@ -27,12 +28,12 @@ import (
 )
 
 var (
-	user1   = uuid.MustParse("00000000-0000-4000-8000-000000000001")
-	user2   = uuid.MustParse("00000000-0000-4000-8000-000000000002")
-	device1 = uuid.MustParse("00000000-0000-4000-8000-0000000000d1")
-	device2 = uuid.MustParse("00000000-0000-4000-8000-0000000000d2")
-	group1  = uuid.MustParse("00000000-0000-4000-8000-0000000000a1")
-	group2  = uuid.MustParse("00000000-0000-4000-8000-0000000000a2")
+	user1   = uuid.Must(uuid.FromString("00000000-0000-4000-8000-000000000001"))
+	user2   = uuid.Must(uuid.FromString("00000000-0000-4000-8000-000000000002"))
+	device1 = uuid.Must(uuid.FromString("00000000-0000-4000-8000-0000000000d1"))
+	device2 = uuid.Must(uuid.FromString("00000000-0000-4000-8000-0000000000d2"))
+	group1  = uuid.Must(uuid.FromString("00000000-0000-4000-8000-0000000000a1"))
+	group2  = uuid.Must(uuid.FromString("00000000-0000-4000-8000-0000000000a2"))
 )
 
 // TestDoFetch_TransitiveNotDirect checks that groups a user belongs to
@@ -82,7 +83,7 @@ func TestDoFetch_NestedGroupsForDevices(t *testing.T) {
 
 	// An incremental update in which group1 joins another group updates
 	// the device.
-	group3 := uuid.MustParse("00000000-0000-4000-8000-0000000000a3")
+	group3 := uuid.Must(uuid.FromString("00000000-0000-4000-8000-0000000000a3"))
 	f.devices = nil
 	f.groups = []*fetcher.Group{newGroup(group3, member(group1, fetcher.MemberGroup))}
 	_, updated := fetchUpdated(t, a, store, false)
