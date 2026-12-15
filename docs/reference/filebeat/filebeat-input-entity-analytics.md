@@ -801,6 +801,11 @@ Override the default authentication login endpoint. Only change if directed to d
 Override the default authentication scopes. Only change if directed to do so.
 
 
+#### `timeout` [_timeout_azuread]
+
+The timeout for Microsoft Graph API and token requests. From 9.5.8 and 9.6.1, it defaults to 90 seconds, whatever the value of `use_minimal_state`. In earlier versions, with `use_minimal_state: false`, requests have no timeout unless this is set, and with `use_minimal_state: true`, this setting is ignored.
+
+
 #### `select.users` [_select_users]
 
 Override the default [user query selections](https://learn.microsoft.com/en-us/graph/api/user-get?view=graph-rest-1.0&tabs=http#optional-query-parameters). This is a list of optional query parameters. The default is `["accountEnabled", "userPrincipalName", "mail", "displayName", "givenName", "surname", "jobTitle", "officeLocation", "mobilePhone", "businessPhones"]`.

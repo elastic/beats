@@ -537,10 +537,10 @@ func (f *graph) fetchSignInActivityPage(ctx context.Context, fetchURL string, re
 // response. It retries a request that fails with a network error, a server
 // error or a 429 (Too Many Requests) response, waiting for the time a
 // Retry-After header gives, up to maxRetryAfter, or else for longer after
-// each attempt. After a
-// 401 (Unauthorized) response, it gets a new token and tries once more.
-// Retries are limited by budget, if it is not nil. If the API no longer
-// accepts a delta link in url, the error wraps fetcher.ErrDeltaExpired.
+// each attempt. After a 401 (Unauthorized) response, it gets a new token
+// and tries once more. Retries are limited by budget, if it is not nil. If
+// the API no longer accepts a delta link in url, the error wraps
+// fetcher.ErrDeltaExpired.
 func (f *graph) doRequest(ctx context.Context, url string, budget *retryBudget) (io.ReadCloser, error) {
 	var (
 		err     error
