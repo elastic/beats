@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestProcessorStartPositionResumesFromCheckpoint(t *testing.T) {
+func TestSDKProcessorPrefersCheckpointWithBeatsOptions(t *testing.T) {
 	connectionString := os.Getenv("BEATS_TEST_EVENTHUB_CONNECTION_STRING")
 	if connectionString == "" {
 		t.Skip("set BEATS_TEST_EVENTHUB_CONNECTION_STRING to an EntityPath connection string with Send and Listen access for a dedicated test event hub")
@@ -27,7 +27,10 @@ func TestProcessorStartPositionResumesFromCheckpoint(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 
-	const consumerGroup = azeventhubs.DefaultConsumerGroup
+	consumerGroup := os.Getenv("BEATS_TEST_EVENTHUB_CONSUMER_GROUP")
+	if consumerGroup == "" {
+		consumerGroup = azeventhubs.DefaultConsumerGroup
+	}
 	consumer, err := azeventhubs.NewConsumerClientFromConnectionString(connectionString, "", consumerGroup, nil)
 	require.NoError(t, err, "create the test consumer")
 	defer consumer.Close(ctx)
