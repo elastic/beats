@@ -454,19 +454,23 @@ func TestDialSchemes(t *testing.T) {
 	}
 	_ = conn.Close()
 
-	sock := filepath.Join(t.TempDir(), "ldapi.sock")
-	var lc net.ListenConfig
-	ln, err := lc.Listen(t.Context(), "unix", sock)
-	if err != nil {
-		t.Fatalf("listen on %s: %v", sock, err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
-	// ldapi takes the socket path from the URL path.
-	conn, err = dial(t.Context(), (&url.URL{Scheme: "ldapi", Path: sock}).String(), nil, nil)
-	if err != nil {
-		t.Errorf("dial ldapi: %v", err)
-	} else {
-		_ = conn.Close()
+	// ldapi takes the socket path from the URL path, which cannot hold a
+	// Windows path with a drive letter. Active Directory does not serve
+	// ldapi, so only check it elsewhere.
+	if runtime.GOOS != "windows" {
+		sock := filepath.Join(t.TempDir(), "ldapi.sock")
+		var lc net.ListenConfig
+		ln, err := lc.Listen(t.Context(), "unix", sock)
+		if err != nil {
+			t.Fatalf("listen on %s: %v", sock, err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		conn, err := dial(t.Context(), (&url.URL{Scheme: "ldapi", Path: sock}).String(), nil, nil)
+		if err != nil {
+			t.Errorf("dial ldapi: %v", err)
+		} else {
+			_ = conn.Close()
+		}
 	}
 
 	_, err = dial(t.Context(), "bogus://127.0.0.1", nil, nil)
