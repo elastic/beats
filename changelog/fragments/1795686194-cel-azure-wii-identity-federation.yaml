@@ -9,20 +9,16 @@
 # - security: impacts on the security of a product or a user’s deployment.
 # - upgrade: important information for someone upgrading from a prior version
 # - other: does not fit into any of the other categories
-kind: bug-fix
+kind: feature
 
 # REQUIRED for all kinds
 # Change summary; a 80ish characters long description of the change.
-summary: Fix entity analytics input hang when its Elasticsearch state store is never ready.
+summary: Add auth.oauth2.azure.use_cloud_connectors to the CEL input to authenticate with a workload identity issuer token in place of client.secret
 
 # REQUIRED for breaking-change, deprecation, known-issue
 # Long description; in case the summary is not enough to describe the change
 # this field accommodate a description without length limits.
-description: |
-  With the Elasticsearch state store, a sync with use_minimal_state: true now
-  waits at most 30 seconds for the store to receive an Elasticsearch output
-  configuration and connect. If it doesn't, the sync fails and the input
-  reports degraded. Stopping the input no longer waits for the store.
+# description:
 
 # REQUIRED for breaking-change, deprecation, known-issue
 # impact:

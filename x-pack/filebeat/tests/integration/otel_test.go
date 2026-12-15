@@ -1685,6 +1685,9 @@ service:
 	configStr := renderOtelConfig(t, configTemplate, params)
 	es := esapi.New(integration.GetESClient(t, "http"))
 
+	// Before the collectors start, so it runs after their cleanups shut them down.
+	cleanupStateStoreIndices(t, es, params.InputIDs)
+
 	// Each input's index must hold its own cursor, at the published time the
 	// server reports, and nothing else. Wait for the value as the key appears
 	// at input start before any event is acknowledged and the cursor saved.
@@ -1707,26 +1710,53 @@ service:
 
 	collector := oteltestcol.New(t, configStr)
 	requireOwnCursorOnly()
+	collector.Shutdown()
 
+	// Count after Shutdown so the first collector's polls aren't taken as restarts.
 	pollsBeforeRestart := map[string]int{}
 	for _, id := range params.InputIDs {
 		pollsBeforeRestart[id] = len(sinceValues(id))
 	}
-	collector.Shutdown()
 
 	oteltestcol.New(t, configStr)
 
-	// Every input must resume from its own stored cursor.
+	// Every input must resume from its own stored cursor. The first poll may be
+	// in flight from the stopped collector, so check at least two.
 	for _, id := range params.InputIDs {
 		require.EventuallyWithTf(t, func(ct *assert.CollectT) {
-			since := sinceValues(id)
-			if !assert.Greater(ct, len(since), pollsBeforeRestart[id]) {
+			since := sinceValues(id)[pollsBeforeRestart[id]:]
+			if !assert.GreaterOrEqual(ct, len(since), 2) {
 				return
 			}
-			assert.Equal(ct, cursorTime, since[pollsBeforeRestart[id]])
+			for _, s := range since {
+				assert.Equal(ct, cursorTime, s)
+			}
 		}, time.Minute, time.Second, "input %s must resume from its stored cursor after the restart", id)
 	}
 	requireOwnCursorOnly()
+}
+
+// cleanupStateStoreIndices deletes the inputs' state store indices when the test
+// ends. Leftover indices exhaust the cluster shard limit under repeated runs.
+func cleanupStateStoreIndices(t *testing.T, es *esapi.API, inputIDs []string) {
+	t.Helper()
+	indices := make([]string, 0, len(inputIDs))
+	for _, id := range inputIDs {
+		indices = append(indices, "agentless-state-"+id)
+	}
+	t.Cleanup(func() {
+		// t.Context is already canceled when cleanups run.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		res, err := es.Indices.Delete(indices,
+			es.Indices.Delete.WithContext(ctx),
+			es.Indices.Delete.WithIgnoreUnavailable(true))
+		if !assert.NoErrorf(t, err, "deleting indices %v", indices) {
+			return
+		}
+		defer res.Body.Close()
+		assert.Falsef(t, res.IsError(), "deleting indices %v: %s", indices, res.String())
+	})
 }
 
 // stateStoreCursors maps each document id in an agentless state index to the
