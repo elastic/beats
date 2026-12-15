@@ -8,13 +8,9 @@ package fetcher
 
 import (
 	"context"
-<<<<<<< HEAD
+	"errors"
 
 	"github.com/gofrs/uuid/v5"
-=======
-	"errors"
-	"uuid"
->>>>>>> 295d3d6 (x-pack/filebeat/input/entityanalytics/provider/azuread: replace state on full sync, retry requests (#55194))
 
 	"github.com/elastic/beats/v7/pkg/logp"
 )
