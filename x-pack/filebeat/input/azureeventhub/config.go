@@ -123,7 +123,6 @@ type azureInputConfig struct {
 	// checkpoint (processor v2 only). It accepts "earliest" (default), "latest",
 	// or an RFC 3339 enqueue timestamp.
 	ProcessorStartPosition string `config:"processor_start_position"`
-	processorStartTime     *time.Time
 	// PartitionReceiveTimeout controls the batching of incoming messages together
 	// with `PartitionReceiveCount` (processor v2 only). Default is 5s.
 	//
@@ -447,22 +446,8 @@ func (conf *azureInputConfig) validateProcessorSettings() error {
 	if conf.PartitionReceiveCount < 1 {
 		return errors.New("partition_receive_count must be at least 1")
 	}
-	conf.processorStartTime = nil
-	switch conf.ProcessorStartPosition {
-	case startPositionEarliest, startPositionLatest:
-		return nil
-	default:
-		startTime, err := time.Parse(time.RFC3339, conf.ProcessorStartPosition)
-		if err != nil {
-			return fmt.Errorf("invalid processor_start_position %q: expected %q, %q, or an RFC 3339 timestamp",
-				conf.ProcessorStartPosition, startPositionEarliest, startPositionLatest)
-		}
-		if conf.ProcessorVersion != processorV2 {
-			return fmt.Errorf("a timestamp in processor_start_position requires processor_version %q", processorV2)
-		}
-		conf.processorStartTime = &startTime
-	}
-	return nil
+	_, err := parseProcessorStartPosition(conf.ProcessorStartPosition, conf.ProcessorVersion)
+	return err
 }
 
 // validateStorageAccountConfig validates storage account configuration based on processor version.

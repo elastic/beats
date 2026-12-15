@@ -234,6 +234,12 @@ func (in *eventHubInputV2) teardown(ctx context.Context) {
 
 // run starts the main loop for processing events.
 func (in *eventHubInputV2) run(ctx context.Context) error {
+	processorOptions, err := createProcessorOptions(in.config)
+	if err != nil {
+		in.status.UpdateStatus(status.Failed, err.Error())
+		return err
+	}
+
 	if in.config.MigrateCheckpoint {
 		in.log.Infow("checkpoint migration is enabled")
 		// Check if we need to migrate the checkpoint store.
@@ -253,10 +259,6 @@ func (in *eventHubInputV2) run(ctx context.Context) error {
 		processorRestartBackoff,    // initial backoff
 		processorRestartMaxBackoff, // max backoff
 	)
-
-	// Create the processor options using the input
-	// configuration.
-	processorOptions := createProcessorOptions(in.config)
 
 	for ctx.Err() == nil {
 		// Create a new processor for each run.
@@ -319,23 +321,36 @@ func (in *eventHubInputV2) run(ctx context.Context) error {
 	return nil
 }
 
-// createProcessorOptions creates the processor options using the input configuration.
-func createProcessorOptions(config azureInputConfig) *azeventhubs.ProcessorOptions {
-	// The SDK applies the default start position only to partitions without a checkpoint.
-	defaultStartPosition := azeventhubs.StartPosition{}
-
-	switch config.ProcessorStartPosition {
+func parseProcessorStartPosition(position, version string) (azeventhubs.StartPosition, error) {
+	switch position {
 	case startPositionEarliest:
-		defaultStartPosition.Earliest = new(true)
+		return azeventhubs.StartPosition{Earliest: new(true)}, nil
 	case startPositionLatest:
-		defaultStartPosition.Latest = new(true)
-	default:
-		if startTime := config.processorStartTime; startTime != nil {
-			defaultStartPosition.EnqueuedTime = startTime
-			// The SDK truncates the timestamp to milliseconds when building the filter.
-			// Exclude that millisecond if it falls before the configured timestamp.
-			defaultStartPosition.Inclusive = startTime.Equal(startTime.Truncate(time.Millisecond))
-		}
+		return azeventhubs.StartPosition{Latest: new(true)}, nil
+	}
+
+	startTime, err := time.Parse(time.RFC3339, position)
+	if err != nil {
+		return azeventhubs.StartPosition{}, fmt.Errorf("invalid processor_start_position %q: expected %q, %q, or an RFC 3339 timestamp",
+			position, startPositionEarliest, startPositionLatest)
+	}
+	if version != processorV2 {
+		return azeventhubs.StartPosition{}, fmt.Errorf("a timestamp in processor_start_position requires processor_version %q", processorV2)
+	}
+
+	// The SDK truncates the timestamp to milliseconds. Exclude that millisecond
+	// if it falls before the configured timestamp.
+	return azeventhubs.StartPosition{
+		EnqueuedTime: &startTime,
+		Inclusive:    startTime.Equal(startTime.Truncate(time.Millisecond)),
+	}, nil
+}
+
+// createProcessorOptions creates the processor options using the input configuration.
+func createProcessorOptions(config azureInputConfig) (*azeventhubs.ProcessorOptions, error) {
+	defaultStartPosition, err := parseProcessorStartPosition(config.ProcessorStartPosition, config.ProcessorVersion)
+	if err != nil {
+		return nil, err
 	}
 
 	return &azeventhubs.ProcessorOptions{
@@ -355,10 +370,11 @@ func createProcessorOptions(config azureInputConfig) *azeventhubs.ProcessorOptio
 		//
 		LoadBalancingStrategy: azeventhubs.ProcessorStrategyBalanced,
 		UpdateInterval:        config.ProcessorUpdateInterval,
+		// The SDK applies this default only to partitions without checkpoints.
 		StartPositions: azeventhubs.StartPositions{
 			Default: defaultStartPosition,
 		},
-	}
+	}, nil
 }
 
 // ensureContainerExists ensures the blob container exists.

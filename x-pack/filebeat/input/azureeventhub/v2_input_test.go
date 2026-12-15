@@ -88,11 +88,31 @@ storage_account_key: test
 			require.NoError(t, err, "input should accept the start position")
 			v2Input, ok := input.(*eventHubInputV2)
 			require.True(t, ok, "test requires processor v2")
-			positions := createProcessorOptions(v2Input.config).StartPositions
+			options, err := createProcessorOptions(v2Input.config)
+			require.NoError(t, err, "processor options should accept the validated configuration")
+			positions := options.StartPositions
 			assert.Empty(t, cmp.Diff(tt.want, positions.Default), "SDK should receive only the requested start position")
 			assert.Empty(t, positions.PerPartition, "the start position should be a default for partitions without checkpoints")
 		})
 	}
+}
+
+func TestCreateProcessorOptionsWithoutValidation(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.ProcessorStartPosition = "2026-01-15T19:00:00Z"
+
+	options, err := createProcessorOptions(cfg)
+	require.NoError(t, err, "a valid timestamp should work without running config validation")
+	want := azeventhubs.StartPosition{
+		EnqueuedTime: new(time.Date(2026, 1, 15, 19, 0, 0, 0, time.UTC)),
+		Inclusive:    true,
+	}
+	assert.Empty(t, cmp.Diff(want, options.StartPositions.Default), "SDK should receive an enqueue-time start position")
+
+	cfg.ProcessorStartPosition = "invalid"
+	options, err = createProcessorOptions(cfg)
+	assert.ErrorContains(t, err, "invalid processor_start_position", "an invalid position should fail without running config validation")
+	assert.Nil(t, options, "an invalid position should not produce SDK options")
 }
 
 func TestRunUpdatesStatusToStartingAndFailed(t *testing.T) {
