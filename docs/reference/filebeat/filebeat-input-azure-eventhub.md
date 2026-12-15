@@ -159,13 +159,17 @@ The following authentication types are supported:
 stack: ga 9.5+
 ```
 
-Use workload identity federation with processor v2 to read Event Hubs and write Blob checkpoints from Kubernetes, including clusters outside Azure, without client secrets or connection strings.
+Workload identity federation lets {{filebeat}} running on Kubernetes use a projected service account token to authenticate to Azure. {{filebeat}} can then read events from Azure Event Hubs and write checkpoints to Azure Blob Storage without client secrets or connection strings. This works on Kubernetes clusters inside and outside Azure.
 
-Workload identity federation is available starting in {{filebeat}} 9.5.8, 9.6.1, and 8.19.27.
+Workload identity federation is available starting with {{filebeat}} 8.19.27, 9.5.8, and 9.6.1 in their respective release series, and in 9.7 and later. To use it, set `processor_version: v2` and `auth_type: workload_identity`.
 
 Before starting {{filebeat}}:
 
-1. Configure an Entra app registration or user-assigned managed identity to trust your cluster's OpenID Connect (OIDC) issuer, service account subject, and token audience. For setup instructions, refer to [Configure an app to trust an external identity provider](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation-create-trust).
+1. Configure an Entra app registration or user-assigned managed identity to trust your cluster's OpenID Connect (OIDC) issuer, service account subject, and token audience. Follow the Kubernetes setup instructions for your identity type.
+
+   - [Configure an Entra app registration to trust a Kubernetes service account](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation-create-trust#kubernetes)
+   - [Configure a user-assigned managed identity to trust a Kubernetes service account](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation-create-trust-user-assigned-managed-identity#kubernetes-accessing-azure-resources)
+
 2. Project a Kubernetes service account token into the {{filebeat}} container. For Azure Public Cloud, use the `api://AzureADTokenExchange` audience. For sovereign clouds, use the audience required by your Microsoft Entra cloud. Set the same audience in the Kubernetes token projection and the Microsoft Entra federated credential. Kubernetes rotates the file as tokens expire, so keep it mounted for the lifetime of the input. For an example that uses `api://AzureADTokenExchangeUSGov`, refer to [Microsoft's Azure US Government OIDC example](https://learn.microsoft.com/en-us/azure/developer/github/connect-from-azure-openid-connect#connect-to-azure-government-clouds-and-azure-stack-hub-clouds).
 3. Grant the identity the [required Event Hubs and Blob Storage permissions](#_required_permissions).
 4. Set the identity values in the following table.
