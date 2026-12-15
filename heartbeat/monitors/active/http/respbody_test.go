@@ -427,6 +427,9 @@ func TestBodyMaxBytesBelowMIMEBuffer(t *testing.T) {
 			assert.Equal(t, len(body), fields["bytes"], "the full response must still be counted")
 			assert.Equal(t, "text/plain; charset=utf-8", mimeType, "MIME detection must retain its sample")
 		})
+	}
+}
+
 // plainBody hides the io.WriterTo of the underlying reader, like a real
 // http.Response.Body, so copying from it needs a buffer.
 type plainBody struct{ io.Reader }
