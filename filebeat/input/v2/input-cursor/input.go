@@ -152,6 +152,8 @@ func (inp *managedInput) Run(
 				Cancelation:     ctx.Cancelation,
 				MetricsRegistry: reg,
 				Logger:          log,
+				// Every source runs its cycles on the input's scheduler.
+				Scheduler: ctx.Scheduler,
 			}
 			inpCtx = inpCtx.WithStatusReporter(ctx)
 

@@ -886,3 +886,39 @@ func sourceList(names ...string) []Source {
 	}
 	return tmp
 }
+
+func TestManager_InputsRunOnTheInputsScheduler(t *testing.T) {
+	once := input.NewOnce(time.Time{})
+	manager := constInput(t, sourceList("a", "b"), &fakeTestInput{
+		OnRun: func(ctx input.Context, source Source, _ Cursor, _ Publisher) error {
+			return ctx.Schedule(ctx.Cancelation, time.Hour, func(context.Context, input.Budget) (input.RunResult, error) {
+				if source.Name() == "a" {
+					return input.RunResult{Outcome: input.OutcomeMore, Reason: "budget spent"}, nil
+				}
+				return input.RunResult{Outcome: input.OutcomeExhausted}, nil
+			})
+		},
+	})
+
+	inp, err := manager.Create(conf.NewConfig())
+	require.NoError(t, err)
+
+	var clientCounters pubtest.ClientCounter
+	id := uuid.NewV4().String()
+	ctx := input.Context{
+		ID:              id,
+		IDWithoutName:   id,
+		Name:            inp.Name(),
+		Cancelation:     t.Context(),
+		MetricsRegistry: monitoring.NewRegistry(),
+		Logger:          manager.Logger,
+		Scheduler:       once,
+	}
+	// Under Once each source runs one cycle and the input returns.
+	require.NoError(t, inp.Run(ctx, clientCounters.BuildConnector()))
+
+	res, ran := once.Result()
+	require.True(t, ran)
+	assert.Equal(t, input.OutcomeMore, res.Outcome, "the result merges both sources")
+	assert.Equal(t, "budget spent", res.Reason)
+}

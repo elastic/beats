@@ -157,22 +157,34 @@ func (in *inputV2) runSQS(ctx context.Context, log *logp.Logger, awsCfg awssdk.C
 	sem := make(chan struct{}, in.config.NumberOfWorkers)
 	var wg sync.WaitGroup
 
-	disc.ReceiveLoop(ctx, in.config.NumberOfWorkers, func(msgCtx context.Context, msg types.Message) {
-		select {
-		case sem <- struct{}{}:
-		case <-ctx.Done():
-			return
-		}
-		wg.Add(1)
-		go func() {
-			defer func() { <-sem; wg.Done() }()
-			in.processSQSMessage(msgCtx, disc, co, msg, pipeline, metrics)
-		}()
+	// The scheduler decides how long the input receives. By default that is
+	// until it is cancelled: each cycle receives until the queue looks idle,
+	// and the next starts sqsRetryDelay after it ended, as the receive loop
+	// always did. A runtime that schedules inputs itself runs one cycle on a
+	// budget. Messages being processed carry on after their cycle ended;
+	// only receiving stops.
+	err = inputCtx.SchedulePaced(ctx, sqsPace, func(ctx context.Context, budget v2.Budget) (v2.RunResult, error) {
+		return disc.ReceiveUntilIdle(ctx, budget, in.config.NumberOfWorkers, func(msgCtx context.Context, msg types.Message) {
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			wg.Add(1)
+			go func() {
+				defer func() { <-sem; wg.Done() }()
+				in.processSQSMessage(msgCtx, disc, co, msg, pipeline, metrics)
+			}()
+		})
 	})
 
 	wg.Wait()
 	health.UpdateStatus(status.Stopped, "Input execution ended")
-	return nil
+	if ctx.Err() != nil {
+		// Stopping is not an error, as before.
+		return nil
+	}
+	return err
 }
 
 func (in *inputV2) processSQSMessage(ctx context.Context, disc *sqsDiscoveryV2, co *concurrencyObserver, msg types.Message, pipeline beat.Pipeline, metrics *inputMetrics) {
