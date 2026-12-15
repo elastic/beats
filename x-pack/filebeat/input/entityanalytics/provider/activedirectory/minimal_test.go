@@ -27,13 +27,8 @@ import (
 //     values; the returned sync intervals must match, confirming that at
 //     least the duration fields are wired through end-to-end.
 func TestMinimalConfigRoundTrip(t *testing.T) {
-<<<<<<< HEAD
-	const wantFields = 15 // includes TLS which is json:"-" but still a struct field
-	if got := reflect.TypeOf(ecad.Config{}).NumField(); got != wantFields {
-=======
 	const wantFields = 16 // includes TLS which is json:"-" but still a struct field
-	if got := reflect.TypeFor[ecad.Config]().NumField(); got != wantFields {
->>>>>>> ca4b531 (x-pack/filebeat/input/entityanalytics: bump entcollect for deletion guards, retries and AD fixes (#55147))
+	if got := reflect.TypeOf(ecad.Config{}).NumField(); got != wantFields {
 		t.Fatalf("ecad.Config has %d exported fields, want %d; "+
 			"update localConf inside minimalProvider and this test", got, wantFields)
 	}
