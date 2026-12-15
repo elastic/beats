@@ -121,6 +121,10 @@ type winEventLog struct {
 	renderNoEventCount int
 	gapRetryKey        string
 	gapRetryCount      int
+
+	archive           *archiveRead // Archive file that is read in place of the channel, or nil.
+	archiveRetryKey   string
+	archiveRetryCount int
 }
 
 // newWinEventLog creates and returns a new EventLog for reading event logs
@@ -200,6 +204,13 @@ func (l *winEventLog) isForwarded() bool {
 
 func (l *winEventLog) shouldDetectGap(prevRecordID, currentRecordID uint64) bool {
 	if l.file || l.isForwarded() || prevRecordID == 0 || l.config.XMLQuery != "" {
+		return false
+	}
+	// An archive file does not change, so a retry cannot fill a gap in it.
+	// The reader opens the file only if it has the record after the last
+	// read one, and the gap check is on again for the first record of the
+	// channel.
+	if l.archive != nil {
 		return false
 	}
 	return currentRecordID > prevRecordID+1
@@ -353,6 +364,9 @@ func (l *winEventLog) openChannel(bookmark win.Bookmark) (win.EvtHandle, error) 
 		flags)
 
 	if err == nil {
+		// The subscription is on the channel. This matters when the iterator
+		// opens the reader again while an archive file is read.
+		l.archive = nil
 		return h, nil
 	}
 	if errors.Is(err, win.ERROR_NOT_FOUND) ||
@@ -360,6 +374,12 @@ func (l *winEventLog) openChannel(bookmark win.Bookmark) (win.EvtHandle, error) 
 		errors.Is(err, win.ERROR_EVT_QUERY_RESULT_INVALID_POSITION) {
 		// The bookmarked event was not found, we retry the subscription from the start.
 		incrementMetric(readErrors, err)
+		// Windows can have moved the records after the bookmark to an archive
+		// file. Then the reader continues there and no record is lost.
+		if h, ok := l.openArchive(""); ok {
+			return h, nil
+		}
+		l.archive = nil
 		// Records between the bookmark and the oldest record that is still in
 		// the channel cannot be read. Gap detection does not report them
 		// because the checkpoint is cleared below.
@@ -382,33 +402,48 @@ func (l *winEventLog) Read() ([]Record, error) {
 		l.metrics.log(records)
 	}()
 
-	for h, ok := l.iterator.Next(); ok; h, ok = l.iterator.Next() {
-		record, err := l.processHandle(h)
-		if err != nil {
-			if returnErr := l.handleProcessError(err); returnErr != nil {
-				return records, returnErr
+	for {
+		for h, ok := l.iterator.Next(); ok; h, ok = l.iterator.Next() {
+			record, err := l.processHandle(h)
+			if err != nil {
+				if returnErr := l.handleProcessError(err); returnErr != nil {
+					return records, returnErr
+				}
+				continue
 			}
-			continue
-		}
-		l.resetRenderNoEventRetry()
-		// Any successfully processed event breaks a previous gap retry streak.
-		l.resetGapRetry()
-		if record == nil {
-			// Dropped by the filter. Checkpoint state was still advanced.
-			continue
-		}
-		records = append(records, *record)
+			l.resetRenderNoEventRetry()
+			// Any successfully processed event breaks a previous gap retry streak.
+			l.resetGapRetry()
+			if l.archive != nil {
+				l.archive.count++
+			}
+			if record == nil {
+				// Dropped by the filter. Checkpoint state was still advanced.
+				continue
+			}
+			records = append(records, *record)
 
-		// It has read the maximum requested number of events.
-		if len(records) >= l.maxRead {
-			return records, nil
+			// It has read the maximum requested number of events.
+			if len(records) >= l.maxRead {
+				return records, nil
+			}
 		}
-	}
 
-	// An error occurred while retrieving more events.
-	if err := l.iterator.Err(); err != nil {
-		l.metrics.logError(err)
-		return records, err
+		// An error occurred while retrieving more events.
+		if err := l.iterator.Err(); err != nil {
+			l.metrics.logError(err)
+			return records, l.archiveReadError(err)
+		}
+
+		if l.archive == nil {
+			break
+		}
+		// The end of an archive file is not the end of the events. Continue
+		// with the next archive file or with the channel.
+		if err := l.finishArchive(); err != nil {
+			l.metrics.logError(err)
+			return records, err
+		}
 	}
 
 	// Reader is configured to stop when there are no more events.
@@ -444,6 +479,11 @@ func (l *winEventLog) handleProcessError(err error) error {
 				"channel", l.channelName,
 				"retry_count", retryCount,
 				"retry_limit", renderNoEventRetryLimit)
+			// The position did not move, so the record number is now one
+			// behind. Clear it as below. With the old number, the next record
+			// is reported as a gap, the reader is opened again before the
+			// dropped event, and the same event is dropped again without end.
+			l.lastRead.RecordNumber = 0
 			l.resetRenderNoEventRetry()
 			return nil
 		}
@@ -615,6 +655,7 @@ func (l *winEventLog) Reset() error {
 	// unnecessarily recreating render contexts. The renderer's
 	// systemContext and userContext should remain valid across
 	// session resets since they were created independently.
+	l.archive = nil
 	if l.iterator == nil {
 		return nil
 	}

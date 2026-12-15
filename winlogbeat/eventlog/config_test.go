@@ -66,3 +66,37 @@ func TestReadConfig_StartPosition(t *testing.T) {
 		})
 	}
 }
+
+func TestReadConfig_ReadArchives(t *testing.T) {
+	trueVal, falseVal := true, false
+	tests := []struct {
+		name string
+		cfg  map[string]any
+		want *bool
+	}{
+		{
+			name: "not set",
+			cfg:  map[string]any{"name": "Application"},
+			want: nil,
+		},
+		{
+			name: "false",
+			cfg:  map[string]any{"name": "Application", "read_archives": false},
+			want: &falseVal,
+		},
+		{
+			name: "true",
+			cfg:  map[string]any{"name": "Application", "read_archives": true},
+			want: &trueVal,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c := defaultConfig()
+			err := readConfig(conf.MustNewConfigFrom(tc.cfg), &c)
+			require.NoError(t, err, "config should be accepted")
+			assert.Equal(t, tc.want, c.ReadArchives, "unexpected read_archives")
+		})
+	}
+}
