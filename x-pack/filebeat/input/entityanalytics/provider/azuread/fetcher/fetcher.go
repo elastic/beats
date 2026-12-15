@@ -8,10 +8,15 @@ package fetcher
 
 import (
 	"context"
+	"errors"
 	"uuid"
 
 	"github.com/elastic/beats/v7/pkg/logp"
 )
+
+// ErrDeltaExpired is returned, wrapped, when Azure Active Directory no longer
+// accepts a delta link. The query must then be started again without it.
+var ErrDeltaExpired = errors.New("delta link expired")
 
 // Fetcher provides an interface for retrieving identity assets, such as users
 // and groups, from Azure Active Directory.
