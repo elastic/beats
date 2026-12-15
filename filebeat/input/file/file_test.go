@@ -40,7 +40,15 @@ func createDirectoryLink(t *testing.T, targetDir, linkDir string) {
 	}
 	if runtime.GOOS == "windows" {
 		t.Log("Fallback to mklink")
-		out, juncErr := exec.Command("cmd", "/c", "mklink", "/J", linkDir, targetDir).CombinedOutput()
+		out, juncErr := exec.CommandContext(
+			t.Context(),
+			"cmd",
+			"/c",
+			"mklink",
+			"/J",
+			linkDir,
+			targetDir,
+		).CombinedOutput()
 		require.NoError(
 			t,
 			juncErr,

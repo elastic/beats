@@ -50,7 +50,7 @@ func evalSymlinkAncestorFallbackWith(
 	if err != nil {
 		return "", false, ancestorErr
 	}
-	defer windows.CloseHandle(h)
+	defer windows.CloseHandle(h) //nolint:errcheck // best-effort cleanup of metadata handle
 
 	stripped := stripExtendedPrefix(cleanPath)
 	if !filepath.IsAbs(stripped) {
@@ -94,7 +94,7 @@ func evalSymlinksFallback(cleanPath string, origErr error) (string, error) {
 	if err != nil {
 		return "", origErr
 	}
-	defer windows.CloseHandle(h)
+	defer windows.CloseHandle(h) //nolint:errcheck // best-effort cleanup of metadata handle
 
 	finalPath, err := getFinalPathByHandle(h, volumeNameDOS)
 	if err != nil {
@@ -152,16 +152,17 @@ func addExtendedPrefix(cleanPath string) string {
 }
 
 func getFinalPathByHandle(h windows.Handle, flags uint32) (string, error) {
-	buf := make([]uint16, windows.MAX_PATH)
+	size := uint32(windows.MAX_PATH)
 	for {
-		n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), flags)
+		buf := make([]uint16, size)
+		n, err := windows.GetFinalPathNameByHandle(h, &buf[0], size, flags)
 		if err != nil {
 			return "", err
 		}
-		if n < uint32(len(buf)) {
+		if n < size {
 			return stripExtendedPrefix(windows.UTF16ToString(buf[:n])), nil
 		}
-		buf = make([]uint16, n)
+		size = n
 	}
 }
 
@@ -186,7 +187,7 @@ func expandSubstDrive(p string) string {
 			return p
 		}
 		drive := p[0]
-		if !((drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z')) {
+		if (drive < 'A' || drive > 'Z') && (drive < 'a' || drive > 'z') {
 			return p
 		}
 		target, err := queryDosDevice(p[:2])
@@ -209,10 +210,10 @@ func queryDosDevice(device string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	const maxBuf = 32768
-	for size := windows.MAX_PATH; size <= maxBuf; size *= 2 {
+	const maxBuf uint32 = 32768
+	for size := uint32(windows.MAX_PATH); size <= maxBuf; size *= 2 {
 		buf := make([]uint16, size)
-		n, err := windows.QueryDosDevice(devPtr, &buf[0], uint32(len(buf)))
+		n, err := windows.QueryDosDevice(devPtr, &buf[0], size)
 		if err == nil && n > 0 {
 			return windows.UTF16ToString(buf[:n]), nil
 		}
