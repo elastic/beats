@@ -164,7 +164,7 @@ Controls the processing and ingestion of the HTTP response body contents to the 
 ### `check_body_max_bytes` [monitor-http-check-body-max-bytes]
 
 ```{applies_to}
-stack: ga 9.4+
+stack: ga 9.5+
 ```
 
 Sets the maximum number of response body bytes available to body and JSON checks. Set `response.check_body_max_bytes` to a positive integer. Defaults to 4194304 bytes (4 MiB).
