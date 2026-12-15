@@ -193,6 +193,10 @@ type winEventLog struct {
 	maxRead      int                      // Maximum number returned in one Read.
 	lastRead     checkpoint.EventLogState // Record number of the last read event.
 
+	// evtHandles reads event handles from the subscription. It is
+	// win.EventHandles. A test can replace it to return errors.
+	evtHandles func(subscription win.EvtHandle, maxHandles int) ([]win.EvtHandle, error)
+
 	render    func(event win.EvtHandle, out io.Writer) error // Function for rendering the event to XML.
 	message   func(event win.EvtHandle) (string, error)      // Message fallback function.
 	renderBuf []byte                                         // Buffer used for rendering event.
@@ -252,6 +256,7 @@ func newWinEventLog(options *conf.C) (EventLog, error) {
 		channelName:  c.Name,
 		file:         filepath.IsAbs(c.Name),
 		maxRead:      c.BatchReadSize,
+		evtHandles:   win.EventHandles,
 		renderBuf:    make([]byte, renderBufferSize),
 		outputBuf:    sys.NewByteBuffer(renderBufferSize),
 		cache:        newMessageFilesCache(id, eventMetadataHandle, freeHandle),
@@ -352,7 +357,7 @@ func (l *winEventLog) Open(state checkpoint.EventLogState, metricsRegistry *moni
 	if l.file {
 		return l.openFile(state, bookmark)
 	}
-	return l.openChannel(bookmark)
+	return l.openChannel(state, bookmark)
 }
 
 func (l *winEventLog) openFile(state checkpoint.EventLogState, bookmark win.EvtHandle) error {
@@ -396,7 +401,7 @@ func (l *winEventLog) openFile(state checkpoint.EventLogState, bookmark win.EvtH
 	return nil
 }
 
-func (l *winEventLog) openChannel(bookmark win.EvtHandle) error {
+func (l *winEventLog) openChannel(state checkpoint.EventLogState, bookmark win.EvtHandle) error {
 	// Using a pull subscription to receive events. See:
 	// https://msdn.microsoft.com/en-us/library/windows/desktop/aa385771(v=vs.85).aspx#pull
 	signalEvent, err := windows.CreateEvent(nil, 0, 0, nil)
@@ -434,6 +439,13 @@ func (l *winEventLog) openChannel(bookmark win.EvtHandle) error {
 		// The bookmarked event was not found, we retry the subscription from the start.
 		l.metrics.logError(err)
 		incrementMetric(readErrors, err)
+		// Records between the bookmark and the oldest record that is still in
+		// the channel cannot be read. Log this at warn level, with the record
+		// ID of the bookmark. The runner reopens with the checkpoint it got at
+		// start, so this ID can be older than the last record that was read.
+		logp.Warn("%s Bookmarked event not found, restarting at the oldest record. "+
+			"Events after the bookmark may be lost. channel=%s last_record_id=%d error=%v",
+			l.logPrefix, l.channelName, state.RecordNumber, err)
 		subscriptionHandle, err = win.Subscribe(0, signalEvent, "", l.query, 0, win.EvtSubscribeStartAtOldestRecord)
 	}
 
@@ -448,9 +460,19 @@ func (l *winEventLog) openChannel(bookmark win.EvtHandle) error {
 }
 
 func (l *winEventLog) Read() ([]Record, error) {
-	handles, _, err := l.eventHandles(l.maxRead)
-	if err != nil || len(handles) == 0 {
+	handles, maxRead, err := l.eventHandles(l.maxRead)
+	if err != nil {
 		return nil, err
+	}
+	// Keep the batch size that eventHandles reduced after an
+	// RPC_S_INVALID_BOUND error. If not, each later Read starts at the
+	// configured size, fails again, and opens the subscription again. Do
+	// this also when there are no handles, because the read after the
+	// recovery can find no events. The size is not raised again until the
+	// input restarts.
+	l.maxRead = maxRead
+	if len(handles) == 0 {
+		return nil, nil
 	}
 
 	//nolint:prealloc // Avoid unnecessary preallocation for each reader every second when event log is inactive.
@@ -501,7 +523,7 @@ func (l *winEventLog) Read() ([]Record, error) {
 }
 
 func (l *winEventLog) eventHandles(maxRead int) ([]win.EvtHandle, int, error) {
-	handles, err := win.EventHandles(l.subscription, maxRead)
+	handles, err := l.evtHandles(l.subscription, maxRead)
 	switch err { //nolint:errorlint // This is an errno or nil.
 	case nil:
 		if l.maxRead > maxRead {

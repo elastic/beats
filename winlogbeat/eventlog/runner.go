@@ -30,8 +30,11 @@ import (
 	"github.com/elastic/beats/v7/pkg/monitoring"
 	"github.com/elastic/beats/v7/winlogbeat/checkpoint"
 	"github.com/elastic/go-concert/ctxtool"
-	"github.com/elastic/go-concert/timed"
 )
+
+// isRecoverable is a variable so that tests on all platforms can choose which
+// errors are recoverable.
+var isRecoverable = IsRecoverable
 
 type Publisher interface {
 	Publish(records []Record) error
@@ -44,6 +47,21 @@ func Run(
 	api EventLog,
 	evtCheckpoint checkpoint.EventLogState,
 	publisher Publisher,
+	log *logp.Logger,
+) error {
+	return run(reporter, ctx, metricsRegistry, api, evtCheckpoint, publisher, time.After, log)
+}
+
+// run is Run with the wait function as a parameter. Tests give a function
+// that records the delays and does not wait.
+func run(
+	reporter status.StatusReporter,
+	ctx context.Context,
+	metricsRegistry *monitoring.Registry,
+	api EventLog,
+	evtCheckpoint checkpoint.EventLogState,
+	publisher Publisher,
+	after func(d time.Duration) <-chan time.Time,
 	log *logp.Logger,
 ) error {
 	reporter.UpdateStatus(status.Starting, fmt.Sprintf("Starting to read from %s", api.Channel()))
@@ -68,7 +86,7 @@ func Run(
 		openChannelNotFoundErrDetected = true
 	}
 
-	openErrHandler := newExponentialLimitedBackoff(log, 5*time.Second, time.Minute, func(err error) bool {
+	openErrHandler := newExponentialLimitedBackoff(log, 5*time.Second, time.Minute, after, func(err error) bool {
 		if mustIgnoreError(err, api) {
 			if isChannelNotFound(err) {
 				logChannelNotFoundOpenRetry(err)
@@ -77,7 +95,7 @@ func Run(
 			}
 			return true
 		}
-		if IsRecoverable(err, api.IsFile()) {
+		if isRecoverable(err, api.IsFile()) {
 			reporter.UpdateStatus(status.Degraded, fmt.Sprintf("Retrying to open %s: %v", api.Channel(), err))
 			if isChannelNotFound(err) {
 				logChannelNotFoundOpenRetry(err)
@@ -89,13 +107,13 @@ func Run(
 		return false
 	})
 
-	readErrHandler := newExponentialLimitedBackoff(log, 5*time.Second, time.Minute, func(err error) bool {
+	readErrHandler := newExponentialLimitedBackoff(log, 5*time.Second, time.Minute, after, func(err error) bool {
 		var mustRetry bool
 		if mustIgnoreError(err, api) {
 			log.Warnw("ignoring read error", "error", err, "channel", api.Channel())
 			mustRetry = true
 		}
-		if IsRecoverable(err, api.IsFile()) {
+		if isRecoverable(err, api.IsFile()) {
 			reporter.UpdateStatus(status.Degraded, fmt.Sprintf("Retrying to read from %s: %v", api.Channel(), err))
 			log.Errorw("encountered recoverable error when reading from Windows Event Log", "error", err)
 			mustRetry = true
@@ -152,7 +170,10 @@ runLoop:
 			}
 
 			if len(records) == 0 {
-				_ = timed.Wait(cancelCtx, time.Second)
+				select {
+				case <-cancelCtx.Done():
+				case <-after(time.Second):
+				}
 				continue
 			}
 
@@ -160,6 +181,15 @@ runLoop:
 				reporter.UpdateStatus(status.Failed, fmt.Sprintf("Publisher error: %v", err))
 				return err
 			}
+
+			// A read that returns records shows that the reader has recovered.
+			// Start the next backoff at the initial delay. Without this, each
+			// later error on a long-running reader stops reading for the
+			// maximum delay. An empty read does not reset the delay. This is
+			// the same rule as on the newer branches, where the retries of a
+			// record ID gap rely on the growing delay. This branch does not
+			// have those retries.
+			readErrHandler.reset()
 		}
 	}
 	reporter.UpdateStatus(status.Stopped, "")
@@ -171,14 +201,16 @@ type exponentialLimitedBackoff struct {
 	initialDelay     time.Duration
 	maxDelay         time.Duration
 	currentDelay     time.Duration
+	wait             func(d time.Duration) <-chan time.Time
 	backoffCondition func(error) bool
 }
 
-func newExponentialLimitedBackoff(log *logp.Logger, initialDelay, maxDelay time.Duration, errCondition func(error) bool) *exponentialLimitedBackoff {
+func newExponentialLimitedBackoff(log *logp.Logger, initialDelay, maxDelay time.Duration, wait func(d time.Duration) <-chan time.Time, errCondition func(error) bool) *exponentialLimitedBackoff {
 	b := &exponentialLimitedBackoff{
 		log:              log,
 		initialDelay:     initialDelay,
 		maxDelay:         maxDelay,
+		wait:             wait,
 		backoffCondition: errCondition,
 	}
 	b.reset()
@@ -194,7 +226,7 @@ func (b *exponentialLimitedBackoff) backoff(ctx context.Context, err error) bool
 	select {
 	case <-ctx.Done():
 		return false
-	case <-time.After(b.currentDelay):
+	case <-b.wait(b.currentDelay):
 		// Calculate the next delay, doubling it but not exceeding maxDelay
 		b.currentDelay = time.Duration(math.Min(float64(b.maxDelay), float64(b.currentDelay*2)))
 		return true

@@ -1,0 +1,10 @@
+kind: bug-fix
+summary: Keep the reduced batch size after an RPC_S_INVALID_BOUND error in the default Windows event log reader.
+description: |
+  The default wineventlog reader reduced the batch size after an
+  RPC_S_INVALID_BOUND error, but did not keep it. Each later read started at
+  the configured batch_read_size, got the error again, and opened the
+  subscription again. The reader now keeps the reduced size until the input
+  restarts.
+component: winlogbeat, filebeat
+issue: https://github.com/elastic/beats/issues/53655

@@ -111,6 +111,16 @@ func NewEventIterator(opts ...EventIteratorOption) (*EventIterator, error) {
 	return itr, nil
 }
 
+// BatchSize returns the number of handles the iterator requests from EvtNext.
+// It is smaller than the configured size after a recovery from
+// windows.RPC_S_INVALID_BOUND.
+func (itr *EventIterator) BatchSize() int {
+	itr.mutex.Lock()
+	defer itr.mutex.Unlock()
+
+	return int(itr.batchSize)
+}
+
 // Next advances the iterator to the next handle. After Next returns false, the
 // Err() method will return any error that occurred during iteration, except
 // that if it was windows.ERROR_NO_MORE_ITEMS, Err() will return nil and you
@@ -165,6 +175,14 @@ func (itr *EventIterator) moreHandles() bool {
 
 				// Reduce batch size and try again.
 				batchSize = batchSize / 2
+				if batchSize > 0 {
+					// Keep the smaller size for later calls. While the events
+					// are too large for the configured size, a start at that
+					// size fails again and recreates the subscription on each
+					// call. A size of zero is not kept, because the iterator
+					// would then never call EvtNext again.
+					itr.batchSize = batchSize
+				}
 				continue
 			} else {
 				itr.lastErr = fmt.Errorf("failed in EvtNext (try reducing the batch size or providing a subscription factory for automatic recovery): %w", err)

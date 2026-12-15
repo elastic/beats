@@ -98,7 +98,7 @@ require (
 	github.com/elastic/go-ucfg v0.9.2
 	github.com/elastic/go-windows v1.0.2
 	github.com/elastic/gokrb5/v8 v8.0.0-20251105095404-23cc45e6a102
-	github.com/elastic/gosigar v0.14.4
+	github.com/elastic/gosigar v0.14.5-0.20261124213408-549d0c417291
 	github.com/elastic/lumberjack v0.0.0-20260715013204-c5b60bbeaaab
 	github.com/elastic/mito v1.23.2
 	github.com/elastic/mock-es v0.0.0-20250530054253-8c3b6053f9b6
@@ -127,7 +127,7 @@ require (
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/golang/snappy v1.0.0
 	github.com/gomodule/redigo v1.8.3
-	github.com/google/cel-go v0.28.0
+	github.com/google/cel-go v0.29.2
 	github.com/google/flatbuffers v25.12.19+incompatible
 	github.com/google/go-cmp v0.7.0
 	github.com/google/go-github/v68 v68.0.0
