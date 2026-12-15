@@ -24,8 +24,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
 	"go.opentelemetry.io/collector/component/componenttest"
 	"go.opentelemetry.io/collector/consumer"
 	"go.opentelemetry.io/collector/pdata/pcommon"
@@ -44,12 +44,12 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/autodiscover"
 	"github.com/elastic/beats/v7/pkg/autodiscover/bus"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/keystore"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/paths"
 	"github.com/elastic/beats/v7/x-pack/otel/oteltest"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/keystore"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/paths"
 	"github.com/elastic/go-ucfg"
 )
 
@@ -140,8 +140,7 @@ func (mockProvider) String() string {
 }
 
 func TestReceiverRecreatesAutodiscoverBuilders(t *testing.T) {
-	id, err := uuid.NewV4()
-	require.NoError(t, err, "failed to generate mock autodiscover UUID")
+	id := uuid.NewV4()
 	builderType := "mock-builder-" + id.String()
 	providerType := "mock-provider-" + id.String()
 
@@ -581,8 +580,7 @@ func TestReceiverStatus(t *testing.T) {
 
 func genSocketPath(t *testing.T) string {
 	t.Helper()
-	socketName, err := uuid.NewV4()
-	require.NoError(t, err)
+	socketName := uuid.NewV4()
 	// Use os.TempDir() for short Unix socket paths
 	sockPath := filepath.Join(os.TempDir(), socketName.String()+".sock")
 	t.Cleanup(func() { _ = os.Remove(sockPath) })

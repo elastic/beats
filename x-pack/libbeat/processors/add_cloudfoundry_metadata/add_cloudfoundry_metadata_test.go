@@ -8,15 +8,15 @@ package add_cloudfoundry_metadata
 
 import (
 	"testing"
+	"uuid"
 
 	"github.com/cloudfoundry-community/go-cfclient"
-	"github.com/gofrs/uuid/v5"
 	"github.com/stretchr/testify/assert"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/x-pack/libbeat/common/cloudfoundry"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
 )
 
 func TestNoClient(t *testing.T) {
@@ -203,9 +203,6 @@ func (c *fakeClient) Close() error {
 }
 
 func mustCreateFakeGuid() string {
-	uuid, err := uuid.NewV4()
-	if err != nil {
-		panic(err)
-	}
+	uuid := uuid.NewV4()
 	return uuid.String()
 }

@@ -21,12 +21,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
 	"go.opentelemetry.io/collector/consumer"
 
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/paths"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/paths"
 )
 
 var hostnameOverride atomic.Pointer[string]

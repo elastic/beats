@@ -34,10 +34,10 @@ import (
 	inputcursor "github.com/elastic/beats/v7/filebeat/input/v2/input-cursor"
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common/transform/typeconv"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/transport/httpcommon"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
 )
 
 const (
@@ -3399,13 +3399,130 @@ func TestRunWithMixedMonitoringMethodsRunsBothTickersAfterStartup(t *testing.T) 
 	assert.GreaterOrEqual(t, objectPublished, 2, "expected Object monitoring to publish at startup and at least once from ticker-driven collection")
 }
 
+type fakeTicker struct {
+	mu      sync.Mutex
+	ch      chan time.Time
+	queued  chan time.Time
+	created chan struct{}
+	stopped bool
+	once    sync.Once
+}
+
+func newFakeTicker() *fakeTicker {
+	return &fakeTicker{
+		ch:      make(chan time.Time),
+		queued:  make(chan time.Time, 1),
+		created: make(chan struct{}),
+	}
+}
+
+// factory always returns this ticker. Tests that use it enable one monitoring
+// method; enabling both would alias EventLogFile and Object onto one channel.
+func (f *fakeTicker) factory(_ time.Duration) intervalTicker {
+	f.once.Do(func() { close(f.created) })
+	return f
+}
+
+// Chan is not stable. A stopped ticker, or one holding a stale tick, is received
+// on queued; live ticks use ch. run evaluates tickChan on every select.
+func (f *fakeTicker) Chan() <-chan time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.queued) > 0 || f.stopped {
+		return f.queued
+	}
+	return f.ch
+}
+
+func (f *fakeTicker) QueueStaleTick(ts time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.stopped {
+		select {
+		case f.queued <- ts:
+		default:
+		}
+	}
+}
+
+func (f *fakeTicker) Reset(_ time.Duration) {
+	f.mu.Lock()
+	f.stopped = false
+	f.mu.Unlock()
+}
+
+func (f *fakeTicker) Stop() {
+	f.mu.Lock()
+	f.stopped = true
+	f.mu.Unlock()
+}
+
+func (f *fakeTicker) waitCreated(ctx context.Context) error {
+	select {
+	case <-f.created:
+		return nil
+	case <-ctx.Done():
+		return errors.New("timed out waiting for ticker creation")
+	}
+}
+
+func (f *fakeTicker) tick(ctx context.Context) error {
+	select {
+	case f.ch <- time.Now():
+		return nil
+	case <-ctx.Done():
+		return errors.New("timed out delivering tick")
+	}
+}
+
+// stepCooldownCycle delivers one tick that must be suppressed by the active
+// post-failure cooldown (and must not trigger hitCh), followed by one tick
+// that must execute a retry request on hitCh.
+func (f *fakeTicker) stepCooldownCycle(ctx context.Context, hitCh <-chan struct{}) error {
+	select {
+	case <-hitCh:
+		return errors.New("unexpected request before suppressed tick")
+	case f.ch <- time.Now():
+	case <-ctx.Done():
+		return errors.New("timed out delivering suppressed tick")
+	}
+	select {
+	case <-hitCh:
+		return errors.New("expected tick under post-failure cooldown to be suppressed")
+	case f.ch <- time.Now():
+	case <-ctx.Done():
+		return errors.New("timed out delivering retry tick")
+	}
+	return waitHit(ctx, hitCh)
+}
+
+func waitHit(ctx context.Context, hitCh <-chan struct{}) error {
+	select {
+	case <-hitCh:
+		return nil
+	case <-ctx.Done():
+		return errors.New("timed out waiting for Salesforce request")
+	}
+}
+
 func TestRunEventLogFileSkipsQueuedTickerAfterFailure(t *testing.T) {
 	logptest.NewTestingLogger(t, "")
 
-	const valueLoginEventLogFileQueryWithCursor = "SELECT Id,CreatedDate,LogDate,LogFile FROM EventLogFile WHERE EventType = 'Login' AND (CreatedDate > 2023-12-19T21:04:35.000+0000 OR (CreatedDate = 2023-12-19T21:04:35.000+0000 AND Id > '0AT5j00002LqQTxGAN')) ORDER BY CreatedDate ASC NULLS FIRST, Id ASC"
+	const (
+		interval                              = 20 * time.Millisecond
+		lateTickDelay                         = 60 * time.Millisecond // > 1.5 * interval to catch wall-clock cooldown races
+		valueLoginEventLogFileQueryWithCursor = "SELECT Id,CreatedDate,LogDate,LogFile FROM EventLogFile WHERE EventType = 'Login' AND (CreatedDate > 2023-12-19T21:04:35.000+0000 OR (CreatedDate = 2023-12-19T21:04:35.000+0000 AND Id > '0AT5j00002LqQTxGAN')) ORDER BY CreatedDate ASC NULLS FIRST, Id ASC"
+	)
+
+	timeoutCtx, cancelTimeout := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelTimeout()
+	ctx, cancelCause := context.WithCancelCause(timeoutCtx)
+	defer cancelCause(nil)
+
+	ft := newFakeTicker()
+	errHitCh := make(chan struct{})
 
 	var (
-		cancel           context.CancelCauseFunc
 		firstFailureSeen bool
 		requestKinds     []string
 		server           *httptest.Server
@@ -3435,23 +3552,24 @@ func TestRunEventLogFileSkipsQueuedTickerAfterFailure(t *testing.T) {
 		case r.FormValue("q") == valueLoginEventLogFileQueryWithCursor:
 			mu.Lock()
 			requestKinds = append(requestKinds, "elf_soql_error")
-			shouldCancelSoon := !firstFailureSeen
+			queueStale := !firstFailureSeen
 			firstFailureSeen = true
 			mu.Unlock()
 
-			time.Sleep(150 * time.Millisecond)
+			if queueStale {
+				ft.QueueStaleTick(time.Now())
+			}
+
 			w.Header().Set("content-type", "application/json")
 			w.WriteHeader(http.StatusInternalServerError)
 			_, _ = w.Write([]byte(`{"error":"boom"}`))
-
-			if shouldCancelSoon && cancel != nil {
-				go func() {
-					time.Sleep(20 * time.Millisecond)
-					cancel(nil)
-				}()
+			select {
+			case errHitCh <- struct{}{}:
+			case <-ctx.Done():
 			}
 		default:
-			t.Fatalf("unexpected request: uri=%s query=%q", r.RequestURI, r.FormValue("q"))
+			t.Errorf("unexpected request: uri=%s query=%q", r.RequestURI, r.FormValue("q"))
+			w.WriteHeader(http.StatusBadRequest)
 		}
 	}))
 	t.Cleanup(server.Close)
@@ -3472,7 +3590,7 @@ func TestRunEventLogFileSkipsQueuedTickerAfterFailure(t *testing.T) {
 		},
 		"event_monitoring_method": map[string]any{
 			"event_log_file": map[string]any{
-				"interval": "50ms",
+				"interval": interval.String(),
 				"enabled":  true,
 				"query": map[string]any{
 					"default": defaultLoginEventLogFileQuery,
@@ -3489,9 +3607,6 @@ func TestRunEventLogFileSkipsQueuedTickerAfterFailure(t *testing.T) {
 	err := conf.MustNewConfigFrom(baseConfig).Unpack(&cfg)
 	require.NoError(t, err, "expected EventLogFile monitoring config to unpack")
 
-	timeoutCtx, cancelTimeout := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancelTimeout()
-
 	inputCtx := v2.Context{
 		Logger: logptest.NewTestingLogger(t, "salesforce"),
 		ID:     "test_id",
@@ -3499,8 +3614,6 @@ func TestRunEventLogFileSkipsQueuedTickerAfterFailure(t *testing.T) {
 
 	var client publisher
 	client.done = func() {}
-	ctx, cancelCause := context.WithCancelCause(timeoutCtx)
-	cancel = cancelCause
 
 	s := &salesforceInput{
 		config:    cfg,
@@ -3509,6 +3622,7 @@ func TestRunEventLogFileSkipsQueuedTickerAfterFailure(t *testing.T) {
 		cursor:    &state{},
 		srcConfig: &cfg,
 		publisher: &client,
+		newTicker: ft.factory,
 		log:       logptest.NewTestingLogger(t, "").With("input_url", "salesforce"),
 	}
 
@@ -3518,23 +3632,33 @@ func TestRunEventLogFileSkipsQueuedTickerAfterFailure(t *testing.T) {
 	s.soqlr, err = s.SetupSFClientConnection()
 	require.NoError(t, err, "expected Salesforce query client setup to succeed")
 
-	err = s.run(inputCtx)
-	require.NoError(t, err, "expected EventLogFile run loop to stop cleanly after the first failed ticker run")
+	driveErr := make(chan error, 1)
+	go func() {
+		defer cancelCause(nil)
+		if err := ft.waitCreated(timeoutCtx); err != nil {
+			driveErr <- err
+			return
+		}
+		if err := ft.tick(timeoutCtx); err != nil {
+			driveErr <- err
+			return
+		}
+		if err := waitHit(timeoutCtx, errHitCh); err != nil {
+			driveErr <- err
+			return
+		}
+		time.Sleep(lateTickDelay)
+		driveErr <- ft.stepCooldownCycle(timeoutCtx, errHitCh)
+	}()
+
+	require.NoError(t, s.run(inputCtx), "expected Salesforce run loop to stop cleanly when cancelled")
+	require.NoError(t, <-driveErr, "expected stale tick and first post-failure tick to be suppressed before retry")
 
 	mu.Lock()
 	requestKindsCopy := append([]string(nil), requestKinds...)
 	mu.Unlock()
 
-	var failureCount int
-	for _, kind := range requestKindsCopy {
-		if kind == "elf_soql_error" {
-			failureCount++
-		}
-	}
-
-	require.GreaterOrEqual(t, len(requestKindsCopy), 3, "expected startup EventLogFile requests followed by a ticker-driven failure")
-	assert.Equal(t, []string{"elf_soql", "elf_log_get", "elf_soql_error"}, requestKindsCopy[:3], "expected startup EventLogFile requests before the first ticker failure")
-	assert.Equal(t, 1, failureCount, "expected a failed EventLogFile ticker run to wait for a fresh interval before retrying instead of immediately consuming a queued tick")
+	assert.Equal(t, []string{"elf_soql", "elf_log_get", "elf_soql_error", "elf_soql_error"}, requestKindsCopy, "expected startup requests, one failed ticker run, one suppressed interval (discarding stale tick), and one retry on the following tick")
 }
 
 func TestRunWithMixedMonitoringMethodsContinuesObjectAfterEventLogFileTickerFailure(t *testing.T) {
@@ -3905,8 +4029,8 @@ func TestRunWithMixedMonitoringMethodsContinuesEventLogFileAfterObjectTickerFail
 // quick. getCtx is plumbed unchanged into newClient.
 func newClientForCancellationTest(t *testing.T, getCtx func() context.Context, maxAttempts int) *http.Client {
 	t.Helper()
-	waitMin := 100 * time.Millisecond
-	waitMax := 500 * time.Millisecond
+	waitMin := 500 * time.Millisecond
+	waitMax := 1 * time.Second
 	transport := httpcommon.DefaultHTTPTransportSettings()
 	transport.Timeout = 5 * time.Second
 	cfg := config{
@@ -3958,8 +4082,8 @@ func TestNewClientShortCircuitsRetryOnContextCancel(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			return
 		}
-		// Cancel mid-backoff: retryablehttp's first sleep is 100ms, so
-		// 50ms gives it time to enter the wait before we cancel.
+		// Cancel mid-backoff: retryablehttp's first sleep is 500ms, so
+		// 50ms leaves a wide margin for scheduler lag on loaded runners.
 		time.Sleep(50 * time.Millisecond)
 		cancel()
 	}()
@@ -3976,10 +4100,10 @@ func TestNewClientShortCircuitsRetryOnContextCancel(t *testing.T) {
 
 	require.Error(t, err, "client.Do should surface the cancellation as an error")
 	require.ErrorIs(t, err, context.Canceled, "cancellation should propagate as context.Canceled")
-	// Without the fix, retryablehttp runs the full backoff (~1.7s with
-	// these settings: 100+200+400+500+500 ms) and the server receives 5
+	// Without the fix, retryablehttp runs the full backoff (~4s with
+	// these settings: 500+1000+1000+1000+1000 ms) and the server receives 5
 	// attempts. With the fix retryablehttp bails after attempt 1.
-	require.Less(t, elapsed, 1*time.Second, "retryablehttp ran the full backoff instead of honoring input cancellation (took %s)", elapsed)
+	require.Less(t, elapsed, 500*time.Millisecond, "retryablehttp ran the full backoff instead of honoring input cancellation (took %s)", elapsed)
 	require.LessOrEqual(t, int(attempts.Load()), 1, "server received %d attempts; retryablehttp should have stopped after the first once the input context was cancelled", attempts.Load())
 }
 
@@ -4049,24 +4173,19 @@ func TestNewClientNilGetCtxStillRetries(t *testing.T) {
 	require.Equal(t, int32(maxAttempts+1), attempts.Load(), "with no input context plumbed in, retryablehttp should still run the full attempt budget")
 }
 
-// TestRunObjectCooldownSuppressesNextTickerTick exercises the steady-state
-// post-failure cooldown documented in doc.go: a failed Object collection is
-// expected to suppress the next ticker tick so a sustained outage produces one
-// failed Salesforce API call per (2 * interval), not one per interval. A naive
-// "now + interval" cooldown races the ticker — the next tick fires at the same
-// instant the cooldown expires (time.NewTicker(interval) keeps that cadence),
-// so time.Now().Before(backoff) evaluates to false at every tick and no tick
-// is ever skipped.
-//
-// The test fails fast on every Object SOQL call (no handler latency) and lets
-// the natural ticker cadence run for ~5 intervals. Without a safety margin
-// every tick fires a request; with the cooldown padded past the next tick,
-// every other tick is suppressed.
-func TestRunObjectCooldownSuppressesNextTickerTick(t *testing.T) {
+func runObjectFailureCooldownTest(t *testing.T, drive func(ctx context.Context, ft *fakeTicker, hitCh <-chan struct{}) error) int32 {
+	t.Helper()
 	logptest.NewTestingLogger(t, "")
 
-	const interval = 100 * time.Millisecond
-	const runFor = 550 * time.Millisecond
+	const interval = 20 * time.Millisecond
+
+	timeoutCtx, cancelTimeout := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelTimeout()
+	ctx, cancelCause := context.WithCancelCause(timeoutCtx)
+	defer cancelCause(nil)
+
+	ft := newFakeTicker()
+	hitCh := make(chan struct{})
 
 	var (
 		objectFailureCount atomic.Int32
@@ -4084,8 +4203,13 @@ func TestRunObjectCooldownSuppressesNextTickerTick(t *testing.T) {
 			w.Header().Set("content-type", "application/json")
 			w.WriteHeader(http.StatusInternalServerError)
 			_, _ = w.Write([]byte(`{"error":"boom"}`))
+			select {
+			case hitCh <- struct{}{}:
+			case <-ctx.Done():
+			}
 		default:
-			t.Fatalf("unexpected request: uri=%s query=%q", r.RequestURI, r.FormValue("q"))
+			t.Errorf("unexpected request: uri=%s query=%q", r.RequestURI, r.FormValue("q"))
+			w.WriteHeader(http.StatusBadRequest)
 		}
 	}))
 	t.Cleanup(server.Close)
@@ -4123,9 +4247,6 @@ func TestRunObjectCooldownSuppressesNextTickerTick(t *testing.T) {
 	err := conf.MustNewConfigFrom(baseConfig).Unpack(&cfg)
 	require.NoError(t, err, "expected Object monitoring config to unpack")
 
-	timeoutCtx, cancelTimeout := context.WithTimeout(context.Background(), runFor)
-	defer cancelTimeout()
-
 	inputCtx := v2.Context{
 		Logger: logptest.NewTestingLogger(t, "salesforce"),
 		ID:     "test_id",
@@ -4133,7 +4254,6 @@ func TestRunObjectCooldownSuppressesNextTickerTick(t *testing.T) {
 
 	var client publisher
 	client.done = func() {}
-	ctx, cancelCause := context.WithCancelCause(timeoutCtx)
 
 	s := &salesforceInput{
 		config:    cfg,
@@ -4142,6 +4262,7 @@ func TestRunObjectCooldownSuppressesNextTickerTick(t *testing.T) {
 		cursor:    &state{},
 		srcConfig: &cfg,
 		publisher: &client,
+		newTicker: ft.factory,
 		log:       logptest.NewTestingLogger(t, "").With("input_url", "salesforce"),
 	}
 
@@ -4151,123 +4272,64 @@ func TestRunObjectCooldownSuppressesNextTickerTick(t *testing.T) {
 	s.soqlr, err = s.SetupSFClientConnection()
 	require.NoError(t, err, "expected Salesforce query client setup to succeed")
 
-	err = s.run(inputCtx)
-	require.NoError(t, err, "expected Object run loop to stop cleanly when the timeout fires")
+	driveErr := make(chan error, 1)
+	go func() {
+		defer cancelCause(nil)
+		driveErr <- drive(timeoutCtx, ft, hitCh)
+	}()
 
-	got := int(objectFailureCount.Load())
-	// Without the cooldown fix the loop runs the initial request plus a
-	// failed request on every tick, so over ~5 intervals we observe 5 or
-	// more requests. With the cooldown firing once per failure, every
-	// second tick is suppressed and the count stays at <= 3 (initial run +
-	// at most two ticker-driven retries within the 550ms window).
-	require.LessOrEqual(t, got, 3, "expected the post-failure cooldown to suppress alternating Object ticks under sustained failure (got %d Object SOQL hits in %s with interval=%s)", got, runFor, interval)
-	require.GreaterOrEqual(t, got, 1, "expected at least the startup Object SOQL request to reach the server")
+	require.NoError(t, s.run(inputCtx), "expected Salesforce run loop to stop cleanly when cancelled")
+	require.NoError(t, <-driveErr, "expected post-failure Object cooldown sequence to succeed")
+
+	return objectFailureCount.Load()
+}
+
+// TestRunObjectCooldownSuppressesNextTickerTick exercises the steady-state
+// post-failure cooldown documented in doc.go: each failed Object collection
+// suppresses the next ticker tick so a sustained outage produces one failed
+// Salesforce API call every two ticks rather than on every tick, even when OS
+// scheduler jitter delays tick delivery past 1.5 * interval.
+func TestRunObjectCooldownSuppressesNextTickerTick(t *testing.T) {
+	const lateTickDelay = 60 * time.Millisecond // > 1.5 * 20ms interval
+
+	failures := runObjectFailureCooldownTest(t, func(ctx context.Context, ft *fakeTicker, hitCh <-chan struct{}) error {
+		if err := waitHit(ctx, hitCh); err != nil {
+			return err
+		}
+		if err := ft.waitCreated(ctx); err != nil {
+			return err
+		}
+		for cycle := 1; cycle <= 3; cycle++ {
+			if cycle <= 2 {
+				time.Sleep(lateTickDelay)
+			}
+			if err := ft.stepCooldownCycle(ctx, hitCh); err != nil {
+				return fmt.Errorf("cycle %d: %w", cycle, err)
+			}
+		}
+		return nil
+	})
+
+	assert.Equal(t, int32(4), failures, "expected 1 startup failure + 3 alternating retry failures across 6 delivered ticks")
 }
 
 // TestRunObjectInitialFailureSetsCooldown asserts that a failure during the
-// startup-phase Object collection (the run() invocation that happens BEFORE
-// the ticker starts) also installs the cooldown. Without it, the very first
-// ticker tick after a startup failure always fires a fresh request because
-// the startup error path increments objectFails and updates status but
-// leaves objectBackoffUntil zero — so the first ticker tick sees no backoff
-// and runs another doomed request one interval later.
+// startup-phase Object collection (before the ticker starts) installs the
+// post-failure cooldown so the first ticker tick is suppressed even when OS
+// scheduling delays that tick past 1.5 * interval.
 func TestRunObjectInitialFailureSetsCooldown(t *testing.T) {
-	logptest.NewTestingLogger(t, "")
+	const lateTickDelay = 60 * time.Millisecond // > 1.5 * 20ms interval
 
-	const interval = 100 * time.Millisecond
-	const runFor = 180 * time.Millisecond
-
-	var (
-		objectFailureCount atomic.Int32
-		server             *httptest.Server
-	)
-
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.RequestURI == "/services/oauth2/token" && r.Method == http.MethodPost:
-			w.Header().Set("content-type", "application/json")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"access_token":"abcd","instance_url":"` + server.URL + `","token_type":"Bearer","id_token":"abcd","refresh_token":"abcd"}`))
-		case strings.Contains(r.FormValue("q"), "FROM LoginEvent"):
-			objectFailureCount.Add(1)
-			w.Header().Set("content-type", "application/json")
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte(`{"error":"boom"}`))
-		default:
-			t.Fatalf("unexpected request: uri=%s query=%q", r.RequestURI, r.FormValue("q"))
+	failures := runObjectFailureCooldownTest(t, func(ctx context.Context, ft *fakeTicker, hitCh <-chan struct{}) error {
+		if err := waitHit(ctx, hitCh); err != nil {
+			return err
 		}
-	}))
-	t.Cleanup(server.Close)
+		if err := ft.waitCreated(ctx); err != nil {
+			return err
+		}
+		time.Sleep(lateTickDelay)
+		return ft.stepCooldownCycle(ctx, hitCh)
+	})
 
-	baseConfig := map[string]any{
-		"url":                         server.URL,
-		"version":                     56,
-		"resource.retry.max_attempts": 1,
-		"auth.oauth2": map[string]any{
-			"user_password_flow": map[string]any{
-				"enabled":       true,
-				"client.id":     "clientid",
-				"client.secret": "clientsecret",
-				"token_url":     server.URL,
-				"username":      "username",
-				"password":      "password",
-			},
-		},
-		"event_monitoring_method": map[string]any{
-			"object": map[string]any{
-				"interval": interval.String(),
-				"enabled":  true,
-				"query": map[string]any{
-					"default": defaultLoginObjectQuery,
-					"value":   valueLoginObjectQuery,
-				},
-				"cursor": map[string]any{
-					"field": "EventDate",
-				},
-			},
-		},
-	}
-
-	cfg := defaultConfig()
-	err := conf.MustNewConfigFrom(baseConfig).Unpack(&cfg)
-	require.NoError(t, err, "expected Object monitoring config to unpack")
-
-	timeoutCtx, cancelTimeout := context.WithTimeout(context.Background(), runFor)
-	defer cancelTimeout()
-
-	inputCtx := v2.Context{
-		Logger: logptest.NewTestingLogger(t, "salesforce"),
-		ID:     "test_id",
-	}
-
-	var client publisher
-	client.done = func() {}
-	ctx, cancelCause := context.WithCancelCause(timeoutCtx)
-
-	s := &salesforceInput{
-		config:    cfg,
-		ctx:       ctx,
-		cancel:    cancelCause,
-		cursor:    &state{},
-		srcConfig: &cfg,
-		publisher: &client,
-		log:       logptest.NewTestingLogger(t, "").With("input_url", "salesforce"),
-	}
-
-	s.sfdcConfig, err = s.getSFDCConfig(&cfg)
-	require.NoError(t, err, "expected Salesforce auth config to succeed")
-
-	s.soqlr, err = s.SetupSFClientConnection()
-	require.NoError(t, err, "expected Salesforce query client setup to succeed")
-
-	err = s.run(inputCtx)
-	require.NoError(t, err, "expected Object run loop to stop cleanly when the timeout fires")
-
-	got := int(objectFailureCount.Load())
-	// Window is initial run (T~0) + the first ticker tick (T~interval) + a
-	// small buffer. With the bug the first ticker tick fires a second
-	// request because the startup failure path leaves objectBackoffUntil
-	// zero. With the fix the cooldown installed by the startup failure
-	// suppresses the first tick, so only the startup request is observed.
-	require.Equal(t, 1, got, "expected the startup Object failure to install a cooldown that suppresses the first ticker tick (got %d Object SOQL hits in %s with interval=%s)", got, runFor, interval)
+	assert.Equal(t, int32(2), failures, "expected 1 startup failure + 0 on suppressed first tick + 1 retry on second tick")
 }

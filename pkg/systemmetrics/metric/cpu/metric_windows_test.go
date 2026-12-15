@@ -23,9 +23,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	xwindows "golang.org/x/sys/windows"
 
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 	"github.com/elastic/beats/v7/pkg/systemmetrics/dev-tools/systemtests"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
 )
 
 func TestCounterLength(t *testing.T) {
@@ -58,4 +59,16 @@ func TestCounterDisabled(t *testing.T) {
 	monitor, err := New(systemtests.DockerTestResolver(logptest.NewTestingLogger(t, "")))
 	require.NoError(t, err)
 	require.Nil(t, monitor.query)
+}
+
+func TestSystemTimesCoversAllProcessors(t *testing.T) {
+	sample, err := getUsingSystemTimes()
+	require.NoError(t, err)
+	require.Len(t, sample.list, int(xwindows.GetActiveProcessorCount(xwindows.ALL_PROCESSOR_GROUPS)))
+
+	var idle uint64
+	for _, cpu := range sample.list {
+		idle += cpu.Idle.ValueOr(0)
+	}
+	require.InDelta(t, idle, sample.totals.Idle.ValueOr(0), float64(len(sample.list)))
 }

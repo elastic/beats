@@ -8,7 +8,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/elastic/elastic-agent-libs/transport/httpcommon"
+	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
 	"github.com/elastic/lumberjack"
 )
 
@@ -77,11 +77,12 @@ func (t *tracerConfig) enabled() bool {
 }
 
 type requestConfig struct {
-	Retry                  retryConfig `config:"retry"`
-	RedirectForwardHeaders bool        `config:"redirect.forward_headers"`
-	RedirectHeadersBanList []string    `config:"redirect.headers_ban_list"`
-	RedirectMaxRedirects   int         `config:"redirect.max_redirects"`
-	KeepAlive              keepAlive   `config:"keep_alive"`
+	Retry                    retryConfig `config:"retry"`
+	RedirectForwardHeaders   bool        `config:"redirect.forward_headers"`
+	RedirectHeadersBanList   []string    `config:"redirect.headers_ban_list"`
+	RedirectSensitiveHeaders []string    `config:"redirect.sensitive_headers"`
+	RedirectMaxRedirects     int         `config:"redirect.max_redirects"`
+	KeepAlive                keepAlive   `config:"keep_alive"`
 
 	Transport httpcommon.HTTPTransportSettings `config:",inline"`
 }
@@ -161,6 +162,8 @@ var (
 	errInvalidSyncInterval   = errors.New("zero or negative sync_interval")
 	errInvalidUpdateInterval = errors.New("zero or negative update_interval")
 	errSyncBeforeUpdate      = errors.New("sync_interval not longer than update_interval")
+	errInvalidPageSize       = errors.New("negative page_size")
+	errInvalidTokenGrace     = errors.New("negative token_grace_period")
 )
 
 // Validate runs validation against the config.
@@ -172,6 +175,10 @@ func (c *conf) Validate() error {
 		return errInvalidUpdateInterval
 	case c.SyncInterval <= c.UpdateInterval:
 		return errSyncBeforeUpdate
+	case c.PageSize < 0:
+		return errInvalidPageSize
+	case c.TokenGrace < 0:
+		return errInvalidTokenGrace
 	}
 
 	if !c.Tracer.enabled() {

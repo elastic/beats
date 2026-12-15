@@ -24,18 +24,18 @@ In the pull request, describe what your changes do and mention any bugs/issues r
 
 ## Setting Up Your Dev Environment [setting-up-dev-environment]
 
-The Beats are Go programs, so install the 1.22.10 version of [Go](http://golang.org/) which is being used for Beats development.
+The Beats are Go programs, so install the version of [Go](http://golang.org/) which is being used for Beats development. That version is pinned in [`.go-version`](https://github.com/elastic/beats/blob/main/.go-version) at the root of the repository, which is also what CI installs.
 
 After [installing Go](https://golang.org/doc/install), set the [GOPATH](https://golang.org/doc/code.md#GOPATH) environment variable to point to your workspace location, and make sure `$GOPATH/bin` is in your PATH.
 
 ::::{note}
-One deterministic manner to install the proper Go version to work with Beats is to use the [GVM](https://github.com/andrewkroh/gvm) Go version manager. An example for Mac users would be:
+One deterministic manner to install the proper Go version to work with Beats is to use the [GVM](https://github.com/andrewkroh/gvm) Go version manager. Run it from the root of your Beats clone so that it picks up the pinned version. An example for Mac users would be:
 ::::
 
 
 ```shell
-gvm use 1.22.10
-eval $(gvm 1.22.10)
+gvm use $(cat .go-version)
+eval $(gvm $(cat .go-version))
 ```
 
 Then you can clone Beats git repository:
@@ -59,7 +59,7 @@ make mage
 Then you can compile a particular Beat by using Mage. For example, for Filebeat:
 
 ```shell
-cd beats/filebeat
+cd filebeat
 mage build
 ```
 
@@ -100,7 +100,7 @@ These commands have the following dependencies:
 * Python [venv module](https://docs.python.org/3/library/venv.html)
 * [Mage](https://github.com/magefile/mage)
 
-Python venv module is included in the standard library in Python 3. On Debian/Ubuntu systems it also requires to install the `python3-venv` package, that includes additional support scripts:
+Python venv module is included in the standard library in Python 3. On Debian/Ubuntu systems, you also need to install the `python3-venv` package, which includes additional support scripts:
 
 ```shell
 sudo apt-get install python3-venv

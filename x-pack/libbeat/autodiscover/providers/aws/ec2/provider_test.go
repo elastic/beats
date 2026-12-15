@@ -8,18 +8,18 @@ import (
 	"errors"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/pkg/autodiscover/bus"
+	"github.com/elastic/beats/v7/pkg/keystore"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	awsauto "github.com/elastic/beats/v7/x-pack/libbeat/autodiscover/providers/aws"
 	"github.com/elastic/beats/v7/x-pack/libbeat/autodiscover/providers/aws/test"
-	"github.com/elastic/elastic-agent-libs/keystore"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
-	"github.com/elastic/elastic-agent-libs/mapstr"
 )
 
 func Test_internalBuilder(t *testing.T) {
@@ -34,7 +34,7 @@ func Test_internalBuilder(t *testing.T) {
 		Period:  time.Nanosecond,
 	}
 
-	uuid, _ := uuid.NewV4()
+	uuid := uuid.NewV4()
 	k, _ := keystore.NewFileKeystore("test")
 	provider, err := internalBuilder(uuid, pBus, cfg, fetcher, k, logptest.NewTestingLogger(t, ""))
 	require.NoError(t, err)

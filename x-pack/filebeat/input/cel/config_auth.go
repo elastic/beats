@@ -5,29 +5,28 @@
 package cel
 
 import (
-	"bytes"
 	"context"
-	"crypto"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
-	"github.com/youmark/pkcs8"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/clientcredentials"
 	"golang.org/x/oauth2/endpoints"
 	"golang.org/x/oauth2/google"
 
 	"github.com/elastic/beats/v7/libbeat/common"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/x-pack/filebeat/input/internal/jwtauth"
 	"github.com/elastic/beats/v7/x-pack/libbeat/common/aws"
+	"github.com/elastic/beats/v7/x-pack/libbeat/common/identityfederation"
 )
 
 type authConfig struct {
@@ -36,6 +35,7 @@ type authConfig struct {
 	Digest *digestAuthConfig      `config:"digest"`
 	File   *fileAuthConfig        `config:"file"`
 	OAuth2 *oAuth2Config          `config:"oauth2"`
+	JWT    *jwtAuthConfig         `config:"jwt"`
 	AWS    *aws.SignerInputConfig `config:"aws"`
 }
 
@@ -61,6 +61,9 @@ func (c authConfig) Validate() error {
 	if c.OAuth2.isEnabled() {
 		n++
 	}
+	if c.JWT.isEnabled() {
+		n++
+	}
 	if c.AWS.IsEnabled() {
 		n++
 	}
@@ -68,6 +71,37 @@ func (c authConfig) Validate() error {
 		return errors.New("only one kind of auth can be enabled")
 	}
 	return nil
+}
+
+// secrets returns the secret values in the authentication configuration, so
+// that the request tracer can mask them.
+//
+// Signing keys (okta.jwk_pem, okta.dpop_key_pem, box.private_key and the
+// Google credentials and JWT JSON) are left out. They sign locally, so only
+// the signed result is sent, in fields that the tracer masks by name, such as
+// client_assertion and assertion. The client secret in a Box or Google
+// credentials file is masked by name in the same way.
+func (c authConfig) secrets() []string {
+	var s []string
+	if c.Basic != nil {
+		s = append(s, c.Basic.Password)
+	}
+	if c.Token != nil {
+		s = append(s, c.Token.Value)
+	}
+	if c.Digest != nil {
+		s = append(s, c.Digest.Password)
+	}
+	if c.OAuth2 != nil {
+		s = append(s, maybeString(c.OAuth2.ClientSecret), c.OAuth2.Password)
+	}
+	if c.AWS != nil {
+		s = append(s, c.AWS.SecretAccessKey, c.AWS.SessionToken)
+	}
+	if c.JWT != nil {
+		s = append(s, c.JWT.ClientSecret)
+	}
+	return s
 }
 
 type basicAuthConfig struct {
@@ -232,6 +266,8 @@ type oAuth2Config struct {
 	// microsoft azure specific
 	AzureTenantID string `config:"azure.tenant_id"`
 	AzureResource string `config:"azure.resource"`
+	// AzureUseCloudConnectors replaces client.secret with a workload-identity-issuer token.
+	AzureUseCloudConnectors bool `config:"azure.use_cloud_connectors"`
 
 	// okta specific RSA JWK private key
 	OktaJWKFile string          `config:"okta.jwk_file"`
@@ -269,7 +305,7 @@ func (o *oAuth2Config) clientCredentialsGrant(ctx context.Context, _ *http.Clien
 }
 
 // Client wraps the given http.Client and returns a new one that will use the oauth authentication.
-func (o *oAuth2Config) client(ctx context.Context, client *http.Client) (*http.Client, error) {
+func (o *oAuth2Config) client(ctx context.Context, client *http.Client, log *logp.Logger) (*http.Client, error) {
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, client)
 
 	switch o.getProvider() {
@@ -292,6 +328,13 @@ func (o *oAuth2Config) client(ctx context.Context, client *http.Client) (*http.C
 			return o.clientCredentialsGrant(ctx, client), nil
 		}
 	case oAuth2ProviderAzure:
+		if o.AzureUseCloudConnectors {
+			ts, err := identityfederation.AzureNewWIIOAuth2TokenSourceFromEnv(ctx, o.getTokenURL(), o.ClientID, o.Scopes, o.getEndpointParams(), log)
+			if err != nil {
+				return nil, fmt.Errorf("oauth2 client: %w", err)
+			}
+			return oauth2.NewClient(ctx, ts), nil
+		}
 		return o.clientCredentialsGrant(ctx, client), nil
 	case oAuth2ProviderBox:
 		return o.fetchBoxOauthClient(ctx)
@@ -375,6 +418,9 @@ func (o *oAuth2Config) Validate() error {
 	if !o.isEnabled() {
 		return nil
 	}
+	if o.AzureUseCloudConnectors && o.getProvider() != oAuth2ProviderAzure {
+		return errors.New("azure.use_cloud_connectors requires provider: azure")
+	}
 
 	switch o.getProvider() {
 	case oAuth2ProviderAzure:
@@ -405,7 +451,7 @@ var findDefaultGoogleCredentials = google.FindDefaultCredentials
 func (o *oAuth2Config) validateGoogleProvider() error {
 	if o.TokenURL != "" || o.ClientID != "" || o.ClientSecret != nil ||
 		o.AzureTenantID != "" || o.AzureResource != "" || len(o.EndpointParams) != 0 {
-		return errors.New("none of token_url and client credentials can be used, use google.credentials_file, google.jwt_file, google.credentials_json or ADC instead")
+		return errors.New("none of token_url, client credentials, azure_tenant_id, azure_resource or endpoint_params can be used with the google provider; use google.credentials_file, google.jwt_file, google.credentials_json or ADC instead")
 	}
 
 	// credentials_json
@@ -462,7 +508,7 @@ func (o *oAuth2Config) validateOktaProvider() error {
 	}
 	// jwk_pem
 	if o.OktaJWKPEM != "" {
-		_, err := pemPKCS8PrivateKey([]byte(o.OktaJWKPEM), "")
+		_, err := jwtauth.ParsePrivateKey([]byte(o.OktaJWKPEM), "")
 		if err != nil {
 			return fmt.Errorf("okta validation error: %w", err)
 		}
@@ -478,41 +524,6 @@ func (o *oAuth2Config) validateOktaProvider() error {
 	}
 
 	return fmt.Errorf("okta validation error: no authentication credentials were configured or detected")
-}
-
-// pemPKCS8PrivateKey decodes a PEM block and parses it as a PKCS#8 private key.
-// If the block type is "ENCRYPTED PRIVATE KEY" it is decrypted using pass before
-// parsing. pass may be empty for unencrypted keys.
-func pemPKCS8PrivateKey(pemdata []byte, pass string) (crypto.Signer, error) {
-	blk, rest := pem.Decode(pemdata)
-	if blk == nil {
-		return nil, errors.New("no PEM data")
-	}
-	if rest := bytes.TrimSpace(rest); len(rest) != 0 {
-		return nil, fmt.Errorf("PEM text has trailing data: %d bytes", len(rest))
-	}
-
-	var (
-		key any
-		err error
-	)
-	if blk.Type == "ENCRYPTED PRIVATE KEY" {
-		key, err = pkcs8.ParsePKCS8PrivateKey(blk.Bytes, []byte(pass))
-		if err != nil {
-			return nil, fmt.Errorf("decrypting private key: %w", err)
-		}
-	} else {
-		key, err = x509.ParsePKCS8PrivateKey(blk.Bytes)
-		if err != nil {
-			return nil, fmt.Errorf("parsing private key: %w", err)
-		}
-	}
-
-	signer, ok := key.(crypto.Signer)
-	if !ok {
-		return nil, fmt.Errorf("key is not a signer: %T", key)
-	}
-	return signer, nil
 }
 
 func populateJSONFromFile(file string, dst *common.JSONBlob) error {
@@ -541,8 +552,35 @@ func (o *oAuth2Config) validateAzureProvider() error {
 	if o.TokenURL != "" && o.AzureTenantID != "" {
 		return errors.New("only one of token_url and tenant_id can be used")
 	}
-	if o.ClientID == "" || o.ClientSecret == nil {
+	if o.ClientID == "" || (o.ClientSecret == nil && !o.AzureUseCloudConnectors) {
 		return errors.New("client credentials must be provided")
+	}
+	if o.AzureUseCloudConnectors && o.ClientSecret != nil {
+		return errors.New("client.secret can't be used with azure.use_cloud_connectors")
+	}
+	if o.AzureUseCloudConnectors {
+		for _, k := range []string{"client_secret", "client_assertion", "client_assertion_type"} {
+			if _, ok := o.EndpointParams[k]; ok {
+				return fmt.Errorf("endpoint_params.%s can't be used with azure.use_cloud_connectors", k)
+			}
+		}
+	}
+	// tenant_id gives the Entra v2 endpoint, which needs scopes; a token_url can be a v1 endpoint, which takes azure.resource.
+	if o.AzureUseCloudConnectors && len(o.Scopes) == 0 && (o.TokenURL == "" || o.AzureResource == "") {
+		return errors.New("azure.use_cloud_connectors requires scopes, or token_url with azure.resource")
+	}
+	if o.AzureUseCloudConnectors && o.TokenURL != "" {
+		if err := identityfederation.AzureCheckPublicCloud(o.TokenURL); err != nil {
+			return err
+		}
+	}
+	if o.AzureUseCloudConnectors {
+		// getEndpointParams gives the resource the token request sends: azure.resource, or else endpoint_params.resource.
+		for _, r := range slices.Concat(o.getEndpointParams()["resource"], o.Scopes) {
+			if err := identityfederation.AzureCheckPublicCloudResource(r); err != nil {
+				return err
+			}
+		}
 	}
 
 	return nil

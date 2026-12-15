@@ -15,8 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/metricbeat/mb"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_es/metricset"
-	"github.com/elastic/elastic-agent-libs/mapstr"
 )
 
 func expectValidParsedData(t *testing.T, data metricset.FetcherData[NodesStats]) {
@@ -138,6 +138,9 @@ func expectValidParsedDetailed(t *testing.T, data metricset.FetcherData[NodesSta
 		require.ElementsMatch(t, []string{"data_content", "data_hot", "ingest", "master", "remote_cluster_client", "transform"}, node1MetricSet["roles"])
 		require.EqualValues(t, 2902603, auto_ops_testing.GetObjectValue(node1MetricSet, "indices.docs.count"))
 		require.EqualValues(t, 593809157, auto_ops_testing.GetObjectValue(node1MetricSet, "indices.bulk.total_size_in_bytes"))
+		// fixture reports index_failed=155 and index_failed_due_to_version_conflict=155
+		require.EqualValues(t, 0, auto_ops_testing.GetObjectValue(node1MetricSet, "indices.indexing.index_failed"))
+		require.Nil(t, auto_ops_testing.GetObjectValue(node1MetricSet, "indices.indexing.index_failed_due_to_version_conflict"))
 		require.EqualValues(t, 646725, auto_ops_testing.GetObjectValue(node1MetricSet, "indices.bulk.total_operations"))
 		require.EqualValues(t, 2818360, auto_ops_testing.GetObjectValue(node1MetricSet, "indices.dense_vector.count"))
 		require.EqualValues(t, 4510292000, auto_ops_testing.GetObjectValue(node1MetricSet, "indices.dense_vector.off_heap.total_size_bytes"))
@@ -221,8 +224,63 @@ func TestProperlyHandlesResponseWithDetails(t *testing.T) {
 // Expect a valid response from Elasticsearch to create N events that run after a previous run that sets up the cache.
 func TestProperlyHandlesResponseWithDetailsWithCache(t *testing.T) {
 	metricset.RunTestsForFetcherWithGlobFilesAndSetup(t, "./_meta/test/nodes_stats.*.json", setupSuccessfulServer(), useNamedMetricSet, expectValidParsedDetailedWithCache, func() {
+		previous := getNodeStatsForNode(0)
+		// the 9.2.0 fixture reports only version conflicts, which are excluded, so index_failed is 0 and must not
+		// look like a counter reset compared to the cached sample
+		_, _ = previous.Put("indices.indexing.index_failed", int64(0))
+
 		initCache(map[string]mapstr.M{
-			"deX3GDaCSQSINcDCm-AtDw": getNodeStatsForNode(0),
+			"deX3GDaCSQSINcDCm-AtDw": previous,
 		}, 10)
 	})
+}
+
+func TestExcludeVersionConflictsFromIndexFailed(t *testing.T) {
+	tests := []struct {
+		name     string
+		node     map[string]any
+		metrics  mapstr.M
+		expected any
+	}{
+		{
+			name:     "conflict field absent leaves value unchanged",
+			node:     map[string]any{"indices": map[string]any{"indexing": map[string]any{"index_failed": float64(10)}}},
+			metrics:  mapstr.M{"indices": mapstr.M{"indexing": mapstr.M{"index_failed": int64(10)}}},
+			expected: int64(10),
+		},
+		{
+			name:     "conflicts are subtracted",
+			node:     map[string]any{"indices": map[string]any{"indexing": map[string]any{"index_failed": float64(10), "index_failed_due_to_version_conflict": float64(4)}}},
+			metrics:  mapstr.M{"indices": mapstr.M{"indexing": mapstr.M{"index_failed": int64(10)}}},
+			expected: int64(6),
+		},
+		{
+			name:     "conflicts greater than failures are clamped",
+			node:     map[string]any{"indices": map[string]any{"indexing": map[string]any{"index_failed": float64(3), "index_failed_due_to_version_conflict": float64(10)}}},
+			metrics:  mapstr.M{"indices": mapstr.M{"indexing": mapstr.M{"index_failed": int64(3)}}},
+			expected: int64(0),
+		},
+		{
+			name:     "non numeric conflict value is ignored",
+			node:     map[string]any{"indices": map[string]any{"indexing": map[string]any{"index_failed": float64(10), "index_failed_due_to_version_conflict": "oops"}}},
+			metrics:  mapstr.M{"indices": mapstr.M{"indexing": mapstr.M{"index_failed": int64(10)}}},
+			expected: int64(10),
+		},
+		{
+			name:     "index_failed absent is not created",
+			node:     map[string]any{"indices": map[string]any{"indexing": map[string]any{"index_failed_due_to_version_conflict": float64(4)}}},
+			metrics:  mapstr.M{"indices": mapstr.M{"indexing": mapstr.M{}}},
+			expected: nil,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			excludeVersionConflictsFromIndexFailed(test.node, test.metrics)
+
+			value, _ := test.metrics.GetValue("indices.indexing.index_failed")
+
+			require.Equal(t, test.expected, value, "unexpected index_failed")
+		})
+	}
 }

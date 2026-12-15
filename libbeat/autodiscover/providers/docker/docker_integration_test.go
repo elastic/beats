@@ -22,17 +22,17 @@ package docker
 import (
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
 	"github.com/stretchr/testify/assert"
 
 	"github.com/elastic/beats/v7/libbeat/autodiscover/template"
 	dk "github.com/elastic/beats/v7/libbeat/tests/docker"
 	"github.com/elastic/beats/v7/pkg/autodiscover/bus"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/keystore"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/keystore"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 // Test docker start emits an autodiscover event
@@ -44,10 +44,7 @@ func TestDockerStart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	UUID, err := uuid.NewV4()
-	if err != nil {
-		t.Fatal(err)
-	}
+	UUID := uuid.NewV4()
 	bus := bus.New(log, "test")
 	config := defaultConfig()
 	config.CleanupTimeout = 0

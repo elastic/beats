@@ -29,12 +29,12 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 	"github.com/elastic/beats/v7/winlogbeat/checkpoint"
 	"github.com/elastic/beats/v7/winlogbeat/sys/winevent"
 	win "github.com/elastic/beats/v7/winlogbeat/sys/wineventlog"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/monitoring"
 	wininfo "github.com/elastic/go-sysinfo/providers/windows"
 )
 
@@ -107,7 +107,9 @@ type winEventLog struct {
 	channelName string                   // Name of the channel from which to read.
 	file        bool                     // Reading from file rather than channel.
 	maxRead     int                      // Maximum number returned in one Read.
+	batchSize   int                      // Number of handles to request from EvtNext. Kept across resets.
 	lastRead    checkpoint.EventLogState // Record number of the last read event.
+	hadBookmark bool                     // A bookmark existed at some point.
 	log         *logp.Logger
 
 	iterator *win.EventIterator
@@ -141,6 +143,7 @@ func newWinEventLog(options *conf.C, logger *logp.Logger) (EventLog, error) {
 		id:          id,
 		channelName: c.Name,
 		maxRead:     c.BatchReadSize,
+		batchSize:   c.BatchReadSize,
 		log:         logger.Named("wineventlog").With("id", id),
 	}
 
@@ -248,7 +251,7 @@ func (l *winEventLog) Open(state checkpoint.EventLogState, metricsRegistry *moni
 		win.WithSubscriptionFactory(func() (handle win.EvtHandle, err error) {
 			return l.open(l.lastRead)
 		}),
-		win.WithBatchSize(l.maxRead))
+		win.WithBatchSize(l.batchSize))
 	return err
 }
 
@@ -322,13 +325,14 @@ func (l *winEventLog) openChannel(bookmark win.Bookmark) (win.EvtHandle, error) 
 	var flags win.EvtSubscribeFlag
 	switch {
 	case bookmark > 0:
+		l.hadBookmark = true
 		flags = win.EvtSubscribeStartAfterBookmark
 		if !l.isForwarded() {
 			// Use EvtSubscribeStrict to detect when the bookmark is missing and be able to
 			// subscribe again from the beginning.
 			flags |= win.EvtSubscribeStrict
 		}
-	case l.config.StartPosition == StartAtEnd:
+	case l.config.StartPosition == StartAtEnd && !l.hadBookmark:
 		flags = win.EvtSubscribeToFutureEvents
 		l.log.Info("No bookmark found, starting at the end of the channel (start_position: end).")
 	default:
@@ -356,6 +360,13 @@ func (l *winEventLog) openChannel(bookmark win.Bookmark) (win.EvtHandle, error) 
 		errors.Is(err, win.ERROR_EVT_QUERY_RESULT_INVALID_POSITION) {
 		// The bookmarked event was not found, we retry the subscription from the start.
 		incrementMetric(readErrors, err)
+		// Records between the bookmark and the oldest record that is still in
+		// the channel cannot be read. Gap detection does not report them
+		// because the checkpoint is cleared below.
+		l.log.Warnw("Bookmarked event not found, restarting at the oldest record. Events after the bookmark may be lost.",
+			"channel", l.channelName,
+			"last_record_id", l.lastRead.RecordNumber,
+			"error", err)
 		// Clear persisted checkpoint fields before restarting at oldest so stale
 		// state does not produce synthetic gap checks on the next records.
 		l.resetLastRead()
@@ -607,6 +618,10 @@ func (l *winEventLog) Reset() error {
 	if l.iterator == nil {
 		return nil
 	}
+	// The iterator reduces its batch size after RPC_S_INVALID_BOUND. Keep
+	// that size for the next iterator so it does not fail in the same way.
+	// The size is not raised again until the input restarts.
+	l.batchSize = l.iterator.BatchSize()
 	err := l.iterator.Close()
 	l.iterator = nil
 	return err

@@ -6,14 +6,14 @@ package nomad
 
 import (
 	"testing"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
 	"github.com/hashicorp/nomad/api"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func newJob(jobID string) *Job {
@@ -182,11 +182,5 @@ func TestCronJob(t *testing.T) {
 }
 
 func newUUID() string {
-	id, err := uuid.NewV4()
-
-	if err != nil {
-		return "b87daa1c-b091-4355-a2d2-60f9f3bff1b0"
-	}
-
-	return id.String()
+	return uuid.NewV4().String()
 }

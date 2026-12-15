@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,7 +22,9 @@ import (
 	"golang.org/x/oauth2/google"
 
 	"github.com/elastic/beats/v7/libbeat/common"
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/x-pack/libbeat/common/aws"
+	"github.com/elastic/beats/v7/x-pack/libbeat/common/identityfederation"
 )
 
 type authConfig struct {
@@ -54,6 +57,38 @@ func (c authConfig) Validate() error {
 		return errors.New("only one kind of auth can be enabled")
 	}
 	return nil
+}
+
+// sensitiveHeaders returns the names of the headers that carry credentials, so
+// that the request tracer can mask their values.
+func (c authConfig) sensitiveHeaders() []string {
+	names := []string{"Authorization"}
+	if c.File.isEnabled() {
+		names = append(names, c.File.headerName())
+	}
+	return names
+}
+
+// secrets returns the secret values in the authentication configuration, so
+// that the request tracer can mask them.
+//
+// Signing keys (the Okta JWK private key and the Google credentials and JWT
+// JSON) are left out. They sign locally, so only the signed result is sent,
+// in fields that the tracer masks by name, such as client_assertion and
+// assertion. The client secret in a Google credentials file is masked by name
+// in the same way.
+func (c authConfig) secrets() []string {
+	var s []string
+	if c.Basic != nil {
+		s = append(s, c.Basic.Password)
+	}
+	if c.OAuth2 != nil {
+		s = append(s, maybeString(c.OAuth2.ClientSecret), c.OAuth2.Password)
+	}
+	if c.AWS != nil {
+		s = append(s, c.AWS.SecretAccessKey, c.AWS.SessionToken)
+	}
+	return s
 }
 
 type basicAuthConfig struct {
@@ -168,6 +203,8 @@ type oAuth2Config struct {
 	// microsoft azure specific
 	AzureTenantID string `config:"azure.tenant_id"`
 	AzureResource string `config:"azure.resource"`
+	// AzureUseCloudConnectors replaces client.secret with a workload-identity-issuer token.
+	AzureUseCloudConnectors bool `config:"azure.use_cloud_connectors"`
 
 	// okta specific RSA JWK private key
 	OktaJWKFile string          `config:"okta.jwk_file"`
@@ -197,7 +234,7 @@ func (o *oAuth2Config) clientCredentialsGrant(ctx context.Context, _ *http.Clien
 }
 
 // Client wraps the given http.Client and returns a new one that will use the oauth authentication.
-func (o *oAuth2Config) client(ctx context.Context, client *http.Client) (*http.Client, error) {
+func (o *oAuth2Config) client(ctx context.Context, client *http.Client, log *logp.Logger) (*http.Client, error) {
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, client)
 
 	switch o.getProvider() {
@@ -220,6 +257,13 @@ func (o *oAuth2Config) client(ctx context.Context, client *http.Client) (*http.C
 			return o.clientCredentialsGrant(ctx, client), nil
 		}
 	case oAuth2ProviderAzure:
+		if o.AzureUseCloudConnectors {
+			ts, err := identityfederation.AzureNewWIIOAuth2TokenSourceFromEnv(ctx, o.getTokenURL(), o.ClientID, o.Scopes, o.getEndpointParams(), log)
+			if err != nil {
+				return nil, fmt.Errorf("oauth2 client: %w", err)
+			}
+			return oauth2.NewClient(ctx, ts), nil
+		}
 		return o.clientCredentialsGrant(ctx, client), nil
 	case oAuth2ProviderGoogle:
 		if len(o.GoogleJWTJSON) != 0 {
@@ -300,6 +344,9 @@ func (o *oAuth2Config) Validate() error {
 	if !o.isEnabled() {
 		return nil
 	}
+	if o.AzureUseCloudConnectors && o.getProvider() != oAuth2ProviderAzure {
+		return errors.New("azure.use_cloud_connectors requires provider: azure")
+	}
 
 	switch o.getProvider() {
 	case oAuth2ProviderAzure:
@@ -328,7 +375,7 @@ var findDefaultGoogleCredentials = google.FindDefaultCredentialsWithParams
 func (o *oAuth2Config) validateGoogleProvider() error {
 	if o.TokenURL != "" || o.ClientID != "" || o.ClientSecret != nil ||
 		o.AzureTenantID != "" || o.AzureResource != "" || len(o.EndpointParams) != 0 {
-		return errors.New("none of token_url and client credentials can be used, use google.credentials_file, google.jwt_file, google.credentials_json or ADC instead")
+		return errors.New("none of token_url, client credentials, azure_tenant_id, azure_resource or endpoint_params can be used with the google provider; use google.credentials_file, google.jwt_file, google.credentials_json or ADC instead")
 	}
 
 	// credentials_json
@@ -433,8 +480,35 @@ func (o *oAuth2Config) validateAzureProvider() error {
 	if o.TokenURL != "" && o.AzureTenantID != "" {
 		return errors.New("only one of token_url and tenant_id can be used")
 	}
-	if o.ClientID == "" || o.ClientSecret == nil {
+	if o.ClientID == "" || (o.ClientSecret == nil && !o.AzureUseCloudConnectors) {
 		return errors.New("client credentials must be provided")
+	}
+	if o.AzureUseCloudConnectors && o.ClientSecret != nil {
+		return errors.New("client.secret can't be used with azure.use_cloud_connectors")
+	}
+	if o.AzureUseCloudConnectors {
+		for _, k := range []string{"client_secret", "client_assertion", "client_assertion_type"} {
+			if _, ok := o.EndpointParams[k]; ok {
+				return fmt.Errorf("endpoint_params.%s can't be used with azure.use_cloud_connectors", k)
+			}
+		}
+	}
+	// tenant_id gives the Entra v2 endpoint, which needs scopes; a token_url can be a v1 endpoint, which takes azure.resource.
+	if o.AzureUseCloudConnectors && len(o.Scopes) == 0 && (o.TokenURL == "" || o.AzureResource == "") {
+		return errors.New("azure.use_cloud_connectors requires scopes, or token_url with azure.resource")
+	}
+	if o.AzureUseCloudConnectors && o.TokenURL != "" {
+		if err := identityfederation.AzureCheckPublicCloud(o.TokenURL); err != nil {
+			return err
+		}
+	}
+	if o.AzureUseCloudConnectors {
+		// getEndpointParams gives the resource the token request sends: azure.resource, or else endpoint_params.resource.
+		for _, r := range slices.Concat(o.getEndpointParams()["resource"], o.Scopes) {
+			if err := identityfederation.AzureCheckPublicCloudResource(r); err != nil {
+				return err
+			}
+		}
 	}
 
 	return nil

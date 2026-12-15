@@ -19,15 +19,15 @@ package filestream
 
 import (
 	"compress/gzip"
+	"context"
 	"errors"
 	"io"
 	"os"
 	"sync"
+	"sync/atomic"
 
-	"github.com/elastic/go-concert/ctxtool"
-
-	input "github.com/elastic/beats/v7/filebeat/input/v2"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/libbeat/reader"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 var (
@@ -36,8 +36,10 @@ var (
 
 	// ErrWouldBlock is returned by Read when the file has no data available
 	// right now. Reading is non-blocking: the harvester runner's waker decides
-	// when to retry, so the read path never waits on a backoff.
-	ErrWouldBlock = errors.New("no data available, would block")
+	// when to retry, so the read path never waits on a backoff. It aliases
+	// reader.ErrWouldBlock so stateful readers further down the pipeline (e.g.
+	// multiline) recognise it and keep their buffered state.
+	ErrWouldBlock = reader.ErrWouldBlock
 )
 
 // logFile is a non-blocking reader over a single open file.
@@ -49,9 +51,11 @@ var (
 // end, ErrFileTruncate when the file shrank, or ErrWouldBlock when an active file
 // has nothing to read yet.
 type logFile struct {
-	file      File
-	log       *logp.Logger
-	readerCtx ctxtool.CancelContext
+	file File
+	log  *logp.Logger
+
+	canceler context.Context
+	closed   atomic.Bool
 
 	closeOnEOF bool
 
@@ -62,7 +66,7 @@ type logFile struct {
 // newFileReader creates a new log instance to read log sources
 func newFileReader(
 	log *logp.Logger,
-	canceler input.Canceler,
+	canceler context.Context,
 	f File,
 	closerConfig closerConfig,
 ) (*logFile, error) {
@@ -76,7 +80,7 @@ func newFileReader(
 		log:        log,
 		closeOnEOF: closerConfig.Reader.OnEOF,
 		offset:     offset,
-		readerCtx:  ctxtool.WithCancelContext(ctxtool.FromCanceller(canceler)),
+		canceler:   canceler,
 	}, nil
 }
 
@@ -85,9 +89,9 @@ func newFileReader(
 //   - io.EOF when close_on_eof (or a GZIP file) reaches the end;
 //   - ErrFileTruncate when the file shrank;
 //   - ErrWouldBlock when an active file has no data right now;
-//   - ErrClosed when the reader's context was cancelled.
+//   - ErrClosed when the reader was closed or its canceler cancelled.
 func (f *logFile) Read(buf []byte) (int, error) {
-	if f.readerCtx.Err() != nil {
+	if f.closed.Load() || f.canceler.Err() != nil {
 		return 0, ErrClosed
 	}
 
@@ -184,7 +188,7 @@ func (f *logFile) handleEOF() error {
 // Close cancels the reader. It does NOT close the underlying file handle, which
 // is owned by the harvester session.
 func (f *logFile) Close() error {
-	f.readerCtx.Cancel()
+	f.closed.Store(true)
 	f.log.Debugf("Closed reader. Path='%s'", f.file.Name())
 	return nil
 }

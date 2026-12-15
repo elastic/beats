@@ -12,9 +12,9 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider/jamf/internal/jamf"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider/jamf/testjamf"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
 	"github.com/elastic/entcollect"
 	ecjamf "github.com/elastic/entcollect/provider/jamf"
 )
@@ -26,10 +26,6 @@ import (
 // Intentional differences between the two providers (documented here):
 //   - Legacy stores full Computer records in bbolt; minimal-state uses
 //     idset + cursor keys only.
-//   - Legacy IsManaged check has a bug (c.IsManaged != nil should be
-//     == nil) that marks managed devices as Deleted on update;
-//     minimal-state fixes this. First-sync output is unaffected because
-//     all devices take the "not previously seen" path.
 //   - Legacy emits start/end marker events; minimal-state does not.
 //   - event.kind: "asset" only in minimal-state.
 //   - event.action format differs: legacy uses "device-discovered" etc.;

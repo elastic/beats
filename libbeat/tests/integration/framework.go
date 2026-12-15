@@ -46,15 +46,15 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
 	"github.com/elastic/beats/v7/dev-tools/testbin"
 	"github.com/elastic/beats/v7/libbeat/common/proc"
-	"github.com/elastic/elastic-agent-libs/config"
+	"github.com/elastic/beats/v7/pkg/config"
 	"github.com/elastic/go-elasticsearch/v8"
 	"github.com/elastic/mock-es/pkg/api"
 )
@@ -1277,7 +1277,7 @@ func StartMockES(
 	historyCap uint,
 ) (*http.Server, string, *api.APIHandler, *sdkmetric.ManualReader) {
 
-	uid := uuid.Must(uuid.NewV4())
+	uid := uuid.NewV4()
 
 	rdr := sdkmetric.NewManualReader()
 	provider := sdkmetric.NewMeterProvider(

@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
+	conf "github.com/elastic/beats/v7/pkg/config"
 	ucfg "github.com/elastic/go-ucfg"
 )
 
@@ -49,6 +49,28 @@ func TestExtractBrowserMonitorParams(t *testing.T) {
 		require.NoError(t, extracted[0].Unpack(&got))
 		assert.Equal(t, "literal-value", got["subdomain.example.com"])
 		assert.Equal(t, "also-fine", got["plain"])
+	})
+
+	t.Run("extracts dotted params from api monitor", func(t *testing.T) {
+		beatconfig := map[string]any{
+			"heartbeat": map[string]any{
+				"monitors": []any{
+					map[string]any{
+						"type":   "api",
+						"id":     "test-api",
+						"params": map[string]any{"api.key": "x"},
+					},
+				},
+			},
+		}
+
+		extracted, err := extractBrowserMonitorParams(beatconfig)
+		require.NoError(t, err)
+		require.Len(t, extracted, 1)
+
+		var got map[string]any
+		require.NoError(t, extracted[0].Unpack(&got))
+		assert.Equal(t, "x", got["api.key"])
 	})
 
 	t.Run("does not touch non-browser monitors", func(t *testing.T) {
