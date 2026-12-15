@@ -5,6 +5,10 @@
 ### Features and enhancements [beats-9.5.8-features-enhancements]
 
 
+**All**
+
+* Update Go to 1.27.4. Beats now require macOS 13 Ventura or later. [#54943](https://github.com/elastic/beats/pull/54943)
+
 **Filebeat**
 
 * Add JWT authentication to the CEL input. [#55068](https://github.com/elastic/beats/pull/55068) 
