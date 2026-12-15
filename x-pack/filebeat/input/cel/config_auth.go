@@ -467,8 +467,8 @@ func (o *oAuth2Config) Validate() error {
 }
 
 // validateAuthStyle checks that auth_style is a known style and that the
-// provider uses it. The providers that run their own token flow do not make
-// use of it. An unknown provider is reported by Validate.
+// provider uses it. The providers that run their own token flow, and the Azure
+// identity federation token source, do not make use of it. An unknown provider is reported by Validate.
 func (o *oAuth2Config) validateAuthStyle() error {
 	switch o.AuthStyle {
 	case "":
@@ -480,9 +480,12 @@ func (o *oAuth2Config) validateAuthStyle() error {
 	switch o.getProvider() {
 	case oAuth2ProviderBox, oAuth2ProviderGoogle, oAuth2ProviderOkta:
 		return fmt.Errorf("auth_style cannot be used with the %q provider", o.getProvider())
-	default:
-		return nil
+	case oAuth2ProviderAzure:
+		if o.AzureUseCloudConnectors {
+			return errors.New("auth_style cannot be used with azure.use_cloud_connectors")
+		}
 	}
+	return nil
 }
 
 // The styles in which client credentials are sent in a token request.

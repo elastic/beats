@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
 
 // tokenRequest is what a token endpoint saw in one request.
@@ -175,7 +176,7 @@ func TestOAuth2AuthStyle(t *testing.T) {
 // the status of the response.
 func apiStatus(t *testing.T, o *oAuth2Config, url string) (int, error) {
 	t.Helper()
-	cli, err := o.client(t.Context(), http.DefaultClient)
+	cli, err := o.client(t.Context(), http.DefaultClient, logptest.NewTestingLogger(t, ""))
 	if err != nil {
 		return 0, err
 	}
@@ -197,6 +198,7 @@ func TestOAuth2AuthStyleValidate(t *testing.T) {
 		name     string
 		style    string
 		provider oAuth2Provider
+		federate bool
 		wantErr  string
 	}{
 		{name: "unset"},
@@ -206,6 +208,7 @@ func TestOAuth2AuthStyleValidate(t *testing.T) {
 		{name: "unknown_style", style: "in_body", wantErr: `unsupported auth_style "in_body"`},
 		{name: "unknown_provider_is_reported_by_validate", style: "in_params", provider: "foo", wantErr: `unknown provider "foo"`},
 		{name: "azure_provider_allowed", style: "in_params", provider: "azure"},
+		{name: "azure_cloud_connectors_rejected", style: "in_params", provider: "azure", federate: true, wantErr: "auth_style cannot be used with azure.use_cloud_connectors"},
 		{name: "google_provider_rejected", style: "in_params", provider: "google", wantErr: `auth_style cannot be used with the "google" provider`},
 		{name: "box_provider_rejected", style: "in_params", provider: "box", wantErr: `auth_style cannot be used with the "box" provider`},
 		{name: "okta_provider_rejected", style: "in_header", provider: "okta", wantErr: `auth_style cannot be used with the "okta" provider`},
@@ -213,11 +216,12 @@ func TestOAuth2AuthStyleValidate(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			cfg := oAuth2Config{ //nolint:gosec // fake credential in a test
-				AuthStyle:    test.style,
-				Provider:     test.provider,
-				ClientID:     "id",
-				ClientSecret: &secret,
-				TokenURL:     "https://example.com/token",
+				AuthStyle:               test.style,
+				Provider:                test.provider,
+				AzureUseCloudConnectors: test.federate,
+				ClientID:                "id",
+				ClientSecret:            &secret,
+				TokenURL:                "https://example.com/token",
 			}
 			if test.provider == "azure" {
 				cfg.TokenURL = ""

@@ -882,13 +882,13 @@ Set of values that will be sent on each request to the `token_url`. Each param k
 stack: ga 9.7+
 ```
 
-Sets how the client ID and client secret are sent in the request to the `token_url`. It is optional. It applies to the client credentials grant, which the default provider and the `azure` provider use, and to the password grant, which the default provider uses. Setting it with the `box`, `google` or `okta` provider is a configuration error. The values are case-sensitive. These are the values:
+Sets how the client ID and client secret are sent in the request to the `token_url`. It is optional. Can be set for the default and `azure` providers. Setting it with the `box`, `google`, or `okta` provider, or with `azure.use_cloud_connectors`, is a configuration error. The values are case-sensitive. Valid values are:
 
 - `in_header`: The client ID and client secret are sent in an HTTP Basic `Authorization` header.
 - `in_params`: The client ID and client secret are sent in the request body, with the other parameters.
 - `auto_detect`: The input tries `in_header` first. If that request fails, it tries `in_params`, and it keeps using the style that worked until the input restarts. This is the default.
 
-A server that does not accept credentials in the header therefore sees one failed request each time the input starts. Set `in_params` to avoid it.
+With `auto_detect`, a token server that rejects credentials in the header receives one failed request each time the input starts. To avoid this, set `in_params`.
 
 ```yaml
 - type: cel
