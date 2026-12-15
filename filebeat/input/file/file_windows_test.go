@@ -260,14 +260,15 @@ func shortPathName(t *testing.T, path string) string {
 	p, err := windows.UTF16PtrFromString(path)
 	require.NoError(t, err, "must convert %q to UTF16", path)
 
-	buf := make([]uint16, len(path)+1)
+	size := uint32(windows.MAX_PATH)
 	for {
-		n, err := windows.GetShortPathName(p, &buf[0], uint32(len(buf)))
+		buf := make([]uint16, size)
+		n, err := windows.GetShortPathName(p, &buf[0], size)
 		require.NoError(t, err, "GetShortPathName(%q) must succeed", path)
-		if n < uint32(len(buf)) {
+		if n < size {
 			return windows.UTF16ToString(buf[:n])
 		}
-		buf = make([]uint16, n)
+		size = n
 	}
 }
 
