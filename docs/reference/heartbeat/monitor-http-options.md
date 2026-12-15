@@ -189,6 +189,10 @@ Set `response.include_body` to one of the options listed below.
 
 ### `include_body_max_bytes`
 
+```{applies_to}
+stack: ga 9.5+
+```
+
 Set `response.include_body_max_bytes` to control the maximum size of the stored body contents. Defaults to 2048 bytes.
 
 ### `check` [monitor-http-check]
