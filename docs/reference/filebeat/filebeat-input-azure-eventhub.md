@@ -161,7 +161,7 @@ stack: ga 9.5+
 
 Use workload identity federation with processor v2 to read Event Hubs and write Blob checkpoints from Kubernetes, including clusters outside Azure, without client secrets or connection strings.
 
-Workload identity federation is available starting with {{filebeat}} 9.5.8 in the 9.5 series and 9.6.1 in the 9.6 series. It is also available in 9.7 and later, and starting with 8.19.27 in the 8.19 series.
+Workload identity federation is available starting in {{filebeat}} 9.5.8, 9.6.1, and 8.19.27.
 
 Before starting {{filebeat}}:
 
@@ -313,7 +313,7 @@ The name of the storage account. Required.
 
 ### `storage_account_key` [_storage_account_key]
 
-Required with `processor_version: v1` to authenticate to Azure Blob Storage. With processor v2 and `auth_type: connection_string`, set [`storage_account_connection_string`](#_storage_account_connection_string) directly. For backward compatibility, {{filebeat}} can build that connection string from `storage_account` and `storage_account_key` when you omit it.
+Required with `processor_version: v1` to authenticate to Azure Blob Storage. With processor v2, `storage_account_key` is deprecated. With processor v2 and `auth_type: connection_string`, set [`storage_account_connection_string`](#_storage_account_connection_string) directly. For backward compatibility, {{filebeat}} can build that connection string from `storage_account` and `storage_account_key` when you omit it.
 
 Omit `storage_account_key` when using processor v2 with [credential-based authentication](#_authentication).
 
