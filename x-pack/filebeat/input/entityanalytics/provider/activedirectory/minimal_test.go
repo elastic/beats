@@ -27,7 +27,7 @@ import (
 //     values; the returned sync intervals must match, confirming that at
 //     least the duration fields are wired through end-to-end.
 func TestMinimalConfigRoundTrip(t *testing.T) {
-	const wantFields = 15 // includes TLS which is json:"-" but still a struct field
+	const wantFields = 16 // includes TLS which is json:"-" but still a struct field
 	if got := reflect.TypeFor[ecad.Config]().NumField(); got != wantFields {
 		t.Fatalf("ecad.Config has %d exported fields, want %d; "+
 			"update localConf inside minimalProvider and this test", got, wantFields)
@@ -37,20 +37,21 @@ func TestMinimalConfigRoundTrip(t *testing.T) {
 	wantUpdate := 30 * time.Minute
 
 	cfg := config.MustNewConfigFrom(map[string]any{
-		"ad_url":               "ldap://dc.example.com",
-		"ad_base_dn":           "DC=example,DC=com",
-		"ad_user":              "cn=admin,dc=example,dc=com",
-		"ad_password":          "secret",
-		"dataset":              "users",
-		"user_query":           "(&(objectCategory=person))",
-		"device_query":         "(&(objectClass=computer))",
-		"include_empty_groups": true,
-		"user_attributes":      []string{"cn", "mail"},
-		"group_attributes":     []string{"cn"},
-		"ad_paging_size":       500,
-		"idset_shards":         32,
-		"sync_interval":        wantSync.String(),
-		"update_interval":      wantUpdate.String(),
+		"ad_url":                     "ldap://dc.example.com",
+		"ad_base_dn":                 "DC=example,DC=com",
+		"ad_user":                    "cn=admin,dc=example,dc=com",
+		"ad_password":                "secret",
+		"dataset":                    "users",
+		"user_query":                 "(&(objectCategory=person))",
+		"device_query":               "(&(objectClass=computer))",
+		"include_empty_groups":       true,
+		"user_attributes":            []string{"cn", "mail"},
+		"group_attributes":           []string{"cn"},
+		"preserve_group_member_list": true,
+		"ad_paging_size":             500,
+		"idset_shards":               32,
+		"sync_interval":              wantSync.String(),
+		"update_interval":            wantUpdate.String(),
 	})
 
 	ms, err := minimalProvider(cfg, nil)
