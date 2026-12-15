@@ -11,8 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud"
-
 	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/x-pack/libbeat/common/identityfederation"
 )
@@ -163,11 +161,10 @@ func (conf *Config) Validate() error {
 			return err
 		}
 		// An explicit active_directory_endpoint skips the lookup above, so check the cloud of the resource calls too.
-		if base, _ := baseCloud(conf.ResourceManagerEndpoint); base.ActiveDirectoryAuthorityHost != cloud.AzurePublic.ActiveDirectoryAuthorityHost {
-			return fmt.Errorf("identity federation supports only the Azure public cloud, and %s is a sovereign cloud resource manager endpoint", conf.ResourceManagerEndpoint)
-		}
-		if err := identityfederation.AzureCheckPublicCloudResource(conf.ResourceManagerAudience); err != nil {
-			return err
+		for _, r := range []string{conf.ResourceManagerEndpoint, conf.ResourceManagerAudience} {
+			if err := identityfederation.AzureCheckPublicCloudResource(r); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

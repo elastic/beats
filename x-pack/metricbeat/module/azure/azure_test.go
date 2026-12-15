@@ -154,12 +154,17 @@ func TestConfigUnpackUseCloudConnectorsCloud(t *testing.T) {
 		{
 			name:    "rejects the US Government cloud with the public Entra endpoint",
 			values:  map[string]any{"use_cloud_connectors": true, "resource_manager_endpoint": "https://management.usgovcloudapi.net/", "active_directory_endpoint": "https://login.microsoftonline.com/"},
-			wantErr: "https://management.usgovcloudapi.net/ is a sovereign cloud resource manager endpoint",
+			wantErr: "management.usgovcloudapi.net is a sovereign cloud resource",
 		},
 		{
 			name:    "rejects the China cloud with the public Entra endpoint",
 			values:  map[string]any{"use_cloud_connectors": true, "resource_manager_endpoint": "https://management.chinacloudapi.cn/", "active_directory_endpoint": "https://login.microsoftonline.com/"},
-			wantErr: "https://management.chinacloudapi.cn/ is a sovereign cloud resource manager endpoint",
+			wantErr: "management.chinacloudapi.cn is a sovereign cloud resource",
+		},
+		{
+			name:    "rejects a mixed-case US Government resource manager endpoint with the public Entra endpoint",
+			values:  map[string]any{"use_cloud_connectors": true, "resource_manager_endpoint": "https://Management.USGovCloudAPI.net/", "active_directory_endpoint": "https://login.microsoftonline.com/"},
+			wantErr: "management.usgovcloudapi.net is a sovereign cloud resource",
 		},
 		{
 			name:    "rejects a US Government resource manager audience",
