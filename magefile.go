@@ -141,9 +141,9 @@ func PackageBeatDashboards() error {
 	return devtools.PackageZip(spec.Evaluate())
 }
 
-// Fmt formats code and adds license headers.
+// Fmt formats Go code and adds license headers.
 func Fmt() {
-	mg.Deps(devtools.GoImports, devtools.PythonAutopep8)
+	mg.Deps(devtools.GoImports)
 	mg.Deps(AddLicenseHeaders)
 }
 
