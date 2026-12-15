@@ -382,7 +382,7 @@ Switching from v1 to v2 changes the checkpoint storage layout. Existing v1 check
 
 Sets where processor v2 starts reading each partition without a saved checkpoint. With `earliest` (the default), the processor starts at the oldest retained event. With `latest`, it waits for new events. Partitions with saved checkpoints resume from their checkpoints.
 
-{applies_to}`stack: ga 9.7` To replay from a specific time, set `processor_start_position` to a quoted RFC 3339 timestamp, such as `"2026-01-15T19:00:00Z"`. The processor reads retained events that Event Hubs enqueued at or after that time. The value sets the starting point and the processor continues to read new events as they arrive.
+{applies_to}`stack: ga 9.7` To replay from a specific time, set `processor_start_position` to a quoted RFC 3339 timestamp. Include `Z` for UTC or a numeric offset, for example `"2026-01-15T19:00:00Z"` or `"2026-01-15T20:00:00+01:00"`. The processor reads retained events that Event Hubs enqueued at or after that time. The value sets the starting point and the processor continues to read new events as they arrive.
 
 ### `storage_account_connection_string` [_storage_account_connection_string]
 
