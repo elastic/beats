@@ -404,6 +404,7 @@ func TestBuildEvent(t *testing.T) {
 		e.Info.Group = "staff"
 		e.Info.SetUID = true
 		e.Info.Origin = []string{"google.com"}
+		e.Info.SELinux = "system_u:object_r:bin_t:s0"
 
 		fields := buildMetricbeatEvent(e, false).MetricSetFields
 		assert.Equal(t, testEventTime, e.Timestamp)
@@ -431,6 +432,8 @@ func TestBuildEvent(t *testing.T) {
 		assertHasKey(t, fields, "file.setuid")
 		assertHasKey(t, fields, "file.setgid")
 		assertHasKey(t, fields, "file.origin")
+		// A dotted lookup only resolves if file.selinux is an object.
+		assertHasKey(t, fields, "file.selinux.domain")
 		if runtime.GOOS != "windows" {
 			assertHasKey(t, fields, "file.gid")
 			assertHasKey(t, fields, "file.mode")
@@ -555,6 +558,45 @@ func assertHasKey(t testing.TB, m mapstr.M, key string) bool {
 		return false
 	}
 	return true
+}
+
+func TestSELinuxFields(t *testing.T) {
+	tests := []struct {
+		label string
+		want  mapstr.M
+	}{
+		{
+			label: "system_u:object_r:bin_t:s0",
+			want:  mapstr.M{"user": "system_u", "role": "object_r", "domain": "bin_t", "level": "s0"},
+		},
+		{
+			label: "system_u:object_r:bin_t:s0:c12,c34",
+			want:  mapstr.M{"user": "system_u", "role": "object_r", "domain": "bin_t", "level": "s0", "category": "c12,c34"},
+		},
+		{
+			label: "unconfined_u:object_r:user_home_t:s0-s0:c0.c1023",
+			want:  mapstr.M{"user": "unconfined_u", "role": "object_r", "domain": "user_home_t", "level": "s0-s0", "category": "c0.c1023"},
+		},
+		{
+			// A label with categories at both ends of an MLS range splits into
+			// more than five parts, so the upper sensitivity ends up in the
+			// category. The auditd module splits these the same way.
+			label: "system_u:object_r:bin_t:s0:c1,c2-s15:c1.c1023",
+			want:  mapstr.M{"user": "system_u", "role": "object_r", "domain": "bin_t", "level": "s0", "category": "c1,c2-s15:c1.c1023"},
+		},
+		{
+			label: "system_u:object_r:bin_t",
+			want:  mapstr.M{"user": "system_u", "role": "object_r", "domain": "bin_t"},
+		},
+		{
+			label: "",
+			want:  nil,
+		},
+	}
+	for _, test := range tests {
+		got := selinuxFields(test.label)
+		assert.Equal(t, test.want, got, "selinuxFields(%q)", test.label)
+	}
 }
 
 func TestACLText(t *testing.T) {

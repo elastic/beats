@@ -24,9 +24,9 @@ type Token struct {
 	Expires time.Time `json:"expires"`
 }
 
-// IsValidFor return whether the token is valid up until a time grace in the past.
+// IsValidFor returns whether the token is valid for at least grace from now.
 func (t Token) IsValidFor(grace time.Duration) bool {
-	return t.Token != "" && !t.Expires.IsZero() && t.Expires.After(time.Now().Add(-grace))
+	return t.Token != "" && !t.Expires.IsZero() && t.Expires.After(time.Now().Add(grace))
 }
 
 func (t Token) String() string {
@@ -59,8 +59,12 @@ func GetToken(ctx context.Context, cli *http.Client, tenant, username, password 
 	defer resp.Body.Close()
 
 	var body bytes.Buffer
-	n, err := io.Copy(&body, resp.Body)
-	if n == 0 || err != nil {
+	_, err = io.Copy(&body, resp.Body)
+	if err != nil {
+		return Token{}, err
+	}
+	err = statusError(resp.Status, resp.StatusCode, body.Bytes())
+	if err != nil {
 		return Token{}, err
 	}
 
@@ -246,8 +250,12 @@ func getDetails[E entity](ctx context.Context, cli *http.Client, u *url.URL, tok
 	defer resp.Body.Close()
 
 	var body bytes.Buffer
-	n, err := io.Copy(&body, resp.Body)
-	if n == 0 || err != nil {
+	_, err = io.Copy(&body, resp.Body)
+	if err != nil {
+		return r, err
+	}
+	err = statusError(resp.Status, resp.StatusCode, body.Bytes())
+	if err != nil {
 		return r, err
 	}
 
@@ -269,6 +277,31 @@ func getDetails[E entity](ctx context.Context, cli *http.Client, u *url.URL, tok
 	default:
 		panic("unreachable")
 	}
+}
+
+// statusError returns an error for a response with the given status, status
+// code and body unless it is a 200 (OK) response with a body; the Jamf API
+// endpoints the provider uses answer a successful request with 200. The
+// error for a failed response wraps the Jamf API error in body if there is
+// one, and otherwise includes the start of body. A successful response's
+// body is not included, because it may hold user details.
+func statusError(status string, code int, body []byte) error {
+	switch {
+	case len(body) == 0:
+		return fmt.Errorf("%s: empty response body", status)
+	case code == http.StatusOK:
+		return nil
+	}
+	var e Error
+	if json.Unmarshal(body, &e) == nil && e.Status != 0 {
+		return fmt.Errorf("%s: %w", status, &e)
+	}
+	const maxBody = 256
+	if len(body) > maxBody {
+		// Drop invalid UTF-8, including a character split by the cut.
+		return fmt.Errorf("%s: %s (truncated)", status, strings.ToValidUTF8(string(body[:maxBody]), ""))
+	}
+	return fmt.Errorf("%s: %s", status, strings.ToValidUTF8(string(body), ""))
 }
 
 func recoverError(msg []byte) error {
