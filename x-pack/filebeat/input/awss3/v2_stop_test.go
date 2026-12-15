@@ -160,10 +160,16 @@ func TestInputV2_processSQSMessage_StopReturnsMessageWithoutACKs(t *testing.T) {
 		t.Fatal("a message stopped mid-object must be returned at once, without waiting for its ACKs")
 	}
 
-	// The output still ACKs the stopped message's events, one batch each.
-	// None of those ACKs may block: they run on the queue's ACK loop.
+	// processSQSMessage has returned and closed its ACK handler. The output
+	// still ACKs the stopped message's events, one batch each. More events
+	// were published than ackChan holds, so if they were left out of the
+	// handler's count the ACKs block (see manyLines).
 	require.Greater(t, pipeline.held(), ackChanSize)
-	pipeline.ackEach(t)
+	select {
+	case <-pipeline.releaseACKs():
+	case <-time.After(5 * time.Second):
+		t.Fatal("ACKs for a stopped message blocked after its ACK handler closed; the queue's ACK loop would stall")
+	}
 }
 
 func TestPollingDiscoveryV2_worker_StopDoesNotRecordObject(t *testing.T) {
@@ -202,17 +208,32 @@ func TestPollingDiscoveryV2_worker_StopDoesNotRecordObject(t *testing.T) {
 	pipeline := &heldACKPipeline{}
 	p.worker(ctx, pipeline, work, cancel)
 
-	// The output still ACKs the object's events after the worker closed its
-	// ACK handler. None of those ACKs may block, and they must not record
-	// the object.
+	// The worker has returned and closed its ACK handler. The output still
+	// ACKs the stopped object's events, one batch each. More events were
+	// published than ackChan holds, so if they were left out of the handler's
+	// count the ACKs block (see manyLines).
 	require.Greater(t, pipeline.held(), ackChanSize)
-	pipeline.ackEach(t)
+	select {
+	case <-pipeline.releaseACKs():
+	case <-time.After(5 * time.Second):
+		t.Fatal("ACKs for a stopped object blocked after its ACK handler closed; the queue's ACK loop would stall")
+	}
+
+	// Those ACKs must not record the object.
 	assert.Never(t, func() bool { return reg.IsProcessed(st.ID()) }, 500*time.Millisecond, 10*time.Millisecond,
 		"an object being read when the input stopped must not be recorded, so the next poll reads it again")
 }
 
 // manyLines is an object with more events than awsACKHandler's ACK channel
 // holds, so ACKs that nobody reads would block.
+//
+// The ACK tests below check one failure. A worker publishes events, then
+// leaves them out of its awsACKHandler's count (acks.Add) and returns. Its
+// deferred acks.Close ends the handler's run loop once nothing it counts is
+// pending, so nothing reads ackChan any more. The output still ACKs the
+// events: the first ackChanSize ACKs fill the channel and the next one blocks
+// forever. In a Beat that ACK runs on the queue's single ACK loop, so every
+// input stalls.
 var manyLines = strings.Repeat("line\n", 2*ackChanSize)
 
 // heldACKPipeline hands out clients that accept every event and hold its ACK
@@ -240,11 +261,11 @@ func (p *heldACKPipeline) held() int {
 	return len(p.listeners)
 }
 
-// ackEach ACKs every held event in a batch of its own, as an output with a
-// bulk_max_size of 1 would. It fails the test if an ACK blocks: ACK callbacks
-// run on the queue's single ACK loop, so a blocked one stalls every input.
-func (p *heldACKPipeline) ackEach(t *testing.T) {
-	t.Helper()
+// releaseACKs ACKs every held event in a batch of its own, as an output with
+// a bulk_max_size of 1 would, and closes the returned channel once every ACK
+// was delivered. The ACKs are sent from a goroutine so a test can detect one
+// that blocks: in a Beat they run on the queue's single ACK loop.
+func (p *heldACKPipeline) releaseACKs() <-chan struct{} {
 	p.mu.Lock()
 	listeners := p.listeners
 	p.listeners = nil
@@ -257,11 +278,7 @@ func (p *heldACKPipeline) ackEach(t *testing.T) {
 			l.ACKEvents(1)
 		}
 	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("ACKs for the stopped work blocked; the queue's ACK loop would stall")
-	}
+	return done
 }
 
 type heldACKClient struct {
@@ -328,8 +345,18 @@ func TestPollingDiscoveryV2_worker_DownloadFailureMidObjectKeepsACKsFlowing(t *t
 	pipeline := &heldACKPipeline{}
 	p.worker(ctx, pipeline, work, cancel)
 
+	// The worker has returned and closed its ACK handler. The output still
+	// ACKs the events published before the read failed, one batch each. If
+	// they were left out of the handler's count the ACKs block (see
+	// manyLines). That only shows up with more events than ackChan holds, so
+	// check the reader did publish them before it failed: otherwise this test
+	// would pass without testing anything.
 	require.Greater(t, pipeline.held(), ackChanSize, "events must be published before the read fails")
-	pipeline.ackEach(t)
+	select {
+	case <-pipeline.releaseACKs():
+	case <-time.After(5 * time.Second):
+		t.Fatal("ACKs for an object whose download failed blocked after its ACK handler closed; the queue's ACK loop would stall")
+	}
 }
 
 func TestSQSDiscoveryV2_FinalizeAfterStopStillBacksUp(t *testing.T) {
