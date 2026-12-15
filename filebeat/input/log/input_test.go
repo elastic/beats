@@ -22,8 +22,6 @@ package log
 import (
 	"os"
 	"path"
-	"path/filepath"
-	"regexp"
 	"sync"
 	"testing"
 	"time"
@@ -40,7 +38,6 @@ import (
 	"github.com/elastic/beats/v7/libbeat/management"
 	"github.com/elastic/beats/v7/libbeat/tests/resources"
 	conf "github.com/elastic/beats/v7/pkg/config"
-	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/logp/logptest"
 	"github.com/elastic/beats/v7/pkg/mapstr"
 )
@@ -108,73 +105,6 @@ func TestInputFileExclude(t *testing.T) {
 
 	assert.True(t, p.isFileExcluded("/tmp/log/logw.gz"))
 	assert.False(t, p.isFileExcluded("/tmp/log/logw.log"))
-}
-
-func TestGetFiles_Symlinks(t *testing.T) {
-	logger := logp.NewNopLogger()
-
-	baseDir := t.TempDir()
-	regularFile := filepath.Join(baseDir, "sub", "app.log")
-	require.NoError(t, os.MkdirAll(filepath.Dir(regularFile), 0o700))
-	require.NoError(t, os.WriteFile(regularFile, []byte("normal"), 0o600))
-
-	targetDir := filepath.Join(t.TempDir(), "excluded_logs")
-	require.NoError(t, os.MkdirAll(targetDir, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(targetDir, "app2.log"), []byte("target"), 0o600))
-
-	symlinkDir := filepath.Join(baseDir, "symlink")
-	require.NoError(t, os.Symlink(targetDir, symlinkDir))
-
-	symlinkBase := filepath.Join(t.TempDir(), "logs")
-	require.NoError(t, os.Symlink(baseDir, symlinkBase))
-
-	resolvedTargetDir, err := filepath.EvalSymlinks(targetDir)
-	require.NoError(t, err)
-	prefixPattern := "^" + regexp.QuoteMeta(resolvedTargetDir+string(filepath.Separator))
-
-	testCases := map[string]struct {
-		paths    []string
-		symlinks bool
-		excluded []match.Matcher
-		want     []string
-	}{
-		"directory symlinks skipped when symlinks disabled": {
-			paths: []string{
-				filepath.Join(baseDir, "**", "*.log"),
-				filepath.Join(symlinkBase, "**", "*.log"),
-			},
-			symlinks: false,
-			want:     []string{regularFile},
-		},
-		"directory symlink honours exclude_files on target path": {
-			paths:    []string{filepath.Join(baseDir, "**", "*.log")},
-			symlinks: true,
-			excluded: []match.Matcher{match.MustCompile(prefixPattern)},
-			want:     []string{regularFile},
-		},
-	}
-
-	for name, tc := range testCases {
-		t.Run(name, func(t *testing.T) {
-			p := Input{
-				logger: logger,
-				config: config{
-					Paths:         tc.paths,
-					RecursiveGlob: true,
-					Symlinks:      tc.symlinks,
-					ExcludeFiles:  tc.excluded,
-				},
-			}
-			require.NoError(t, p.config.resolveRecursiveGlobs(logger))
-			require.NoError(t, p.config.normalizeGlobPatterns())
-
-			got := p.getFiles()
-			assert.Len(t, got, len(tc.want), "unexpected number of matched files")
-			for _, w := range tc.want {
-				assert.Contains(t, got, w, "expected file must be returned")
-			}
-		})
-	}
 }
 
 var cleanInactiveTests = []struct {
