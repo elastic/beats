@@ -321,18 +321,7 @@ func (in *eventHubInputV2) run(ctx context.Context) error {
 
 // createProcessorOptions creates the processor options using the input configuration.
 func createProcessorOptions(config azureInputConfig) *azeventhubs.ProcessorOptions {
-
-	// Start position offers multiple options:
-	//
-	// - Offset
-	// - SequenceNumber
-	// - EnqueuedTime
-	//
-	// As of now, we only support Earliest and Latest.
-	//
-	// The processor uses the default start position for
-	// all partitions if there is no checkpoint information
-	// available from the storage account container.
+	// The SDK applies the default start position only to partitions without a checkpoint.
 	defaultStartPosition := azeventhubs.StartPosition{}
 
 	switch config.ProcessorStartPosition {
@@ -340,6 +329,13 @@ func createProcessorOptions(config azureInputConfig) *azeventhubs.ProcessorOptio
 		defaultStartPosition.Earliest = new(true)
 	case startPositionLatest:
 		defaultStartPosition.Latest = new(true)
+	default:
+		if startTime := config.processorStartTime; startTime != nil {
+			defaultStartPosition.EnqueuedTime = startTime
+			// The SDK truncates the timestamp to milliseconds when building the filter.
+			// Exclude that millisecond if it falls before the configured timestamp.
+			defaultStartPosition.Inclusive = startTime.Equal(startTime.Truncate(time.Millisecond))
+		}
 	}
 
 	return &azeventhubs.ProcessorOptions{
