@@ -158,10 +158,12 @@ func (op *objectProcessorV2) ProcessObject(ctx context.Context, log *logp.Logger
 		}
 	}
 
-	// A pipeline client stops accepting events when the input is cancelled,
-	// and Publish cannot say so. An object read to its end after the
-	// cancellation may therefore not have been published to its end: it was
-	// cancelled, not processed.
+	// An object read to its end after the input stopped is cancelled, not
+	// processed. On a plain input stop every event published here is still
+	// accepted and ACKed. But when the Beat shuts down, its queue closes and
+	// drops events without Publish saying so, so reaching the end of the
+	// object does not prove every event was published. Treating it as
+	// cancelled means it is read again rather than possibly lost.
 	if err := ctx.Err(); err != nil {
 		return eventCount, err
 	}

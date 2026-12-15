@@ -151,10 +151,14 @@ func (r sqsResultV2) Done() {
 	procErr := r.err
 	if errors.Is(procErr, context.Canceled) {
 		// The input stopped while processing the message. That says nothing
-		// about the message, so it must not count towards max_receive_count,
-		// which would delete it as a poison pill. Make it visible again now
-		// rather than after the visibility timeout, so the next receiver
-		// takes it over at once.
+		// about the message, so a stop does not delete it, even at
+		// max_receive_count. Make it visible again now rather than after the
+		// visibility timeout, so the next receiver takes it over at once.
+		//
+		// SQS still raises ApproximateReceiveCount on every receive, so a
+		// stopped attempt uses one up, here and in any redrive policy. A
+		// message that keeps being stopped can reach the limit, and then one
+		// real failure deletes it with no retry.
 		if err := d.sqs.ChangeMessageVisibility(context.Background(), r.msg, 0); err != nil {
 			d.log.Warnw("Failed to return SQS message after the input stopped; it returns after the visibility timeout.", "error", err)
 		}
@@ -229,7 +233,10 @@ func (d *sqsDiscoveryV2) processNotifications(ctx context.Context, log *logp.Log
 		}
 		if n > 0 {
 			finalizers = append(finalizers, func() error {
-				return d.processor.Finalize(ctx, d.s3Move, evt)
+				// Finalizers run after the events were ACKed and the
+				// message deleted, which can be after the input stopped.
+				// The backup must still happen then.
+				return d.processor.Finalize(context.WithoutCancel(ctx), d.s3Move, evt)
 			})
 		}
 	}
