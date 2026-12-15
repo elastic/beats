@@ -3,6 +3,93 @@
 :issue: https://github.com/elastic/beats/issues/
 :pull: https://github.com/elastic/beats/pull/
 
+// begin 8.19.27 relnotes
+
+[[release-notes-8.19.27]]
+== Beats version 8.19.27
+
+https://github.com/elastic/beats/compare/v8.19.26\...v8.19.27[View commits]
+
+[discrete]
+[[security-updates-8.19.27]]
+=== Security updates
+
+**Filebeat**
+
+* Update `github.com/google/cel-go` to v0.29.2 to address CVE-2026-83530. https://github.com/elastic/beats/pull/55162[#55162]
+
+**Libbeat**
+
+* Redact list values under sensitive keys, such as `tokens`, in diagnostics. https://github.com/elastic/beats/pull/54831[#54831]
+
+[discrete]
+[[upgrades-8.19.27]]
+=== Upgrades
+
+**All**
+
+* Update Go to 1.27.4. Beats now require macOS 13 Ventura or later. https://github.com/elastic/beats/pull/54741[#54741]
+
+[discrete]
+[[bug-fixes-8.19.27]]
+=== Bug fixes
+
+**All**
+
+* Ensure sensitive header values are correctly redacted when present as key/value pairs. https://github.com/elastic/beats/pull/55114[#55114]
+
+**Auditbeat**
+
+* Restore the executable import file parser fields that don't use MD5 in FIPS builds of the `file_integrity` module. https://github.com/elastic/beats/pull/54711[#54711]
+* Fix `go_imports_names_var_entropy` not being populated when requested in `file_integrity` `file_parsers`. https://github.com/elastic/beats/pull/54711[#54711]
+* Fix `go_stripped` not being populated for non-Go executables when Go symbol fields are also requested. https://github.com/elastic/beats/pull/54711[#54711]
+* Fix the `file_integrity` reference configuration and docs for FIPS builds, where setting `hash_types` to `sha1` stopped the module from starting. https://github.com/elastic/beats/pull/54710[#54710]
+* Fix the executable file parsers for Windows executables built with Go 1.26 or later, which caused a panic when `go_stripped` was requested. https://github.com/elastic/beats/pull/54711[#54711]
+* Emit `file.selinux` from the `file_integrity` module as an object so events for labeled files are indexed. https://github.com/elastic/beats/pull/55106[#55106] https://github.com/elastic/beats/issues/55105[#55105]
+
+**Filebeat**
+
+* Fix Filebeat Kafka input panic when `expand_event_list_from_field` yields no events. https://github.com/elastic/beats/pull/54902[#54902] https://github.com/elastic/beats/issues/36684[#36684]
+* Fix the Azure Event Hub input dropping AMQP-over-WebSocket connections when the operation that opened them ends. https://github.com/elastic/beats/pull/54976[#54976]
+* Fail an entity analytics input that shares its ID instead of hanging on the state file. https://github.com/elastic/beats/pull/54984[#54984] https://github.com/elastic/beats/issues/54434[#54434]
+* Reject Active Directory `ssl` settings with an `ldap://` URL instead of ignoring them. https://github.com/elastic/beats/pull/54988[#54988] https://github.com/elastic/beats/issues/54441[#54441]
+* Drop non-IP values, such as the "+N more not shown" truncation marker, from `dns.resolved_ip` and `related.ip` in the Fortinet firewall fileset. https://github.com/elastic/beats/pull/55046[#55046]
+
+**Heartbeat**
+
+* Fix the Heartbeat `BEAT_SETUID_AS` errors to report the requested user name on lookup failure and the GID on GID parse failure. https://github.com/elastic/beats/pull/54957[#54957]
+
+**Libbeat**
+
+* Apply the `dns` processor `success_cache` and `failure_cache` settings, which were silently ignored. Invalid cache settings now fail to load instead of falling back to the defaults. https://github.com/elastic/beats/pull/53857[#53857] https://github.com/elastic/beats/issues/42570[#42570]
+
+**Metricbeat**
+
+* Redact credentials from the `oracle` module's host parsing errors. https://github.com/elastic/beats/pull/54523[#54523]
+* Fix Windows CPU counting when the process affinity mask is set. https://github.com/elastic/beats/pull/55010[#55010]
+* Fix IIS `application_pool` metrics missing on non-English Windows. https://github.com/elastic/beats/pull/54893[#54893]
+
+**Osquerybeat**
+
+* Fix a table in both `disable_tables` and `enable_tables` staying disabled in Osquerybeat. https://github.com/elastic/beats/pull/54932[#54932]
+* Fix Osquerybeat failing with exit status 78 when installed under a path that contains spaces. https://github.com/elastic/beats/pull/55033[#55033] https://github.com/elastic/beats/issues/54999[#54999]
+
+**Packetbeat**
+
+* Limit nesting depth in the Packetbeat Thrift parser. https://github.com/elastic/beats/pull/54937[#54937]
+* Limit array nesting depth in the Packetbeat Redis parser. https://github.com/elastic/beats/pull/54936[#54936]
+
+**Winlogbeat**
+
+* Fix the value of Sysmon registry QWORD data in the Winlogbeat `sysmon` module. https://github.com/elastic/beats/pull/54951[#54951]
+
+**Winlogbeat, Filebeat**
+
+* Log stale bookmark recovery and reduce recovery delays in the Windows event log reader. https://github.com/elastic/beats/pull/55050[#55050] https://github.com/elastic/beats/issues/53655[#53655]
+* Keep the reduced batch size after an `RPC_S_INVALID_BOUND` error in the default Windows event log reader. https://github.com/elastic/beats/pull/55107[#55107] https://github.com/elastic/beats/issues/53655[#53655]
+
+// end 8.19.27 relnotes
+
 // begin 8.19.26 relnotes
 
 [[release-notes-8.19.26]]
