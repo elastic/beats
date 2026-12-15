@@ -114,6 +114,44 @@ func TestHarvestSession_Poll(t *testing.T) {
 		require.True(t, s.pendingDelete, "the session should be flagged for deletion")
 	})
 
+	t.Run("a slice cut by its budget resumes unless the file went inactive", func(t *testing.T) {
+		tests := []struct {
+			name          string
+			idleFor       time.Duration
+			gzip          bool
+			deleteEnabled bool
+			want          loginp.PollResult
+			wantDelete    bool
+		}{
+			{name: "active", want: loginp.PollResume},
+			{name: "inactive", idleFor: time.Hour, want: loginp.PollClose},
+			{
+				name:          "inactive with delete enabled",
+				idleFor:       time.Hour,
+				deleteEnabled: true,
+				want:          loginp.PollResume,
+				wantDelete:    true,
+			},
+			{name: "inactive GZIP resumes to EOF", idleFor: time.Hour, gzip: true, want: loginp.PollResume},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				closer := closerConfig{OnStateChange: stateChangeCloserConfig{Inactive: time.Minute}}
+				s := newPollSession(t, closer, "hello\n")
+				// The read-ahead reached EOF, but a publish blocked past the
+				// budget before the line was published.
+				s.state.Offset = 0
+				s.budgetCut = true
+				s.lastData = time.Now().Add(-tc.idleFor)
+				s.src.desc.GZIP = tc.gzip
+				s.inp.deleterConfig.Enabled = tc.deleteEnabled
+
+				assert.Equal(t, tc.want, s.Poll(), "Poll result")
+				assert.Equal(t, tc.wantDelete, s.pendingDelete, "session flagged for deletion")
+			})
+		}
+	})
+
 	t.Run("stat reporting not-exist closes when close.removed", func(t *testing.T) {
 		s := newPollSession(t, closerConfig{OnStateChange: stateChangeCloserConfig{Removed: true}}, "x\n")
 		s.file = &fakeFile{statErr: os.ErrNotExist}
