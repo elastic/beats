@@ -5,12 +5,8 @@
 package entityanalytics
 
 import (
-<<<<<<< HEAD
-=======
 	"encoding/json"
-	"errors"
 	"fmt"
->>>>>>> ca4b531 (x-pack/filebeat/input/entityanalytics: bump entcollect for deletion guards, retries and AD fixes (#55147))
 	"net"
 	"strings"
 	"testing"
