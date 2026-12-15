@@ -90,6 +90,7 @@ func (p *ProjectSource) Fetch() error {
 		// set up npm project and ensure synthetics is installed
 		err = setupProjectDir(p.Workdir())
 		if err != nil {
+			p.Close()
 			return fmt.Errorf("setting up project dir failed: %w", err)
 		}
 	}
@@ -153,16 +154,30 @@ func setupProjectDir(workdir string) error {
 		return fmt.Errorf("failed assigning default mode %s to package.json: %w", defaultMod, err)
 	}
 
-	// setup the project linking to the global synthetics library
-	return runSimpleCommand(
+	// npm can change the permissions of executable link targets during install.
+	// The bundled CLI can be on a read-only filesystem.
+	err = runSimpleCommand(
 		exec.Command(
 			"npm", "install",
+			"--no-bin-links",
 			"--no-audit",           // Prevent audit checks that require internet
 			"--no-update-notifier", // Prevent update checks that require internet
 			"--no-fund",            // No need for package funding messages here
 			"--package-lock=false", // no need to write package lock here
 			"--progress=false",     // no need to display progress
 		), workdir)
+	if err != nil {
+		return err
+	}
+
+	binDir := filepath.Join(workdir, "node_modules", ".bin")
+	if err := os.MkdirAll(binDir, 0755); err != nil {
+		return fmt.Errorf("create project bin directory: %w", err)
+	}
+	if err := os.Symlink(fname, filepath.Join(binDir, "elastic-synthetics")); err != nil {
+		return fmt.Errorf("link project synthetics CLI: %w", err)
+	}
+	return nil
 }
 
 func (p *ProjectSource) Workdir() string {
