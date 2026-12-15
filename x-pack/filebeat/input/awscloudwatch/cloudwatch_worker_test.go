@@ -27,6 +27,16 @@ import (
 )
 
 func TestLastSyncCheckpointAfterPageFailure(t *testing.T) {
+	t.Run("retry service unavailable", func(t *testing.T) {
+		testLastSyncCheckpointAfterPageFailure(t, true)
+	})
+	t.Run("stop on access denied", func(t *testing.T) {
+		testLastSyncCheckpointAfterPageFailure(t, false)
+	})
+}
+
+func testLastSyncCheckpointAfterPageFailure(t *testing.T, retryable bool) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
@@ -80,8 +90,13 @@ func TestLastSyncCheckpointAfterPageFailure(t *testing.T) {
 				body = `{"nextToken":"second-page","events":[{"eventId":"first-event","timestamp":1500,"ingestionTime":1500,"message":"first page","logStreamName":"test-stream"}]}`
 			case 2:
 				assert.Equal(t, "second-page", page.NextToken, "fail the second page of the original scan")
-				code = http.StatusServiceUnavailable
-				body = `{"__type":"ServiceUnavailableException","message":"test page failure"}`
+				if retryable {
+					code = http.StatusServiceUnavailable
+					body = `{"__type":"ServiceUnavailableException","message":"test page failure"}`
+				} else {
+					code = http.StatusForbidden
+					body = `{"__type":"AccessDeniedException","message":"test page denied"}`
+				}
 			case 4:
 				assert.Equal(t, "second-page", page.NextToken, "read the missed page on retry")
 				body = `{"events":[{"eventId":"second-event","timestamp":1600,"ingestionTime":1600,"message":"second page","logStreamName":"test-stream"}]}`
@@ -101,12 +116,12 @@ func TestLastSyncCheckpointAfterPageFailure(t *testing.T) {
 		}}, nil
 	}}
 	poller := newCloudwatchPoller(log, nil, "us-east-1", cfg, handler, v2.Context{})
-	require.NoError(t, poller.startWorkers(ctx, svc, pipeline), "start CloudWatch worker")
 	done := make(chan struct{})
+	var pollErr error
 	go func() {
 		defer close(done)
 		scanEnd := failedScanEnd
-		poller.receive(ctx, []string{cfg.LogGroupName}, func() time.Time {
+		pollErr = poller.run(ctx, svc, pipeline, []string{cfg.LogGroupName}, func() time.Time {
 			now := scanEnd
 			scanEnd = scanEnd.Add(time.Minute)
 			return now
@@ -116,6 +131,23 @@ func TestLastSyncCheckpointAfterPageFailure(t *testing.T) {
 		cancel()
 		<-done
 	}()
+
+	if !retryable {
+		select {
+		case <-done:
+		case <-retryStarted:
+			t.Fatal("worker retried after access was denied")
+		case <-ctx.Done():
+			t.Fatal("poller did not stop after access was denied")
+		}
+		require.ErrorContains(t, pollErr, "AccessDeniedException", "surface the permanent AWS error")
+		assert.Equal(t, 2, requests, "poller must stop after the failed second page")
+		assert.Equal(t, uint64(1), poller.metrics.cloudwatchEventsCreatedTotal.Get(), "the first page must have produced an event")
+		state, err := handler.GetState()
+		require.NoError(t, err, "read the checkpoint after the permanent failure")
+		assert.Equal(t, previousCheckpoint.UnixMilli(), state.LastSyncEpoch, "the incomplete scan must not advance the checkpoint")
+		return
+	}
 
 	select {
 	case <-retryStarted:

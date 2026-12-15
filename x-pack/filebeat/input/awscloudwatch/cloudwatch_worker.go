@@ -13,6 +13,7 @@ import (
 	"github.com/aws/smithy-go/transport/http"
 
 	awssdk "github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
@@ -67,15 +68,16 @@ func newCWWorker(cfg config,
 }
 
 // Start the CloudWatch worker that requests and wait for work. Contains blocking operations, hence must be called concurrently.
-func (w *cwWorker) Start(ctx context.Context, workReq chan struct{}, workRsp chan workResponse, handler *stateHandler) {
+func (w *cwWorker) Start(ctx context.Context, workReq chan struct{}, workRsp chan workResponse, handler *stateHandler) error {
 	defer w.client.Close()
 	defer w.tracker.close()
 
+	retryer := retry.NewStandard()
 	for {
 		var work workResponse
 		select {
 		case <-ctx.Done():
-			return
+			return nil
 		case workReq <- struct{}{}:
 			work = <-workRsp
 		}
@@ -83,13 +85,19 @@ func (w *cwWorker) Start(ctx context.Context, workReq chan struct{}, workRsp cha
 		w.log.Infof("aws-cloudwatch input worker for log group: '%v' has started", work.logGroupId)
 		for {
 			workedCount, err := w.run(ctx, work.logGroupId, work.startTime, work.endTime)
+			if ctx.Err() != nil {
+				return nil
+			}
+			if err != nil && !retryer.IsErrorRetryable(err) {
+				return fmt.Errorf("failed to scan CloudWatch log group %q: %w", work.logGroupId, err)
+			}
 
 			// Drain acknowledgements for this attempt, including any pages published
 			// before a failure, so they cannot count toward the next attempt.
 			select {
 			case <-ctx.Done():
 				w.log.Debugf("context completed before acknowledging delivery for log group '%v'", work.logGroupId)
-				return
+				return nil
 			case <-w.tracker.waitFor(workedCount):
 			}
 			if err == nil {
@@ -102,7 +110,7 @@ func (w *cwWorker) Start(ctx context.Context, workReq chan struct{}, workRsp cha
 			// preserves its event IDs, while skipping the window can lose unread logs.
 			select {
 			case <-ctx.Done():
-				return
+				return nil
 			case <-time.After(w.config.ScanFrequency):
 			}
 		}
