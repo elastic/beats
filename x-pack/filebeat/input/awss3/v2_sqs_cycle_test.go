@@ -134,7 +134,7 @@ func TestSQSDiscoveryV2_ReceiveUntilIdleOnce(t *testing.T) {
 
 	once := v2.NewOnce(time.Time{})
 	var handled int
-	err := v2.Context{Scheduler: once}.SchedulePaced(t.Context(), sqsPace, func(ctx context.Context, budget v2.Budget) (v2.RunResult, error) {
+	err := v2.Context{Scheduler: once}.SchedulePeriodic(t.Context(), sqsPace, func(ctx context.Context, budget v2.Budget) (v2.RunResult, error) {
 		return d.ReceiveUntilIdle(ctx, budget, 1, func(context.Context, types.Message) { handled++ })
 	})
 	require.NoError(t, err)

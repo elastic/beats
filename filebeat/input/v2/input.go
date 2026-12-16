@@ -128,12 +128,12 @@ type Context struct {
 // the start of each cycle. An input that collects on an interval calls it in
 // place of its own loop, and never needs to know how it is run.
 func (c Context) Schedule(ctx context.Context, interval time.Duration, cycle Cycle) error {
-	return c.SchedulePaced(ctx, Pace{Interval: interval}, cycle)
+	return c.SchedulePeriodic(ctx, Pace{Interval: interval}, cycle)
 }
 
-// SchedulePaced is Schedule with a Pace, for an input that waits its interval
-// from the end of a cycle rather than from its start.
-func (c Context) SchedulePaced(ctx context.Context, pace Pace, cycle Cycle) error {
+// SchedulePeriodic is Schedule with a Pace, for an input that waits its
+// interval from the end of a cycle rather than from its start.
+func (c Context) SchedulePeriodic(ctx context.Context, pace Pace, cycle Cycle) error {
 	s := c.Scheduler
 	if s == nil {
 		s = Periodic

@@ -57,7 +57,7 @@ func TestPeriodic(t *testing.T) {
 				defer cancel()
 				start := time.Now()
 				var times []time.Time
-				err := Context{}.SchedulePaced(ctx, pace, cycleTimes(cancel, 3, RunResult{Outcome: OutcomeExhausted}, &times))
+				err := Context{}.SchedulePeriodic(ctx, pace, cycleTimes(cancel, 3, RunResult{Outcome: OutcomeExhausted}, &times))
 				require.ErrorIs(t, err, context.Canceled)
 				require.Len(t, times, 3)
 				assert.Less(t, times[0].Sub(start), pace.Interval, "the first cycle runs at once")
@@ -70,7 +70,7 @@ func TestPeriodic(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				var times []time.Time
-				err := Context{}.SchedulePaced(ctx, pace, cycleTimes(cancel, 2, RunResult{Outcome: OutcomeMore}, &times))
+				err := Context{}.SchedulePeriodic(ctx, pace, cycleTimes(cancel, 2, RunResult{Outcome: OutcomeMore}, &times))
 				require.ErrorIs(t, err, context.Canceled)
 				require.Len(t, times, 2)
 				assert.GreaterOrEqual(t, times[1].Sub(times[0]), pace.Interval-2*time.Millisecond)
@@ -81,7 +81,7 @@ func TestPeriodic(t *testing.T) {
 				defer cancel()
 				hint := 5 * pace.Interval
 				var times []time.Time
-				err := Context{}.SchedulePaced(ctx, pace, cycleTimes(cancel, 2, RunResult{Outcome: OutcomeMore, NextRunAfter: hint}, &times))
+				err := Context{}.SchedulePeriodic(ctx, pace, cycleTimes(cancel, 2, RunResult{Outcome: OutcomeMore, NextRunAfter: hint}, &times))
 				require.ErrorIs(t, err, context.Canceled)
 				require.Len(t, times, 2)
 				assert.GreaterOrEqual(t, times[1].Sub(times[0]), hint)
@@ -91,7 +91,7 @@ func TestPeriodic(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				var times []time.Time
-				err := Context{}.SchedulePaced(ctx, pace, cycleTimes(cancel, 2, RunResult{Outcome: OutcomeMore, NextRunAfter: time.Millisecond}, &times))
+				err := Context{}.SchedulePeriodic(ctx, pace, cycleTimes(cancel, 2, RunResult{Outcome: OutcomeMore, NextRunAfter: time.Millisecond}, &times))
 				require.ErrorIs(t, err, context.Canceled)
 				require.Len(t, times, 2)
 				assert.GreaterOrEqual(t, times[1].Sub(times[0]), pace.Interval-2*time.Millisecond)
@@ -101,7 +101,7 @@ func TestPeriodic(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				var times []time.Time
-				err := Context{}.SchedulePaced(ctx, pace, cycleTimes(cancel, 3, RunResult{Outcome: OutcomeMore, Err: errRecoverable}, &times))
+				err := Context{}.SchedulePeriodic(ctx, pace, cycleTimes(cancel, 3, RunResult{Outcome: OutcomeMore, Err: errRecoverable}, &times))
 				require.ErrorIs(t, err, context.Canceled)
 				assert.Len(t, times, 3)
 			})
@@ -109,7 +109,7 @@ func TestPeriodic(t *testing.T) {
 			t.Run("stops on a cycle error", func(t *testing.T) {
 				var cycles int
 				errFatal := errors.New("fatal")
-				err := Context{}.SchedulePaced(t.Context(), pace, func(context.Context, Budget) (RunResult, error) {
+				err := Context{}.SchedulePeriodic(t.Context(), pace, func(context.Context, Budget) (RunResult, error) {
 					cycles++
 					if cycles == 2 {
 						return RunResult{}, errFatal
@@ -123,7 +123,7 @@ func TestPeriodic(t *testing.T) {
 			t.Run("stops without another cycle when cancelled during a wait", func(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				var cycles int
-				err := Context{}.SchedulePaced(ctx, pace, func(context.Context, Budget) (RunResult, error) {
+				err := Context{}.SchedulePeriodic(ctx, pace, func(context.Context, Budget) (RunResult, error) {
 					cycles++
 					time.AfterFunc(pace.Interval/2, cancel)
 					return RunResult{Outcome: OutcomeExhausted, NextRunAfter: time.Hour}, nil
