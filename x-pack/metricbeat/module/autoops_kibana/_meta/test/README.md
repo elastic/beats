@@ -133,7 +133,7 @@ types. This is by design in Kibana: the plugin registers its routes in `setup()`
 role (`task_manager/server/plugin.ts`, `elastic/kibana@f034acec558a`).
 
 The `background_tasks` process serves all of these endpoints, and `/api/status` and `/api/stats`,
-on its port, which was UNVERIFIED in the plan.
+on its port, which had not been verified before.
 
 ## Where a field first appears
 

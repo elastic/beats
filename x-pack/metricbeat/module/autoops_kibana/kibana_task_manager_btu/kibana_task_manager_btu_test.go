@@ -38,7 +38,7 @@ func requireSpecs(t *testing.T, e mb.Event) {
 	kt.RequireSpecs(t, e, specs)
 }
 
-// TestHealthyFixtures is AC-1 for every fixture: what is emitted is what the
+// TestHealthyFixtures checks every fixture: what is emitted is what the
 // specs say, and the module adds nothing else.
 func TestHealthyFixtures(t *testing.T) {
 	auto_ops_testing.RunTestsForGlobFiles(t, kt.Fixtures+"task_manager_btu.healthy.*.json", func(t *testing.T, _ string, v string, body []byte) {
@@ -46,7 +46,7 @@ func TestHealthyFixtures(t *testing.T) {
 	})
 }
 
-// TestBackgroundTasksFixtures is AC-1 for the answer of a process that has the
+// TestBackgroundTasksFixtures checks the answer of a process that has the
 // background_tasks role only.
 func TestBackgroundTasksFixtures(t *testing.T) {
 	auto_ops_testing.RunTestsForGlobFiles(t, kt.Fixtures+"task_manager_btu.background_tasks.*.json", func(t *testing.T, _ string, v string, body []byte) {
@@ -167,7 +167,7 @@ func TestFaultsGiveOneStatusPoint(t *testing.T) {
 	}
 }
 
-// TestRole is AC-19: a process whose role is known to be ui, by the setting or by
+// TestRole checks that a process whose role is known to be ui, by the setting or by
 // ece.component, is not requested and is reported as not applicable at every
 // boundary. Any other is polled, one of unknown role included.
 func TestRole(t *testing.T) {
