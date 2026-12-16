@@ -297,9 +297,10 @@ func (d *sqsDiscoveryV2) ReceiveUntilIdle(ctx context.Context, maxMessages int, 
 	if maxMessages <= 0 {
 		return
 	}
-	for {
+	for ctx.Err() == nil {
 		msgs, err := d.sqs.ReceiveMessage(ctx, maxMessages)
 		if ctx.Err() != nil {
+			// Stopped during the receive: not a failed receive.
 			return
 		}
 		if err != nil {

@@ -12,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
 	"github.com/elastic/beats/v7/pkg/logp"
@@ -84,5 +85,50 @@ func TestSQSDiscoveryV2_ReceiveUntilIdle(t *testing.T) {
 		d.ReceiveUntilIdle(ctx, 2, func(context.Context, types.Message) {
 			t.Fatal("a message received after the cancellation is not handled")
 		})
+	})
+
+	t.Run("does not receive again once cancelled while handling a batch", func(t *testing.T) {
+		mockSQS := NewMockSQSAPI(gomock.NewController(t))
+		ctx, cancel := context.WithCancel(t.Context())
+		mockSQS.EXPECT().ReceiveMessage(gomock.Any(), 2).Return(sqsMessages("a", "b"), nil).Times(1)
+		d := newCycleTestDiscovery(t, mockSQS)
+
+		var handled []string
+		d.ReceiveUntilIdle(ctx, 2, func(_ context.Context, msg types.Message) {
+			handled = append(handled, *msg.MessageId)
+			if len(handled) == 2 {
+				cancel()
+			}
+		})
+		assert.Equal(t, []string{"a", "b"}, handled)
+	})
+
+	t.Run("does not receive when already cancelled", func(t *testing.T) {
+		mockSQS := NewMockSQSAPI(gomock.NewController(t))
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		d := newCycleTestDiscovery(t, mockSQS)
+
+		d.ReceiveUntilIdle(ctx, 2, func(context.Context, types.Message) {
+			t.Fatal("no message to handle")
+		})
+	})
+
+	t.Run("a receive interrupted by cancellation is not a failed receive", func(t *testing.T) {
+		mockSQS := NewMockSQSAPI(gomock.NewController(t))
+		ctx, cancel := context.WithCancel(t.Context())
+		mockSQS.EXPECT().ReceiveMessage(gomock.Any(), 1).DoAndReturn(func(ctx context.Context, _ int) ([]types.Message, error) {
+			cancel()
+			return nil, ctx.Err()
+		}).Times(1)
+		log := logptest.NewFileLogger(t, "")
+		d := newCycleTestDiscoveryWithLogger(t, mockSQS, log.Logger)
+
+		d.ReceiveUntilIdle(ctx, 1, func(context.Context, types.Message) {
+			t.Fatal("no message to handle")
+		})
+		found, err := log.FindInLogs("SQS ReceiveMessage returned an error")
+		require.NoError(t, err)
+		assert.False(t, found, "a stop is not logged as a failed receive")
 	})
 }
