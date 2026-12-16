@@ -13,7 +13,7 @@ import (
 	"github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_kibana/metricset"
 )
 
-// TestNativeContract is AC-20: the metrics named after a Kibana instrument match it.
+// TestNativeContract checks that the metrics named after a Kibana instrument match it.
 func TestNativeContract(t *testing.T) {
 	specs := make([]*metricset.PointSpec, len(rows))
 	for i, row := range rows {

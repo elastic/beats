@@ -4,7 +4,7 @@ Real responses of the Kibana HTTP API, captured from Kibana and Elasticsearch
 containers by [`capture.sh`](capture.sh). Tests are to read them with the glob runner of
 `autoops_es/auto_ops_testing` (`RunTestsForGlobFiles`), for example
 `./_meta/test/status.healthy.*.json`. The one file under `native/` is of another kind, see
-[Native Kibana metrics](#native-kibana-metrics-ac-20).
+[Native Kibana metrics](#native-kibana-metrics).
 
 Nothing in these files is invented, edited, redacted or reformatted. Each file is the
 response body byte for byte, on one line as Kibana sent it (read it with `jq .`). No
@@ -231,7 +231,7 @@ writes the Task Manager files of the two node roles. The passwords and keys are 
 run and never written down. A state that does not answer with its expected HTTP status
 fails the run and writes no file for it. Add the new lines to the tables above.
 
-## Native Kibana metrics (AC-20)
+## Native Kibana metrics
 
 `native/kibana-<sha12>.otlp.json` is what Kibana's own OpenTelemetry metrics exporter sends, captured from
 a Kibana built from `main` with delta temporality. It is the reference for the metrics of the module that

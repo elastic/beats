@@ -178,7 +178,7 @@ func moduleShape(spec *metricset.PointSpec) shape {
 	return shapeOf(req.Metrics().ResourceMetrics().At(0).ScopeMetrics().At(0).Metrics().At(0))
 }
 
-// NativeContract is AC-20: every spec named after a Kibana instrument has the unit, type
+// NativeContract checks that every spec named after a Kibana instrument has the unit, type
 // and temporality of that instrument, and a subset of its attribute keys. The specs whose
 // name starts with autoops. have no instrument and are not checked.
 func NativeContract(t *testing.T, specs ...*metricset.PointSpec) {

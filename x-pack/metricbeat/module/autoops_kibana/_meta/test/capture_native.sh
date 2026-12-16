@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Captures the OTLP metrics that Kibana's own OpenTelemetry exporter sends, for the AC-20
+# Captures the OTLP metrics that Kibana's own OpenTelemetry exporter sends, for the
 # contract test (contract_test.go of the metricsets). The fixture is written to
 # native/kibana-<sha12>.otlp.json, where <sha12> is the first 12 characters of the build
 # hash that Kibana reports, and replaces the fixture of any other commit.

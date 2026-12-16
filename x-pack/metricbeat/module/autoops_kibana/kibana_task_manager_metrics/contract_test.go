@@ -12,7 +12,7 @@ import (
 	kt "github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_kibana/kibana_testing"
 )
 
-// TestNativeContract is AC-20: the metrics, which are all named after a Kibana instrument, match it.
+// TestNativeContract checks that the metrics, which are all named after a Kibana instrument, match it.
 func TestNativeContract(t *testing.T) {
 	kt.NativeContract(t, claimCount, claimDuration, overdueCount, overdueMaxDelay, execution, executionTimeout, executionRescheduled)
 }
