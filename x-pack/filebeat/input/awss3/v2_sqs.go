@@ -20,7 +20,6 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/pkg/logp"
-	"github.com/elastic/beats/v7/x-pack/libbeat/schedule"
 )
 
 // sqsDiscoveryV2 implements the SQS receive loop and notification parsing for
@@ -286,16 +285,6 @@ func (d *sqsDiscoveryV2) filterRecords(records []s3EventV2) ([]s3EventV2, error)
 		out = append(out, rec)
 	}
 	return out, nil
-}
-
-// ReceiveLoop is the SQS receive loop that runs until ctx is cancelled: it
-// runs ReceiveUntilIdle cycles, sqsRetryDelay after the previous one ended. For each received message, it
-// calls handle which is responsible for processing and finalizing the
-// message. The input itself runs the same cycles on its scheduler instead.
-func (d *sqsDiscoveryV2) ReceiveLoop(ctx context.Context, maxMessages int, handle func(context.Context, types.Message)) {
-	_ = schedule.Periodic.Run(ctx, sqsRetryDelay, func(ctx context.Context) {
-		d.ReceiveUntilIdle(ctx, maxMessages, handle)
-	})
 }
 
 // ReceiveUntilIdle is one cycle of the SQS receive loop. It receives messages

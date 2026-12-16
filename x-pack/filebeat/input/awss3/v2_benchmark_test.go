@@ -23,6 +23,7 @@ import (
 	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/logp/logptest"
 	"github.com/elastic/beats/v7/pkg/monitoring"
+	"github.com/elastic/beats/v7/x-pack/libbeat/schedule"
 )
 
 func TestBenchmarkInputSQSV2(t *testing.T) {
@@ -124,7 +125,7 @@ func benchmarkInputSQSV2(t *testing.T, log *logp.Logger, workerCount int) testin
 		b.ResetTimer()
 		start := time.Now()
 
-		disc.ReceiveLoop(ctx, workerCount, func(msgCtx context.Context, msg sqsTypes.Message) {
+		receiveLoop(ctx, disc, workerCount, func(msgCtx context.Context, msg sqsTypes.Message) {
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():
@@ -182,4 +183,12 @@ func processSQSMessageV2Bench(ctx context.Context, disc *sqsDiscoveryV2, co *con
 	} else {
 		acks.Add(publishCount, result.Done)
 	}
+}
+
+// receiveLoop runs ReceiveUntilIdle cycles on schedule.Periodic until ctx is
+// cancelled, as Filebeat runs the V2 SQS input.
+func receiveLoop(ctx context.Context, disc *sqsDiscoveryV2, maxMessages int, handle func(context.Context, sqsTypes.Message)) {
+	_ = schedule.Periodic.Run(ctx, sqsRetryDelay, func(ctx context.Context) {
+		disc.ReceiveUntilIdle(ctx, maxMessages, handle)
+	})
 }

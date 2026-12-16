@@ -21,8 +21,8 @@ import (
 const inputName = "aws-s3"
 
 // Plugin returns the aws-s3 input plugin. scheduler runs the collection
-// cycles of the V2 implementation (features.aws_s3_v2); Filebeat passes
-// schedule.Periodic. The legacy implementation runs its own loop.
+// cycles of the V2 implementation (features.aws_s3_v2). The legacy
+// implementation runs its own loop.
 func Plugin(logger *logp.Logger, store statestore.States, p *paths.Path, scheduler schedule.Scheduler) v2.Plugin {
 	return v2.Plugin{
 		Name:       inputName,
