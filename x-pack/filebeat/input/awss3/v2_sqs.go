@@ -293,7 +293,7 @@ func (d *sqsDiscoveryV2) filterRecords(records []s3EventV2) ([]s3EventV2, error)
 // calls handle which is responsible for processing and finalizing the
 // message. The input itself runs the same cycles on its scheduler instead.
 func (d *sqsDiscoveryV2) ReceiveLoop(ctx context.Context, maxMessages int, handle func(context.Context, types.Message)) {
-	_ = schedule.Periodic.Run(ctx, sqsRetryDelay, func(ctx context.Context, budget schedule.Budget) (schedule.RunResult, error) {
+	_ = schedule.Periodic.Run(ctx, sqsRetryDelay, func(ctx context.Context, budget schedule.Budget) (schedule.RunOutcome, error) {
 		return d.ReceiveUntilIdle(ctx, budget, maxMessages, handle)
 	})
 }
@@ -305,38 +305,38 @@ func (d *sqsDiscoveryV2) ReceiveLoop(ctx context.Context, maxMessages int, handl
 //     out, so every message received is handled and every cycle takes at
 //     least one batch however small its budget (OutcomeMore);
 //   - a receive fails: the error is reported through the input's status and
-//     returned in RunResult.Err, and the scheduler decides when to retry.
+//     returned, and the scheduler decides when to retry.
 //
 // It returns ctx's error when ctx ends. handle runs on the caller's
 // goroutine and may still be processing messages when the cycle returns.
-func (d *sqsDiscoveryV2) ReceiveUntilIdle(ctx context.Context, budget schedule.Budget, maxMessages int, handle func(context.Context, types.Message)) (schedule.RunResult, error) {
+func (d *sqsDiscoveryV2) ReceiveUntilIdle(ctx context.Context, budget schedule.Budget, maxMessages int, handle func(context.Context, types.Message)) (schedule.RunOutcome, error) {
 	if maxMessages <= 0 {
-		return schedule.RunResult{Outcome: schedule.OutcomeExhausted}, nil
+		return schedule.OutcomeExhausted, nil
 	}
 	for {
 		msgs, err := d.sqs.ReceiveMessage(ctx, maxMessages)
 		if ctx.Err() != nil {
-			return schedule.RunResult{}, ctx.Err()
+			return 0, ctx.Err()
 		}
 		if err != nil {
 			d.health.UpdateStatus(status.Degraded, fmt.Sprintf("Retryable SQS fetching error for queue '%s': %s", d.queueURL, err.Error()))
 			d.log.Warnw("SQS ReceiveMessage returned an error. Will retry after a short delay.", "error", err)
-			return schedule.RunResult{Outcome: schedule.OutcomeMore, Err: err}, nil
+			return 0, err
 		}
 		d.health.UpdateStatus(status.Running, "Input is running")
 		if len(msgs) == 0 {
-			return schedule.RunResult{Outcome: schedule.OutcomeExhausted}, nil
+			return schedule.OutcomeExhausted, nil
 		}
 		d.log.Debugf("Received %v SQS messages.", len(msgs))
 		d.metrics.sqsMessagesReceivedTotal.Add(uint64(len(msgs)))
 		for _, msg := range msgs {
 			if ctx.Err() != nil {
-				return schedule.RunResult{}, ctx.Err()
+				return 0, ctx.Err()
 			}
 			handle(ctx, msg)
 		}
 		if budget.Spent() {
-			return schedule.RunResult{Outcome: schedule.OutcomeMore}, nil
+			return schedule.OutcomeMore, nil
 		}
 	}
 }

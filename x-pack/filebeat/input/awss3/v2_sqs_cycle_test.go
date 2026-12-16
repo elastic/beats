@@ -55,11 +55,11 @@ func TestSQSDiscoveryV2_ReceiveUntilIdle(t *testing.T) {
 		d := newCycleTestDiscovery(t, mockSQS)
 
 		var handled []string
-		res, err := d.ReceiveUntilIdle(t.Context(), schedule.Unlimited, 2, func(_ context.Context, msg types.Message) {
+		outcome, err := d.ReceiveUntilIdle(t.Context(), schedule.Unlimited, 2, func(_ context.Context, msg types.Message) {
 			handled = append(handled, *msg.MessageId)
 		})
 		require.NoError(t, err)
-		assert.Equal(t, schedule.RunResult{Outcome: schedule.OutcomeExhausted}, res)
+		assert.Equal(t, schedule.OutcomeExhausted, outcome)
 		assert.Equal(t, []string{"a", "b", "c"}, handled)
 		assert.EqualValues(t, 3, d.metrics.sqsMessagesReceivedTotal.Get())
 	})
@@ -70,11 +70,11 @@ func TestSQSDiscoveryV2_ReceiveUntilIdle(t *testing.T) {
 		d := newCycleTestDiscovery(t, mockSQS)
 
 		var handled []string
-		res, err := d.ReceiveUntilIdle(t.Context(), spentBudget{}, 2, func(_ context.Context, msg types.Message) {
+		outcome, err := d.ReceiveUntilIdle(t.Context(), spentBudget{}, 2, func(_ context.Context, msg types.Message) {
 			handled = append(handled, *msg.MessageId)
 		})
 		require.NoError(t, err)
-		assert.Equal(t, schedule.RunResult{Outcome: schedule.OutcomeMore}, res)
+		assert.Equal(t, schedule.OutcomeMore, outcome)
 		assert.Equal(t, []string{"a", "b"}, handled, "every message received is handled")
 	})
 
@@ -83,25 +83,23 @@ func TestSQSDiscoveryV2_ReceiveUntilIdle(t *testing.T) {
 		mockSQS.EXPECT().ReceiveMessage(gomock.Any(), 1).Return(nil, nil).Times(1)
 		d := newCycleTestDiscovery(t, mockSQS)
 
-		res, err := d.ReceiveUntilIdle(t.Context(), spentBudget{}, 1, func(context.Context, types.Message) {
+		outcome, err := d.ReceiveUntilIdle(t.Context(), spentBudget{}, 1, func(context.Context, types.Message) {
 			t.Fatal("no message to handle")
 		})
 		require.NoError(t, err)
-		assert.Equal(t, schedule.OutcomeExhausted, res.Outcome)
+		assert.Equal(t, schedule.OutcomeExhausted, outcome)
 	})
 
-	t.Run("a failed receive ends the cycle with the error in its result", func(t *testing.T) {
+	t.Run("a failed receive ends the cycle with its error", func(t *testing.T) {
 		mockSQS := NewMockSQSAPI(gomock.NewController(t))
 		errReceive := errors.New("fake connectivity issue")
 		mockSQS.EXPECT().ReceiveMessage(gomock.Any(), 1).Return(nil, errReceive).Times(1)
 		d := newCycleTestDiscovery(t, mockSQS)
 
-		res, err := d.ReceiveUntilIdle(t.Context(), schedule.Unlimited, 1, func(context.Context, types.Message) {
+		_, err := d.ReceiveUntilIdle(t.Context(), schedule.Unlimited, 1, func(context.Context, types.Message) {
 			t.Fatal("no message to handle")
 		})
-		require.NoError(t, err, "a failed receive does not stop the input")
-		assert.Equal(t, schedule.OutcomeMore, res.Outcome)
-		assert.ErrorIs(t, res.Err, errReceive)
+		require.ErrorIs(t, err, errReceive)
 	})
 
 	t.Run("returns the context's error when cancelled", func(t *testing.T) {

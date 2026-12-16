@@ -10,7 +10,7 @@
 // cycle now, then another an interval after each one ends.
 //
 // A component never asks which scheduler it runs under. It checks its Budget
-// at its safe points, and says in a RunResult whether it has work left.
+// at its safe points, and says in a RunOutcome whether it has work left.
 package schedule
 
 import (
@@ -18,8 +18,7 @@ import (
 	"time"
 )
 
-// RunOutcome says whether a cycle left work to do. The zero value means no
-// outcome.
+// RunOutcome says whether a cycle left work to do.
 type RunOutcome int
 
 const (
@@ -29,17 +28,6 @@ const (
 	// because its budget was spent.
 	OutcomeMore
 )
-
-// RunResult is what a cycle reports when it ends.
-type RunResult struct {
-	// Outcome says whether work is left.
-	Outcome RunOutcome
-	// Err ends a cycle early on an error the component recovers from by
-	// itself, such as a failed request it has already reported. Unlike an
-	// error returned from the Cycle, it does not stop the schedule: Periodic
-	// carries on with the next cycle.
-	Err error
-}
 
 // Budget bounds one cycle. A cycle checks it at its safe points: points where
 // the work done so far could be resumed from if the cycle stopped there. When
@@ -55,32 +43,30 @@ type Budget interface {
 // more to do or its budget is spent, and says which. It must not wait for its
 // next interval: that is the scheduler's job.
 //
-// Returning an error ends the schedule, as returning it from the component's
-// own loop would. An error the component recovers from goes in RunResult.Err
-// instead.
-type Cycle func(ctx context.Context, budget Budget) (RunResult, error)
+// An error means the cycle failed, and its outcome is meaningless. The
+// component reports its own errors; a scheduler only decides whether and
+// when to run the next cycle.
+type Cycle func(ctx context.Context, budget Budget) (RunOutcome, error)
 
 // Scheduler runs a component's cycles. The component owns its setup and its
 // state between cycles; the scheduler owns when cycles run.
 type Scheduler interface {
-	// Run runs cycle until the schedule ends, ctx is cancelled or cycle
-	// returns an error. interval is the component's configured wait between
-	// the end of one cycle and the start of the next. Run returns ctx.Err()
-	// when ctx ended the schedule.
+	// Run runs cycle until the schedule ends or ctx is cancelled. interval
+	// is the component's configured wait between the end of one cycle and
+	// the start of the next. Run returns ctx.Err() when ctx ended the
+	// schedule.
 	Run(ctx context.Context, interval time.Duration, cycle Cycle) error
 }
 
 // Periodic is the plain loop: a cycle now, then another interval after each
-// one ends, on a budget that is never spent, until ctx is cancelled or a
-// cycle returns an error.
+// one ends, on a budget that is never spent, until ctx is cancelled. A failed
+// cycle does not end the schedule: the next one runs after the interval.
 var Periodic Scheduler = periodic{}
 
 type periodic struct{}
 
 func (periodic) Run(ctx context.Context, interval time.Duration, cycle Cycle) error {
-	if _, err := cycle(ctx, Unlimited); err != nil {
-		return err
-	}
+	_, _ = cycle(ctx, Unlimited)
 	timer := time.NewTimer(interval)
 	defer timer.Stop()
 	for {
@@ -89,9 +75,7 @@ func (periodic) Run(ctx context.Context, interval time.Duration, cycle Cycle) er
 			return ctx.Err()
 		case <-timer.C:
 		}
-		if _, err := cycle(ctx, Unlimited); err != nil {
-			return err
-		}
+		_, _ = cycle(ctx, Unlimited)
 		timer.Reset(interval)
 	}
 }

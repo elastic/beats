@@ -22,7 +22,7 @@ func TestPeriodic(t *testing.T) {
 		defer cancel()
 		start := time.Now()
 		var starts, ends []time.Time
-		err := Periodic.Run(ctx, interval, func(_ context.Context, b Budget) (RunResult, error) {
+		err := Periodic.Run(ctx, interval, func(_ context.Context, b Budget) (RunOutcome, error) {
 			assert.False(t, b.Spent())
 			starts = append(starts, time.Now())
 			time.Sleep(interval / 2)
@@ -30,7 +30,7 @@ func TestPeriodic(t *testing.T) {
 			if len(starts) == 3 {
 				cancel()
 			}
-			return RunResult{Outcome: OutcomeExhausted}, nil
+			return OutcomeExhausted, nil
 		})
 		require.ErrorIs(t, err, context.Canceled)
 		require.Len(t, starts, 3)
@@ -40,42 +40,28 @@ func TestPeriodic(t *testing.T) {
 		}
 	})
 
-	t.Run("carries on after a recoverable error", func(t *testing.T) {
+	t.Run("carries on after a failed cycle", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		var cycles int
-		err := Periodic.Run(ctx, time.Millisecond, func(context.Context, Budget) (RunResult, error) {
+		err := Periodic.Run(ctx, time.Millisecond, func(context.Context, Budget) (RunOutcome, error) {
 			cycles++
 			if cycles == 3 {
 				cancel()
 			}
-			return RunResult{Outcome: OutcomeMore, Err: errors.New("request failed")}, nil
+			return 0, errors.New("request failed")
 		})
 		require.ErrorIs(t, err, context.Canceled)
 		assert.Equal(t, 3, cycles)
 	})
 
-	t.Run("stops on a cycle error", func(t *testing.T) {
-		var cycles int
-		errFatal := errors.New("fatal")
-		err := Periodic.Run(t.Context(), time.Millisecond, func(context.Context, Budget) (RunResult, error) {
-			cycles++
-			if cycles == 2 {
-				return RunResult{}, errFatal
-			}
-			return RunResult{Outcome: OutcomeExhausted}, nil
-		})
-		require.ErrorIs(t, err, errFatal)
-		assert.Equal(t, 2, cycles)
-	})
-
 	t.Run("stops without another cycle when cancelled during a wait", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		var cycles int
-		err := Periodic.Run(ctx, time.Hour, func(context.Context, Budget) (RunResult, error) {
+		err := Periodic.Run(ctx, time.Hour, func(context.Context, Budget) (RunOutcome, error) {
 			cycles++
 			time.AfterFunc(interval, cancel)
-			return RunResult{Outcome: OutcomeExhausted}, nil
+			return OutcomeExhausted, nil
 		})
 		require.ErrorIs(t, err, context.Canceled)
 		assert.Equal(t, 1, cycles)
