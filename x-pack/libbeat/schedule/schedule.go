@@ -16,8 +16,6 @@ package schedule
 import (
 	"context"
 	"time"
-
-	"github.com/elastic/go-concert/timed"
 )
 
 // RunOutcome says whether a cycle left work to do. The zero value means no
@@ -86,12 +84,19 @@ func (periodic) Run(ctx context.Context, interval time.Duration, cycle Cycle) er
 	if _, err := cycle(ctx, Unlimited); err != nil {
 		return err
 	}
-	for timed.Wait(ctx, interval) == nil {
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+		}
 		if _, err := cycle(ctx, Unlimited); err != nil {
 			return err
 		}
+		timer.Reset(interval)
 	}
-	return ctx.Err()
 }
 
 // Unlimited is a Budget that is never spent.
