@@ -94,7 +94,10 @@ func (m *MetricSet) Fetch(ctx context.Context, r mb.ReporterV2) error {
 }
 
 // fetchWindow reports the window of the boundary that ended before it polls,
-// so that a poll that hangs does not hold the event back.
+// so that a poll that hangs does not hold the event back. A poll that ctx
+// cancelled, which Metricbeat only does when the module entry stops or reloads,
+// is not a fault of the host: it is neither counted nor logged. A poll that
+// reached its deadline is a failed poll.
 func (m *MetricSet) fetchWindow(ctx context.Context, r mb.ReporterV2) {
 	boundary := m.now().Truncate(bucketInterval)
 	if w := m.window; w != nil && boundary.After(w.start) {
@@ -115,6 +118,8 @@ func (m *MetricSet) fetchWindow(ctx context.Context, r mb.ReporterV2) {
 	if err := Safe(func() error { pts, d, why = m.collect(ctx, boundary); return nil }); err != nil {
 		m.logPanic(err)
 		d, why = DispositionObservationUnavailable, ReasonPanic
+	} else if errors.Is(ctx.Err(), context.Canceled) {
+		return
 	} else if why != "" {
 		m.logFault(d, why)
 	}

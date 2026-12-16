@@ -517,6 +517,72 @@ func TestWindowIsReportedBeforeThePollIsMade(t *testing.T) {
 	assert.Equal(t, 1, reported, "the poll of the tick that reports the window runs after the report")
 }
 
+// TestCancelledWindowPollIsNotCounted checks that a poll cut by the cancellation
+// of its context, which is the module entry stopping, is not counted as a failed
+// poll and logs nothing, while one that reaches its deadline still is.
+func TestCancelledWindowPollIsNotCounted(t *testing.T) {
+	sum := &PointSpec{Name: "test.sum", Unit: "1", Kind: DeltaSum}
+	for _, tc := range []struct {
+		name   string
+		cancel bool
+	}{
+		{"deadline", false},
+		{"cancelled", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := statusServer(t, 200, fixture(t, "status.healthy.8.7.1.json"), new(atomic.Int32))
+			m, logs := newObservedMetricSet(t, map[string]any{
+				"metricsets": []string{"windowed"}, "hosts": []string{srv.URL}, "timeout": "200ms",
+			})
+			cutCtx, cut := context.WithCancel(t.Context())
+			defer cut()
+			var polls int
+			windowedPolls = func(ctx context.Context) ([]Point, Disposition, Reason) {
+				if polls++; polls != 2 {
+					return []Point{{Spec: sum, Value: 1}}, "", ""
+				}
+				// The second poll hangs until its context ends and fails like the request it cuts.
+				if tc.cancel {
+					cut()
+				}
+				<-ctx.Done()
+				d, why := Classify(ctx.Err(), 0)
+				return nil, d, why
+			}
+
+			r := new(mbtest.CapturingReporterV2)
+			fetch := func(ctx context.Context, at time.Time) {
+				m.now = func() time.Time { return at }
+				require.NoError(t, m.Fetch(ctx, r))
+			}
+			fetch(t.Context(), testStart.Add(time.Second))
+			fetch(cutCtx, testStart.Add(11*time.Second))
+			fetch(t.Context(), testStart.Add(21*time.Second))
+			require.Empty(t, r.GetEvents())
+			fetch(t.Context(), testTime.Add(time.Second))
+
+			events := r.GetEvents()
+			require.Len(t, events, 1)
+			_, metrics := decodeEvent(t, events[0])
+			require.NotEmpty(t, metrics)
+			assert.Equal(t, "test.sum", metrics[0].Name)
+			assert.EqualValues(t, 2, metrics[0].Points[0].Value, "the polls that were not cut")
+			if tc.cancel {
+				assert.Len(t, metrics, 1, "no status point for a poll that was cancelled")
+				assert.Zero(t, loggedFaults(logs))
+				return
+			}
+			require.Len(t, metrics, 2)
+			assert.Equal(t, map[string]any{
+				"autoops.kibana.collection.metricset":   "windowed",
+				"autoops.kibana.collection.disposition": string(DispositionObservationUnavailable),
+				"autoops.kibana.collection.reason":      string(ReasonTimeout),
+			}, metrics[1].Points[0].Attrs)
+			assert.Equal(t, 1, loggedFaults(logs))
+		})
+	}
+}
+
 func TestChangedTellsASnapshotThatDidNotChange(t *testing.T) {
 	m := windowedMetricSet(t, map[string]any{})
 
