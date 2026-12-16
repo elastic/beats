@@ -24,8 +24,8 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"runtime"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -360,9 +360,8 @@ func TestMatchSource(t *testing.T) {
 
 func TestMatchSourceLookup(t *testing.T) {
 	const cid = "8c147fdfab5a2608fe513d10294bf77cb502a231da9725093a155bd25cd1f14b"
-	sep := string(os.PathSeparator)
-	containerLog := sep + strings.Join([]string{"var", "lib", "docker", "containers", cid, "foo.log"}, sep)
-	otherLog := sep + strings.Join([]string{"var", "log", "syslog"}, sep)
+	containerLog := filepath.FromSlash("/var/lib/docker/containers/" + cid + "/foo.log")
+	otherLog := filepath.FromSlash("/var/log/syslog")
 	logPath := func(path string) mapstr.M { return mapstr.M{"file": mapstr.M{"path": path}} }
 	enriched := func(fields mapstr.M) mapstr.M {
 		out := fields.Clone()
@@ -1084,6 +1083,7 @@ func BenchmarkAddDockerMetadata(b *testing.B) {
 	}
 
 	logPath := func(path string) func() mapstr.M {
+		path = filepath.FromSlash(path) // match_source splits on os.PathSeparator.
 		return func() mapstr.M {
 			return mapstr.M{"log": mapstr.M{"file": mapstr.M{"path": path}}, "message": "test log line"}
 		}
