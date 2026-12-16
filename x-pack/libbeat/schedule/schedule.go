@@ -48,6 +48,11 @@ func (periodic) Run(ctx context.Context, interval time.Duration, cycle Cycle) er
 			return ctx.Err()
 		case <-timer.C:
 		}
+		// The timer and the cancellation can be ready together, and select
+		// picks either: do not start a cycle once ctx has ended.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		cycle(ctx)
 		timer.Reset(interval)
 	}
