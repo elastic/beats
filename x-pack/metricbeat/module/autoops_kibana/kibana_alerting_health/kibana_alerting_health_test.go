@@ -25,7 +25,7 @@ func serve(version string, health kt.Response) map[string]kt.Response {
 	return map[string]kt.Response{"/api/status": kt.Identity(version), healthPath: health}
 }
 
-// TestHealthyFixtures is AC-1 for every fixture: what is emitted is what the
+// TestHealthyFixtures checks every fixture: what is emitted is what the
 // specs say, and the module adds nothing else.
 func TestHealthyFixtures(t *testing.T) {
 	auto_ops_testing.RunTestsForGlobFiles(t, kt.Fixtures+"alerting_health.healthy.*.json", func(t *testing.T, _ string, v string, body []byte) {

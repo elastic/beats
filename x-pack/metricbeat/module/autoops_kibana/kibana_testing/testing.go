@@ -181,7 +181,7 @@ func sumKind(sum pmetric.Sum) metricset.Kind {
 	return metricset.CumulativeSum
 }
 
-// RequireSpecs is AC-1: the module adds only event.kind and autoops_kibana.otlp,
+// RequireSpecs checks that the module adds only event.kind and autoops_kibana.otlp,
 // every point is stamped with the boundary of the event, and each point has the
 // name, unit, type and attribute keys of its spec. specs are the specs of the
 // points in order, so a spec repeats for each point of its metric.
