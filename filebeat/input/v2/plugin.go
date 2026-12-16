@@ -65,15 +65,6 @@ type Plugin struct {
 	// FIPS-capable Filebeat distributions. If set to true, FIPS-capable Filebeat
 	// distributions will exit with an error if this plugin is configured for use.
 	ExcludeFromFIPS bool
-
-	// Stateful says the input carries state in memory from one cycle to the
-	// next (see Context.Schedule) that it cannot rebuild from what it
-	// persists. CEL is an example: only the cursor of a program's state is
-	// persisted. A runtime that schedules cycles itself must keep such an
-	// input alive between cycles rather than create it again for each one.
-	// Standalone Filebeat and the Beats receivers keep every input alive and
-	// ignore it.
-	Stateful bool
 }
 
 func (p Plugin) validate() error {
