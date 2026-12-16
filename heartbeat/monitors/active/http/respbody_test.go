@@ -21,9 +21,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"io/ioutil"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -256,9 +258,6 @@ func Test_readPrefixAndHash(t *testing.T) {
 }
 
 func simpleHTTPResponse() *http.Response {
-<<<<<<< HEAD
-	return &http.Response{Body: ioutil.NopCloser(strings.NewReader("hello"))}
-=======
 	return &http.Response{Body: io.NopCloser(strings.NewReader("hello"))}
 }
 
@@ -485,5 +484,4 @@ func BenchmarkReadPrefixAndHash(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
->>>>>>> 8ac2433 (Add default limit and override to http response body reader (#52983))
 }
