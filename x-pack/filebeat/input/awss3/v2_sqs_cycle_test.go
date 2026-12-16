@@ -59,7 +59,7 @@ func TestSQSDiscoveryV2_ReceiveUntilIdle(t *testing.T) {
 			handled = append(handled, *msg.MessageId)
 		})
 		require.NoError(t, err)
-		assert.Equal(t, schedule.RunResult{Outcome: schedule.OutcomeExhausted, Reason: "queue empty"}, res)
+		assert.Equal(t, schedule.RunResult{Outcome: schedule.OutcomeExhausted}, res)
 		assert.Equal(t, []string{"a", "b", "c"}, handled)
 		assert.EqualValues(t, 3, d.metrics.sqsMessagesReceivedTotal.Get())
 	})
@@ -74,7 +74,7 @@ func TestSQSDiscoveryV2_ReceiveUntilIdle(t *testing.T) {
 			handled = append(handled, *msg.MessageId)
 		})
 		require.NoError(t, err)
-		assert.Equal(t, schedule.RunResult{Outcome: schedule.OutcomeMore, Reason: "budget spent"}, res)
+		assert.Equal(t, schedule.RunResult{Outcome: schedule.OutcomeMore}, res)
 		assert.Equal(t, []string{"a", "b"}, handled, "every message received is handled")
 	})
 

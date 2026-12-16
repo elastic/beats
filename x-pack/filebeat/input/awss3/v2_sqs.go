@@ -311,7 +311,7 @@ func (d *sqsDiscoveryV2) ReceiveLoop(ctx context.Context, maxMessages int, handl
 // goroutine and may still be processing messages when the cycle returns.
 func (d *sqsDiscoveryV2) ReceiveUntilIdle(ctx context.Context, budget schedule.Budget, maxMessages int, handle func(context.Context, types.Message)) (schedule.RunResult, error) {
 	if maxMessages <= 0 {
-		return schedule.RunResult{Outcome: schedule.OutcomeExhausted, Reason: "no messages requested"}, nil
+		return schedule.RunResult{Outcome: schedule.OutcomeExhausted}, nil
 	}
 	for {
 		msgs, err := d.sqs.ReceiveMessage(ctx, maxMessages)
@@ -321,11 +321,11 @@ func (d *sqsDiscoveryV2) ReceiveUntilIdle(ctx context.Context, budget schedule.B
 		if err != nil {
 			d.health.UpdateStatus(status.Degraded, fmt.Sprintf("Retryable SQS fetching error for queue '%s': %s", d.queueURL, err.Error()))
 			d.log.Warnw("SQS ReceiveMessage returned an error. Will retry after a short delay.", "error", err)
-			return schedule.RunResult{Outcome: schedule.OutcomeMore, Reason: "sqs receive failed", Err: err}, nil
+			return schedule.RunResult{Outcome: schedule.OutcomeMore, Err: err}, nil
 		}
 		d.health.UpdateStatus(status.Running, "Input is running")
 		if len(msgs) == 0 {
-			return schedule.RunResult{Outcome: schedule.OutcomeExhausted, Reason: "queue empty"}, nil
+			return schedule.RunResult{Outcome: schedule.OutcomeExhausted}, nil
 		}
 		d.log.Debugf("Received %v SQS messages.", len(msgs))
 		d.metrics.sqsMessagesReceivedTotal.Add(uint64(len(msgs)))
@@ -336,7 +336,7 @@ func (d *sqsDiscoveryV2) ReceiveUntilIdle(ctx context.Context, budget schedule.B
 			handle(ctx, msg)
 		}
 		if budget.Spent() {
-			return schedule.RunResult{Outcome: schedule.OutcomeMore, Reason: "budget spent"}, nil
+			return schedule.RunResult{Outcome: schedule.OutcomeMore}, nil
 		}
 	}
 }

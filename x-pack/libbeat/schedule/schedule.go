@@ -34,9 +34,6 @@ const (
 type RunResult struct {
 	// Outcome says whether work is left.
 	Outcome RunOutcome
-	// Reason is a short explanation of the outcome, such as "budget spent"
-	// or "nothing new".
-	Reason string
 	// Err ends a cycle early on an error the component recovers from by
 	// itself, such as a failed request it has already reported. Unlike an
 	// error returned from the Cycle, it does not stop the schedule: Periodic
