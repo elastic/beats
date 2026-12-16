@@ -20,9 +20,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/pmetric"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 
+	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	mbtest "github.com/elastic/beats/v7/metricbeat/mb/testing"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/paths"
 	"github.com/elastic/beats/v7/pkg/version"
 )
 
@@ -71,6 +77,25 @@ func newMetricSets(t *testing.T, cfg map[string]any) []*MetricSet {
 		out = append(out, ms.(*MetricSet))
 	}
 	return out
+}
+
+// newObservedMetricSet is newMetricSets for one metricset, with a logger whose
+// entries the test can read.
+func newObservedMetricSet(t *testing.T, cfg map[string]any) (*MetricSet, *observer.ObservedLogs) {
+	t.Helper()
+	cfg["module"] = ModuleName
+	c, err := conf.NewConfigFrom(cfg)
+	require.NoError(t, err)
+	logger, logs := logptest.NewTestingLoggerWithObserver(t, "")
+	_, metricsets, err := mb.NewModule(c, mb.Registry, beat.Info{Paths: paths.New(), UserAgent: "test", Logger: logger})
+	require.NoError(t, err)
+	require.Len(t, metricsets, 1)
+	return metricsets[0].(*MetricSet), logs
+}
+
+// loggedFaults counts the warnings and errors that were logged.
+func loggedFaults(logs *observer.ObservedLogs) int {
+	return logs.Filter(func(e observer.LoggedEntry) bool { return e.Level >= zapcore.WarnLevel }).Len()
 }
 
 // fetchAt makes the metricsets fetch at the time, one after the other, and returns what they report.
@@ -287,6 +312,52 @@ func TestFetchEndsAtTheShorterOfTimeoutAndPeriod(t *testing.T) {
 			require.Len(t, events, 1)
 			requireStatus(t, events[0], "test_1", DispositionObservationUnavailable, ReasonTimeout)
 			assert.Less(t, time.Since(start), 5*time.Second)
+		})
+	}
+}
+
+// TestCancelledFetchReportsNothing checks that a Fetch cut by the cancellation of
+// its context, which is the module entry stopping, emits and logs nothing, while
+// one that reaches its own deadline still reports the timeout.
+func TestCancelledFetchReportsNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cancel bool
+	}{
+		{"deadline", false},
+		{"cancelled", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requested := make(chan struct{})
+			srv := serve(t, map[string]http.HandlerFunc{"/api/status": func(_ http.ResponseWriter, r *http.Request) {
+				close(requested)
+				<-r.Context().Done()
+			}})
+			m, logs := newObservedMetricSet(t, map[string]any{
+				"metricsets": []string{"test_1"}, "hosts": []string{srv.URL}, "timeout": "500ms",
+			})
+			m.now = func() time.Time { return testTime }
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.cancel {
+				go func() {
+					<-requested
+					cancel()
+				}()
+			}
+
+			r := new(mbtest.CapturingReporterV2)
+			require.NoError(t, m.Fetch(ctx, r))
+
+			events := r.GetEvents()
+			if tc.cancel {
+				assert.Empty(t, events)
+				assert.Zero(t, loggedFaults(logs))
+				return
+			}
+			require.Len(t, events, 1)
+			requireStatus(t, events[0], "test_1", DispositionObservationUnavailable, ReasonTimeout)
+			assert.Equal(t, 1, loggedFaults(logs))
 		})
 	}
 }
