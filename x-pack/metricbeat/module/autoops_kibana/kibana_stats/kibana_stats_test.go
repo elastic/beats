@@ -62,7 +62,7 @@ func fetchEvent(t *testing.T, routes map[string]response) mb.Event {
 	return events[0]
 }
 
-// TestHealthyFixtures is AC-1 for every stats fixture: what is emitted is what
+// TestHealthyFixtures checks every stats fixture: what is emitted is what
 // the specs of the version say, and the module adds nothing else.
 func TestHealthyFixtures(t *testing.T) {
 	// the number of points of each version, and whether it has the queue and the event loop utilization
