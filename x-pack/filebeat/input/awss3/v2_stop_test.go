@@ -49,33 +49,45 @@ func TestV2Processor_ObjectReadAfterCancelIsCancelled(t *testing.T) {
 }
 
 func TestSQSResultV2_Done(t *testing.T) {
+	// Every case is at max_receive_count, where a failure deletes the
+	// message as a poison pill.
 	const maxReceiveCount = 5
 	processingErr := errors.New("processing failed")
 
 	tests := []struct {
 		name    string
 		err     error
+		stopped bool
 		expects func(*MockSQSAPIMockRecorder, *types.Message)
 	}{
 		{
-			// At max_receive_count, a stop would otherwise delete the
-			// message as a poison pill.
-			name: "stopped at max_receive_count: made visible, not deleted",
-			err:  fmt.Errorf("failed processing S3 object: %w", context.Canceled),
+			name:    "stopped: made visible, not deleted",
+			err:     fmt.Errorf("failed processing S3 object: %w", context.Canceled),
+			stopped: true,
 			expects: func(m *MockSQSAPIMockRecorder, msg *types.Message) {
 				m.ChangeMessageVisibility(gomock.Any(), gomock.Eq(msg), gomock.Eq(time.Duration(0))).Times(1).Return(nil)
 			},
 		},
 		{
-			name: "stopped with another record failing: made visible, not deleted",
-			err:  errors.Join(&nonRetryableError{Err: processingErr}, fmt.Errorf("record 2: %w", context.Canceled)),
+			name:    "stopped with another record failing: made visible, not deleted",
+			err:     errors.Join(&nonRetryableError{Err: processingErr}, fmt.Errorf("record 2: %w", context.Canceled)),
+			stopped: true,
 			expects: func(m *MockSQSAPIMockRecorder, msg *types.Message) {
 				m.ChangeMessageVisibility(gomock.Any(), gomock.Eq(msg), gomock.Eq(time.Duration(0))).Times(1).Return(nil)
 			},
 		},
 		{
-			name: "failed at max_receive_count: deleted as before",
+			name: "failed: deleted as before",
 			err:  processingErr,
+			expects: func(m *MockSQSAPIMockRecorder, msg *types.Message) {
+				m.DeleteMessage(gomock.Any(), gomock.Eq(msg)).Times(1).Return(nil)
+			},
+		},
+		{
+			// net/http timeouts match context.DeadlineExceeded. While the
+			// input runs, a timeout is a failed attempt like any other.
+			name: "timed out while running: deleted as before",
+			err:  fmt.Errorf("failed processing S3 object: %w", context.DeadlineExceeded),
 			expects: func(m *MockSQSAPIMockRecorder, msg *types.Message) {
 				m.DeleteMessage(gomock.Any(), gomock.Eq(msg)).Times(1).Return(nil)
 			},
@@ -106,7 +118,66 @@ func TestSQSResultV2_Done(t *testing.T) {
 				cancelKeep:   func() {},
 				waitKeep:     func() {},
 				err:          tc.err,
+				stopped:      tc.stopped,
 			}.Done()
+		})
+	}
+}
+
+// A message counts as stopped when its input's context ended, however it
+// ended, and not because of what its error matches.
+func TestSQSDiscoveryV2_ProcessMessage_StoppedFollowsContext(t *testing.T) {
+	timeoutErr := fmt.Errorf("net/http: request canceled (Client.Timeout exceeded): %w", context.DeadlineExceeded)
+
+	tests := []struct {
+		name        string
+		ctx         func(t *testing.T) context.Context
+		body        func() io.Reader
+		wantStopped bool
+	}{
+		{
+			name: "context ended by deadline: stopped",
+			ctx: func(t *testing.T) context.Context {
+				ctx, cancel := context.WithDeadline(t.Context(), time.Now())
+				t.Cleanup(cancel)
+				return ctx
+			},
+			body:        func() io.Reader { return strings.NewReader("line\n") },
+			wantStopped: true,
+		},
+		{
+			name: "read timed out while running: not stopped",
+			ctx:  func(t *testing.T) context.Context { return t.Context() },
+			body: func() io.Reader {
+				return io.MultiReader(strings.NewReader("line\n"), iotest.ErrReader(timeoutErr))
+			},
+			wantStopped: false,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			log := logptest.NewTestingLogger(t, t.Name())
+			metrics := newInputMetrics(monitoring.NewRegistry(), 1, log)
+			defer metrics.Close()
+
+			msg, err := newSQSMessage(newS3Event("key"))
+			require.NoError(t, err)
+			msg.Attributes = map[string]string{sqsApproximateReceiveCountAttribute: "1"}
+
+			disc := newSQSDiscoveryV2(sqsDiscoveryV2Config{
+				VisibilityTimeout: time.Hour,
+				Processor:         newObjectProcessorV2(&fakeS3GetterV2{newBody: tc.body, contentType: "text/plain"}, metrics, nil, backupConfig{}),
+				Metrics:           metrics,
+				Log:               log,
+				Health:            newSQSHealth(&noopStatusReporter{}, log),
+			})
+
+			result := disc.ProcessMessage(tc.ctx(t), &msg, func(beat.Event) {})
+			result.cancelKeep()
+			result.waitKeep()
+
+			require.Error(t, result.err)
+			assert.Equal(t, tc.wantStopped, result.stopped)
 		})
 	}
 }

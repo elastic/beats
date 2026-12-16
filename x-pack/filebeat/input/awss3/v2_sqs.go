@@ -75,7 +75,12 @@ type sqsResultV2 struct {
 	cancelKeep   context.CancelFunc
 	waitKeep     func()
 	err          error
-	finalizers   []func() error
+	// stopped is set when processing failed because the input stopped: its
+	// context ended. It is decided from the context, not from err, because
+	// a network timeout while the input runs matches
+	// context.DeadlineExceeded too, and must count as a failure.
+	stopped    bool
+	finalizers []func() error
 }
 
 // ProcessMessage parses an SQS message, processes each S3 object notification,
@@ -115,6 +120,7 @@ func (d *sqsDiscoveryV2) ProcessMessage(ctx context.Context, msg *types.Message,
 		cancelKeep:   keepCancel,
 		waitKeep:     func() { <-keepDone },
 		err:          procErr,
+		stopped:      procErr != nil && ctx.Err() != nil,
 		finalizers:   finalizers,
 	}
 }
@@ -149,7 +155,7 @@ func (r sqsResultV2) Done() {
 	}
 
 	procErr := r.err
-	if errors.Is(procErr, context.Canceled) {
+	if r.stopped {
 		// The input stopped while processing the message. That says nothing
 		// about the message, so a stop does not delete it, even at
 		// max_receive_count. Make it visible again now rather than after the
