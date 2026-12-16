@@ -163,7 +163,7 @@ func (in *inputV2) runSQS(ctx context.Context, log *logp.Logger, awsCfg awssdk.C
 	// always did. A runtime that schedules inputs itself runs one cycle on a
 	// budget. Messages being processed carry on after their cycle ended;
 	// only receiving stops.
-	err = inputCtx.SchedulePeriodic(ctx, sqsPace, func(ctx context.Context, budget v2.Budget) (v2.RunResult, error) {
+	err = inputCtx.SchedulePeriodic(ctx, sqsRetryDelay, func(ctx context.Context, budget v2.Budget) (v2.RunResult, error) {
 		return disc.ReceiveUntilIdle(ctx, budget, in.config.NumberOfWorkers, func(msgCtx context.Context, msg types.Message) {
 			select {
 			case sem <- struct{}{}:

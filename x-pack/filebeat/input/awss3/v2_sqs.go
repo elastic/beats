@@ -288,17 +288,13 @@ func (d *sqsDiscoveryV2) filterRecords(records []s3EventV2) ([]s3EventV2, error)
 	return out, nil
 }
 
-// sqsPace is how often the SQS receive loop runs a cycle: sqsRetryDelay after
-// the previous one ended, so after the queue looked empty or a receive failed.
-var sqsPace = v2.Pace{Interval: sqsRetryDelay, AfterEnd: true}
-
 // ReceiveLoop is the SQS receive loop that runs until ctx is cancelled: it
-// runs ReceiveUntilIdle cycles at sqsPace. For each received message, it
+// runs ReceiveUntilIdle cycles, sqsRetryDelay after the previous one ended. For each received message, it
 // calls handle which is responsible for processing and finalizing the
 // message. The input itself runs the same cycles on its v2.Context's
 // scheduler instead.
 func (d *sqsDiscoveryV2) ReceiveLoop(ctx context.Context, maxMessages int, handle func(context.Context, types.Message)) {
-	_ = v2.Periodic.Run(ctx, sqsPace, func(ctx context.Context, budget v2.Budget) (v2.RunResult, error) {
+	_ = v2.Periodic.Run(ctx, sqsRetryDelay, func(ctx context.Context, budget v2.Budget) (v2.RunResult, error) {
 		return d.ReceiveUntilIdle(ctx, budget, maxMessages, handle)
 	})
 }

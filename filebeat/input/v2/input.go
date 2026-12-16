@@ -116,29 +116,23 @@ type Context struct {
 	// this context.
 	MetricsRegistry *monitoring.Registry
 
-	// Scheduler decides when the cycles an input passes to Schedule run.
-	// Nil, as under standalone Filebeat and the Beats receivers, means
-	// Periodic: a cycle now, then one at the input's pace until the input
-	// is cancelled. A runtime that schedules inputs itself sets one that
-	// runs a single cycle on a budget, such as Once.
+	// Scheduler decides when the cycles an input passes to
+	// SchedulePeriodic run. Nil, as under standalone Filebeat and the Beats
+	// receivers, means Periodic: a cycle now, then one an interval after
+	// each ends, until the input is cancelled.
 	Scheduler Scheduler
 }
 
-// Schedule runs cycle on the context's Scheduler, at interval measured from
-// the start of each cycle. An input that collects on an interval calls it in
-// place of its own loop, and never needs to know how it is run.
-func (c Context) Schedule(ctx context.Context, interval time.Duration, cycle Cycle) error {
-	return c.SchedulePeriodic(ctx, Pace{Interval: interval}, cycle)
-}
-
-// SchedulePeriodic is Schedule with a Pace, for an input that waits its
-// interval from the end of a cycle rather than from its start.
-func (c Context) SchedulePeriodic(ctx context.Context, pace Pace, cycle Cycle) error {
+// SchedulePeriodic runs cycle on the context's Scheduler, waiting interval
+// between the end of one cycle and the start of the next. An input that
+// collects on an interval calls it in place of its own loop, and never needs
+// to know how it is run.
+func (c Context) SchedulePeriodic(ctx context.Context, interval time.Duration, cycle Cycle) error {
 	s := c.Scheduler
 	if s == nil {
 		s = Periodic
 	}
-	return s.Run(ctx, pace, cycle)
+	return s.Run(ctx, interval, cycle)
 }
 
 // UpdateStatus Updates the status of this unit. This method is safe to use

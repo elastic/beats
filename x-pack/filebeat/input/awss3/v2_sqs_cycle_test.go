@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
@@ -43,8 +42,7 @@ func sqsMessages(ids ...string) []types.Message {
 
 type spentBudget struct{}
 
-func (spentBudget) Spent() bool              { return true }
-func (spentBudget) Remaining() time.Duration { return 0 }
+func (spentBudget) Spent() bool { return true }
 
 func TestSQSDiscoveryV2_ReceiveUntilIdle(t *testing.T) {
 	t.Run("receives until a receive is empty", func(t *testing.T) {
@@ -120,26 +118,4 @@ func TestSQSDiscoveryV2_ReceiveUntilIdle(t *testing.T) {
 		})
 		require.ErrorIs(t, err, context.Canceled)
 	})
-}
-
-// Under v2.Once the receive loop runs a single cycle and records its result,
-// which is what a runtime that schedules the input reads.
-func TestSQSDiscoveryV2_ReceiveUntilIdleOnce(t *testing.T) {
-	mockSQS := NewMockSQSAPI(gomock.NewController(t))
-	gomock.InOrder(
-		mockSQS.EXPECT().ReceiveMessage(gomock.Any(), 1).Return(sqsMessages("a"), nil),
-		mockSQS.EXPECT().ReceiveMessage(gomock.Any(), 1).Return(nil, nil),
-	)
-	d := newCycleTestDiscovery(t, mockSQS)
-
-	once := v2.NewOnce(time.Time{})
-	var handled int
-	err := v2.Context{Scheduler: once}.SchedulePeriodic(t.Context(), sqsPace, func(ctx context.Context, budget v2.Budget) (v2.RunResult, error) {
-		return d.ReceiveUntilIdle(ctx, budget, 1, func(context.Context, types.Message) { handled++ })
-	})
-	require.NoError(t, err)
-	assert.Equal(t, 1, handled)
-	res, ran := once.Result()
-	require.True(t, ran)
-	assert.Equal(t, v2.RunResult{Outcome: v2.OutcomeExhausted, Reason: "queue empty"}, res)
 }
