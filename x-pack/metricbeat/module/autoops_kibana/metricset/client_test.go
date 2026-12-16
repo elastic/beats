@@ -15,6 +15,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +27,7 @@ import (
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	mbtest "github.com/elastic/beats/v7/metricbeat/mb/testing"
 	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/transport"
 )
 
 // serve starts a server that answers the given paths and fails the test on any other.
@@ -71,6 +74,78 @@ func TestGetBuildsTheRequest(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusAccepted, status)
 	assert.Equal(t, "body", string(body))
+}
+
+// userAgentModule is a test module with a User-Agent, as the modules of a
+// running Beat have.
+type userAgentModule struct {
+	*mbtest.TestModule
+	userAgent string
+}
+
+func (m userAgentModule) UserAgent() string { return m.userAgent }
+
+func TestGetAppliesTheHTTPSettingsOfTheHelper(t *testing.T) {
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte("token-1\n"), 0o600))
+
+	srv := serve(t, map[string]http.HandlerFunc{"/api/stats": func(_ http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Elastic-Metricbeat/test", r.Header.Get("User-Agent"))
+		assert.Equal(t, "custom", r.Header.Get("X-Custom"))
+		assert.Equal(t, "Bearer token-1", r.Header.Get("Authorization"))
+	}})
+
+	m := userAgentModule{
+		TestModule: mbtest.NewTestModule(t, map[string]any{
+			"headers":           map[string]any{"X-Custom": "custom"},
+			"bearer_token_file": tokenFile,
+		}),
+		userAgent: "Elastic-Metricbeat/test",
+	}
+	c, err := NewClient(m, mb.HostData{SanitizedURI: srv.URL}, logptest.NewTestingLogger(t, ""))
+	require.NoError(t, err)
+	t.Cleanup(c.Close)
+
+	_, status, err := c.Get(t.Context(), "/api/stats", "")
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, status)
+}
+
+func TestNewClientFailsOnAMissingBearerTokenFile(t *testing.T) {
+	m := mbtest.NewTestModule(t, map[string]any{"bearer_token_file": filepath.Join(t.TempDir(), "missing")})
+	_, err := NewClient(m, mb.HostData{SanitizedURI: "http://kibana"}, logptest.NewTestingLogger(t, ""))
+	require.Error(t, err)
+}
+
+// timeoutRecorder is a dialer builder that records the connect timeout it is
+// asked to make a dialer for.
+type timeoutRecorder struct{ timeout time.Duration }
+
+func (r *timeoutRecorder) Make(timeout time.Duration) (transport.Dialer, error) {
+	r.timeout = timeout
+	return transport.NetDialer(timeout), nil
+}
+
+func (*timeoutRecorder) String() string { return "recorder" }
+
+func TestNewClientConnectTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		config map[string]any
+		want   time.Duration
+	}{
+		{"default", map[string]any{}, 2 * time.Second},
+		{"configured", map[string]any{"connect_timeout": "5s"}, 5 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := &timeoutRecorder{}
+			c, err := NewClient(mbtest.NewTestModule(t, tc.config),
+				mb.HostData{SanitizedURI: "http://kibana", Transport: recorder}, logptest.NewTestingLogger(t, ""))
+			require.NoError(t, err)
+			t.Cleanup(c.Close)
+			assert.Equal(t, tc.want, recorder.timeout)
+		})
+	}
 }
 
 func TestGetBodyLimit(t *testing.T) {
