@@ -49,6 +49,7 @@ import (
 	conf "github.com/elastic/beats/v7/pkg/config"
 	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/monitoring"
+	"github.com/elastic/beats/v7/x-pack/libbeat/schedule"
 )
 
 // TestV2InputRunSQSOnLocalstack verifies SQS-driven processing through
@@ -403,7 +404,7 @@ func enableV2(t *testing.T) {
 func createV2Input(t *testing.T, cfg *conf.C) *inputV2 {
 	t.Helper()
 	enableV2(t)
-	in, err := Plugin(logp.NewLogger(inputName), openTestStatestore(), nil).Manager.Create(cfg)
+	in, err := Plugin(logp.NewLogger(inputName), openTestStatestore(), nil, schedule.Periodic).Manager.Create(cfg)
 	require.NoError(t, err, "failed to create V2 input")
 	v2in, ok := in.(*inputV2)
 	require.True(t, ok, "expected *inputV2, got %T", in)

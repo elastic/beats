@@ -21,7 +21,6 @@ package v2
 
 import (
 	"context"
-	"time"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/management/status"
@@ -115,24 +114,6 @@ type Context struct {
 	// MetricsRegistry is the registry collecting metrics for the input using
 	// this context.
 	MetricsRegistry *monitoring.Registry
-
-	// Scheduler decides when the cycles an input passes to
-	// SchedulePeriodic run. Nil, as under standalone Filebeat and the Beats
-	// receivers, means Periodic: a cycle now, then one an interval after
-	// each ends, until the input is cancelled.
-	Scheduler Scheduler
-}
-
-// SchedulePeriodic runs cycle on the context's Scheduler, waiting interval
-// between the end of one cycle and the start of the next. An input that
-// collects on an interval calls it in place of its own loop, and never needs
-// to know how it is run.
-func (c Context) SchedulePeriodic(ctx context.Context, interval time.Duration, cycle Cycle) error {
-	s := c.Scheduler
-	if s == nil {
-		s = Periodic
-	}
-	return s.Run(ctx, interval, cycle)
 }
 
 // UpdateStatus Updates the status of this unit. This method is safe to use

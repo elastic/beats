@@ -1,21 +1,8 @@
-// Licensed to Elasticsearch B.V. under one or more contributor
-// license agreements. See the NOTICE file distributed with
-// this work for additional information regarding copyright
-// ownership. Elasticsearch B.V. licenses this file to you under
-// the Apache License, Version 2.0 (the "License"); you may
-// not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//     http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing,
-// software distributed under the License is distributed on an
-// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-// KIND, either express or implied.  See the License for the
-// specific language governing permissions and limitations
-// under the License.
+// Copyright Elasticsearch B.V. and/or licensed to Elasticsearch B.V. under one
+// or more contributor license agreements. Licensed under the Elastic License;
+// you may not use this file except in compliance with the Elastic License.
 
-package v2
+package schedule
 
 import (
 	"context"
@@ -35,7 +22,7 @@ func TestPeriodic(t *testing.T) {
 		defer cancel()
 		start := time.Now()
 		var starts, ends []time.Time
-		err := Context{}.SchedulePeriodic(ctx, interval, func(_ context.Context, b Budget) (RunResult, error) {
+		err := Periodic.Run(ctx, interval, func(_ context.Context, b Budget) (RunResult, error) {
 			assert.False(t, b.Spent())
 			starts = append(starts, time.Now())
 			time.Sleep(interval / 2)
@@ -57,7 +44,7 @@ func TestPeriodic(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		var cycles int
-		err := Context{}.SchedulePeriodic(ctx, time.Millisecond, func(context.Context, Budget) (RunResult, error) {
+		err := Periodic.Run(ctx, time.Millisecond, func(context.Context, Budget) (RunResult, error) {
 			cycles++
 			if cycles == 3 {
 				cancel()
@@ -71,7 +58,7 @@ func TestPeriodic(t *testing.T) {
 	t.Run("stops on a cycle error", func(t *testing.T) {
 		var cycles int
 		errFatal := errors.New("fatal")
-		err := Context{}.SchedulePeriodic(t.Context(), time.Millisecond, func(context.Context, Budget) (RunResult, error) {
+		err := Periodic.Run(t.Context(), time.Millisecond, func(context.Context, Budget) (RunResult, error) {
 			cycles++
 			if cycles == 2 {
 				return RunResult{}, errFatal
@@ -85,7 +72,7 @@ func TestPeriodic(t *testing.T) {
 	t.Run("stops without another cycle when cancelled during a wait", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		var cycles int
-		err := Context{}.SchedulePeriodic(ctx, time.Hour, func(context.Context, Budget) (RunResult, error) {
+		err := Periodic.Run(ctx, time.Hour, func(context.Context, Budget) (RunResult, error) {
 			cycles++
 			time.AfterFunc(interval, cancel)
 			return RunResult{Outcome: OutcomeExhausted}, nil

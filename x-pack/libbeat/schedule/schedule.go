@@ -1,21 +1,18 @@
-// Licensed to Elasticsearch B.V. under one or more contributor
-// license agreements. See the NOTICE file distributed with
-// this work for additional information regarding copyright
-// ownership. Elasticsearch B.V. licenses this file to you under
-// the Apache License, Version 2.0 (the "License"); you may
-// not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//     http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing,
-// software distributed under the License is distributed on an
-// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-// KIND, either express or implied.  See the License for the
-// specific language governing permissions and limitations
-// under the License.
+// Copyright Elasticsearch B.V. and/or licensed to Elasticsearch B.V. under one
+// or more contributor license agreements. Licensed under the Elastic License;
+// you may not use this file except in compliance with the Elastic License.
 
-package v2
+// Package schedule separates what an input collects from when it collects.
+//
+// An input that collects on an interval implements one pass of its
+// collection, a Cycle, and hands it to a Scheduler instead of looping itself.
+// The input is given its Scheduler when it is built, as it is given its
+// store. Periodic, which Filebeat uses, is the loop inputs used to own: a
+// cycle now, then another an interval after each one ends.
+//
+// An input never asks which scheduler it runs under. It checks its Budget at
+// its safe points, and says in a RunResult whether it has work left.
+package schedule
 
 import (
 	"context"
@@ -23,13 +20,6 @@ import (
 
 	"github.com/elastic/go-concert/timed"
 )
-
-// An input that collects on an interval hands one pass of its collection, a
-// Cycle, to Context.SchedulePeriodic instead of looping itself. The Scheduler
-// on the Context decides when cycles run. The default, Periodic, is the loop
-// inputs used to own. An input never asks which scheduler it runs under: it
-// checks its Budget at its safe points, and says in a RunResult whether it
-// has work left.
 
 // RunOutcome says whether a cycle left work to do. The zero value means no
 // outcome.
@@ -85,10 +75,9 @@ type Scheduler interface {
 	Run(ctx context.Context, interval time.Duration, cycle Cycle) error
 }
 
-// Periodic is the default Scheduler, used when Context.Scheduler is nil. It
-// is the loop inputs used to run themselves: a cycle now, then another
-// interval after each one ends, on a budget that is never spent, until ctx is
-// cancelled or a cycle returns an error.
+// Periodic is the loop inputs used to run themselves: a cycle now, then
+// another interval after each one ends, on a budget that is never spent,
+// until ctx is cancelled or a cycle returns an error.
 var Periodic Scheduler = periodic{}
 
 type periodic struct{}

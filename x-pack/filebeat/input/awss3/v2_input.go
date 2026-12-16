@@ -22,6 +22,7 @@ import (
 	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/paths"
 	awscommon "github.com/elastic/beats/v7/x-pack/libbeat/common/aws"
+	"github.com/elastic/beats/v7/x-pack/libbeat/schedule"
 	"github.com/elastic/beats/v7/x-pack/libbeat/statusreporterhelper"
 )
 
@@ -29,21 +30,23 @@ import (
 // the features.AwsS3V2 flag. It is a drop-in replacement for the legacy
 // SQS reader and S3 poller inputs.
 type inputV2 struct {
-	config config
-	store  statestore.States
-	path   *paths.Path
-	log    *logp.Logger
+	config    config
+	store     statestore.States
+	path      *paths.Path
+	scheduler schedule.Scheduler
+	log       *logp.Logger
 }
 
-func newInputV2(cfg config, store statestore.States, path *paths.Path, log *logp.Logger) (*inputV2, error) {
+func newInputV2(cfg config, store statestore.States, path *paths.Path, scheduler schedule.Scheduler, log *logp.Logger) (*inputV2, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid aws-s3 v2 config: %w", err)
 	}
 	return &inputV2{
-		config: cfg,
-		store:  store,
-		path:   path,
-		log:    log,
+		config:    cfg,
+		store:     store,
+		path:      path,
+		scheduler: scheduler,
+		log:       log,
 	}, nil
 }
 
@@ -157,13 +160,12 @@ func (in *inputV2) runSQS(ctx context.Context, log *logp.Logger, awsCfg awssdk.C
 	sem := make(chan struct{}, in.config.NumberOfWorkers)
 	var wg sync.WaitGroup
 
-	// The scheduler decides how long the input receives. By default that is
-	// until it is cancelled: each cycle receives until the queue looks idle,
-	// and the next starts sqsRetryDelay after it ended, as the receive loop
-	// always did. A runtime that schedules inputs itself runs one cycle on a
-	// budget. Messages being processed carry on after their cycle ended;
-	// only receiving stops.
-	err = inputCtx.SchedulePeriodic(ctx, sqsRetryDelay, func(ctx context.Context, budget v2.Budget) (v2.RunResult, error) {
+	// The scheduler decides when the input receives. Under schedule.Periodic
+	// that is until it is cancelled: each cycle receives until the queue
+	// looks idle, and the next starts sqsRetryDelay after it ended, as the
+	// receive loop always did. Messages being processed carry on after their
+	// cycle ended; only receiving stops.
+	err = in.scheduler.Run(ctx, sqsRetryDelay, func(ctx context.Context, budget schedule.Budget) (schedule.RunResult, error) {
 		return disc.ReceiveUntilIdle(ctx, budget, in.config.NumberOfWorkers, func(msgCtx context.Context, msg types.Message) {
 			select {
 			case sem <- struct{}{}:

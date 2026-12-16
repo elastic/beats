@@ -17,10 +17,10 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
 
-	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/x-pack/libbeat/schedule"
 )
 
 // sqsDiscoveryV2 implements the SQS receive loop and notification parsing for
@@ -291,10 +291,9 @@ func (d *sqsDiscoveryV2) filterRecords(records []s3EventV2) ([]s3EventV2, error)
 // ReceiveLoop is the SQS receive loop that runs until ctx is cancelled: it
 // runs ReceiveUntilIdle cycles, sqsRetryDelay after the previous one ended. For each received message, it
 // calls handle which is responsible for processing and finalizing the
-// message. The input itself runs the same cycles on its v2.Context's
-// scheduler instead.
+// message. The input itself runs the same cycles on its scheduler instead.
 func (d *sqsDiscoveryV2) ReceiveLoop(ctx context.Context, maxMessages int, handle func(context.Context, types.Message)) {
-	_ = v2.Periodic.Run(ctx, sqsRetryDelay, func(ctx context.Context, budget v2.Budget) (v2.RunResult, error) {
+	_ = schedule.Periodic.Run(ctx, sqsRetryDelay, func(ctx context.Context, budget schedule.Budget) (schedule.RunResult, error) {
 		return d.ReceiveUntilIdle(ctx, budget, maxMessages, handle)
 	})
 }
@@ -310,34 +309,34 @@ func (d *sqsDiscoveryV2) ReceiveLoop(ctx context.Context, maxMessages int, handl
 //
 // It returns ctx's error when ctx ends. handle runs on the caller's
 // goroutine and may still be processing messages when the cycle returns.
-func (d *sqsDiscoveryV2) ReceiveUntilIdle(ctx context.Context, budget v2.Budget, maxMessages int, handle func(context.Context, types.Message)) (v2.RunResult, error) {
+func (d *sqsDiscoveryV2) ReceiveUntilIdle(ctx context.Context, budget schedule.Budget, maxMessages int, handle func(context.Context, types.Message)) (schedule.RunResult, error) {
 	if maxMessages <= 0 {
-		return v2.RunResult{Outcome: v2.OutcomeExhausted, Reason: "no messages requested"}, nil
+		return schedule.RunResult{Outcome: schedule.OutcomeExhausted, Reason: "no messages requested"}, nil
 	}
 	for {
 		msgs, err := d.sqs.ReceiveMessage(ctx, maxMessages)
 		if ctx.Err() != nil {
-			return v2.RunResult{}, ctx.Err()
+			return schedule.RunResult{}, ctx.Err()
 		}
 		if err != nil {
 			d.health.UpdateStatus(status.Degraded, fmt.Sprintf("Retryable SQS fetching error for queue '%s': %s", d.queueURL, err.Error()))
 			d.log.Warnw("SQS ReceiveMessage returned an error. Will retry after a short delay.", "error", err)
-			return v2.RunResult{Outcome: v2.OutcomeMore, Reason: "sqs receive failed", Err: err}, nil
+			return schedule.RunResult{Outcome: schedule.OutcomeMore, Reason: "sqs receive failed", Err: err}, nil
 		}
 		d.health.UpdateStatus(status.Running, "Input is running")
 		if len(msgs) == 0 {
-			return v2.RunResult{Outcome: v2.OutcomeExhausted, Reason: "queue empty"}, nil
+			return schedule.RunResult{Outcome: schedule.OutcomeExhausted, Reason: "queue empty"}, nil
 		}
 		d.log.Debugf("Received %v SQS messages.", len(msgs))
 		d.metrics.sqsMessagesReceivedTotal.Add(uint64(len(msgs)))
 		for _, msg := range msgs {
 			if ctx.Err() != nil {
-				return v2.RunResult{}, ctx.Err()
+				return schedule.RunResult{}, ctx.Err()
 			}
 			handle(ctx, msg)
 		}
 		if budget.Spent() {
-			return v2.RunResult{Outcome: v2.OutcomeMore, Reason: "budget spent"}, nil
+			return schedule.RunResult{Outcome: schedule.OutcomeMore, Reason: "budget spent"}, nil
 		}
 	}
 }
