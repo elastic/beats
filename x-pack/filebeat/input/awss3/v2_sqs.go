@@ -304,16 +304,15 @@ func (d *sqsDiscoveryV2) ReceiveUntilIdle(ctx context.Context, maxMessages int, 
 			return
 		}
 		if err != nil {
-			d.health.UpdateStatus(status.Degraded, fmt.Sprintf("Retryable SQS fetching error for queue '%s': %s", d.queueURL, err.Error()))
-			d.log.Warnw("SQS ReceiveMessage returned an error. Will retry after a short delay.", "error", err)
+			reportSQSReceiveError(d.log, d.health, d.queueURL, err)
 			return
 		}
-		d.health.UpdateStatus(status.Running, "Input is running")
 		if len(msgs) == 0 {
+			// The queue looks idle; the input is running.
+			d.health.UpdateStatus(status.Running, "Input is running")
 			return
 		}
-		d.log.Debugf("Received %v SQS messages.", len(msgs))
-		d.metrics.sqsMessagesReceivedTotal.Add(uint64(len(msgs)))
+		reportSQSReceived(d.log, d.health, d.metrics, msgs)
 		for _, msg := range msgs {
 			if ctx.Err() != nil {
 				return
