@@ -80,7 +80,7 @@ var specs = []*metricset.PointSpec{
 	claimCount, claimDuration, overdueCount, overdueMaxDelay, execution, executionTimeout, executionRescheduled,
 }
 
-// requireSpecs is AC-1: the module adds only what the specs say, in the order of the specs. A point leaves
+// requireSpecs checks that the module adds only what the specs say, in the order of the specs. A point leaves
 // out the attributes that do not apply to it, the group of the task type and the error type, and has all
 // the others.
 func requireSpecs(t *testing.T, e mb.Event) {
@@ -120,7 +120,7 @@ func requireData(t *testing.T, e mb.Event) {
 	assert.Equal(t, claimCount.Name, kt.Decode(t, e)[0].Spec.Name)
 }
 
-// TestFixtures is AC-1 for every answer of a process that runs tasks, on the Kibana versions that send
+// TestFixtures checks every answer of a process that runs tasks, on the Kibana versions that send
 // the key the metricset cannot do without.
 func TestFixtures(t *testing.T) {
 	for _, glob := range []string{"healthy.8.19.*", "healthy.9.*", "background_tasks.9.*"} {
@@ -353,8 +353,8 @@ func TestPollsThatFailAreReported(t *testing.T) {
 	})
 }
 
-// TestTwoReportsHaveTheSameSeries is AC-21 on the module side: the values differ and the types that ran are
-// the same, so the metrics and their attribute keys are the same, zeros included.
+// TestTwoReportsHaveTheSameSeries checks that, when the values differ and the types that ran are
+// the same, the metrics and their attribute keys are the same, zeros included.
 func TestTwoReportsHaveTheSameSeries(t *testing.T) {
 	series := func(counts []int) map[string][]string {
 		byType := map[string]any{"alerting:__es-query": counters(counts[0], counts[1], counts[2], 0, counts[3], 0), "fleet:setup": counters(1, 1, 1, 0, 0, 0)}
@@ -369,8 +369,8 @@ func TestTwoReportsHaveTheSameSeries(t *testing.T) {
 	assert.Equal(t, series([]int{10, 7, 9, 3}), series([]int{4, 4, 4, 0}))
 }
 
-// TestEveryRequestResets is AC-17: every request to the path has reset=true, which the test server asserts,
-// across ticks, after a 503 and after the metricset is created again, and no other metricset requests it.
+// TestEveryRequestResets checks that every request to the path has reset=true, which the test server asserts,
+// across ticks, after a 503 and after the metricset is created again, and that no other metricset requests it.
 func TestEveryRequestResets(t *testing.T) {
 	answer := ok(kt.Fixture(t, "task_manager_metrics.healthy.9.6.0.json"))
 	for range 2 { // the second metricset is the first one created again
@@ -445,7 +445,7 @@ func TestFloor(t *testing.T) {
 	}
 }
 
-// TestRole is AC-19: a process whose role is known to be ui, by the setting or by ece.component, is not
+// TestRole checks that a process whose role is known to be ui, by the setting or by ece.component, is not
 // requested and is reported as not applicable at every boundary. Any other is polled, one of unknown role
 // included.
 func TestRole(t *testing.T) {
