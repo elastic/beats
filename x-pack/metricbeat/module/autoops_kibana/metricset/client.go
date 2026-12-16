@@ -13,8 +13,12 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"time"
+
+	"k8s.io/client-go/transport"
 
 	"github.com/elastic/beats/v7/metricbeat/helper"
+	"github.com/elastic/beats/v7/metricbeat/helper/dialer"
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
@@ -32,33 +36,71 @@ type Client struct {
 	http      *http.Client
 	transport *http.Transport
 	base      *url.URL
+	headers   map[string]string
 	user      string
 	password  string
 }
 
-// NewClient builds a client for the host from the module config, the same way
-// the stock kibana module does: credentials come from the host data and the
-// `ssl.*` settings from the config. It does no I/O.
+// defaultConnectTimeout is the default of `connect_timeout`, as in the stock
+// HTTP helper.
+const defaultConnectTimeout = 2 * time.Second
+
+// NewClient builds a client for the host from the module config. It applies the
+// HTTP settings of the stock helper of Metricbeat (metricbeat/helper): the
+// `connect_timeout` (2s by default), the dialer of the host data, the User-Agent
+// of the module, the `headers`, the `bearer_token_file` and the transport
+// settings (`ssl.*`, `proxy_*`, `timeout`...), plus the credentials of the host
+// data. Unlike the helper, the client takes a context per request, limits the
+// size of a response, never retries and has no APM instrumentation. It sends no
+// request; with a `bearer_token_file` it reads the file once to fail early.
 func NewClient(m mb.Module, h mb.HostData, l *logp.Logger) (*Client, error) {
 	base, err := url.Parse(h.SanitizedURI)
 	if err != nil {
 		return nil, fmt.Errorf("invalid host %q: %w", h.SanitizedURI, err)
 	}
 
-	cfg := helper.Config{Transport: httpcommon.DefaultHTTPTransportSettings()}
+	cfg := helper.Config{
+		ConnectTimeout: defaultConnectTimeout,
+		Transport:      httpcommon.DefaultHTTPTransportSettings(),
+	}
 	if err := m.UnpackConfig(&cfg); err != nil {
 		return nil, err
 	}
 
-	c := &Client{base: base, user: h.User, password: h.Password}
+	userAgent := ""
+	if ua, ok := m.(interface{ UserAgent() string }); ok {
+		userAgent = ua.UserAgent()
+	}
+
+	builder := h.Transport
+	if builder == nil {
+		builder = dialer.NewDefaultDialerBuilder()
+	}
+	baseDialer, err := builder.Make(cfg.ConnectTimeout)
+	if err != nil {
+		return nil, err
+	}
+
+	c := &Client{base: base, headers: cfg.Headers, user: h.User, password: h.Password}
 	// The transport is kept because the client wraps it in round trippers and
 	// only the transport can close its idle connections.
 	c.http, err = cfg.Transport.Client(
 		httpcommon.WithLogger(l),
+		httpcommon.WithBaseDialer(baseDialer),
+		httpcommon.WithHeaderRoundTripper(map[string]string{"User-Agent": userAgent}),
 		httpcommon.WithTransportFunc(func(t *http.Transport) { c.transport = t }),
 	)
 	if err != nil {
 		return nil, err
+	}
+
+	// The token refreshing round tripper cannot be a transport option because
+	// creating it can fail.
+	if cfg.BearerTokenFile != "" {
+		c.http.Transport, err = transport.NewBearerAuthWithRefreshRoundTripper("", cfg.BearerTokenFile, c.http.Transport)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return c, nil
 }
@@ -72,6 +114,9 @@ func (c *Client) Get(ctx context.Context, path, rawQuery string) ([]byte, int, e
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil, 0, err
+	}
+	for k, v := range c.headers {
+		req.Header.Set(k, v)
 	}
 	if c.user != "" || c.password != "" {
 		req.SetBasicAuth(c.user, c.password)
