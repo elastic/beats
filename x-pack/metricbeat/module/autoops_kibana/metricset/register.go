@@ -65,7 +65,8 @@ type MetricSet struct {
 // fault of an emission is a status point, not an error event. What runs after
 // the boundary check is guarded, the payload build included, because a point of
 // a Spec that does not fit its spec panics there; Metricbeat ends a metricset
-// that panics until the next reload.
+// that panics until the next reload. A Fetch that its context cancels emits
+// nothing, see points.
 func (m *MetricSet) Fetch(ctx context.Context, r mb.ReporterV2) error {
 	boundary, ok := m.emitter.Due(m.now())
 	if !ok {
@@ -74,7 +75,13 @@ func (m *MetricSet) Fetch(ctx context.Context, r mb.ReporterV2) error {
 	ctx, cancel := context.WithTimeout(ctx, m.deadline)
 	defer cancel()
 
-	err := Safe(func() error { return m.emit(r, boundary, m.points(ctx, boundary)) })
+	err := Safe(func() error {
+		pts, ok := m.points(ctx, boundary)
+		if !ok {
+			return nil
+		}
+		return m.emit(r, boundary, pts)
+	})
 	if errors.Is(err, ErrPanic) {
 		if m.module.limiter.Allow(ReasonPanic) {
 			m.Logger().Errorf("%s of %s: %v", m.Name(), m.Host(), err)
@@ -110,16 +117,22 @@ func (m *MetricSet) Close() error {
 }
 
 // points returns what the metricset emits at the boundary: the points of its
-// endpoint, or the one status point that says why there are none.
-func (m *MetricSet) points(ctx context.Context, boundary time.Time) []Point {
+// endpoint, or the one status point that says why there are none. It returns
+// false when ctx was cancelled, which Metricbeat only does when the module entry
+// stops or reloads: what was cut is not a fault of the host, so nothing is
+// reported or logged. A ctx that reached its deadline is a timeout.
+func (m *MetricSet) points(ctx context.Context, boundary time.Time) ([]Point, bool) {
 	pts, d, r := m.collect(ctx, boundary)
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return nil, false
+	}
 	if r == "" {
-		return pts
+		return pts, true
 	}
 	if m.module.limiter.Allow(r) {
 		m.Logger().Warnf("%s of %s reports %s: %s", m.Name(), m.Host(), d, r)
 	}
-	return []Point{StatusPoint(m.Name(), d, r)}
+	return []Point{StatusPoint(m.Name(), d, r)}, true
 }
 
 func (m *MetricSet) collect(ctx context.Context, boundary time.Time) ([]Point, Disposition, Reason) {
