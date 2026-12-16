@@ -144,7 +144,7 @@ func requireStatus(t *testing.T, e mb.Event, d metricset.Disposition, r metricse
 	}, points[0].attrs)
 }
 
-// TestHealthyFixtures is AC-1 for every stats fixture: what is emitted is what
+// TestHealthyFixtures checks every stats fixture: what is emitted is what
 // the specs of the version say, and the module adds nothing else.
 func TestHealthyFixtures(t *testing.T) {
 	// the number of points of each version, and whether it has the queue and the event loop utilization
