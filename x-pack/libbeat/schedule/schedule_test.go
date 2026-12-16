@@ -7,44 +7,57 @@ package schedule
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
+// The tests run in a synctest bubble: time is fake and advances only when
+// every goroutine in the bubble is blocked, so intervals are exact.
+
 func TestPeriodic(t *testing.T) {
-	const interval = 20 * time.Millisecond
+	const (
+		interval  = 10 * time.Second
+		cycleTime = 3 * time.Second
+	)
 
 	t.Run("runs a cycle now and then an interval after each ends", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		start := time.Now()
-		var starts, ends []time.Time
-		err := Periodic.Run(ctx, interval, func(context.Context) {
-			starts = append(starts, time.Now())
-			time.Sleep(interval / 2)
-			ends = append(ends, time.Now())
-			if len(starts) == 3 {
-				cancel()
-			}
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			start := time.Now()
+			var starts []time.Duration
+			err := Periodic.Run(ctx, interval, func(context.Context) {
+				starts = append(starts, time.Since(start))
+				time.Sleep(cycleTime)
+				if len(starts) == 3 {
+					cancel()
+				}
+			})
+			require.ErrorIs(t, err, context.Canceled)
+			assert.Equal(t, []time.Duration{
+				0,
+				cycleTime + interval,
+				2 * (cycleTime + interval),
+			}, starts)
+			assert.Equal(t, 3*cycleTime+2*interval, time.Since(start), "returns when cancelled, without waiting another interval")
 		})
-		require.ErrorIs(t, err, context.Canceled)
-		require.Len(t, starts, 3)
-		assert.Less(t, starts[0].Sub(start), interval, "the first cycle runs at once")
-		for i := 1; i < len(starts); i++ {
-			assert.GreaterOrEqual(t, starts[i].Sub(ends[i-1]), interval)
-		}
 	})
 
 	t.Run("stops without another cycle when cancelled during a wait", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		var cycles int
-		err := Periodic.Run(ctx, time.Hour, func(context.Context) {
-			cycles++
-			time.AfterFunc(interval, cancel)
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			start := time.Now()
+			var cycles int
+			err := Periodic.Run(ctx, interval, func(context.Context) {
+				cycles++
+				time.AfterFunc(interval/2, cancel)
+			})
+			require.ErrorIs(t, err, context.Canceled)
+			assert.Equal(t, 1, cycles)
+			assert.Equal(t, interval/2, time.Since(start))
 		})
-		require.ErrorIs(t, err, context.Canceled)
-		assert.Equal(t, 1, cycles)
 	})
 }
