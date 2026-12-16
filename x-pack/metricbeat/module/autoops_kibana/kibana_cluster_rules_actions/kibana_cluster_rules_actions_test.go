@@ -32,7 +32,7 @@ func healthy(t *testing.T, version string) map[string]kt.Response {
 	}
 }
 
-// TestHealthyFixtures is AC-1 for every fixture: what is emitted is what the
+// TestHealthyFixtures checks every fixture: what is emitted is what the
 // specs say, and the module adds nothing else.
 func TestHealthyFixtures(t *testing.T) {
 	auto_ops_testing.RunTestsForGlobFiles(t, kt.Fixtures+"cluster_rules.healthy.*.json", func(t *testing.T, _ string, v string, _ []byte) {
