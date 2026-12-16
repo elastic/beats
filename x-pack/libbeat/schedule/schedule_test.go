@@ -49,7 +49,7 @@ func TestPeriodic(t *testing.T) {
 			if cycles == 3 {
 				cancel()
 			}
-			return RunResult{Outcome: OutcomeMore, Err: errors.New("receive failed")}, nil
+			return RunResult{Outcome: OutcomeMore, Err: errors.New("request failed")}, nil
 		})
 		require.ErrorIs(t, err, context.Canceled)
 		assert.Equal(t, 3, cycles)
