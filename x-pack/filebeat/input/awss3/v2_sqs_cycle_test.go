@@ -12,7 +12,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
 	"github.com/elastic/beats/v7/pkg/logp"
@@ -21,7 +20,11 @@ import (
 )
 
 func newCycleTestDiscovery(t *testing.T, sqsAPI sqsAPI) *sqsDiscoveryV2 {
-	log := logptest.NewTestingLogger(t, t.Name())
+	return newCycleTestDiscoveryWithLogger(t, sqsAPI, logptest.NewTestingLogger(t, t.Name()))
+}
+
+func newCycleTestDiscoveryWithLogger(t *testing.T, sqsAPI sqsAPI, log *logp.Logger) *sqsDiscoveryV2 {
+	t.Helper()
 	return newSQSDiscoveryV2(sqsDiscoveryV2Config{
 		SQS:      sqsAPI,
 		QueueURL: "https://sqs.us-east-1.amazonaws.com/123456789012/test-queue",
@@ -50,27 +53,26 @@ func TestSQSDiscoveryV2_ReceiveUntilIdle(t *testing.T) {
 		d := newCycleTestDiscovery(t, mockSQS)
 
 		var handled []string
-		err := d.ReceiveUntilIdle(t.Context(), 2, func(_ context.Context, msg types.Message) {
+		d.ReceiveUntilIdle(t.Context(), 2, func(_ context.Context, msg types.Message) {
 			handled = append(handled, *msg.MessageId)
 		})
-		require.NoError(t, err)
 		assert.Equal(t, []string{"a", "b", "c"}, handled)
 		assert.EqualValues(t, 3, d.metrics.sqsMessagesReceivedTotal.Get())
 	})
 
-	t.Run("a failed receive ends the cycle with its error", func(t *testing.T) {
+	t.Run("a failed receive is logged and ends the cycle", func(t *testing.T) {
 		mockSQS := NewMockSQSAPI(gomock.NewController(t))
-		errReceive := errors.New("fake connectivity issue")
-		mockSQS.EXPECT().ReceiveMessage(gomock.Any(), 1).Return(nil, errReceive).Times(1)
-		d := newCycleTestDiscovery(t, mockSQS)
+		mockSQS.EXPECT().ReceiveMessage(gomock.Any(), 1).Return(nil, errors.New("fake connectivity issue")).Times(1)
+		log := logptest.NewFileLogger(t, "")
+		d := newCycleTestDiscoveryWithLogger(t, mockSQS, log.Logger)
 
-		err := d.ReceiveUntilIdle(t.Context(), 1, func(context.Context, types.Message) {
+		d.ReceiveUntilIdle(t.Context(), 1, func(context.Context, types.Message) {
 			t.Fatal("no message to handle")
 		})
-		require.ErrorIs(t, err, errReceive)
+		log.LogContains(t, "fake connectivity issue")
 	})
 
-	t.Run("returns the context's error when cancelled", func(t *testing.T) {
+	t.Run("returns when cancelled", func(t *testing.T) {
 		mockSQS := NewMockSQSAPI(gomock.NewController(t))
 		ctx, cancel := context.WithCancel(t.Context())
 		mockSQS.EXPECT().ReceiveMessage(gomock.Any(), 2).DoAndReturn(func(context.Context, int) ([]types.Message, error) {
@@ -79,9 +81,8 @@ func TestSQSDiscoveryV2_ReceiveUntilIdle(t *testing.T) {
 		})
 		d := newCycleTestDiscovery(t, mockSQS)
 
-		err := d.ReceiveUntilIdle(ctx, 2, func(context.Context, types.Message) {
+		d.ReceiveUntilIdle(ctx, 2, func(context.Context, types.Message) {
 			t.Fatal("a message received after the cancellation is not handled")
 		})
-		require.ErrorIs(t, err, context.Canceled)
 	})
 }

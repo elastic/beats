@@ -6,7 +6,6 @@ package schedule
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -22,14 +21,13 @@ func TestPeriodic(t *testing.T) {
 		defer cancel()
 		start := time.Now()
 		var starts, ends []time.Time
-		err := Periodic.Run(ctx, interval, func(context.Context) error {
+		err := Periodic.Run(ctx, interval, func(context.Context) {
 			starts = append(starts, time.Now())
 			time.Sleep(interval / 2)
 			ends = append(ends, time.Now())
 			if len(starts) == 3 {
 				cancel()
 			}
-			return nil
 		})
 		require.ErrorIs(t, err, context.Canceled)
 		require.Len(t, starts, 3)
@@ -39,28 +37,12 @@ func TestPeriodic(t *testing.T) {
 		}
 	})
 
-	t.Run("carries on after a failed cycle", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		var cycles int
-		err := Periodic.Run(ctx, time.Millisecond, func(context.Context) error {
-			cycles++
-			if cycles == 3 {
-				cancel()
-			}
-			return errors.New("request failed")
-		})
-		require.ErrorIs(t, err, context.Canceled)
-		assert.Equal(t, 3, cycles)
-	})
-
 	t.Run("stops without another cycle when cancelled during a wait", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		var cycles int
-		err := Periodic.Run(ctx, time.Hour, func(context.Context) error {
+		err := Periodic.Run(ctx, time.Hour, func(context.Context) {
 			cycles++
 			time.AfterFunc(interval, cancel)
-			return nil
 		})
 		require.ErrorIs(t, err, context.Canceled)
 		assert.Equal(t, 1, cycles)

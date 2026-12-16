@@ -18,11 +18,9 @@ import (
 
 // Cycle is one pass of a component's work. It works until there is nothing
 // more to do now, then returns. It must not wait for its next interval: that
-// is the scheduler's job.
-//
-// An error means the cycle failed. The component reports its own errors; a
-// scheduler only decides whether and when to run the next cycle.
-type Cycle func(ctx context.Context) error
+// is the scheduler's job. The component handles and reports its own errors; a
+// scheduler only decides when the next cycle runs.
+type Cycle func(ctx context.Context)
 
 // Scheduler runs a component's cycles. The component owns its setup and its
 // state between cycles; the scheduler owns when cycles run.
@@ -35,14 +33,13 @@ type Scheduler interface {
 }
 
 // Periodic is the plain loop: a cycle now, then another interval after each
-// one ends, until ctx is cancelled. A failed cycle does not end the schedule:
-// the next one runs after the interval.
+// one ends, until ctx is cancelled.
 var Periodic Scheduler = periodic{}
 
 type periodic struct{}
 
 func (periodic) Run(ctx context.Context, interval time.Duration, cycle Cycle) error {
-	_ = cycle(ctx)
+	cycle(ctx)
 	timer := time.NewTimer(interval)
 	defer timer.Stop()
 	for {
@@ -51,7 +48,7 @@ func (periodic) Run(ctx context.Context, interval time.Duration, cycle Cycle) er
 			return ctx.Err()
 		case <-timer.C:
 		}
-		_ = cycle(ctx)
+		cycle(ctx)
 		timer.Reset(interval)
 	}
 }
