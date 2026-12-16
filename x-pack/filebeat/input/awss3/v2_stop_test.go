@@ -125,8 +125,9 @@ func TestSQSResultV2_Done(t *testing.T) {
 }
 
 // A message counts as stopped when its input's context ended, however it
-// ended, and not because of what its error matches.
-func TestSQSDiscoveryV2_ProcessMessage_StoppedFollowsContext(t *testing.T) {
+// ended, and not because of what its error matches. A stop is not a
+// processing failure for the input's health either.
+func TestSQSDiscoveryV2_ProcessMessage_StopFollowsContext(t *testing.T) {
 	timeoutErr := fmt.Errorf("net/http: request canceled (Client.Timeout exceeded): %w", context.DeadlineExceeded)
 
 	tests := []struct {
@@ -146,7 +147,7 @@ func TestSQSDiscoveryV2_ProcessMessage_StoppedFollowsContext(t *testing.T) {
 			wantStopped: true,
 		},
 		{
-			name: "read timed out while running: not stopped",
+			name: "read timed out while running: a failure",
 			ctx:  func(t *testing.T) context.Context { return t.Context() },
 			body: func() io.Reader {
 				return io.MultiReader(strings.NewReader("line\n"), iotest.ErrReader(timeoutErr))
@@ -164,12 +165,13 @@ func TestSQSDiscoveryV2_ProcessMessage_StoppedFollowsContext(t *testing.T) {
 			require.NoError(t, err)
 			msg.Attributes = map[string]string{sqsApproximateReceiveCountAttribute: "1"}
 
+			health := newSQSHealth(&noopStatusReporter{}, log)
 			disc := newSQSDiscoveryV2(sqsDiscoveryV2Config{
 				VisibilityTimeout: time.Hour,
 				Processor:         newObjectProcessorV2(&fakeS3GetterV2{newBody: tc.body, contentType: "text/plain"}, metrics, nil, backupConfig{}),
 				Metrics:           metrics,
 				Log:               log,
-				Health:            newSQSHealth(&noopStatusReporter{}, log),
+				Health:            health,
 			})
 
 			result := disc.ProcessMessage(tc.ctx(t), &msg, func(beat.Event) {})
@@ -178,6 +180,14 @@ func TestSQSDiscoveryV2_ProcessMessage_StoppedFollowsContext(t *testing.T) {
 
 			require.Error(t, result.err)
 			assert.Equal(t, tc.wantStopped, result.stopped)
+
+			wantFails := 1
+			if tc.wantStopped {
+				wantFails = 0
+			}
+			health.mu.Lock()
+			defer health.mu.Unlock()
+			assert.Equal(t, wantFails, health.consecutiveProcFails, "processing failures counted toward the input's health")
 		})
 	}
 }

@@ -233,7 +233,11 @@ func (d *sqsDiscoveryV2) processNotifications(ctx context.Context, log *logp.Log
 			procErr = fmt.Errorf(
 				"failed processing S3 object %q in bucket %q (record %d of %d): %w",
 				evt.S3.Object.Key, evt.S3.Bucket.Name, i+1, len(s3Events), procErr)
-			d.health.SetProcessingError(procErr)
+			// A stop says nothing about the input's health, whatever error
+			// it surfaced as. Decide from the context, as for the message.
+			if ctx.Err() == nil {
+				d.health.SetProcessingError(procErr)
+			}
 			errs = append(errs, procErr)
 			continue
 		}
