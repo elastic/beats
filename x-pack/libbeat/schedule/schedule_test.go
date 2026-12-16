@@ -17,20 +17,19 @@ import (
 func TestPeriodic(t *testing.T) {
 	const interval = 20 * time.Millisecond
 
-	t.Run("runs a cycle now and then an interval after each ends, without a budget", func(t *testing.T) {
+	t.Run("runs a cycle now and then an interval after each ends", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		start := time.Now()
 		var starts, ends []time.Time
-		err := Periodic.Run(ctx, interval, func(_ context.Context, b Budget) (RunOutcome, error) {
-			assert.False(t, b.Spent())
+		err := Periodic.Run(ctx, interval, func(context.Context) error {
 			starts = append(starts, time.Now())
 			time.Sleep(interval / 2)
 			ends = append(ends, time.Now())
 			if len(starts) == 3 {
 				cancel()
 			}
-			return OutcomeExhausted, nil
+			return nil
 		})
 		require.ErrorIs(t, err, context.Canceled)
 		require.Len(t, starts, 3)
@@ -44,12 +43,12 @@ func TestPeriodic(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		var cycles int
-		err := Periodic.Run(ctx, time.Millisecond, func(context.Context, Budget) (RunOutcome, error) {
+		err := Periodic.Run(ctx, time.Millisecond, func(context.Context) error {
 			cycles++
 			if cycles == 3 {
 				cancel()
 			}
-			return 0, errors.New("request failed")
+			return errors.New("request failed")
 		})
 		require.ErrorIs(t, err, context.Canceled)
 		assert.Equal(t, 3, cycles)
@@ -58,10 +57,10 @@ func TestPeriodic(t *testing.T) {
 	t.Run("stops without another cycle when cancelled during a wait", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		var cycles int
-		err := Periodic.Run(ctx, time.Hour, func(context.Context, Budget) (RunOutcome, error) {
+		err := Periodic.Run(ctx, time.Hour, func(context.Context) error {
 			cycles++
 			time.AfterFunc(interval, cancel)
-			return OutcomeExhausted, nil
+			return nil
 		})
 		require.ErrorIs(t, err, context.Canceled)
 		assert.Equal(t, 1, cycles)

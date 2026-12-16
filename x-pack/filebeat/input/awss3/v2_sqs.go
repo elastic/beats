@@ -293,50 +293,42 @@ func (d *sqsDiscoveryV2) filterRecords(records []s3EventV2) ([]s3EventV2, error)
 // calls handle which is responsible for processing and finalizing the
 // message. The input itself runs the same cycles on its scheduler instead.
 func (d *sqsDiscoveryV2) ReceiveLoop(ctx context.Context, maxMessages int, handle func(context.Context, types.Message)) {
-	_ = schedule.Periodic.Run(ctx, sqsRetryDelay, func(ctx context.Context, budget schedule.Budget) (schedule.RunOutcome, error) {
-		return d.ReceiveUntilIdle(ctx, budget, maxMessages, handle)
+	_ = schedule.Periodic.Run(ctx, sqsRetryDelay, func(ctx context.Context) error {
+		return d.ReceiveUntilIdle(ctx, maxMessages, handle)
 	})
 }
 
 // ReceiveUntilIdle is one cycle of the SQS receive loop. It receives messages
-// and hands each to handle until:
-//   - a receive comes back empty: the queue looks idle (OutcomeExhausted);
-//   - the budget is spent, checked after each non-empty receive was handed
-//     out, so every message received is handled and every cycle takes at
-//     least one batch however small its budget (OutcomeMore);
-//   - a receive fails: the error is reported through the input's status and
-//     returned, and the scheduler decides when to retry.
-//
-// It returns ctx's error when ctx ends. handle runs on the caller's
-// goroutine and may still be processing messages when the cycle returns.
-func (d *sqsDiscoveryV2) ReceiveUntilIdle(ctx context.Context, budget schedule.Budget, maxMessages int, handle func(context.Context, types.Message)) (schedule.RunOutcome, error) {
+// and hands each to handle until a receive comes back empty, when the queue
+// looks idle and it returns nil. A failed receive is reported through the
+// input's status and returned, and the scheduler decides when to retry. It
+// returns ctx's error when ctx ends. handle runs on the caller's goroutine and
+// may still be processing messages when the cycle returns.
+func (d *sqsDiscoveryV2) ReceiveUntilIdle(ctx context.Context, maxMessages int, handle func(context.Context, types.Message)) error {
 	if maxMessages <= 0 {
-		return schedule.OutcomeExhausted, nil
+		return nil
 	}
 	for {
 		msgs, err := d.sqs.ReceiveMessage(ctx, maxMessages)
 		if ctx.Err() != nil {
-			return 0, ctx.Err()
+			return ctx.Err()
 		}
 		if err != nil {
 			d.health.UpdateStatus(status.Degraded, fmt.Sprintf("Retryable SQS fetching error for queue '%s': %s", d.queueURL, err.Error()))
 			d.log.Warnw("SQS ReceiveMessage returned an error. Will retry after a short delay.", "error", err)
-			return 0, err
+			return err
 		}
 		d.health.UpdateStatus(status.Running, "Input is running")
 		if len(msgs) == 0 {
-			return schedule.OutcomeExhausted, nil
+			return nil
 		}
 		d.log.Debugf("Received %v SQS messages.", len(msgs))
 		d.metrics.sqsMessagesReceivedTotal.Add(uint64(len(msgs)))
 		for _, msg := range msgs {
 			if ctx.Err() != nil {
-				return 0, ctx.Err()
+				return ctx.Err()
 			}
 			handle(ctx, msg)
-		}
-		if budget.Spent() {
-			return schedule.OutcomeMore, nil
 		}
 	}
 }

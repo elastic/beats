@@ -165,8 +165,8 @@ func (in *inputV2) runSQS(ctx context.Context, log *logp.Logger, awsCfg awssdk.C
 	// looks idle, and the next starts sqsRetryDelay after it ended, as the
 	// receive loop always did. Messages being processed carry on after their
 	// cycle ended; only receiving stops.
-	err = in.scheduler.Run(ctx, sqsRetryDelay, func(ctx context.Context, budget schedule.Budget) (schedule.RunOutcome, error) {
-		return disc.ReceiveUntilIdle(ctx, budget, in.config.NumberOfWorkers, func(msgCtx context.Context, msg types.Message) {
+	err = in.scheduler.Run(ctx, sqsRetryDelay, func(ctx context.Context) error {
+		return disc.ReceiveUntilIdle(ctx, in.config.NumberOfWorkers, func(msgCtx context.Context, msg types.Message) {
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():
