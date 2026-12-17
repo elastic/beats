@@ -4,6 +4,12 @@
 
 package metricset
 
+import (
+	"errors"
+
+	s "github.com/elastic/beats/v7/libbeat/common/schema"
+)
+
 // Disposition says why a metricset could not report its metrics.
 type Disposition string
 
@@ -37,6 +43,17 @@ const (
 	ReasonECEComponent      Reason = "ece_component"
 	ReasonPanic             Reason = "panic"
 )
+
+// ApplyReason returns the reason of a payload that schema.Apply rejected: missing_core_key
+// when a core key is missing, decode_error when the keys are there but one holds a value
+// the metricset cannot read, such as an unknown status level.
+func ApplyReason(err error) Reason {
+	var missing *s.KeyNotFoundError
+	if errors.As(err, &missing) {
+		return ReasonMissingCoreKey
+	}
+	return ReasonDecodeError
+}
 
 var statusSpec = PointSpec{
 	Name: "autoops.kibana.collection.status",

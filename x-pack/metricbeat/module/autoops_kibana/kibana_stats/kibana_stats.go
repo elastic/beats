@@ -40,7 +40,7 @@ func fetch(ctx context.Context, m *metricset.MetricSet, info metricset.InstanceI
 	}
 	values, err := sch.Apply(data, s.FailOnRequired)
 	if err != nil {
-		return nil, metricset.DispositionIncompletePayload, metricset.ReasonMissingCoreKey
+		return nil, metricset.DispositionIncompletePayload, metricset.ApplyReason(err)
 	}
 
 	pts := make([]metricset.Point, len(rows))
