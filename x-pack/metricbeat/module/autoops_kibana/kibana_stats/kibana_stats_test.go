@@ -213,7 +213,7 @@ func TestFaultsGiveOneStatusPoint(t *testing.T) {
 		}, metricset.DispositionIncompletePayload, metricset.ReasonMissingCoreKey},
 		{"unknown level", map[string]response{
 			"/api/status": {200, kt.With(t, status, map[string]any{"status.overall.level": "fine"})}, "/api/stats": {200, stats},
-		}, metricset.DispositionIncompletePayload, metricset.ReasonMissingCoreKey},
+		}, metricset.DispositionIncompletePayload, metricset.ReasonDecodeError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			kt.RequireStatus(t, fetchEvent(t, tc.routes), name, tc.disposition, tc.reason)

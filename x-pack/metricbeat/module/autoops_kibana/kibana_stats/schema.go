@@ -98,7 +98,9 @@ func seconds(key string) s.Conv {
 var severities = map[string]float64{"available": 0, "degraded": 1, "unavailable": 2, "critical": 3}
 
 // severityOf converts the level name at key to its severity. A level that is
-// missing or unknown is an error, so that it does not read as available.
+// missing (the identity request gives it as an empty name) is a missing key, and
+// one that is unknown is a value that cannot be read, so that neither reads as
+// available.
 func severityOf(key string) s.Conv {
 	conv := c.Str(key, s.Required)
 	toStr := conv.Func
@@ -108,6 +110,9 @@ func severityOf(key string) s.Conv {
 			return nil, err
 		}
 		name, _ := level.(string)
+		if name == "" {
+			return nil, s.NewKeyNotFoundError(key)
+		}
 		value, ok := severities[name]
 		if !ok {
 			return nil, s.NewWrongFormatError(key, "unknown status level "+name)
