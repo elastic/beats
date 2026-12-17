@@ -192,6 +192,56 @@ func TestSQSDiscoveryV2_ProcessMessage_StopFollowsContext(t *testing.T) {
 	}
 }
 
+// The input's stop waits for a stopped message to be made visible again.
+// If SQS does not answer, that must not hold the stop for api_timeout: the
+// message comes back after the visibility timeout anyway.
+func TestSQSResultV2_Done_StopReturnIsBounded(t *testing.T) {
+	log := logptest.NewTestingLogger(t, t.Name())
+	metrics := newInputMetrics(monitoring.NewRegistry(), 1, log)
+	defer metrics.Close()
+
+	ctrl := gomock.NewController(t)
+	sqsAPI := NewMockSQSAPI(ctrl)
+	msg := &types.Message{}
+	// SQS is unreachable: the call returns only when its context ends.
+	sqsAPI.EXPECT().
+		ChangeMessageVisibility(gomock.Any(), gomock.Eq(msg), gomock.Eq(time.Duration(0))).
+		Times(1).
+		DoAndReturn(func(ctx context.Context, _ *types.Message, _ time.Duration) error {
+			<-ctx.Done()
+			return ctx.Err()
+		})
+
+	disc := newSQSDiscoveryV2(sqsDiscoveryV2Config{
+		SQS:     sqsAPI,
+		Metrics: metrics,
+		Log:     log,
+		Health:  newSQSHealth(&noopStatusReporter{}, log),
+	})
+	require.Equal(t, sqsStopReturnTimeout, disc.stopReturnTimeout)
+	disc.stopReturnTimeout = 10 * time.Millisecond
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		sqsResultV2{
+			disc:       disc,
+			msg:        msg,
+			cancelKeep: func() {},
+			waitKeep:   func() {},
+			err:        context.Canceled,
+			stopped:    true,
+		}.Done()
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("returning a stopped message must give up after stopReturnTimeout; the input's stop waits for it")
+	}
+	assert.EqualValues(t, 1, metrics.sqsMessagesReturnedTotal.Get(), "the message still returns, after the visibility timeout")
+}
+
 func TestInputV2_processSQSMessage_StopReturnsMessageWithoutACKs(t *testing.T) {
 	log := logptest.NewTestingLogger(t, t.Name())
 	metrics := newInputMetrics(monitoring.NewRegistry(), 1, log)

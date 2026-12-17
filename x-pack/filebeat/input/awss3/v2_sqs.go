@@ -21,6 +21,11 @@ import (
 	"github.com/elastic/beats/v7/pkg/logp"
 )
 
+// sqsStopReturnTimeout bounds the call that makes a stopped message visible
+// again. The input's stop waits for it, and if it fails the message only
+// comes back after the visibility timeout, so a stop does not wait long.
+const sqsStopReturnTimeout = 5 * time.Second
+
 // sqsDiscoveryV2 implements the SQS receive loop and notification parsing for
 // the V2 input. It delegates S3 object processing to objectProcessorV2.
 type sqsDiscoveryV2 struct {
@@ -35,6 +40,7 @@ type sqsDiscoveryV2 struct {
 	log               *logp.Logger
 	health            *sqsHealth
 	warnOnce          sync.Once
+	stopReturnTimeout time.Duration
 }
 
 // sqsDiscoveryV2Config holds the parameters for creating V2 SQS discovery.
@@ -63,6 +69,7 @@ func newSQSDiscoveryV2(cfg sqsDiscoveryV2Config) *sqsDiscoveryV2 {
 		metrics:           cfg.Metrics,
 		log:               cfg.Log,
 		health:            cfg.Health,
+		stopReturnTimeout: sqsStopReturnTimeout,
 	}
 }
 
@@ -165,7 +172,9 @@ func (r sqsResultV2) Done() {
 		// stopped attempt uses one up, here and in any redrive policy. A
 		// message that keeps being stopped can reach the limit, and then one
 		// real failure deletes it with no retry.
-		if err := d.sqs.ChangeMessageVisibility(context.Background(), r.msg, 0); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), d.stopReturnTimeout)
+		defer cancel()
+		if err := d.sqs.ChangeMessageVisibility(ctx, r.msg, 0); err != nil {
 			d.log.Warnw("Failed to return SQS message after the input stopped; it returns after the visibility timeout.", "error", err)
 		}
 		d.metrics.sqsMessagesReturnedTotal.Inc()
