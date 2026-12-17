@@ -147,8 +147,8 @@ func TestV2InputRunSQSOnLocalstack(t *testing.T) {
 // message to a long poll whose client has cancelled it, and the input always
 // has a receive in flight, so the returned message goes to that abandoned
 // receive and stays hidden for visibility_timeout. The AWS Emulator does not
-// do this; once these tests run on it (elastic/ingest-dev#11027), this test
-// can check that the message is visible at once.
+// do this; once these tests run on it, this test can check that the message
+// is visible at once.
 func TestV2InputStopSQSOnLocalstack(t *testing.T) {
 	logp.TestingSetup()
 
