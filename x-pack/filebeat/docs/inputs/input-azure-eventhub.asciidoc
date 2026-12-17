@@ -153,14 +153,20 @@ The following authentication types are supported:
 [[_workload_identity]]
 === Workload identity federation
 
-Available since 8.19.27.
+Workload identity federation lets {beatname_uc} running on Kubernetes use a projected service account token to authenticate to Azure. {beatname_uc} can then read events from Azure Event Hubs and write checkpoints to Azure Blob Storage without client secrets or connection strings. This works on Kubernetes clusters inside and outside Azure.
 
-Use workload identity federation to read Event Hubs and write Blob checkpoints from Kubernetes, including clusters outside Azure, without client secrets or connection strings.
+Workload identity federation is available starting with {beatname_uc} 8.19.27. To use it, set `processor_version: v2` and `auth_type: workload_identity`.
 
 Before starting {beatname_uc}, complete these steps.
 
-. Configure a Microsoft Entra app registration or user-assigned managed identity to trust your cluster's OpenID Connect (OIDC) issuer, service account subject, and token audience. See https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation-create-trust[Configure an app to trust an external identity provider].
-. Project a Kubernetes service account token with audience `api://AzureADTokenExchange` into the {beatname_uc} container. Kubernetes rotates the file as tokens expire, so keep it mounted for the lifetime of the input.
+. Configure a Microsoft Entra app registration or user-assigned managed identity to trust your cluster's OpenID Connect (OIDC) issuer, service account subject, and token audience. Follow the Kubernetes setup instructions for your identity type.
++
+--
+* https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation-create-trust#kubernetes[Configure an Entra app registration to trust a Kubernetes service account]
+* https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation-create-trust-user-assigned-managed-identity#kubernetes-accessing-azure-resources[Configure a user-assigned managed identity to trust a Kubernetes service account]
+--
+
+. Project a Kubernetes service account token into the {beatname_uc} container. For Azure Public Cloud, use the `api://AzureADTokenExchange` audience. For sovereign clouds, use the audience required by your Microsoft Entra cloud. Set the same audience in the Kubernetes token projection and the Microsoft Entra federated credential. Kubernetes rotates the file as tokens expire, so keep it mounted for the lifetime of the input. For an example that uses `api://AzureADTokenExchangeUSGov`, refer to https://learn.microsoft.com/en-us/azure/developer/github/connect-from-azure-openid-connect#connect-to-azure-government-clouds-and-azure-stack-hub-clouds[Microsoft's Azure US Government OIDC example].
 . Grant the identity the <<_required_permissions,required Event Hubs and Blob Storage permissions>>.
 . Provide each identity value through the input setting or the corresponding environment variable. A nonempty input setting takes precedence.
 
@@ -172,15 +178,15 @@ Before starting {beatname_uc}, complete these steps.
 |`federated_token_file` |`AZURE_FEDERATED_TOKEN_FILE`
 |===
 
-The Event Hubs consumer and Blob checkpoint storage use the same identity settings. For sovereign clouds, set `authority_host`.
+The Event Hubs consumer and Blob checkpoint storage use the same identity settings. For sovereign clouds, set `authority_host` to select the Microsoft Entra endpoint for token exchange.
 The input reads the projected token directly without a managed identity endpoint or sidecar.
 
 === Required permissions
 
-When using `client_secret`, `managed_identity`, or `workload_identity` authentication, assign these built-in Azure RBAC roles to the identity:
+Assign the following built-in Azure RBAC roles to the identity when you use credential-based authentication.
 
 - Assign `Azure Event Hubs Data Receiver` at the Event Hub or Event Hubs namespace scope.
-- Assign `Storage Blob Data Contributor` at the checkpoint container or storage account scope. Container scope limits access to that container and its blobs. You can assign the role at the container scope before the container exists. The input creates the container if needed.
+- Assign `Storage Blob Data Contributor` at the checkpoint container or storage account scope. Container scope limits access to that container and its blobs. You can assign the role at the container scope before the container exists. The input creates the container if needed. Storage account scope grants access to all containers in the account.
 
 For detailed instructions on how to set up an Azure AD service principal and configure permissions, refer to the official Microsoft documentation:
 
@@ -273,7 +279,9 @@ The name of the storage account. Required.
 
 ==== `storage_account_key`
 
-The key used to authorize access to the storage account. Required for processor v1. With processor v2 and `connection_string` authentication, you can use it with `storage_account` in place of `storage_account_connection_string`.
+Required with `processor_version: v1` to authenticate to Azure Blob Storage. With processor v2, `storage_account_key` is deprecated. With processor v2 and `auth_type: connection_string`, set `storage_account_connection_string` directly. For backward compatibility, {beatname_uc} can build that connection string from `storage_account` and `storage_account_key` when you omit it.
+
+Omit `storage_account_key` when using processor v2 with credential-based authentication.
 
 ==== `storage_account_container`
 
@@ -325,9 +333,9 @@ Switching from v1 to v2 changes the checkpoint storage layout. Existing v1 check
 
 ==== `storage_account_connection_string`
 
-The connection string for the storage account used for checkpoint storage (processor v2 only). When not set, the input attempts to construct it from `storage_account` and `storage_account_key` if both are present.
+The Azure Blob Storage connection string for checkpoints when using processor v2 with `auth_type: connection_string`. If you omit this setting in that mode, {beatname_uc} builds the connection string from `storage_account` and `storage_account_key` if you provide both.
 
-With `client_secret`, `managed_identity`, or `workload_identity` authentication, the storage account uses the same credentials as Event Hubs.
+With processor v2 and credential-based authentication, including workload identity, {beatname_uc} uses the same identity for Event Hubs and Blob Storage. You can omit both this setting and `storage_account_key`.
 
 [float]
 === Metrics
