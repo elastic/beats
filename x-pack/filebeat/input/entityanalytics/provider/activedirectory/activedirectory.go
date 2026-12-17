@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/go-ldap/ldap/v3"
@@ -53,6 +55,9 @@ type adInput struct {
 	cfg       conf
 	baseDN    *ldap.DN
 	tlsConfig *tls.Config
+	// keepMember is whether to keep the member attribute of the groups
+	// embedded in users and devices.
+	keepMember bool
 
 	logger *logp.Logger
 }
@@ -108,6 +113,9 @@ func (p *adInput) configure(cfg *config.C) (kvstore.Input, error) {
 		}
 		p.tlsConfig = tlsConfig.BuildModuleClientConfig(host)
 	}
+	p.cfg.UserAttrs = withMandatory(p.cfg.UserAttrs, "distinguishedName", "whenChanged")
+	p.cfg.GrpAttrs = withMandatory(p.cfg.GrpAttrs, "distinguishedName", "whenChanged")
+	p.keepMember = p.cfg.PreserveGroupMemberList || slices.ContainsFunc(p.cfg.GrpAttrs, isMember)
 	return p, nil
 }
 
@@ -127,9 +135,6 @@ func (p *adInput) Run(inputCtx v2.Context, store *kvstore.Store, client beat.Cli
 
 	lastSyncTime, _ := getLastSync(store)
 	lastUpdateTime, _ := getLastUpdate(store)
-
-	p.cfg.UserAttrs = withMandatory(p.cfg.UserAttrs, "distinguishedName", "whenChanged")
-	p.cfg.GrpAttrs = withMandatory(p.cfg.GrpAttrs, "distinguishedName", "whenChanged")
 
 	var last time.Time
 	loop := provider.SyncLoop{
@@ -368,21 +373,21 @@ func (p *adInput) runIncrementalUpdate(inputCtx v2.Context, store *kvstore.Store
 }
 
 // doFetchUsers handles fetching user identities from Active Directory. If
-// fullSync is true, then any existing whenChanged will be ignored, forcing a
-// full synchronization from Active Directory. The whenChanged time of state
-// is modified to be the time stamp of the latest User.WhenChanged value.
-// Returns a set of modified users by ID.
+// fullSync is true, then the users' whenChanged cursor will be ignored,
+// forcing a full synchronization from Active Directory. The cursor and the
+// whenChanged time of state are advanced to the latest User.WhenChanged
+// value. Returns a set of modified users by ID.
 func (p *adInput) doFetchUsers(ctx context.Context, state *stateStore, fullSync bool) ([]*User, error) {
 	var since time.Time
 	if !fullSync {
-		since = state.whenChanged
+		since = state.cursors[kindUser]
 	}
 
 	query := "(&(objectCategory=person)(objectClass=user))"
 	if p.cfg.UserQuery != "" {
 		query = p.cfg.UserQuery
 	}
-	entries, err := activedirectory.GetDetails(query, p.cfg.URL, p.cfg.User, p.cfg.Password, p.baseDN, since, p.cfg.UserAttrs, p.cfg.GrpAttrs, p.cfg.PagingSize, nil, p.tlsConfig, "user")
+	entries, err := activedirectory.GetDetails(ctx, query, p.cfg.URL, p.cfg.User, p.cfg.Password, p.baseDN, since, p.cfg.UserAttrs, p.cfg.GrpAttrs, p.cfg.PagingSize, nil, p.tlsConfig, "user")
 	p.logger.Debugf("received %d users from API", len(entries))
 	if err != nil {
 		return nil, err
@@ -390,31 +395,32 @@ func (p *adInput) doFetchUsers(ctx context.Context, state *stateStore, fullSync 
 
 	users := make([]*User, 0, len(entries))
 	for _, u := range entries {
-		users = append(users, state.storeUser(u))
-		if u.WhenChanged.After(state.whenChanged) {
-			state.whenChanged = u.WhenChanged
+		if !p.keepMember {
+			dropMember(u.Groups)
 		}
+		users = append(users, state.storeUser(u))
+		state.advance(kindUser, u.WhenChanged)
 	}
 	p.logger.Debugf("processed %d users from API", len(users))
 	return users, nil
 }
 
-// doFetchDevices handles fetching device identities from Active Directory. If
-// fullSync is true, then any existing whenChanged will be ignored, forcing a
-// full synchronization from Active Directory. The whenChanged time of state
-// is modified to be the time stamp of the latest User.WhenChanged value.
-// Returns a set of modified users by ID.
+// doFetchDevices handles fetching device identities from Active Directory.
+// If fullSync is true, then the devices' whenChanged cursor will be ignored,
+// forcing a full synchronization from Active Directory. The cursor and the
+// whenChanged time of state are advanced to the latest User.WhenChanged
+// value. Returns a set of modified devices by ID.
 func (p *adInput) doFetchDevices(ctx context.Context, state *stateStore, fullSync bool) ([]*User, error) {
 	var since time.Time
 	if !fullSync {
-		since = state.whenChanged
+		since = state.cursors[kindDevice]
 	}
 
 	query := "(&(objectClass=computer)(objectClass=user))"
 	if p.cfg.DeviceQuery != "" {
 		query = p.cfg.DeviceQuery
 	}
-	entries, err := activedirectory.GetDetails(query, p.cfg.URL, p.cfg.User, p.cfg.Password, p.baseDN, since, p.cfg.UserAttrs, p.cfg.GrpAttrs, p.cfg.PagingSize, nil, p.tlsConfig, "device")
+	entries, err := activedirectory.GetDetails(ctx, query, p.cfg.URL, p.cfg.User, p.cfg.Password, p.baseDN, since, p.cfg.UserAttrs, p.cfg.GrpAttrs, p.cfg.PagingSize, nil, p.tlsConfig, "device")
 	p.logger.Debugf("received %d devices from API", len(entries))
 	if err != nil {
 		return nil, err
@@ -422,26 +428,53 @@ func (p *adInput) doFetchDevices(ctx context.Context, state *stateStore, fullSyn
 
 	devices := make([]*User, 0, len(entries))
 	for _, d := range entries {
-		devices = append(devices, state.storeDevice(d))
-		if d.WhenChanged.After(state.whenChanged) {
-			state.whenChanged = d.WhenChanged
+		if !p.keepMember {
+			dropMember(d.Groups)
 		}
+		devices = append(devices, state.storeDevice(d))
+		state.advance(kindDevice, d.WhenChanged)
 	}
 	p.logger.Debugf("processed %d devices from API", len(devices))
 	return devices, nil
 }
 
+// dropMember removes the member attribute from groups. Groups are embedded
+// in every entity that belongs to them, and member lists the DN of every
+// member, so it can make each entity's document very large.
+func dropMember(groups []any) {
+	for _, g := range groups {
+		g, ok := g.(map[string]any)
+		if !ok {
+			continue
+		}
+		for name := range g {
+			if isMember(name) {
+				delete(g, name)
+			}
+		}
+	}
+}
+
+// isMember reports whether name is the member attribute. Active Directory
+// names it member;range=0-1499, for example, when a group has more members
+// than it returns in one response.
+func isMember(name string) bool {
+	attr, _, _ := strings.Cut(name, ";")
+	return strings.EqualFold(attr, "member")
+}
+
 // doFetchEmptyGroups handles fetching groups with no direct members from
-// Active Directory. If fullSync is true, then any existing whenChanged will
-// be ignored, forcing a full synchronization. The whenChanged time of state
-// is modified to be the time stamp of the latest WhenChanged value.
+// Active Directory. If fullSync is true, then the empty groups' whenChanged
+// cursor will be ignored, forcing a full synchronization. The cursor and
+// the whenChanged time of state are advanced to the latest WhenChanged
+// value.
 func (p *adInput) doFetchEmptyGroups(ctx context.Context, state *stateStore, fullSync bool) ([]*User, error) {
 	var since time.Time
 	if !fullSync {
-		since = state.whenChanged
+		since = state.cursors[kindGroup]
 	}
 
-	entries, err := activedirectory.GetEmptyGroups(p.cfg.URL, p.cfg.User, p.cfg.Password, p.baseDN, since, p.cfg.GrpAttrs, p.cfg.PagingSize, nil, p.tlsConfig)
+	entries, err := activedirectory.GetEmptyGroups(ctx, p.cfg.URL, p.cfg.User, p.cfg.Password, p.baseDN, since, p.cfg.GrpAttrs, p.cfg.PagingSize, nil, p.tlsConfig)
 	p.logger.Debugf("received %d empty groups from API", len(entries))
 	if err != nil {
 		return nil, err
@@ -450,9 +483,7 @@ func (p *adInput) doFetchEmptyGroups(ctx context.Context, state *stateStore, ful
 	groups := make([]*User, 0, len(entries))
 	for _, g := range entries {
 		groups = append(groups, state.storeGroup(g))
-		if g.WhenChanged.After(state.whenChanged) {
-			state.whenChanged = g.WhenChanged
-		}
+		state.advance(kindGroup, g.WhenChanged)
 	}
 	p.logger.Debugf("processed %d empty groups from API", len(groups))
 	return groups, nil

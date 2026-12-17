@@ -207,6 +207,12 @@ The Active Directory provider periodically:
 
 Fetching and shipping updates occurs in one of two processes: **full synchronizations** and **incremental updates**. Full synchronizations will send the entire list of users, devices, and group membership in state, along with write markers to indicate the start and end of the synchronization event. Incremental updates will only send data for changed users and devices during that event. Changes on a user or device can come in many forms, whether it be a change to the user or device metadata, a user or device was added or modified, or group membership was changed.
 
+{applies_to}`stack: preview 9.5+` With `use_minimal_state: false`, the provider stops waiting for an LDAP request after three minutes, and stops in-flight requests when the input stops. Each incremental update fetches the users, devices and empty groups that changed since the last change of the same kind, and a user or device sent again because one of its groups changed lists all its groups.
+
+In earlier versions, an LDAP request can wait indefinitely, an incremental update can skip devices and empty groups that changed before the latest user change it reads, until the next full synchronization, and a user or device sent again because a group changed lists only the changed groups. After an upgrade, the devices and empty groups that were skipped this way are sent at the next full synchronization, which runs at the usual `sync_interval`, not when the input starts.
+
+With `use_minimal_state: false`, a change made to an entity while an incremental update is running can be missed until the next full synchronization, if the update then reads a later change to another entity of the same kind.
+
 
 #### Sending User and Device Metadata to Elasticsearch [_sending_user_and_device_metadata_to_elasticsearch]
 
@@ -384,6 +390,17 @@ The Active Directory server URL. Field is required. Use an `ldaps://` URL to con
 
 The Active Directory Base Distinguished Name. Field is required.
 
+The provider collects the entities under the base DN, for example under the `CN=Users,DC=example,DC=com` container.
+
+{applies_to}`stack: preview 9.2+` If the base DN names a group, for example `CN=Admins,CN=Users,DC=example,DC=com`, the provider instead collects the members of that group, including members of nested groups.
+
+{applies_to}`stack: preview 9.5+` With `use_minimal_state: false`, empty groups (see [`include_empty_groups`](#_include_empty_groups)) are limited in the same way, and if the provider cannot check whether the base DN names a group, the synchronization fails. With `include_empty_groups: true`, the first full synchronization after an upgrade reports empty groups outside the base DN as deleted.
+
+In earlier versions:
+
+* A failed check is treated as "not a group", so the provider searches under the group's own DN, finds no users, and a full synchronization reports them all as deleted.
+* A base DN that starts with a `CN` component, such as `CN=Users,DC=example,DC=com`, makes the provider report empty groups from the container above it, for example the whole domain.
+
 
 #### `ad_user` [_ad_user]
 
@@ -392,32 +409,36 @@ The client user name. Used for authentication. The user must have Active Directo
 
 #### `user_attributes` [_user_attributes]
 
-The set of directory attributes to request from the Active Directory server when collecting user data. If not set, all user attributes are requested. If set, only listed attributes are requested, including `distinguishedDomain` and `whenChanged`. Note that the Active Directory attribute names are used.
+The set of directory attributes to request from the Active Directory server when collecting user data. If not set, all user attributes are requested. If set, only listed attributes are requested, including `distinguishedName` and `whenChanged`. Note that the Active Directory attribute names are used.
 
 
 #### `group_attributes` [_group_attributes]
 
-The set of directory attributes to request from the Active Directory server when collecting group data. If not set, all group attributes are requested. If set, only listed attributes are requested, including `distinguishedDomain` and `whenChanged`. Note that the Active Directory attribute names are used.
+The set of directory attributes to request from the Active Directory server when collecting group data. If not set, all group attributes are requested. If set, only listed attributes are requested, including `distinguishedName` and `whenChanged`. Note that the Active Directory attribute names are used.
 
-{applies_to}`stack: preview 9.5.8+` When `use_minimal_state` is `true`, the `member` attribute is removed from the groups in user and device documents unless `group_attributes` lists it or [`preserve_group_member_list`](#_preserve_group_member_list) is `true`.
+{applies_to}`stack: preview 9.5+` Whatever the value of `use_minimal_state`, the `member` attribute, which lists every member of the group, is removed from the groups embedded in user and device documents, unless `group_attributes` lists it or [`preserve_group_member_list`](#_preserve_group_member_list) is `true`.
+
+In earlier versions, the `member` attribute is kept.
 
 
 #### `preserve_group_member_list` [_preserve_group_member_list]
 
 ```{applies_to}
-stack: preview 9.5.8+
+stack: preview 9.5+
 ```
 
-When set to `true`, the groups in user and device documents keep their `member` attribute, which lists the distinguished name of every member of the group. Defaults to `false`, which removes it, because in a large directory it makes every document very large. Active Directory returns at most 1500 values of an attribute by default, and the provider doesn't request the rest, so a larger group keeps only its first 1500 members, in an attribute named, for example, `member;range=0-1499`.
+When set to `true`, the groups in user and device documents keep their `member` attribute, which lists the distinguished name of every member of the group, if it is requested: `group_attributes` is not set, or lists `member`. Defaults to `false`, which removes it, because in a large directory it makes every document very large. Active Directory returns at most 1500 values of an attribute by default, and the provider doesn't request the rest, so a larger group keeps only its first 1500 members, in an attribute named, for example, `member;range=0-1499`.
 
-This option is used only when `use_minimal_state` is `true`. In earlier patch releases of 9.5 and 9.6, the `member` attribute is always kept.
+This option applies whatever the value of `use_minimal_state`. In earlier versions, the `member` attribute is always kept.
 
 
 #### `ad_paging_size` [_ad_paging_size]
 
-The number of records to request from the Active Directory server for each page, if set.
+The number of records to request from the Active Directory server for each page.
 
-{applies_to}`stack: preview 9.5.8+` When `use_minimal_state` is `true`, it defaults to `500`.
+{applies_to}`stack: preview 9.5+` Defaults to `500`, so searches are always paged.
+
+In earlier versions, searches aren't paged unless this is set, and Active Directory rejects an unpaged search that matches more entries than its `MaxPageSize` limit, which is 1,000 by default.
 
 
 #### `ad_password` [_ad_password]
@@ -446,7 +467,7 @@ When set to `true`, the provider will also report groups that have no direct mem
 
 This is useful for identifying legacy or unused groups in Active Directory that may need cleanup or that represent a security risk.
 
-{applies_to}`stack: preview 9.5.8+` When `use_minimal_state` is `true` and `ad_base_dn` starts with a `CN` component, the provider searches for empty groups in the same scope as users and devices. If the base DN names a group, the search finds the empty groups in the container above it that are nested members of that group. Otherwise, it searches under the base DN. In earlier patch releases of 9.5 and 9.6, the search covers the whole container above the base DN, so the first full synchronization after an upgrade reports the empty groups outside the new scope as deleted.
+{applies_to}`stack: preview 9.5+` When `ad_base_dn` starts with a `CN` component, the provider searches for empty groups in the same scope as users and devices. If the base DN names a group, the search finds the empty groups in the container above it that are nested members of that group. Otherwise, it searches under the base DN. In earlier versions, the search covers the whole container above the base DN, so the first full synchronization after an upgrade reports the empty groups outside the new scope as deleted.
 
 #### `sync_interval` [_sync_interval]
 
