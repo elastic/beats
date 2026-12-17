@@ -20,6 +20,11 @@ import (
 // more to do now, then returns. It must not wait for its next interval: that
 // is the scheduler's job. The component handles and reports its own errors; a
 // scheduler only decides when the next cycle runs.
+//
+// ctx is the schedule's context: when it ends, the component is stopping, and
+// work the cycle started may be abandoned. A scheduler must not cancel it to
+// end one cycle. Work a cycle hands on may outlive the cycle and run on
+// ctx.
 type Cycle func(ctx context.Context)
 
 // Scheduler runs a component's cycles. The component owns its setup and its

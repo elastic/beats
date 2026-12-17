@@ -164,9 +164,11 @@ func (in *inputV2) runSQS(ctx context.Context, log *logp.Logger, awsCfg awssdk.C
 	// until the queue looks idle or a receive fails; sqsRetryDelay is the
 	// input's wait between the end of one cycle and the start of the next.
 	// Messages being processed carry on after their cycle ended; only
-	// receiving stops.
-	err = in.scheduler.Run(ctx, sqsRetryDelay, func(ctx context.Context) {
-		disc.ReceiveUntilIdle(ctx, in.config.NumberOfWorkers, func(msgCtx context.Context, msg types.Message) {
+	// receiving stops. The cycle's context bounds receiving; waiting for a
+	// worker and processing use the input's ctx, so only stopping the input
+	// abandons a message already received.
+	err = in.scheduler.Run(ctx, sqsRetryDelay, func(cycleCtx context.Context) {
+		disc.ReceiveUntilIdle(cycleCtx, in.config.NumberOfWorkers, func(msg types.Message) {
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():
@@ -175,7 +177,7 @@ func (in *inputV2) runSQS(ctx context.Context, log *logp.Logger, awsCfg awssdk.C
 			wg.Add(1)
 			go func() {
 				defer func() { <-sem; wg.Done() }()
-				in.processSQSMessage(msgCtx, disc, co, msg, pipeline, metrics)
+				in.processSQSMessage(ctx, disc, co, msg, pipeline, metrics)
 			}()
 		})
 	})

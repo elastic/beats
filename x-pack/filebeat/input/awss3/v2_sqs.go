@@ -291,9 +291,10 @@ func (d *sqsDiscoveryV2) filterRecords(records []s3EventV2) ([]s3EventV2, error)
 // and hands each to handle until a receive comes back empty, when the queue
 // looks idle. A failed receive is reported through the input's status and
 // logged, and ends the cycle; the scheduler decides when to retry. It also
-// returns when ctx ends. handle runs on the caller's goroutine and may still be
-// processing messages when the cycle returns.
-func (d *sqsDiscoveryV2) ReceiveUntilIdle(ctx context.Context, maxMessages int, handle func(context.Context, types.Message)) {
+// returns when ctx ends. ctx bounds receiving only: handle is not given it, so
+// work handle starts outlives the cycle. handle runs on the caller's goroutine
+// and may still be processing messages when the cycle returns.
+func (d *sqsDiscoveryV2) ReceiveUntilIdle(ctx context.Context, maxMessages int, handle func(types.Message)) {
 	if maxMessages <= 0 {
 		return
 	}
@@ -317,7 +318,7 @@ func (d *sqsDiscoveryV2) ReceiveUntilIdle(ctx context.Context, maxMessages int, 
 			if ctx.Err() != nil {
 				return
 			}
-			handle(ctx, msg)
+			handle(msg)
 		}
 	}
 }

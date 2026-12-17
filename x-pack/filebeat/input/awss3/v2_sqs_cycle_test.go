@@ -54,7 +54,7 @@ func TestSQSDiscoveryV2_ReceiveUntilIdle(t *testing.T) {
 		d := newCycleTestDiscovery(t, mockSQS)
 
 		var handled []string
-		d.ReceiveUntilIdle(t.Context(), 2, func(_ context.Context, msg types.Message) {
+		d.ReceiveUntilIdle(t.Context(), 2, func(msg types.Message) {
 			handled = append(handled, *msg.MessageId)
 		})
 		assert.Equal(t, []string{"a", "b", "c"}, handled)
@@ -67,7 +67,7 @@ func TestSQSDiscoveryV2_ReceiveUntilIdle(t *testing.T) {
 		log := logptest.NewFileLogger(t, "")
 		d := newCycleTestDiscoveryWithLogger(t, mockSQS, log.Logger)
 
-		d.ReceiveUntilIdle(t.Context(), 1, func(context.Context, types.Message) {
+		d.ReceiveUntilIdle(t.Context(), 1, func(types.Message) {
 			t.Fatal("no message to handle")
 		})
 		log.LogContains(t, "fake connectivity issue")
@@ -82,7 +82,7 @@ func TestSQSDiscoveryV2_ReceiveUntilIdle(t *testing.T) {
 		})
 		d := newCycleTestDiscovery(t, mockSQS)
 
-		d.ReceiveUntilIdle(ctx, 2, func(context.Context, types.Message) {
+		d.ReceiveUntilIdle(ctx, 2, func(types.Message) {
 			t.Fatal("a message received after the cancellation is not handled")
 		})
 	})
@@ -94,7 +94,7 @@ func TestSQSDiscoveryV2_ReceiveUntilIdle(t *testing.T) {
 		d := newCycleTestDiscovery(t, mockSQS)
 
 		var handled []string
-		d.ReceiveUntilIdle(ctx, 2, func(_ context.Context, msg types.Message) {
+		d.ReceiveUntilIdle(ctx, 2, func(msg types.Message) {
 			handled = append(handled, *msg.MessageId)
 			if len(handled) == 2 {
 				cancel()
@@ -109,7 +109,7 @@ func TestSQSDiscoveryV2_ReceiveUntilIdle(t *testing.T) {
 		cancel()
 		d := newCycleTestDiscovery(t, mockSQS)
 
-		d.ReceiveUntilIdle(ctx, 2, func(context.Context, types.Message) {
+		d.ReceiveUntilIdle(ctx, 2, func(types.Message) {
 			t.Fatal("no message to handle")
 		})
 	})
@@ -124,7 +124,7 @@ func TestSQSDiscoveryV2_ReceiveUntilIdle(t *testing.T) {
 		log := logptest.NewFileLogger(t, "")
 		d := newCycleTestDiscoveryWithLogger(t, mockSQS, log.Logger)
 
-		d.ReceiveUntilIdle(ctx, 1, func(context.Context, types.Message) {
+		d.ReceiveUntilIdle(ctx, 1, func(types.Message) {
 			t.Fatal("no message to handle")
 		})
 		found, err := log.FindInLogs("SQS ReceiveMessage returned an error")
