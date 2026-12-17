@@ -7,8 +7,12 @@ description: |
   still blocked reading from it. With a multicast socket the goroutine woke up
   when the next instance started and went on reading from the same file
   descriptor number. Depending on what had reused that number, it used a full
-  CPU core, took about half of the audit records from the new instance, or
-  consumed data that arrived on another socket of the process.
+  CPU core, took a share of the audit records from the new instance, which
+  could grow with each restart, or consumed data that arrived on another
+  socket of the process.
   The module now wakes and waits for the goroutine before it closes the socket.
+  Stopping the module usually still takes milliseconds. While the kernel audit
+  backlog is over its limit it can take up to 15 seconds, after which a warning
+  is logged and the socket is closed in the background.
 component: auditbeat
 issue: https://github.com/elastic/beats/issues/55185

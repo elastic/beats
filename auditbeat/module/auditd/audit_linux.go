@@ -485,10 +485,15 @@ func newMonitorClient() (*libaudit.AuditClient, error) {
 	return libaudit.NewAuditClient(nil)
 }
 
-// receiverStopTimeout is how long stopReceiver waits for the receive goroutine
-// to stop and the data client to be closed. While the audit backlog is over
-// its limit the kernel was seen to hold the wake-up request for close to 6s
-// (kernel 7.0), so the timeout leaves room for that.
+// receiverStopTimeout caps how long stopReceiver waits for the receive
+// goroutine to stop and the data client to be closed. Waking the reader is
+// quick: the kernel answers the wake-up request at once. What can take long is
+// the request itself. While the audit backlog is over its limit the kernel
+// makes the sender sleep after it has answered, for up to
+// audit_backlog_wait_time (60s by default), and closing a unicast client sends
+// a request too. The timeout does not bound that sleep. It only keeps Run from
+// waiting for all of it. A stop under that condition was seen to take close to
+// 6s (kernel 7.0), so the value leaves room for that.
 const receiverStopTimeout = 15 * time.Second
 
 // stopReceiver waits for the receive goroutine and closes the data client.
@@ -530,9 +535,17 @@ func (ms *MetricSet) stopReceiver() {
 	select {
 	case <-closed:
 	case <-time.After(receiverStopTimeout):
-		ms.log.Warn("Timed out waiting for the audit receive goroutine to stop. " +
-			"The audit data client is closed when it does and, " +
-			"with a unicast socket, keeps the audit PID until then.")
+		const consequence = " The audit data client stays open until then. With a unicast socket " +
+			"it keeps the audit PID, and starting the module again in this process fails with " +
+			"\"An audit process is already running\"."
+		// Log which step is late
+		select {
+		case <-receiverDone:
+			ms.log.Warn("Timed out waiting for a request on the audit socket to return. " +
+				"The receive goroutine has stopped." + consequence)
+		default:
+			ms.log.Warn("Timed out waiting for the audit receive goroutine to stop." + consequence)
+		}
 	}
 }
 

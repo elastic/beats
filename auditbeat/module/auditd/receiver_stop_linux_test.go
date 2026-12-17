@@ -132,7 +132,8 @@ func TestRunStopsReceiver(t *testing.T) {
 	}
 }
 
-// the closed stop channel and the wake-up from stopReceiver are all that we test here to stop the receive goroutine.
+// TestStopReceiverWithoutReporter checks that the closed stop channel and the
+// wake-up from stopReceiver alone stop the receive goroutine.
 func TestStopReceiverWithoutReporter(t *testing.T) {
 	dataMock := NewMock().closeLikeKernel()
 	ms, stop, _ := startReceiver(t, &libaudit.AuditClient{Netlink: dataMock}, multicastConfig())
@@ -166,6 +167,9 @@ func TestStopReceiverWakesBlockedReader(t *testing.T) {
 		}
 	}
 	require.NoError(t, err, "audit netlink socket")
+	if *audit {
+		restoreAuditEnabled(t)
+	}
 
 	// The socket is not subscribed to anything, so only a reply wakes it.
 	ms, stop, _ := startReceiver(t, client, multicastConfig())
@@ -183,7 +187,8 @@ func TestStopReceiverWakesBlockedReader(t *testing.T) {
 // goroutine. It can be in the middle of that when the metricset is stopped,
 // typically blocked because the output is stalled, and it must be able to
 // finish. A send on a channel that the receive goroutine closed meanwhile
-// panics, which takes the whole process down and this test binary with it.
+// panics, which takes the whole process down and this test binary with it. So
+// the receive goroutine must leave the channel open, which is what is checked.
 func TestStopReceiverWhileMaintainDelivers(t *testing.T) {
 	// Events that stay incomplete, so that only maintain delivers them.
 	const events = 20
@@ -206,8 +211,13 @@ func TestStopReceiverWhileMaintainDelivers(t *testing.T) {
 
 	stopReceiverAndWait(t, ms, stop)
 
-	// Let maintain go through the rest of its events.
-	time.Sleep(100 * time.Millisecond)
+	// The receive goroutine has returned. An event may still arrive from
+	// maintain, but the channel must not be closed.
+	select {
+	case _, open := <-out:
+		assert.True(t, open, "the events channel was closed while maintain can still send on it")
+	case <-time.After(100 * time.Millisecond):
+	}
 }
 
 const restartMarker = "auditd-restart-test"
@@ -359,6 +369,25 @@ func assertReceiverReturned(t *testing.T, ms *MetricSet, caller string) {
 	default:
 		t.Errorf("%s returned while the receive goroutine was still running", caller)
 	}
+}
+
+// restoreAuditEnabled restores the audit_enabled setting when the test ends.
+// It does nothing if the status cannot be read.
+func restoreAuditEnabled(t *testing.T) {
+	t.Helper()
+	control, err := libaudit.NewAuditClient(nil)
+	require.NoError(t, err, "audit control client")
+	status, err := control.GetStatus()
+	if err != nil {
+		control.Close()
+		return
+	}
+	t.Cleanup(func() {
+		if status.Enabled == 0 {
+			_ = control.SetEnabled(false, libaudit.NoWait)
+		}
+		control.Close()
+	})
 }
 
 // auditRequestsRefused reports whether the kernel refuses audit requests from
