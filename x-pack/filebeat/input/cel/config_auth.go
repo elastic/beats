@@ -247,6 +247,7 @@ type oAuth2Config struct {
 	Enabled *bool `config:"enabled"`
 
 	// common oauth fields
+	AuthStyle      string              `config:"auth_style"`
 	ClientID       string              `config:"client.id"`
 	ClientSecret   *string             `config:"client.secret"`
 	EndpointParams map[string][]string `config:"endpoint_params"`
@@ -300,6 +301,7 @@ func (o *oAuth2Config) clientCredentialsGrant(ctx context.Context, _ *http.Clien
 		TokenURL:       o.getTokenURL(),
 		Scopes:         o.Scopes,
 		EndpointParams: o.getEndpointParams(),
+		AuthStyle:      o.authStyle(),
 	}
 	return creds.Client(ctx)
 }
@@ -316,7 +318,7 @@ func (o *oAuth2Config) client(ctx context.Context, client *http.Client, log *log
 				ClientSecret: maybeString(o.ClientSecret),
 				Endpoint: oauth2.Endpoint{
 					TokenURL:  o.TokenURL,
-					AuthStyle: oauth2.AuthStyleAutoDetect,
+					AuthStyle: o.authStyle(),
 				},
 			}
 			token, err := conf.PasswordCredentialsToken(ctx, o.User, o.Password)
@@ -413,6 +415,20 @@ func (o oAuth2Config) getEndpointParams() url.Values {
 	return o.EndpointParams
 }
 
+// authStyle returns how the client credentials are sent in a token request.
+// Unless the configuration says otherwise, the style is detected by trying
+// the Authorization header first and then the request body.
+func (o *oAuth2Config) authStyle() oauth2.AuthStyle {
+	switch o.AuthStyle {
+	case authStyleInHeader:
+		return oauth2.AuthStyleInHeader
+	case authStyleInParams:
+		return oauth2.AuthStyleInParams
+	default:
+		return oauth2.AuthStyleAutoDetect
+	}
+}
+
 // Validate checks if oauth2 config is valid.
 func (o *oAuth2Config) Validate() error {
 	if !o.isEnabled() {
@@ -420,6 +436,11 @@ func (o *oAuth2Config) Validate() error {
 	}
 	if o.AzureUseCloudConnectors && o.getProvider() != oAuth2ProviderAzure {
 		return errors.New("azure.use_cloud_connectors requires provider: azure")
+	}
+
+	err := o.validateAuthStyle()
+	if err != nil {
+		return err
 	}
 
 	switch o.getProvider() {
@@ -444,6 +465,35 @@ func (o *oAuth2Config) Validate() error {
 
 	return nil
 }
+
+// validateAuthStyle checks that auth_style is a known style and that the
+// provider uses it. The providers that run their own token flow, and the Azure
+// identity federation token source, do not make use of it. An unknown provider is reported by Validate.
+func (o *oAuth2Config) validateAuthStyle() error {
+	switch o.AuthStyle {
+	case "":
+		return nil
+	case authStyleAutoDetect, authStyleInHeader, authStyleInParams:
+	default:
+		return fmt.Errorf("unsupported auth_style %q: must be one of %s, %s or %s", o.AuthStyle, authStyleAutoDetect, authStyleInHeader, authStyleInParams)
+	}
+	switch o.getProvider() {
+	case oAuth2ProviderBox, oAuth2ProviderGoogle, oAuth2ProviderOkta:
+		return fmt.Errorf("auth_style cannot be used with the %q provider", o.getProvider())
+	case oAuth2ProviderAzure:
+		if o.AzureUseCloudConnectors {
+			return errors.New("auth_style cannot be used with azure.use_cloud_connectors")
+		}
+	}
+	return nil
+}
+
+// The styles in which client credentials are sent in a token request.
+const (
+	authStyleAutoDetect = "auto_detect"
+	authStyleInHeader   = "in_header"
+	authStyleInParams   = "in_params"
+)
 
 // findDefaultGoogleCredentials will default to google.FindDefaultCredentials and will only be changed for testing purposes
 var findDefaultGoogleCredentials = google.FindDefaultCredentials
