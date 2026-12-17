@@ -138,6 +138,16 @@ targets:
       line: 3
       content: 'Version: {{ source "npcapVersion" }}'
 
+  update-system-test:
+    name: "Update NpcapVersion in x-pack/packetbeat/tests/system/app_test.go"
+    sourceid: npcapVersion
+    scmid: githubConfig
+    kind: file
+    spec:
+      file: x-pack/packetbeat/tests/system/app_test.go
+      matchpattern: 'const NpcapVersion = "\d+\.\d+"'
+      content: 'const NpcapVersion = "{{ source "npcapVersion" }}"'
+
   create-changelog-fragment:
     name: 'Create changelog fragment for npcap {{ source "npcapVersion" }}'
     disablesourceinput: true
@@ -146,6 +156,7 @@ targets:
     dependson:
       - update-pcap-go
       - update-license
+      - update-system-test
     spec:
       file: 'changelog/fragments/{{ source "timestamp" }}-bump-npcap-{{ source "npcapVersion" }}.yaml'
       forcecreate: true
