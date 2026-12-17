@@ -60,6 +60,7 @@ type salesforceInput struct {
 	log           *logp.Logger
 	clientSession *session.Session
 	soqlr         *soql.Resource
+	newTicker     func(time.Duration) intervalTicker
 	config
 }
 
@@ -155,12 +156,12 @@ func (s *salesforceInput) run(env v2.Context) error {
 	// outage without having to cross-reference log timestamps. Counters
 	// reset to zero on the first successful run after a failure streak.
 	var elfFails, objectFails int
-	// eventLogFileBackoffUntil / objectBackoffUntil are declared up here so a
-	// failure during the immediate startup-phase collection (below) can
-	// install the cooldown that the ticker loop reads. Without that, the
-	// first ticker tick after a startup failure always processed a fresh
-	// request, doubling Salesforce API pressure during a sustained outage.
-	var eventLogFileBackoffUntil, objectBackoffUntil time.Time
+	// skipNextEventLogFileTick / skipNextObjectTick arm a one-tick cooldown
+	// whenever a collection fails (including the startup-phase collection
+	// before tickers are created). Tracking tick suppression directly rather
+	// than comparing time.Now() against a wall-clock deadline avoids missing
+	// the cooldown when OS timer jitter delays tick delivery past 1.5*interval.
+	var skipNextEventLogFileTick, skipNextObjectTick bool
 
 	if s.srcConfig.EventMonitoringMethod.EventLogFile.isEnabled() {
 		err := s.RunEventLogFile()
@@ -168,7 +169,7 @@ func (s *salesforceInput) run(env v2.Context) error {
 			elfFails++
 			env.UpdateStatus(status.Degraded, formatCollectionStatus("EventLogFile", elfFails, err))
 			s.log.Errorf("Problem running EventLogFile collection (consecutive failures: %d): %s", elfFails, err)
-			eventLogFileBackoffUntil = nextBackoffUntil(s.srcConfig.EventMonitoringMethod.EventLogFile.Interval)
+			skipNextEventLogFileTick = true
 		} else {
 			elfFails = 0
 			s.log.Info("Initial EventLogFile collection completed successfully")
@@ -181,23 +182,22 @@ func (s *salesforceInput) run(env v2.Context) error {
 			objectFails++
 			env.UpdateStatus(status.Degraded, formatCollectionStatus("Object", objectFails, err))
 			s.log.Errorf("Problem running Object collection (consecutive failures: %d): %s", objectFails, err)
-			objectBackoffUntil = nextBackoffUntil(s.srcConfig.EventMonitoringMethod.Object.Interval)
+			skipNextObjectTick = true
 		} else {
 			objectFails = 0
 			s.log.Info("Initial Object collection completed successfully")
 		}
 	}
 
-	eventLogFileTicker, objectMethodTicker := &time.Ticker{}, &time.Ticker{}
-	eventLogFileTicker.C, objectMethodTicker.C = nil, nil
+	var eventLogFileTicker, objectMethodTicker intervalTicker
 
 	if s.srcConfig.EventMonitoringMethod.EventLogFile.isEnabled() {
-		eventLogFileTicker = time.NewTicker(s.srcConfig.EventMonitoringMethod.EventLogFile.Interval)
+		eventLogFileTicker = s.makeTicker(s.srcConfig.EventMonitoringMethod.EventLogFile.Interval)
 		defer eventLogFileTicker.Stop()
 	}
 
 	if s.srcConfig.EventMonitoringMethod.Object.isEnabled() {
-		objectMethodTicker = time.NewTicker(s.srcConfig.EventMonitoringMethod.Object.Interval)
+		objectMethodTicker = s.makeTicker(s.srcConfig.EventMonitoringMethod.Object.Interval)
 		defer objectMethodTicker.Stop()
 	}
 
@@ -216,9 +216,10 @@ func (s *salesforceInput) run(env v2.Context) error {
 		case <-ctx.Done():
 			env.UpdateStatus(status.Stopping, "Salesforce input stopping")
 			return s.isError(ctx.Err())
-		case <-eventLogFileTicker.C:
-			if !eventLogFileBackoffUntil.IsZero() && time.Now().Before(eventLogFileBackoffUntil) {
-				s.log.Debugf("Skipping EventLogFile collection until %s after previous failure", eventLogFileBackoffUntil.Format(time.RFC3339Nano))
+		case <-tickChan(eventLogFileTicker):
+			if skipNextEventLogFileTick {
+				skipNextEventLogFileTick = false
+				s.log.Debug("Skipping EventLogFile collection for one interval after previous failure")
 				continue
 			}
 			s.log.Info("Running EventLogFile collection")
@@ -226,19 +227,20 @@ func (s *salesforceInput) run(env v2.Context) error {
 				elfFails++
 				env.UpdateStatus(status.Degraded, formatCollectionStatus("EventLogFile", elfFails, err))
 				s.log.Errorf("Problem running EventLogFile collection (consecutive failures: %d): %s", elfFails, err)
-				eventLogFileBackoffUntil = nextBackoffUntil(s.srcConfig.EventMonitoringMethod.EventLogFile.Interval)
+				resetTickerAfterFailure(eventLogFileTicker, s.srcConfig.EventMonitoringMethod.EventLogFile.Interval)
+				skipNextEventLogFileTick = true
 			} else {
 				if elfFails > 0 {
 					s.log.Infof("EventLogFile collection recovered after %d consecutive failures", elfFails)
 				}
 				elfFails = 0
-				eventLogFileBackoffUntil = time.Time{}
 				env.UpdateStatus(status.Running, "EventLogFile collection completed successfully")
 				s.log.Info("EventLogFile collection completed successfully")
 			}
-		case <-objectMethodTicker.C:
-			if !objectBackoffUntil.IsZero() && time.Now().Before(objectBackoffUntil) {
-				s.log.Debugf("Skipping Object collection until %s after previous failure", objectBackoffUntil.Format(time.RFC3339Nano))
+		case <-tickChan(objectMethodTicker):
+			if skipNextObjectTick {
+				skipNextObjectTick = false
+				s.log.Debug("Skipping Object collection for one interval after previous failure")
 				continue
 			}
 			s.log.Info("Running Object collection")
@@ -246,13 +248,13 @@ func (s *salesforceInput) run(env v2.Context) error {
 				objectFails++
 				env.UpdateStatus(status.Degraded, formatCollectionStatus("Object", objectFails, err))
 				s.log.Errorf("Problem running Object collection (consecutive failures: %d): %s", objectFails, err)
-				objectBackoffUntil = nextBackoffUntil(s.srcConfig.EventMonitoringMethod.Object.Interval)
+				resetTickerAfterFailure(objectMethodTicker, s.srcConfig.EventMonitoringMethod.Object.Interval)
+				skipNextObjectTick = true
 			} else {
 				if objectFails > 0 {
 					s.log.Infof("Object collection recovered after %d consecutive failures", objectFails)
 				}
 				objectFails = 0
-				objectBackoffUntil = time.Time{}
 				env.UpdateStatus(status.Running, "Object collection completed successfully")
 				s.log.Info("Object collection completed successfully")
 			}
@@ -271,18 +273,44 @@ func formatCollectionStatus(method string, fails int, err error) string {
 	return fmt.Sprintf("Error running %s collection: %v", method, err)
 }
 
-// nextBackoffUntil returns the wall-clock time the next ticker tick should be
-// suppressed until after a failed collection. The naive choice "now + interval"
-// races the ticker: time.NewTicker(interval) keeps firing on the original
-// cadence, so the next tick arrives at almost exactly the same instant the
-// backoff would otherwise expire and the Before-check evaluates to false. We
-// pad the window by half an interval so the next tick is reliably suppressed
-// while the tick after that is still let through, delivering the
-// "one-tick-suppressed" cadence promised by doc.go (i.e. one failed Salesforce
-// API call per 2 * interval during a sustained outage instead of one per
-// interval).
-func nextBackoffUntil(interval time.Duration) time.Time {
-	return time.Now().Add(interval + interval/2)
+type intervalTicker interface {
+	Chan() <-chan time.Time
+	Reset(d time.Duration)
+	Stop()
+}
+
+type realTicker struct{ *time.Ticker }
+
+func (t realTicker) Chan() <-chan time.Time { return t.C }
+
+func (s *salesforceInput) makeTicker(d time.Duration) intervalTicker {
+	if s.newTicker != nil {
+		return s.newTicker(d)
+	}
+	return realTicker{time.NewTicker(d)}
+}
+
+func tickChan(t intervalTicker) <-chan time.Time {
+	if t == nil {
+		return nil
+	}
+	return t.Chan()
+}
+
+// resetTickerAfterFailure clears any stale tick that queued while a failed
+// collection was in flight and restarts the ticker's interval from now.
+// Stopping before draining guarantees no timer callback can enqueue a new tick
+// between the drain and Reset.
+func resetTickerAfterFailure(t intervalTicker, interval time.Duration) {
+	if t == nil || interval <= 0 {
+		return
+	}
+	t.Stop()
+	select {
+	case <-t.Chan():
+	default:
+	}
+	t.Reset(interval)
 }
 
 func (s *salesforceInput) isError(err error) error {
