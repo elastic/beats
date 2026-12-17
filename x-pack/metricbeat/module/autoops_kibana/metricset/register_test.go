@@ -477,6 +477,29 @@ func TestWindowPanicIsAFailedPollAndTheNextPollWorks(t *testing.T) {
 	}, metrics[1].Points[0].Attrs)
 }
 
+func TestWindowPollThatPanicsWhenAddedIsAFailedPoll(t *testing.T) {
+	// Merging the second poll into the first reads a count that is not there.
+	windowedPolls = func(context.Context) ([]Point, Disposition, Reason) {
+		return []Point{{Spec: histogramSpec, Counts: []uint64{1}, Bounds: []float64{10, 20}}}, "", ""
+	}
+	m := windowedMetricSet(t, map[string]any{})
+
+	require.NotPanics(t, func() {
+		fetchAt(t, testStart.Add(time.Second), m)
+		fetchAt(t, testStart.Add(11*time.Second), m)
+	})
+	events := fetchAt(t, testTime.Add(time.Second), m)
+
+	require.Len(t, events, 1)
+	_, metrics := decodeEvent(t, events[0])
+	require.Len(t, metrics, 2)
+	assert.Equal(t, map[string]any{
+		"autoops.kibana.collection.metricset":   "windowed",
+		"autoops.kibana.collection.disposition": string(DispositionObservationUnavailable),
+		"autoops.kibana.collection.reason":      string(ReasonPanic),
+	}, metrics[1].Points[0].Attrs)
+}
+
 func TestWindowThatDoesNotFitItsSpecGivesAStatusPoint(t *testing.T) {
 	// Attrs is shorter than AttrKeys, which Build panics on.
 	malformed := &PointSpec{Name: "test.malformed", Unit: "1", Kind: DeltaSum, AttrKeys: []string{"k"}}
