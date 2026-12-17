@@ -27,13 +27,12 @@ import (
 	"testing"
 	"text/template"
 	"time"
+	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
-
-	"github.com/gofrs/uuid/v5"
 
 	"github.com/elastic/beats/v7/libbeat/features"
 	esoutput "github.com/elastic/beats/v7/libbeat/outputs/elasticsearch"
@@ -53,7 +52,7 @@ func TestFilebeatOTelE2E(t *testing.T) {
 	numEvents := 1
 
 	tmpdir := t.TempDir()
-	namespace := strings.ReplaceAll(uuid.Must(uuid.NewV4()).String(), "-", "")
+	namespace := strings.ReplaceAll(uuid.NewV4().String(), "-", "")
 	fbOtelIndex := "logs-integration-" + namespace
 	fbIndex := "logs-filebeat-" + namespace
 
@@ -275,7 +274,7 @@ func TestFilebeatOTelMultipleReceiversE2E(t *testing.T) {
 	logFilePath := filepath.Join(tmpdir, "log.log")
 	writeEventsToLogFile(t, logFilePath, wantEvents)
 
-	namespace := strings.ReplaceAll(uuid.Must(uuid.NewV4()).String(), "-", "")
+	namespace := strings.ReplaceAll(uuid.NewV4().String(), "-", "")
 	otelConfig := struct {
 		Index     string
 		Receivers []multiReceiverConfig
@@ -555,7 +554,7 @@ func TestFilebeatOTelDocumentLevelRetries(t *testing.T) {
 
 			// Create the base deterministic handler
 			baseHandler := api.NewDeterministicAPIHandler(
-				uuid.Must(uuid.NewV4()),
+				uuid.NewV4(),
 				"",
 				provider,
 				time.Now().Add(24*time.Hour),
@@ -605,7 +604,7 @@ func TestFilebeatOTelDocumentLevelRetries(t *testing.T) {
 			server := httptest.NewServer(mux)
 			defer server.Close()
 
-			namespace := strings.ReplaceAll(uuid.Must(uuid.NewV4()).String(), "-", "")
+			namespace := strings.ReplaceAll(uuid.NewV4().String(), "-", "")
 			index := "logs-integration-" + namespace
 
 			beatsConfig := struct {
@@ -790,7 +789,7 @@ func TestFileBeatKerberos(t *testing.T) {
 
 	setupRoleMapping(t, es)
 
-	namespace := strings.ReplaceAll(uuid.Must(uuid.NewV4()).String(), "-", "")
+	namespace := strings.ReplaceAll(uuid.NewV4().String(), "-", "")
 	filebeatIndex := "logs-filebeat.kerberos-" + namespace
 
 	otelConfig := struct {
@@ -880,7 +879,7 @@ func TestFilebeatOTelBeatProcessorE2E(t *testing.T) {
 	integration.EnsureESIsRunning(t)
 	wantEvents := 1
 
-	namespace := strings.ReplaceAll(uuid.Must(uuid.NewV4()).String(), "-", "")
+	namespace := strings.ReplaceAll(uuid.NewV4().String(), "-", "")
 	processorIndex := "logs-processor-" + namespace
 	receiverIndex := "logs-receiver-" + namespace
 
@@ -1066,7 +1065,7 @@ func TestNoDuplicates(t *testing.T) {
 	integration.EnsureESIsRunning(t)
 
 	tmpdir := t.TempDir()
-	namespace := strings.ReplaceAll(uuid.Must(uuid.NewV4()).String(), "-", "")
+	namespace := strings.ReplaceAll(uuid.NewV4().String(), "-", "")
 	fbOtelIndex := "logs-integration-" + namespace
 
 	otelCfgFile := `receivers:
@@ -1142,7 +1141,7 @@ service:
 				return
 			default:
 			}
-			msg := fmt.Sprintf("This is spam message %d: %v", i, uuid.Must(uuid.NewV4()))
+			msg := fmt.Sprintf("This is spam message %d: %v", i, uuid.NewV4())
 			_, err := logFile.Write([]byte(msg + "\n"))
 			require.NoErrorf(t, err, "failed to write line %d to temp file", i)
 			writenLines = append(writenLines, msg)
@@ -1307,7 +1306,7 @@ func TestFilebeatOTelNoEventLossDuringESOutage(t *testing.T) {
 
 	tmpdir := t.TempDir()
 	logFilePath := filepath.Join(tmpdir, "log.log")
-	namespace := strings.ReplaceAll(uuid.Must(uuid.NewV4()).String(), "-", "")
+	namespace := strings.ReplaceAll(uuid.NewV4().String(), "-", "")
 	index := "logs-integration-" + namespace
 
 	// Reserve an ephemeral port for the mock Elasticsearch server. The server
@@ -1345,7 +1344,7 @@ func TestFilebeatOTelNoEventLossDuringESOutage(t *testing.T) {
 
 		mockServer := httptest.NewUnstartedServer(
 			api.NewDeterministicAPIHandler(
-				uuid.Must(uuid.NewV4()),
+				uuid.NewV4(),
 				"",
 				provider,
 				time.Now().Add(24*time.Hour),
@@ -1615,7 +1614,7 @@ func TestFilebeatOTelHTTPJSONStateStoreIsPerInputID(t *testing.T) {
 
 	host := integration.GetESURL(t, "http")
 	password, _ := host.User.Password()
-	suffix := strings.ReplaceAll(uuid.Must(uuid.NewV4()).String(), "-", "")
+	suffix := strings.ReplaceAll(uuid.NewV4().String(), "-", "")
 
 	params := struct {
 		ESURL, Username, Password, InputURL, PathHome string
@@ -1686,6 +1685,9 @@ service:
 	configStr := renderOtelConfig(t, configTemplate, params)
 	es := esapi.New(integration.GetESClient(t, "http"))
 
+	// Before the collectors start, so it runs after their cleanups shut them down.
+	cleanupStateStoreIndices(t, es, params.InputIDs)
+
 	// Each input's index must hold its own cursor, at the published time the
 	// server reports, and nothing else. Wait for the value as the key appears
 	// at input start before any event is acknowledged and the cursor saved.
@@ -1708,26 +1710,53 @@ service:
 
 	collector := oteltestcol.New(t, configStr)
 	requireOwnCursorOnly()
+	collector.Shutdown()
 
+	// Count after Shutdown so the first collector's polls aren't taken as restarts.
 	pollsBeforeRestart := map[string]int{}
 	for _, id := range params.InputIDs {
 		pollsBeforeRestart[id] = len(sinceValues(id))
 	}
-	collector.Shutdown()
 
 	oteltestcol.New(t, configStr)
 
-	// Every input must resume from its own stored cursor.
+	// Every input must resume from its own stored cursor. The first poll may be
+	// in flight from the stopped collector, so check at least two.
 	for _, id := range params.InputIDs {
 		require.EventuallyWithTf(t, func(ct *assert.CollectT) {
-			since := sinceValues(id)
-			if !assert.Greater(ct, len(since), pollsBeforeRestart[id]) {
+			since := sinceValues(id)[pollsBeforeRestart[id]:]
+			if !assert.GreaterOrEqual(ct, len(since), 2) {
 				return
 			}
-			assert.Equal(ct, cursorTime, since[pollsBeforeRestart[id]])
+			for _, s := range since {
+				assert.Equal(ct, cursorTime, s)
+			}
 		}, time.Minute, time.Second, "input %s must resume from its stored cursor after the restart", id)
 	}
 	requireOwnCursorOnly()
+}
+
+// cleanupStateStoreIndices deletes the inputs' state store indices when the test
+// ends. Leftover indices exhaust the cluster shard limit under repeated runs.
+func cleanupStateStoreIndices(t *testing.T, es *esapi.API, inputIDs []string) {
+	t.Helper()
+	indices := make([]string, 0, len(inputIDs))
+	for _, id := range inputIDs {
+		indices = append(indices, "agentless-state-"+id)
+	}
+	t.Cleanup(func() {
+		// t.Context is already canceled when cleanups run.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		res, err := es.Indices.Delete(indices,
+			es.Indices.Delete.WithContext(ctx),
+			es.Indices.Delete.WithIgnoreUnavailable(true))
+		if !assert.NoErrorf(t, err, "deleting indices %v", indices) {
+			return
+		}
+		defer res.Body.Close()
+		assert.Falsef(t, res.IsError(), "deleting indices %v: %s", indices, res.String())
+	})
 }
 
 // stateStoreCursors maps each document id in an agentless state index to the
@@ -1996,7 +2025,7 @@ func benchmarkFilebeatOTelThroughputMockES(b *testing.B, preset benchPreset) {
 
 		mockServer := httptest.NewServer(
 			api.NewDeterministicAPIHandler(
-				uuid.Must(uuid.NewV4()),
+				uuid.NewV4(),
 				"",
 				nil,
 				time.Now().Add(24*time.Hour),
@@ -2299,7 +2328,7 @@ func TestFilestreamRawIndexRoutingE2E(t *testing.T) {
 
 	const numEvents = 1
 
-	suffix := strings.ReplaceAll(uuid.Must(uuid.NewV4()).String(), "-", "")[:16]
+	suffix := strings.ReplaceAll(uuid.NewV4().String(), "-", "")[:16]
 	targetIndex := "log." + suffix
 
 	esHost := integration.GetESURL(t, "http")

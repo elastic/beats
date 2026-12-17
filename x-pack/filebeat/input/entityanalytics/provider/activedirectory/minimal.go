@@ -8,7 +8,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"net"
-	"net/url"
 	"time"
 
 	"github.com/elastic/beats/v7/pkg/config"
@@ -31,21 +30,22 @@ func minimalProvider(cfg *config.C, log *logp.Logger) (provider.MinimalState, er
 	// If ecad.Config gains a new field, add it here and in the mapping
 	// below; TestMinimalConfigRoundTrip (minimal_test.go) will catch any drift.
 	type localConf struct {
-		URL                string            `config:"ad_url" validate:"required"`
-		BaseDN             string            `config:"ad_base_dn" validate:"required"`
-		User               string            `config:"ad_user" validate:"required"`
-		Password           string            `config:"ad_password" validate:"required"`
-		Dataset            string            `config:"dataset"`
-		UserQuery          string            `config:"user_query"`
-		DeviceQuery        string            `config:"device_query"`
-		IncludeEmptyGroups bool              `config:"include_empty_groups"`
-		UserAttrs          []string          `config:"user_attributes"`
-		GrpAttrs           []string          `config:"group_attributes"`
-		PagingSize         uint32            `config:"ad_paging_size"`
-		IDSetShards        int               `config:"idset_shards"`
-		SyncInterval       time.Duration     `config:"sync_interval"`
-		UpdateInterval     time.Duration     `config:"update_interval"`
-		TLS                *tlscommon.Config `config:"ssl"`
+		URL                     string            `config:"ad_url" validate:"required"`
+		BaseDN                  string            `config:"ad_base_dn" validate:"required"`
+		User                    string            `config:"ad_user" validate:"required"`
+		Password                string            `config:"ad_password" validate:"required"`
+		Dataset                 string            `config:"dataset"`
+		UserQuery               string            `config:"user_query"`
+		DeviceQuery             string            `config:"device_query"`
+		IncludeEmptyGroups      bool              `config:"include_empty_groups"`
+		UserAttrs               []string          `config:"user_attributes"`
+		GrpAttrs                []string          `config:"group_attributes"`
+		PreserveGroupMemberList bool              `config:"preserve_group_member_list"`
+		PagingSize              uint32            `config:"ad_paging_size"`
+		IDSetShards             int               `config:"idset_shards"`
+		SyncInterval            time.Duration     `config:"sync_interval"`
+		UpdateInterval          time.Duration     `config:"update_interval"`
+		TLS                     *tlscommon.Config `config:"ssl"`
 	}
 
 	d := ecad.DefaultConfig()
@@ -59,20 +59,21 @@ func minimalProvider(cfg *config.C, log *logp.Logger) (provider.MinimalState, er
 	}
 
 	ec := ecad.Config{
-		URL:                lc.URL,
-		BaseDN:             lc.BaseDN,
-		User:               lc.User,
-		Password:           lc.Password,
-		Dataset:            lc.Dataset,
-		UserQuery:          lc.UserQuery,
-		DeviceQuery:        lc.DeviceQuery,
-		IncludeEmptyGroups: lc.IncludeEmptyGroups,
-		UserAttrs:          lc.UserAttrs,
-		GrpAttrs:           lc.GrpAttrs,
-		PagingSize:         lc.PagingSize,
-		IDSetShards:        lc.IDSetShards,
-		SyncInterval:       lc.SyncInterval,
-		UpdateInterval:     lc.UpdateInterval,
+		URL:                     lc.URL,
+		BaseDN:                  lc.BaseDN,
+		User:                    lc.User,
+		Password:                lc.Password,
+		Dataset:                 lc.Dataset,
+		UserQuery:               lc.UserQuery,
+		DeviceQuery:             lc.DeviceQuery,
+		IncludeEmptyGroups:      lc.IncludeEmptyGroups,
+		UserAttrs:               lc.UserAttrs,
+		GrpAttrs:                lc.GrpAttrs,
+		PreserveGroupMemberList: lc.PreserveGroupMemberList,
+		PagingSize:              lc.PagingSize,
+		IDSetShards:             lc.IDSetShards,
+		SyncInterval:            lc.SyncInterval,
+		UpdateInterval:          lc.UpdateInterval,
 	}
 
 	tc, err := buildTLS(lc.URL, lc.TLS, log)
@@ -92,15 +93,9 @@ func minimalProvider(cfg *config.C, log *logp.Logger) (provider.MinimalState, er
 }
 
 func buildTLS(rawURL string, tc *tlscommon.Config, log *logp.Logger) (*tls.Config, error) {
-	if tc == nil || !tc.IsEnabled() {
-		return nil, nil
-	}
-	u, err := url.Parse(rawURL)
-	if err != nil {
+	u, err := tlsURL(rawURL, tc)
+	if err != nil || u == nil {
 		return nil, err
-	}
-	if u.Scheme != "ldaps" {
-		return nil, nil
 	}
 
 	tlsConfig, err := tlscommon.LoadTLSConfig(tc, log)

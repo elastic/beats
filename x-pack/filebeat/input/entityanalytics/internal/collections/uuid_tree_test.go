@@ -7,17 +7,19 @@ package collections
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"testing"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
 	"github.com/stretchr/testify/require"
 )
 
 func TestUUIDTree_UnmarshalJSON(t *testing.T) {
 	tests := map[string]struct {
-		In      []byte
-		Want    UUIDTree
-		WantErr string
+		In          []byte
+		Want        UUIDTree
+		WantErr     string
+		WantTypeErr *wantTypeErr
 	}{
 		"ok": {
 			In: fmt.Appendf(nil, `{"%s":["%s","%s"],"%s":["%s"]}`, testUUID1Str, testUUID2Str, testUUID3Str, testUUID4Str, testUUID5Str),
@@ -36,11 +38,11 @@ func TestUUIDTree_UnmarshalJSON(t *testing.T) {
 		},
 		"err-bad-uuid-key": {
 			In:      fmt.Appendf(nil, `{"1":["%s"]}`, testUUID1),
-			WantErr: "uuid: incorrect UUID length 1 in string \"1\"",
+			WantErr: "invalid uuid",
 		},
 		"err-bad-uuid-set": {
-			In:      fmt.Appendf(nil, `{"%s":[1]}`, testUUID1),
-			WantErr: "json: cannot unmarshal number into Go value of type uuid.UUID",
+			In:          fmt.Appendf(nil, `{"%s":[1]}`, testUUID1),
+			WantTypeErr: &wantTypeErr{Value: "number", Type: reflect.TypeFor[uuid.UUID]()},
 		},
 	}
 
@@ -52,9 +54,12 @@ func TestUUIDTree_UnmarshalJSON(t *testing.T) {
 
 			gotErr := json.Unmarshal(tc.In, &tree)
 
-			if tc.WantErr != "" {
+			switch {
+			case tc.WantTypeErr != nil:
+				requireUnmarshalTypeErr(t, gotErr, tc.WantTypeErr)
+			case tc.WantErr != "":
 				require.ErrorContains(t, gotErr, tc.WantErr)
-			} else {
+			default:
 				require.NoError(t, gotErr)
 				require.Equal(t, tc.Want, tree)
 			}

@@ -1,0 +1,9 @@
+kind: bug-fix
+summary: Fix free and used memory being wrong on Apple Silicon.
+description: |
+  Memory page counts on macOS were converted to bytes assuming 4 KiB pages.
+  Apple Silicon uses 16 KiB pages, so free and actual free memory were
+  reported 4 times too small and used and actual used memory too large. The
+  conversion now uses the system page size.
+component: libbeat
+issue: https://github.com/elastic/beats/issues/54971

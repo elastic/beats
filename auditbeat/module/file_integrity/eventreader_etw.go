@@ -266,7 +266,7 @@ func (r *etwReader) Start(done <-chan struct{}) (<-chan Event, error) {
 			case <-timer.C:
 				ops := r.correlator.flushExpiredGroups(interval)
 				for _, op := range ops {
-					r.sendEvent(op)
+					r.sendEvent(op, r.done)
 				}
 			}
 		}
@@ -279,6 +279,7 @@ func (r *etwReader) Start(done <-chan struct{}) (<-chan Event, error) {
 		defer r.fileInfoCache.Purge()
 
 		<-r.done
+		close(r.stopC)
 
 		// Stop the ETW session, which flushes buffers and causes StartConsumer to exit.
 		if err := r.etwSession.StopSession(); err != nil {
@@ -287,16 +288,9 @@ func (r *etwReader) Start(done <-chan struct{}) (<-chan Event, error) {
 			r.log.Debug("ETW session stopped")
 		}
 
-		close(r.stopC)
 		// Wait for the main consumer loop and all in-flight events to finish processing.
 		r.inflightWG.Wait()
 		flushWg.Wait()
-
-		// flush any remaining operations
-		ops := r.correlator.flushExpiredGroups(0)
-		for _, op := range ops {
-			r.sendEvent(op)
-		}
 
 		close(r.eventC)
 		r.eventC = nil
@@ -366,7 +360,7 @@ func (r *etwReader) handleFileEvent(record *etw.EventRecord) uintptr {
 	}
 
 	for _, op := range r.correlator.processEvent(path, &etwEvent) {
-		r.sendEvent(op)
+		r.sendEvent(op, r.stopC)
 	}
 
 	if etwEvent.EventID == fileClose {
@@ -412,9 +406,15 @@ func (r *etwReader) getEventPath(etwEvent *etw.RenderedEtwEvent) string {
 	return r.deviceResolver.translateDevicePath(getRawPathFromEvent(etwEvent))
 }
 
-func (r *etwReader) sendEvent(op *etwOp) {
+func (r *etwReader) sendEvent(op *etwOp, cancel <-chan struct{}) {
 	if op == nil || op.action == None {
 		return
+	}
+
+	select {
+	case <-cancel:
+		return
+	default:
 	}
 
 	start := time.Now()
@@ -452,7 +452,10 @@ func (r *etwReader) sendEvent(op *etwOp) {
 	event.rtt = time.Since(start)
 
 	if r.eventC != nil {
-		r.eventC <- event
+		select {
+		case r.eventC <- event:
+		case <-cancel:
+		}
 	}
 }
 

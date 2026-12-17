@@ -30,15 +30,14 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
 	"github.com/stretchr/testify/require"
 
 	loginp "github.com/elastic/beats/v7/filebeat/input/filestream/internal/input-logfile"
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/reader/readfile/encoding"
 	"github.com/elastic/beats/v7/pkg/logp"
-	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 func TestFilestreamDelete(t *testing.T) {
@@ -64,7 +63,7 @@ func TestFilestreamDelete(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			env := newInputTestingEnvironment(t)
 			logfile := strings.ReplaceAll(t.Name(), "/", "_") + ".log"
-			conf["id"] = "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+			conf["id"] = "fake-ID-" + uuid.NewV4().String()
 			conf["paths"] = []string{env.abspath(logfile)}
 			inp := env.mustCreateInput(conf)
 
@@ -477,7 +476,7 @@ func TestFilestreamDeleteFileReturnsError(t *testing.T) {
 
 		t.Run(name, func(t *testing.T) {
 			sess, err := f.OpenSession(
-				v2Ctx, fs, "source-id", cur, loginp.NewMetrics(monitoring.NewRegistry(), logp.NewNopLogger()))
+				v2Ctx, fs, "source-id", cur, testMetrics(t))
 			if err != nil {
 				t.Fatalf("OpenSession failed: %v", err)
 			}

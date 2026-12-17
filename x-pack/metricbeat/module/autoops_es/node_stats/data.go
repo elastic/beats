@@ -247,6 +247,50 @@ func GetMasterNodeId(m *elasticsearch.MetricSet) (string, error) {
 	return data.MasterNodeId, nil
 }
 
+const (
+	indexFailedKey                  = "indices.indexing.index_failed"
+	indexFailedDueToVersionConflict = "indices.indexing.index_failed_due_to_version_conflict"
+)
+
+// excludeVersionConflictsFromIndexFailed makes `indices.indexing.index_failed` exclude version conflicts.
+//
+// Elasticsearch 8.18+ reports `index_failed_due_to_version_conflict` as a subset of `index_failed`. Version
+// conflicts are expected under optimistic concurrency, so they are subtracted instead of exposing a new field,
+// which keeps downstream consumers reading `index_failed`. Older versions do not report the subset, so the
+// value is left unchanged.
+func excludeVersionConflictsFromIndexFailed(node map[string]any, metricSet mapstr.M) {
+	raw, err := mapstr.M(node).GetValue(indexFailedDueToVersionConflict)
+	if err != nil {
+		return
+	}
+
+	// json.Unmarshal into `any` decodes every JSON number as float64
+	value, ok := raw.(float64)
+	if !ok {
+		return
+	}
+
+	conflicts := int64(value)
+
+	failed, ok := getInt64(metricSet, indexFailedKey)
+	if !ok {
+		return
+	}
+
+	_, _ = metricSet.Put(indexFailedKey, *utils.SubtractClampedInt64OrNull(&failed, &conflicts))
+}
+
+func getInt64(obj mapstr.M, key string) (int64, bool) {
+	value, err := obj.GetValue(key)
+	if err != nil {
+		return 0, false
+	}
+
+	v, ok := value.(int64)
+
+	return v, ok
+}
+
 func eventsMapping(m *elasticsearch.MetricSet, r mb.ReporterV2, info *utils.ClusterInfo, nodeStats *NodesStats) error {
 	var errs []error
 
@@ -277,6 +321,8 @@ func eventsMapping(m *elasticsearch.MetricSet, r mb.ReporterV2, info *utils.Clus
 			errs = append(errs, fmt.Errorf("failed applying nodes_stats schema for %v: %w", id, err))
 			continue
 		}
+
+		excludeVersionConflictsFromIndexFailed(node, metricSet)
 
 		metricSet["id"] = id
 		metricSet["is_elected_master"] = id == masterNodeId

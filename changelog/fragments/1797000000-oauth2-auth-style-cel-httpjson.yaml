@@ -1,0 +1,8 @@
+kind: enhancement
+summary: Add auth.oauth2.auth_style to the CEL and HTTP JSON inputs.
+description: |
+  The auth_style setting chooses whether the OAuth2 client ID and client secret are sent in
+  an Authorization header or in the body of the token request, like the setting of the same
+  name in the streaming input. The default, auto_detect, still tries the header first and
+  then the body.
+component: filebeat

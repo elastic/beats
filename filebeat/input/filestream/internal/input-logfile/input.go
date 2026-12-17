@@ -154,7 +154,7 @@ func newInputACKHandler(ch *updateChan) beat.EventListener {
 			return
 		}
 
-		//nolint:errcheck // We know it is alwys the correct type
+		//nolint:errcheck // We know it is always the correct type
 		op := private[last].(*updateOp)
 		ch.Send(scheduledUpdate{op: op, n: n})
 	})

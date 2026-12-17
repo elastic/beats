@@ -28,6 +28,12 @@ The following identity providers are supported:
 
 The `entity-analytics` input supports the following configuration options plus the [Common options](#filebeat-input-entity-analytics-common-options) described later.
 
+### `id` [_id_entity_analytics]
+
+A unique identifier for the input. Unless the state is stored in Elasticsearch, each input keeps its state in a file named after its ID, `kvstore/<id>.db` under the Filebeat data directory, so two inputs with the same `id` share a state file.
+
+From 9.5.8 and 9.6.1, if another input holds the file, an input waits about 10 seconds for it and then fails with an error that names the file and the ID. In earlier versions, the input waits for the file indefinitely.
+
 
 ### `provider` [_provider_2]
 
@@ -44,6 +50,8 @@ When set to `true`, the input uses the minimal-state sync implementation. This m
 
 In agentless deployments, state is stored in Elasticsearch (index `agentless-state-<input-id>`) rather than on local disk, enabling stateless pod scheduling. The routing is automatic when the `AGENTLESS_ELASTICSEARCH_STATE_STORE_INPUT_TYPES` environment variable includes `entity-analytics`.
 
+The Elasticsearch state store uses the connection settings of the Elasticsearch output that Elastic Agent sends. From 9.5.8 and 9.6.1, if the store has not received them, or has not finished connecting, 30 seconds after a synchronization starts, the synchronization fails and the input reports a degraded status with the error `elasticsearch state store not ready after 30s`. Check that the policy uses an Elasticsearch output and that Filebeat can reach it. The synchronization is retried as described below. In earlier versions, the synchronization waits indefinitely and the input keeps reporting a running status.
+
 When running with a local file store (the default for non-agentless deployments), state is stored in a bbolt database under the Filebeat data directory.
 
 If a full synchronization fails, it is retried after `update_interval`. The wait doubles after each further failure, up to `sync_interval`. The input reports a degraded status when a synchronization fails:
@@ -51,15 +59,44 @@ If a full synchronization fails, it is retried after `update_interval`. The wait
 * After a failed full synchronization, the status stays degraded until a full synchronization succeeds.
 * After a failed incremental synchronization, it stays degraded until a later synchronization of either kind succeeds.
 
+The input also reports a degraded status when a synchronization is incomplete: it finishes but could not collect some data, for example when some Okta or Azure Active Directory enrichment requests still fail after retrying. Its changes are kept, and the missing data is collected again by the next full synchronization, so the status stays degraded until a full synchronization succeeds, and an incomplete full synchronization is not retried early.
+
+The Active Directory, Jamf and Okta providers find deletions by comparing the entities that a full synchronization lists with those that the previous one listed. To avoid reporting every entity as deleted when a listing comes back empty by mistake, for example because of a malformed response, a full synchronization that lists no users, or no devices, where the previous one listed more than one, doesn't report deletions of that kind. Instead:
+
+* Active Directory and Okta keep the changes to the other kind, and the synchronization is incomplete.
+* Jamf fails the synchronization.
+
+The input reports a degraded status until a full synchronization lists entities of that kind again.
+
+If every entity of a kind was removed on purpose, the input doesn't report them as deleted. To remove them, use one of these approaches:
+
+* Remove all but one entity, let a full synchronization run, and then remove the last one. A kind with a single entity is allowed to come back empty.
+* If state is stored on local disk, start again from empty state. Stop Filebeat, delete the input's state file (refer to [`id`](#_id_entity_analytics)), and start Filebeat again. The next full synchronization reports every entity as discovered and reports no deletions.
+
+If Elasticsearch is unavailable or slow to accept events, the Filebeat queue can fill, and the input then waits to publish. If you stop the input while it waits, for example by changing the policy, it stops only once the queue has room again. This happens whatever the value of `use_minimal_state`. When `use_minimal_state` is `true`, the interrupted synchronization's changes are discarded, and the input carries on from the state left by the last completed synchronization.
+
+For every provider, the input reports the same [metrics](#_metrics_6) as the legacy implementation, with the same `input` value, for example `entity-analytics-okta`. A synchronization that fails or is incomplete is counted in `sync_error` or `update_error`.
+
 Defaults to `false`. The Okta, Microsoft Entra ID and Active Directory integration packages set this to `true` by default.
 
 With `use_minimal_state: true`, the HTTP settings (`request.*` for Jamf and Okta, and the top-level `proxy_url`, `ssl` and `timeout` for Azure Active Directory) and the `tracer.*` settings work as they do in the legacy implementation, with these differences:
 
 - `request.retry.*` is not used. The provider retries failed requests itself, and logs a warning at startup if these options are set.
 - Keep-alive connections stay enabled unless `request.keep_alive.disable` is set to `true`.
-- For Azure Active Directory, `timeout` defaults to 90 seconds, and the `expand.*` options are not supported.
+- For Azure Active Directory, the `expand.*` options are not supported.
 
 In earlier patch releases of 9.5 and 9.6, these settings were ignored when `use_minimal_state` is `true`.
+
+
+### Failed synchronizations [_failed_synchronizations]
+
+```{applies_to}
+stack: preview 9.5.8+
+```
+
+When `use_minimal_state` is `false`, a failed full synchronization is retried after `update_interval`, and the wait doubles after each further failure, up to `sync_interval`. The status stays degraded until a full synchronization succeeds, even if incremental updates succeed in the meantime. A panic during a synchronization is logged and handled as a failed synchronization.
+
+In earlier patch releases of 9.5 and 9.6, a failed full synchronization is retried only after `sync_interval`, a successful incremental update clears the degraded status, and a panic stops the input.
 
 
 ## Common options [filebeat-input-entity-analytics-common-options]
@@ -340,7 +377,7 @@ The `activedirectory` provider supports the following configuration:
 
 #### `ad_url` [_ad_url]
 
-The Active Directory server URL. Field is required.
+The Active Directory server URL. Field is required. Use an `ldaps://` URL to connect over TLS. An `ldap://` URL sends the bind, including the password, unencrypted.
 
 
 #### `ad_base_dn` [_ad_base_dn]
@@ -362,15 +399,38 @@ The set of directory attributes to request from the Active Directory server when
 
 The set of directory attributes to request from the Active Directory server when collecting group data. If not set, all group attributes are requested. If set, only listed attributes are requested, including `distinguishedDomain` and `whenChanged`. Note that the Active Directory attribute names are used.
 
+{applies_to}`stack: preview 9.5.8+` When `use_minimal_state` is `true`, the `member` attribute is removed from the groups in user and device documents unless `group_attributes` lists it or [`preserve_group_member_list`](#_preserve_group_member_list) is `true`.
+
+
+#### `preserve_group_member_list` [_preserve_group_member_list]
+
+```{applies_to}
+stack: preview 9.5.8+
+```
+
+When set to `true`, the groups in user and device documents keep their `member` attribute, which lists the distinguished name of every member of the group. Defaults to `false`, which removes it, because in a large directory it makes every document very large. Active Directory returns at most 1500 values of an attribute by default, and the provider doesn't request the rest, so a larger group keeps only its first 1500 members, in an attribute named, for example, `member;range=0-1499`.
+
+This option is used only when `use_minimal_state` is `true`. In earlier patch releases of 9.5 and 9.6, the `member` attribute is always kept.
+
 
 #### `ad_paging_size` [_ad_paging_size]
 
 The number of records to request from the Active Directory server for each page, if set.
 
+{applies_to}`stack: preview 9.5.8+` When `use_minimal_state` is `true`, it defaults to `500`.
+
 
 #### `ad_password` [_ad_password]
 
 The client’s password, used for authentication. Field is required.
+
+
+#### `ssl` [_ad_ssl]
+
+The TLS settings for the connection to Active Directory, such as the certificate authorities to trust. Refer to [SSL](/reference/filebeat/configuration-ssl.md) for the options. They are used only with an `ldaps://` `ad_url`.
+
+From 9.5.8 and 9.6.1, enabling `ssl` with an `ldap://` `ad_url` is a configuration error. In 9.6.0 and in versions before 9.5.8, the settings are ignored, and the bind is sent unencrypted.
+
 
 #### `dataset` [_ad_dataset]
 
@@ -386,6 +446,8 @@ When set to `true`, the provider will also report groups that have no direct mem
 
 This is useful for identifying legacy or unused groups in Active Directory that may need cleanup or that represent a security risk.
 
+{applies_to}`stack: preview 9.5.8+` When `use_minimal_state` is `true` and `ad_base_dn` starts with a `CN` component, the provider searches for empty groups in the same scope as users and devices. If the base DN names a group, the search finds the empty groups in the container above it that are nested members of that group. Otherwise, it searches under the base DN. In earlier patch releases of 9.5 and 9.6, the search covers the whole container above the base DN, so the first full synchronization after an upgrade reports the empty groups outside the new scope as deleted.
+
 #### `sync_interval` [_sync_interval]
 
 The interval in which full synchronizations should occur. The interval must be longer than the update interval (`update_interval`) Expressed as a duration string (e.g., 1m, 3h, 24h). Defaults to `24h` (24 hours).
@@ -394,6 +456,8 @@ The interval in which full synchronizations should occur. The interval must be l
 #### `update_interval` [_update_interval]
 
 The interval in which incremental updates should occur. The interval must be shorter than the full synchronization interval (`sync_interval`). Expressed as a duration string (e.g., 1m, 3h, 24h). Defaults to `15m` (15 minutes).
+
+{applies_to}`stack: preview 9.5.8+` A failed full synchronization is retried after this interval. Refer to [Failed synchronizations](#_failed_synchronizations).
 
 
 ## Azure Active Directory (`azure-ad`) [provider-azure-ad]
@@ -467,6 +531,17 @@ This endpoint returns the last sign-in timestamps for all users. The `signInActi
 
 Note that sign-in activity enrichment is **best-effort** and follows the same semantics as MFA enrichment: a sign-in event alone will not trigger an incremental user update. Updated sign-in activity is only included in a published user event when that user is already being published due to an identity delta. A full synchronization will always include the latest sign-in timestamps for all users.
 
+From 9.5.8 and 9.6.1, with `use_minimal_state: false`:
+
+* A full synchronization replaces the stored users, devices and groups with those Azure Active Directory lists. Memberships that no longer exist are removed, and a user or device that is no longer listed is sent once as deleted. If the listing has no users, no devices or no groups, while more than one is stored, an unexpected empty response is more likely than a directory with all of them removed, so the stored entities of that kind are kept rather than all reported as deleted. When groups are kept, users and devices already stored keep their stored groups. The rest is sent and stored, and the synchronization then fails. To remove every user, device or group on purpose, remove all but one, let a full synchronization run, and then remove the last one.
+* A user or device deleted in an incremental update is sent once as deleted and then removed from state, and a deleted group is removed from its members' group memberships.
+* Groups that a user or device belongs to only through a nested group are listed among its transitive groups but not its direct groups, and with `dataset: devices` the transitive groups include nested groups.
+* When Azure Active Directory no longer accepts a delta token, the provider lists all users, devices or groups again. Entities deleted, and memberships removed, since the token was issued are found by the next full synchronization.
+* A request that fails with a server error, a network error or a 429 (Too Many Requests) response is tried up to five times, waiting as long as a `Retry-After` header says, but no longer than 30 minutes before trying again. After a 401 (Unauthorized) response, the provider gets a new token and tries once more. Token requests are not retried. Retries of the requests for devices' registered owners and users share a limit of 20 in any five minutes, across all devices; a device whose owners or users could not be fetched keeps its stored ones in a full synchronization.
+* Requests time out after 90 seconds unless `timeout` is set.
+* MFA and sign-in activity are published from the latest enrichment only.
+
+In earlier versions, a full synchronization only added to the stored state, so removed memberships, and users and devices deleted between updates, were kept; deleted users and devices were sent as deleted again in every full synchronization; transitive groups could be stored as direct groups; incremental updates failed after a delta token expired until the next full synchronization; a failed request for users, devices or groups failed the synchronization, with no retry; requests had no timeout unless `timeout` was set; and MFA and sign-in activity from an earlier enrichment could stay in published users. The first full synchronization after an upgrade corrects the stored state.
 
 #### Sending User and Device Metadata to Elasticsearch [_sending_user_and_device_metadata_to_elasticsearch_2]
 
@@ -740,6 +815,8 @@ The interval in which full synchronizations should occur. The interval must be l
 
 The interval in which incremental updates should occur. The interval must be shorter than the full synchronization interval (`sync_interval`). Expressed as a duration string (e.g., 1m, 3h, 24h). Defaults to `15m` (15 minutes).
 
+{applies_to}`stack: preview 9.5.8+` A failed full synchronization is retried after this interval. Refer to [Failed synchronizations](#_failed_synchronizations).
+
 
 #### `login_endpoint` [_login_endpoint]
 
@@ -751,6 +828,11 @@ Override the default authentication login endpoint. Only change if directed to d
 Override the default authentication scopes. Only change if directed to do so.
 
 
+#### `timeout` [_timeout_azuread]
+
+The timeout for Microsoft Graph API and token requests. From 9.5.8 and 9.6.1, it defaults to 90 seconds, whatever the value of `use_minimal_state`. In earlier versions, with `use_minimal_state: false`, requests have no timeout unless this is set, and with `use_minimal_state: true`, this setting is ignored.
+
+
 #### `select.users` [_select_users]
 
 Override the default [user query selections](https://learn.microsoft.com/en-us/graph/api/user-get?view=graph-rest-1.0&tabs=http#optional-query-parameters). This is a list of optional query parameters. The default is `["accountEnabled", "userPrincipalName", "mail", "displayName", "givenName", "surname", "jobTitle", "officeLocation", "mobilePhone", "businessPhones"]`.
@@ -760,10 +842,14 @@ Override the default [user query selections](https://learn.microsoft.com/en-us/g
 
 Override the default [group query selections](https://learn.microsoft.com/en-us/graph/api/group-get?view=graph-rest-1.0&tabs=http#optional-query-parameters). This is a list of optional query parameters. The default is `["displayName", "members"]`.
 
+{applies_to}`stack: preview 9.5.8+` When `use_minimal_state` is `true`, the default is `["id", "displayName", "createdDateTime"]`. If you set this option, include `createdDateTime`. Microsoft Graph returns a 404 response for the members of a group that was deleted during a synchronization, and also for a new group that it hasn't replicated yet. Either way the group is left out of users' and devices' groups, and the provider uses `createdDateTime` to tell the two apart: for a group created less than an hour ago, the synchronization is incomplete, and the group is collected again by the next full synchronization. Without `createdDateTime`, the synchronization isn't reported as incomplete.
+
 
 #### `select.devices` [_select_devices]
 
 Override the default [device query selections](https://learn.microsoft.com/en-us/graph/api/device-get?view=graph-rest-1.0&tabs=http#optional-query-parameters). This is a list of optional query parameters. The default is `["accountEnabled", "deviceId", "displayName", "operatingSystem", "operatingSystemVersion", "physicalIds", "extensionAttributes", "alternativeSecurityIds"]`.
+
+{applies_to}`stack: preview 9.5.8+` When `use_minimal_state` is `true`, the default is `["id", "accountEnabled", "deviceId", "displayName", "operatingSystem", "operatingSystemVersion", "physicalIds", "extensionAttributes", "alternativeSecurityIds", "registrationDateTime"]`. If you set this option, include `registrationDateTime`, which the provider uses in the same way as a group's `createdDateTime` (refer to [`select.groups`](#_select_groups)) when Microsoft Graph returns a 404 response for a device's owners.
 
 
 #### `expand.users` [_expand_users]
@@ -809,6 +895,8 @@ When `"sign_in_activity"` is included, the provider calls `/users?$select=id,sig
 
 Both enrichments are **best-effort**: they are skipped on no-op incremental updates (cycles where no user identity deltas occurred) and will not themselves trigger user update events.
 
+{applies_to}`stack: preview 9.5.8+` When `use_minimal_state` is `true`, a synchronization in which an enrichment request still fails after retrying, for example because the application lacks the `AuditLog.Read.All` permission, is incomplete (refer to [`use_minimal_state`](#_use_minimal_state)). If the permission is missing, every synchronization is incomplete.
+
 Both values can be specified together:
 
 ```yaml
@@ -821,6 +909,14 @@ enrich_with: ["mfa", "sign_in_activity"]
 It is possible to log HTTP requests and responses to the EntraID API to a local file-system for debugging configurations. This option is enabled by setting `tracer.enabled` to true and setting the `tracer.filename` value. Additional options are available to tune log rotation behavior. To delete existing logs, set `tracer.enabled` to false without unsetting the filename option.
 
 Enabling this option compromises security and should only be used for debugging.
+
+#### Credential masking [_tracer_masking_entraid]
+```{applies_to}
+stack: ga 9.7+
+```
+
+::::{include} /reference/_snippets/filebeat-request-tracer-masking.md
+::::
 
 
 ### `tracer.filename` [_tracer_filename]
@@ -855,7 +951,16 @@ The provider periodically retrieves changes to user/device metadata from the Jam
 
 * [/api/preview/computers](https://developer.jamf.com/jamf-pro/reference/get_preview-computers)
 
-Updates are tracked by the provider by retaining a record of the time of the last noted update in the returned user list. During provider updates the Jamf provider makes use of the Jamf API’s query filtering to only request records updated at or since the provider’s recorded last update.
+The computers-preview API has no filter for changed records, so each update fetches all computers. With `use_minimal_state: false`, an update sends only the computers that changed since they were last stored. With `use_minimal_state: true`, it sends all of them.
+
+From 9.5.8 and 9.6.1, with `use_minimal_state: false`:
+
+* A computer that Jamf reports as unmanaged, or without a managed flag, is sent as deleted, and a managed computer is sent as modified when it changes.
+* All pages of computers are fetched when `page_size` is not set.
+* The API token is renewed when it is about to expire.
+* An error response from the Jamf API, or an empty response, fails the synchronization with an error that includes the HTTP status.
+
+In earlier versions, every known computer with a managed flag, managed or not, was sent as deleted from the first time it was fetched again: at the first incremental update, or during the first full synchronization when there were more than 100 computers. A managed computer stored that way is sent once as modified after the upgrade. Also in earlier versions, a known computer without a managed flag made the synchronization fail, only the first page of computers (100 by default) was fetched unless `page_size` was set, an expiring API token could fail a synchronization instead of being renewed, and an error response with an empty body was treated as no computers.
 
 
 #### Sending Computer Metadata to Elasticsearch [_sending_computer_metadata_to_elasticsearch]
@@ -943,6 +1048,8 @@ The `jamf` provider supports the following configuration:
 
 The Jamf tenant host. Field is required.
 
+{applies_to}`stack: preview 9.5.8+` When `use_minimal_state` is `true`, a value that isn't a host name or address, optionally followed by a port, is rejected at startup.
+
 
 #### `jamf_username` [_jamf_username]
 
@@ -958,6 +1065,15 @@ The Jamf user password, used for authentication. Field is required.
 
 The number of computer records to collect with each API request. Defaults to [API default](https://developer.jamf.com/jamf-pro/reference/get_preview-computers).
 
+{applies_to}`stack: preview 9.5.8+` A negative value is rejected at startup.
+
+
+#### `token_grace_period` [_token_grace_period]
+
+How long before the Jamf API token expires a new token is requested. Expressed as a duration string (e.g., 30s, 5m). Defaults to `1m` (1 minute).
+
+{applies_to}`stack: preview 9.5.8+` A negative value is rejected at startup. A value equal to or longer than the token's lifetime makes every request get a new token.
+
 
 #### `sync_interval` [_sync_interval_3]
 
@@ -967,6 +1083,8 @@ The interval in which full synchronizations should occur. The interval must be l
 #### `update_interval` [_update_interval_3]
 
 The interval in which incremental updates should occur. The interval must be shorter than the full synchronization interval (`sync_interval`). Expressed as a duration string (e.g., 1m, 3h, 24h). Defaults to `15m` (15 minutes).
+
+{applies_to}`stack: preview 9.5.8+` A failed full synchronization is retried after this interval. Refer to [Failed synchronizations](#_failed_synchronizations).
 
 #### `request.redirect.forward_headers` [_jamf_request_redirect_forward_headers]
 
@@ -998,6 +1116,20 @@ The maximum number of redirects to follow for a request. Defaults to `10`.
 It is possible to log HTTP requests and responses to the Jamf API to a local file-system for debugging configurations. This option is enabled by setting `tracer.enabled` to true and setting the `tracer.filename` value. Additional options are available to tune log rotation behavior. To delete existing logs, set `tracer.enabled` to false without unsetting the filename option.
 
 Enabling this option compromises security and should only be used for debugging.
+
+#### Credential masking [_tracer_masking_jamf]
+```{applies_to}
+stack: ga 9.7+
+```
+
+::::{include} /reference/_snippets/filebeat-request-tracer-masking.md
+::::
+
+The tracer also masks the value of the `jamf_password` setting wherever it appears in the trace, including in headers, URLs, and request and response bodies of any type, if it is at least eight characters long.
+
+
+::::{include} /reference/_snippets/filebeat-request-tracer-secret-masking.md
+::::
 
 
 ### `tracer.filename` [_tracer_filename_2]
@@ -1082,6 +1214,17 @@ It also read roles permissions, only when the `perms` enrichment is enabled. In 
 * [/api/v1/iam/roles](https://developer.okta.com/docs/api/openapi/okta-management/management/tags/roleecustompermission)
 
 Updates are tracked by the provider by retaining a record of the time of the last noted update in the returned user list. During provider updates the Okta provider makes use of the Okta API’s query filtering to only request records updated at or since the provider’s recorded last update.
+
+From 9.5.8 and 9.6.1, with `use_minimal_state: false`:
+
+* A request that fails with a server error or a network error is retried as the [`request.retry`](#_okta_request_retry_max_attempts) settings say, with API token and OAuth2 authentication alike. OAuth2 token requests are also retried after a 429 (Too Many Requests) response, and share a limit of 10 retries in any five minutes. Requests that enrich individual users share a limit of 20 retries in any five minutes.
+* An API request that receives a 429 response waits until the rate limit resets, as the `X-Rate-Limit-Reset` response header says, up to 30 minutes, also when `limit_fixed` is set. Without that header, it waits one second, doubling for each further 429 response. It tries again up to five times, and gives up at the sixth 429 response in a row.
+* With a JWK, the OAuth2 token is requested with the first API request, so a failure fails that synchronization, which is retried, and does not stop the input. A key that cannot be used is still reported when the input starts.
+* With OAuth2, the access token is sent to a redirect target only as the `request.redirect.*` settings allow.
+* An error from the Okta API includes the HTTP status of the response.
+* When a request to enrich a user fails, the user keeps the metadata of that kind from the previous synchronization, unless Okta reports that it was not found (404), in which case that metadata is removed. A failure that persists, such as a 403 after the application's permissions change, keeps the earlier metadata and is logged at each synchronization.
+
+In earlier versions, OAuth2 requests that failed with a server or network error were not retried, a 429 response to a request made with an API token was retried without waiting for the rate limit to reset, the OAuth2 access token was sent to every redirect target, a failure to get the first JWK token stopped the input, and a user whose enrichment request failed was stored and published without that metadata.
 
 
 #### Sending User Metadata to Elasticsearch [_sending_user_metadata_to_elasticsearch]
@@ -1323,6 +1466,8 @@ The `okta` provider supports the following configuration:
 
 The Okta domain. Field is required.
 
+{applies_to}`stack: preview 9.5.8+` When `use_minimal_state` is `true`, the domain may start with `https://`, and a value that isn't a host name or address, optionally followed by a port, is rejected at startup.
+
 
 #### `okta_token` [_okta_token]
 
@@ -1379,6 +1524,8 @@ stack: ga 9.2.0
 ```
 
 The OAuth2 token endpoint URL. Typically `https://your-domain.okta.com/oauth2/v1/token`.
+
+{applies_to}`stack: preview 9.5.8+` When `use_minimal_state` is `true`, it must be an absolute `https` URL.
 
 ##### `oauth2.jwk_file`
 
@@ -1439,10 +1586,14 @@ The interval in which full synchronizations should occur. The interval must be l
 
 The interval in which incremental updates should occur. The interval must be shorter than the full synchronization interval (`sync_interval`). Expressed as a duration string (e.g., 1m, 3h, 24h). Defaults to `15m` (15 minutes).
 
+{applies_to}`stack: preview 9.5.8+` A failed full synchronization is retried after this interval. Refer to [Failed synchronizations](#_failed_synchronizations).
+
 
 #### `limit_window` [_limit_window]
 
 The time between Okta API rate limit resets. Expressed as a duration string (e.g., 1m, 3h, 24h). Defaults to `1m` (1 minute).
+
+{applies_to}`stack: preview 9.5.8+` When `use_minimal_state` is `true`, it must be positive.
 
 
 #### `batch_size` [_batch_size]
@@ -1453,10 +1604,14 @@ stack: preview 9.0.1
 
 The pagination batch size for requests. If it is zero or negative, the API default is used. The default is 200.
 
+{applies_to}`stack: preview 9.5.8+` When `use_minimal_state` is `true`, a negative value is rejected at startup.
+
 
 #### `limit_fixed` [_limit_fixed]
 
 The number of requests to allow in each limit window, if set. This parameter should only be set in exceptional cases. When it is set, rate limit information in API responses will be ignored in favor of the fixed limit. The limit is applied separately to each endpoint. Defaults to unset.
+
+{applies_to}`stack: preview 9.5.8+` When `use_minimal_state` is `true`, it must be positive if set.
 
 
 #### `scratch_dir` [_scratch_dir]
@@ -1493,11 +1648,40 @@ Set to `[]` to forward all headers regardless of the redirect target. Do this on
 The maximum number of redirects to follow for a request. Defaults to `10`.
 
 
+#### `request.retry.max_attempts` [_okta_request_retry_max_attempts]
+
+The number of times to retry a failed request after the first attempt. Defaults to `5`, so a request is made at most six times. It must be greater than zero. Used only when `use_minimal_state` is `false`.
+
+
+#### `request.retry.wait_min` [_okta_request_retry_wait_min]
+
+The time to wait before the first retry of a failed request. The wait doubles for each further retry, up to `request.retry.wait_max`. Defaults to `1s`. Used only when `use_minimal_state` is `false`.
+
+
+#### `request.retry.wait_max` [_okta_request_retry_wait_max]
+
+The longest time to wait before retrying a failed request. Defaults to `1m`. Used only when `use_minimal_state` is `false`.
+
+
 #### `tracer.enabled` [_tracer_enabled_2]
 
 It is possible to log HTTP requests and responses to the Okta API to a local file-system for debugging configurations. This option is enabled by setting `tracer.enabled` to true and setting the `tracer.filename` value. Additional options are available to tune log rotation behavior. To delete existing logs, set `tracer.enabled` to false without unsetting the filename option.
 
 Enabling this option compromises security and should only be used for debugging.
+
+##### Credential masking [_tracer_masking_okta]
+```{applies_to}
+stack: ga 9.7+
+```
+
+::::{include} /reference/_snippets/filebeat-request-tracer-masking.md
+::::
+
+The tracer also masks the values of the `okta_token` and `oauth2.client.secret` settings wherever they appear in the trace, including in headers, URLs, and request and response bodies of any type, if they are at least eight characters long.
+
+
+::::{include} /reference/_snippets/filebeat-request-tracer-secret-masking.md
+::::
 
 
 #### `tracer.filename` [_tracer_filename_3]
@@ -1569,6 +1753,24 @@ A scratch file is removed when the synchronization ends. If Filebeat is killed (
 ### Rate limiting
 
 EntraID APIs may return 429 (Too Many Requests) with `Retry-After` headers. Throttle wait time is additive to baseline sync duration. For example, at 1,000 groups with a policy of one throttle per 50 requests, expect ~20 throttle events adding ~20s total.
+
+### Request retries and timeouts
+
+```{applies_to}
+stack: preview 9.5.8+
+```
+
+The Okta provider retries a request that fails with a server error, a 429 (Too Many Requests) response, a timeout, or an empty or unreadable response, up to five attempts with increasing waits. For a 429 response, it waits as long as the `Retry-After` header says, up to 30 minutes. Requests that enrich individual users share a limit of 20 retries in any five minutes. When an enrichment request still fails, the user is published without that enrichment and the synchronization is incomplete (see [`use_minimal_state`](#_use_minimal_state)).
+
+The Okta provider also retries OAuth2 token requests in the same way, except that it doesn't retry a 4xx response other than 429, for example for wrong credentials. In each synchronization, token requests share a limit of 10 retries in any five minutes.
+
+The Azure Active Directory provider retries Microsoft Graph and token requests in the same way, with waits of 1, 2, 4 and 8 seconds between attempts. After a 401 (Unauthorized) response, it gets a new token and tries the request once more. Requests for device owners and registered users share a limit of 20 retries in any five minutes, across all devices. When an MFA, sign-in activity, device owner or registered user request still fails, the user or device is published without that data and the synchronization is incomplete.
+
+The Jamf provider retries token and computer requests in the same way. Each attempt gets a new token if the current one is about to expire, because a long wait after a 429 response can outlast a Jamf token.
+
+None of these providers retries a request that fails certificate verification or that is redirected in a loop.
+
+The Active Directory provider stops waiting for an LDAP request after three minutes, and stops in-flight requests when the input stops.
 
 ### Document size
 

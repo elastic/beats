@@ -6,6 +6,8 @@ package activedirectory
 
 import (
 	"errors"
+	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -66,6 +68,7 @@ var (
 	errInvalidSyncInterval   = errors.New("zero or negative sync_interval")
 	errInvalidUpdateInterval = errors.New("zero or negative update_interval")
 	errSyncBeforeUpdate      = errors.New("sync_interval not longer than update_interval")
+	errSSLNeedsLDAPS         = errors.New("ssl is set, but ad_url does not use ldaps://; use an ldaps:// URL or remove ssl")
 )
 
 // Validate runs validation against the config.
@@ -87,8 +90,26 @@ func (c *conf) Validate() error {
 	if err != nil {
 		return err
 	}
+	_, err = tlsURL(c.URL, c.TLS)
+	return err
+}
 
-	return nil
+// tlsURL returns rawURL parsed if tc enables TLS, and nil if it does not.
+// It returns errSSLNeedsLDAPS if tc enables TLS but rawURL does not use
+// ldaps://: TLS is only used for ldaps:// URLs, so the ssl settings would
+// be ignored and the bind sent unencrypted.
+func tlsURL(rawURL string, tc *tlscommon.Config) (*url.URL, error) {
+	if !tc.IsEnabled() {
+		return nil, nil
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, fmt.Errorf("parsing ad_url: %w", err)
+	}
+	if u.Scheme != "ldaps" {
+		return nil, errSSLNeedsLDAPS
+	}
+	return u, nil
 }
 
 func (c *conf) wantUsers() bool {

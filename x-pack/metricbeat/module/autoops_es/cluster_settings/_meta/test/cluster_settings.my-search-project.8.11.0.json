@@ -10,7 +10,14 @@
                 "boost_window": "1d",
                 "search_power_max": "200",
                 "search_power_min": "200",
-                "min_search_vcu": "4"
+                "min_search_vcu": "4",
+                "low_watermark": {
+                    "data_size": "800gb"
+                },
+                "high_watermark": {
+                    "data_size": "1tb",
+                    "hysteresis_percentage": "90"
+                }
             }
         }
     },
@@ -24,7 +31,14 @@
         },
         "serverless": {
             "search": {
-                "min_search_vcu": "-1"
+                "min_search_vcu": "-1",
+                "low_watermark": {
+                    "data_size": "-1b"
+                },
+                "high_watermark": {
+                    "data_size": "-1b",
+                    "hysteresis_percentage": "95"
+                }
             }
         }
     }
