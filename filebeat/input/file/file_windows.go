@@ -152,9 +152,14 @@ func addExtendedPrefix(cleanPath string) string {
 }
 
 func getFinalPathByHandle(h windows.Handle, flags uint32) (string, error) {
+	// Keep the common < MAX_PATH case on the stack (520 bytes). When the buffer
+	// is too small (e.g., extended-length paths > MAX_PATH), GetFinalPathNameByHandle
+	// returns n >= size with the exact required length including the NUL
+	// terminator, so we allocate n on the heap and retry.
+	var stackBuf [windows.MAX_PATH]uint16
+	buf := stackBuf[:]
 	size := uint32(windows.MAX_PATH)
 	for {
-		buf := make([]uint16, size)
 		n, err := windows.GetFinalPathNameByHandle(h, &buf[0], size, flags)
 		if err != nil {
 			return "", err
@@ -162,6 +167,7 @@ func getFinalPathByHandle(h windows.Handle, flags uint32) (string, error) {
 		if n < size {
 			return stripExtendedPrefix(windows.UTF16ToString(buf[:n])), nil
 		}
+		buf = make([]uint16, n)
 		size = n
 	}
 }
@@ -210,8 +216,11 @@ func queryDosDevice(device string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	const maxBuf uint32 = 32768
-	for size := uint32(windows.MAX_PATH); size <= maxBuf; size *= 2 {
+	// QueryDosDevice does not report the required buffer size on
+	// ERROR_INSUFFICIENT_BUFFER, so double up to windows.MAX_LONG_PATH (32768
+	// UTF-16 code units, the maximum extended-length path size on Windows) to
+	// cover long subst targets while bounding allocations.
+	for size := uint32(windows.MAX_PATH); ; {
 		buf := make([]uint16, size)
 		n, err := windows.QueryDosDevice(devPtr, &buf[0], size)
 		if err == nil && n > 0 {
@@ -220,6 +229,9 @@ func queryDosDevice(device string) (string, error) {
 		if !errors.Is(err, windows.ERROR_INSUFFICIENT_BUFFER) {
 			return "", err
 		}
+		if size >= windows.MAX_LONG_PATH {
+			return "", windows.ERROR_INSUFFICIENT_BUFFER
+		}
+		size = min(size*2, windows.MAX_LONG_PATH)
 	}
-	return "", windows.ERROR_INSUFFICIENT_BUFFER
 }
