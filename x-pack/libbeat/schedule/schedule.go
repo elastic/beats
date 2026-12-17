@@ -31,6 +31,11 @@ import (
 // loop. It returns an error only to say that the cycle ended because of it,
 // for a scheduler that reports on its cycles; Periodic carries on with the
 // next cycle.
+//
+// ctx is the schedule's context: when it ends, the component is stopping, and
+// work the cycle started may be abandoned. A scheduler must not cancel it to
+// end one cycle; it bounds a cycle through its Budget. Work a cycle hands on
+// may outlive the cycle and run on ctx.
 type Cycle func(ctx context.Context, budget Budget) (Outcome, error)
 
 // Outcome says how a cycle ended.

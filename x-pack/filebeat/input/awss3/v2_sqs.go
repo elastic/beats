@@ -295,9 +295,11 @@ func (d *sqsDiscoveryV2) filterRecords(records []s3EventV2) ([]s3EventV2, error)
 // message received so far is then with handle, so this is a safe point. A
 // failed receive is reported through the input's status and logged, and ends
 // the cycle with the error; the scheduler decides when to retry. When ctx
-// ends it returns ctx.Err() and no outcome. handle runs on the caller's
-// goroutine and may still be processing messages when the cycle returns.
-func (d *sqsDiscoveryV2) ReceiveUntilIdle(ctx context.Context, budget schedule.Budget, maxMessages int, handle func(context.Context, types.Message)) (schedule.Outcome, error) {
+// ends it returns ctx.Err() and no outcome. ctx bounds receiving only: handle
+// is not given it, so work handle starts outlives the cycle. handle runs on
+// the caller's goroutine and may still be processing messages when the cycle
+// returns.
+func (d *sqsDiscoveryV2) ReceiveUntilIdle(ctx context.Context, budget schedule.Budget, maxMessages int, handle func(types.Message)) (schedule.Outcome, error) {
 	if maxMessages <= 0 {
 		return 0, fmt.Errorf("invalid SQS receive size %d", maxMessages)
 	}
@@ -321,7 +323,7 @@ func (d *sqsDiscoveryV2) ReceiveUntilIdle(ctx context.Context, budget schedule.B
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return 0, ctxErr
 			}
-			handle(ctx, msg)
+			handle(msg)
 		}
 		if budget.Spent() {
 			return schedule.More, nil

@@ -55,7 +55,7 @@ func TestSQSDiscoveryV2_ReceiveUntilIdle(t *testing.T) {
 		d := newCycleTestDiscovery(t, mockSQS)
 
 		var handled []string
-		outcome, err := d.ReceiveUntilIdle(t.Context(), noBudget, 2, func(_ context.Context, msg types.Message) {
+		outcome, err := d.ReceiveUntilIdle(t.Context(), noBudget, 2, func(msg types.Message) {
 			handled = append(handled, *msg.MessageId)
 		})
 		require.NoError(t, err)
@@ -70,7 +70,7 @@ func TestSQSDiscoveryV2_ReceiveUntilIdle(t *testing.T) {
 		log := logptest.NewFileLogger(t, "")
 		d := newCycleTestDiscoveryWithLogger(t, mockSQS, log.Logger)
 
-		outcome, err := d.ReceiveUntilIdle(t.Context(), noBudget, 1, func(context.Context, types.Message) {
+		outcome, err := d.ReceiveUntilIdle(t.Context(), noBudget, 1, func(types.Message) {
 			t.Fatal("no message to handle")
 		})
 		require.ErrorContains(t, err, "fake connectivity issue")
@@ -87,7 +87,7 @@ func TestSQSDiscoveryV2_ReceiveUntilIdle(t *testing.T) {
 		})
 		d := newCycleTestDiscovery(t, mockSQS)
 
-		outcome, err := d.ReceiveUntilIdle(ctx, noBudget, 2, func(context.Context, types.Message) {
+		outcome, err := d.ReceiveUntilIdle(ctx, noBudget, 2, func(types.Message) {
 			t.Fatal("a message received after the cancellation is not handled")
 		})
 		require.ErrorIs(t, err, context.Canceled)
@@ -101,7 +101,7 @@ func TestSQSDiscoveryV2_ReceiveUntilIdle(t *testing.T) {
 		d := newCycleTestDiscovery(t, mockSQS)
 
 		var handled []string
-		outcome, err := d.ReceiveUntilIdle(ctx, noBudget, 2, func(_ context.Context, msg types.Message) {
+		outcome, err := d.ReceiveUntilIdle(ctx, noBudget, 2, func(msg types.Message) {
 			handled = append(handled, *msg.MessageId)
 			if len(handled) == 2 {
 				cancel()
@@ -118,7 +118,7 @@ func TestSQSDiscoveryV2_ReceiveUntilIdle(t *testing.T) {
 		cancel()
 		d := newCycleTestDiscovery(t, mockSQS)
 
-		outcome, err := d.ReceiveUntilIdle(ctx, noBudget, 2, func(context.Context, types.Message) {
+		outcome, err := d.ReceiveUntilIdle(ctx, noBudget, 2, func(types.Message) {
 			t.Fatal("no message to handle")
 		})
 		require.ErrorIs(t, err, context.Canceled)
@@ -135,7 +135,7 @@ func TestSQSDiscoveryV2_ReceiveUntilIdle(t *testing.T) {
 		log := logptest.NewFileLogger(t, "")
 		d := newCycleTestDiscoveryWithLogger(t, mockSQS, log.Logger)
 
-		outcome, err := d.ReceiveUntilIdle(ctx, noBudget, 1, func(context.Context, types.Message) {
+		outcome, err := d.ReceiveUntilIdle(ctx, noBudget, 1, func(types.Message) {
 			t.Fatal("no message to handle")
 		})
 		require.ErrorIs(t, err, context.Canceled)
@@ -158,7 +158,7 @@ func TestSQSDiscoveryV2_ReceiveUntilIdle(t *testing.T) {
 		// does not receive a third time.
 		budget := &countingBudget{spentAfter: 2}
 		var handled []string
-		outcome, err := d.ReceiveUntilIdle(t.Context(), budget, 2, func(_ context.Context, msg types.Message) {
+		outcome, err := d.ReceiveUntilIdle(t.Context(), budget, 2, func(msg types.Message) {
 			handled = append(handled, *msg.MessageId)
 		})
 		require.NoError(t, err)
@@ -171,7 +171,7 @@ func TestSQSDiscoveryV2_ReceiveUntilIdle(t *testing.T) {
 		mockSQS.EXPECT().ReceiveMessage(gomock.Any(), 2).Return(nil, nil).Times(1)
 		d := newCycleTestDiscovery(t, mockSQS)
 
-		outcome, err := d.ReceiveUntilIdle(t.Context(), &countingBudget{}, 2, func(context.Context, types.Message) {
+		outcome, err := d.ReceiveUntilIdle(t.Context(), &countingBudget{}, 2, func(types.Message) {
 			t.Fatal("no message to handle")
 		})
 		require.NoError(t, err)
