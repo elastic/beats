@@ -34,11 +34,17 @@ package awss3
 
 import (
 	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	awssdk "github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
@@ -130,6 +136,105 @@ func TestV2InputRunSQSOnLocalstack(t *testing.T) {
 	eventCount := pipeline.events.Load()
 	assert.Positive(t, eventCount, "expected events to be published")
 	t.Logf("V2 SQS input published %d events", eventCount)
+}
+
+// TestV2InputStopSQSOnLocalstack stops the V2 SQS input while it is reading
+// an object and checks what SQS sees: the message is not deleted, so it is
+// received again.
+//
+// The input also makes a stopped message visible again at once, but this
+// test cannot check that on localstack. Localstack 3.8 still delivers a
+// message to a long poll whose client has cancelled it, and the input always
+// has a receive in flight, so the returned message goes to that abandoned
+// receive and stays hidden for visibility_timeout. The AWS Emulator does not
+// do this; once these tests run on it (elastic/ingest-dev#11027), this test
+// can check that the message is visible at once.
+func TestV2InputStopSQSOnLocalstack(t *testing.T) {
+	logp.TestingSetup()
+
+	tfConfig := getTerraformOutputs(t, true)
+	region := tfConfig.AWSRegion
+	bucketName := tfConfig.BucketName
+	queueURL := tfConfig.QueueURL
+
+	awsCfg, err := makeLocalstackConfig(region)
+	require.NoError(t, err, "localstack config")
+
+	drainSQS(t, region, queueURL, awsCfg)
+
+	// An NDJSON object of many lines: the reader checks for a stop before
+	// each one, so the stop lands mid-object.
+	const lines = 1000
+	key := fmt.Sprintf("stop-%d.ndjson", time.Now().UnixNano())
+	s3Client := s3.NewFromConfig(awsCfg, func(o *s3.Options) {
+		o.UsePathStyle = true
+	})
+	_, err = s3Client.PutObject(t.Context(), &s3.PutObjectInput{
+		Bucket:      awssdk.String(bucketName),
+		Key:         awssdk.String(key),
+		Body:        strings.NewReader(strings.Repeat(`{"message":"line"}`+"\n", lines)),
+		ContentType: awssdk.String(contentTypeNDJSON),
+	})
+	require.NoError(t, err, "upload %s", key)
+	t.Cleanup(func() {
+		_, _ = s3Client.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: awssdk.String(bucketName), Key: awssdk.String(key)})
+	})
+
+	// A short visibility timeout, so the message comes back during the test
+	// however it was returned (see above).
+	sqsCfg := conf.MustNewConfigFrom(map[string]any{
+		"queue_url":          queueURL,
+		"region":             region,
+		"endpoint":           "http://localhost:4566",
+		"number_of_workers":  1,
+		"visibility_timeout": "5s",
+		"path_style":         true,
+	})
+	v2in := createV2Input(t, sqsCfg)
+
+	inputCtx, cancel := newV2ContextWithRegistry(t)
+	t.Cleanup(cancel)
+	// The input stops as soon as the object's first event is published.
+	pipeline := &countingPipeline{onFirstPublish: cancel}
+	noEvents := time.AfterFunc(60*time.Second, cancel)
+	defer noEvents.Stop()
+
+	require.NoError(t, v2in.Run(inputCtx, pipeline), "V2 SQS input run")
+
+	published := pipeline.events.Load()
+	t.Logf("V2 SQS input published %d of %d events before it stopped", published, lines)
+	require.Positive(t, published, "the input never read the object")
+	require.Less(t, published, int64(lines), "the input read the whole object; the stop did not land mid-object")
+
+	sqsAPI := &awsSQSAPI{
+		client: sqs.NewFromConfig(awsCfg, func(o *sqs.Options) {
+			o.Region = region
+		}),
+		queueURL:          queueURL,
+		apiTimeout:        time.Minute,
+		visibilityTimeout: 30 * time.Second,
+		longPollWaitTime:  2 * time.Second,
+	}
+	// A deleted message never comes back. Wait well past the 5s visibility
+	// timeout.
+	var found bool
+	for deadline := time.Now().Add(30 * time.Second); !found && time.Now().Before(deadline); {
+		msgs, err := sqsAPI.ReceiveMessage(t.Context(), 10)
+		require.NoError(t, err)
+		for _, msg := range msgs {
+			if msg.Body == nil || !strings.Contains(*msg.Body, key) {
+				continue
+			}
+			found = true
+			// The input received it before, so this is the same message
+			// again, not a new one.
+			n, err := strconv.Atoi(msg.Attributes[sqsApproximateReceiveCountAttribute])
+			require.NoError(t, err)
+			assert.GreaterOrEqual(t, n, 2, "receive count of the stopped message")
+			require.NoError(t, sqsAPI.DeleteMessage(t.Context(), &msg))
+		}
+	}
+	require.True(t, found, "the message for %s did not come back after the stop: the stopped input deleted it", key)
 }
 
 // TestV2InputRunS3PollingOnLocalstack verifies S3 polling through
@@ -334,6 +439,9 @@ func TestV2InputRunSNS(t *testing.T) {
 
 type countingPipeline struct {
 	events atomic.Int64
+	// onFirstPublish, if set, runs once, when the first event is published.
+	onFirstPublish func()
+	once           sync.Once
 }
 
 func (p *countingPipeline) ConnectWith(cfg beat.ClientConfig) (beat.Client, error) {
@@ -355,6 +463,9 @@ func (c *countingClient) Close() error { return nil }
 
 func (c *countingClient) Publish(event beat.Event) {
 	c.pipeline.events.Add(1)
+	if c.pipeline.onFirstPublish != nil {
+		c.pipeline.once.Do(c.pipeline.onFirstPublish)
+	}
 	if c.listener != nil {
 		c.listener.AddEvent(event, true)
 		c.listener.ACKEvents(1)
