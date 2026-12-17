@@ -48,8 +48,7 @@ const (
 // when a core key is missing, decode_error when the keys are there but one holds a value
 // the metricset cannot read, such as an unknown status level.
 func ApplyReason(err error) Reason {
-	var missing *s.KeyNotFoundError
-	if errors.As(err, &missing) {
+	if _, ok := errors.AsType[*s.KeyNotFoundError](err); ok {
 		return ReasonMissingCoreKey
 	}
 	return ReasonDecodeError
