@@ -24,7 +24,9 @@ description: |
   closes the connection when a bind fails, keeps an update cursor for each of
   users, devices and empty groups, lists all groups for a user or device sent
   again because a group changed, and fails the sync when it cannot check
-  whether the base DN names a group.
+  whether the base DN names a group. Devices and empty groups that earlier
+  versions skipped are not sent by the first incremental update after an
+  upgrade, but by the next full sync, which runs at the usual sync_interval.
 
   Three changes affect the documents and searches. Searches are paged with 500
   entries a page when ad_paging_size is unset. The member attribute is removed

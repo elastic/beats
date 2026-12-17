@@ -209,7 +209,7 @@ Fetching and shipping updates occurs in one of two processes: **full synchroniza
 
 {applies_to}`stack: preview 9.5+` With `use_minimal_state: false`, the provider stops waiting for an LDAP request after three minutes, and stops in-flight requests when the input stops. Each incremental update fetches the users, devices and empty groups that changed since the last change of the same kind, and a user or device sent again because one of its groups changed lists all its groups.
 
-In earlier versions, an LDAP request can wait indefinitely, an incremental update can skip devices and empty groups that changed before the latest user change it reads, until the next full synchronization, and a user or device sent again because a group changed lists only the changed groups.
+In earlier versions, an LDAP request can wait indefinitely, an incremental update can skip devices and empty groups that changed before the latest user change it reads, until the next full synchronization, and a user or device sent again because a group changed lists only the changed groups. After an upgrade, the devices and empty groups that were skipped this way are sent at the next full synchronization, which runs at the usual `sync_interval`, not when the input starts.
 
 With `use_minimal_state: false`, a change made to an entity while an incremental update is running can be missed until the next full synchronization, if the update then reads a later change to another entity of the same kind.
 
