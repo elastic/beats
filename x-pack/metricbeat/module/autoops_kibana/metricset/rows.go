@@ -18,8 +18,9 @@ type Row struct {
 }
 
 // Points applies the rows to the decoded body of an endpoint and returns one
-// point for each row, in the order of the rows. A core key that is missing makes
-// the payload incomplete: there are no points, and the disposition and reason say so.
+// point for each row, in the order of the rows. A core key that is missing, or a
+// value that cannot be read, makes the payload incomplete: there are no points, and
+// the disposition and reason say so.
 func Points(data map[string]any, rows []Row) ([]Point, Disposition, Reason) {
 	sch := make(s.Schema, len(rows))
 	for _, row := range rows {
@@ -27,7 +28,7 @@ func Points(data map[string]any, rows []Row) ([]Point, Disposition, Reason) {
 	}
 	values, err := sch.Apply(data, s.FailOnRequired)
 	if err != nil {
-		return nil, DispositionIncompletePayload, ReasonMissingCoreKey
+		return nil, DispositionIncompletePayload, ApplyReason(err)
 	}
 
 	pts := make([]Point, len(rows))

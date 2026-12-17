@@ -121,7 +121,7 @@ func TestFaultsGiveOneStatusPoint(t *testing.T) {
 		{"no access to a rule type", kt.Response{Status: 403, Body: []byte("{}")}, metricset.DispositionUnauthorized, metricset.ReasonHTTP403},
 		{"unknown status", kt.Response{Status: 200, Body: kt.With(t, healthy, map[string]any{
 			"alerting_framework_health.read_health.status": "fine",
-		})}, metricset.DispositionIncompletePayload, metricset.ReasonMissingCoreKey},
+		})}, metricset.DispositionIncompletePayload, metricset.ReasonDecodeError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := kt.FetchEvent(t, name, serve("9.6.0", tc.health))
