@@ -149,8 +149,19 @@ func (in *inputV2) runSQS(ctx context.Context, log *logp.Logger, awsCfg awssdk.C
 		Registry:       inputCtx.MetricsRegistry,
 	})
 
-	// Start queue depth monitor.
-	go messageCountMonitor{sqs: sqsAPI, metrics: metrics}.run(ctx)
+	// Start queue depth monitor. It lives as long as this call, not ctx: a
+	// scheduler can end the schedule while ctx is still live, and the
+	// monitor must stop before the metrics it writes are closed.
+	monitorCtx, stopMonitor := context.WithCancel(ctx)
+	monitorDone := make(chan struct{})
+	go func() {
+		defer close(monitorDone)
+		messageCountMonitor{sqs: sqsAPI, metrics: metrics}.run(monitorCtx)
+	}()
+	defer func() {
+		stopMonitor()
+		<-monitorDone
+	}()
 
 	health.UpdateStatus(status.Running, "Input is running")
 
