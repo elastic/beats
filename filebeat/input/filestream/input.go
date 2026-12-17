@@ -23,12 +23,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync/atomic"
 	"time"
 
 	"golang.org/x/text/transform"
 
+	inputfile "github.com/elastic/beats/v7/filebeat/input/file"
 	loginp "github.com/elastic/beats/v7/filebeat/input/filestream/internal/input-logfile"
 	input "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/common/cleanup"
@@ -76,6 +78,7 @@ type filestream struct {
 	includeFileOwnerGroupName bool
 	includeFileFingerprint    bool
 	hasLineFilter             bool
+	symlinks                  bool
 
 	// Function references for testing
 	waitGracePeriodFn func(
@@ -84,11 +87,14 @@ type filestream struct {
 		cursor loginp.Cursor,
 		path string,
 		gracePeriod, checkInterval time.Duration,
+		openFi os.FileInfo,
+		resolvedPath string,
 		statFn func(string) (os.FileInfo, error),
 	) (bool, error)
-	tickFn   func(time.Duration) <-chan time.Time
-	removeFn func(string) error
-	statFn   func(string) (os.FileInfo, error)
+	tickFn         func(time.Duration) <-chan time.Time
+	removeFn       func(string) error
+	statFn         func(string) (os.FileInfo, error)
+	evalSymlinksFn func(string) (string, error)
 }
 
 // Plugin creates a new filestream input plugin for creating a stateful input.
@@ -158,11 +164,13 @@ func configure(
 		includeFileOwnerGroupName: c.IncludeFileOwnerGroupName,
 		includeFileFingerprint:    c.IncludeFileFingerprint,
 		hasLineFilter:             len(c.Reader.IncludeLines) > 0 || len(c.Reader.ExcludeLines) > 0,
+		symlinks:                  c.FileWatcher.Scanner.Symlinks,
 		deleterConfig:             c.Delete,
 		waitGracePeriodFn:         waitGracePeriod,
 		tickFn:                    time.Tick,
 		removeFn:                  os.Remove,
 		statFn:                    os.Stat,
+		evalSymlinksFn:            filepath.EvalSymlinks,
 	}
 
 	// Read the scan interval from the prospector so we can use during the
@@ -225,7 +233,7 @@ func (inp *filestream) Test(src loginp.Source, ctx input.TestContext) error {
 		return fmt.Errorf("not file source")
 	}
 
-	reader, _, _, err := inp.open(ctx.Logger, ctx.Cancelation, fs, 0)
+	reader, _, _, _, err := inp.open(ctx.Logger, ctx.Cancelation, fs, 0)
 	if err != nil {
 		return err
 	}
@@ -256,10 +264,25 @@ func (inp *filestream) Run(
 	// (upstream behavior). When read_until_eof is enabled, it "resets" the
 	// reader via startReadUntilEOF by swapping in a fresh, read_until_eof-scoped
 	// context so the drain read can proceed past ctx.Cancelation.
-	r, startReadUntilEOF, truncated, err := inp.open(ctx.Logger, ctx.Cancelation, fs, state.Offset)
+	r, openFi, startReadUntilEOF, truncated, err := inp.open(ctx.Logger, ctx.Cancelation, fs, state.Offset)
 	if err != nil {
 		ctx.Logger.Errorf("File could not be opened for reading: %v", err)
 		return err
+	}
+
+	// Only resolve the path when deletion is enabled, since resolvedPath is used
+	// solely by canDeleteFile to verify the target has not changed before
+	// removal. If resolution fails (for example, the file was rotated or unlinked
+	// right after open), keep harvesting the open handle and disable deletion for
+	// this harvester run.
+	var resolvedPath string
+	if inp.deleterConfig.Enabled {
+		resolved, err := inp.evalSymlinksFn(fs.newPath)
+		if err != nil {
+			ctx.Logger.Warnf("cannot resolve path %q for deletion; disabling delete for this harvester: %v", fs.newPath, err)
+		} else {
+			resolvedPath = resolved
+		}
 	}
 
 	if truncated {
@@ -302,8 +325,8 @@ func (inp *filestream) Run(
 			return fmt.Errorf("error reading from source: %w", err)
 		}
 
-		if inp.deleterConfig.Enabled {
-			if err := inp.deleteFile(ctx, ctx.Logger, cursor, fs.newPath); err != nil {
+		if inp.deleterConfig.Enabled && resolvedPath != "" {
+			if err := inp.deleteFile(ctx, ctx.Logger, cursor, fs.newPath, openFi, resolvedPath); err != nil {
 				return fmt.Errorf("cannot remove file '%s': %w", fs.newPath, err)
 			}
 		}
@@ -317,6 +340,8 @@ func (inp *filestream) deleteFile(
 	logger *logp.Logger,
 	cursor loginp.Cursor,
 	path string,
+	openFi os.FileInfo,
+	resolvedPath string,
 ) error {
 	// We can only try deleting the file if all events have been published.
 	// There are some cases when not all events have been published:
@@ -336,6 +361,11 @@ func (inp *filestream) deleteFile(
 		"all events from '%s' have been published, waiting for %s grace period",
 		path, inp.deleterConfig.GracePeriod.String())
 
+	st := state{}
+	if err := cursor.Unpack(&st); err != nil {
+		return fmt.Errorf("cannot unpack cursor from '%s' to read offset: %w", path, err)
+	}
+
 	canRemove, err := inp.waitGracePeriodFn(
 		ctx,
 		logger,
@@ -343,6 +373,8 @@ func (inp *filestream) deleteFile(
 		path,
 		inp.deleterConfig.GracePeriod,
 		inp.scannerCheckInterval,
+		openFi,
+		resolvedPath,
 		inp.statFn,
 	)
 	if err != nil {
@@ -374,7 +406,15 @@ func (inp *filestream) deleteFile(
 
 			case <-tickerChan:
 				retries++
-				err := inp.removeFn(path)
+				ok, err := canDeleteFile(logger, path, st.Offset, openFi, resolvedPath, inp.statFn)
+				if err != nil {
+					lastErr = err
+					break
+				}
+				if !ok {
+					return nil
+				}
+				err = inp.removeFn(path)
 				if err == nil {
 					logger.Infof("'%s' removed", path)
 					return nil
@@ -409,6 +449,8 @@ func waitGracePeriod(
 	cursor loginp.Cursor,
 	path string,
 	gracePeriod, checkInterval time.Duration,
+	openFi os.FileInfo,
+	resolvedPath string,
 	statFn func(string) (os.FileInfo, error),
 ) (bool, error) {
 	// Check if file grows during the grace period
@@ -432,8 +474,8 @@ func waitGracePeriod(
 			case <-ctx.Cancelation.Done():
 				return false, ctx.Cancelation.Err()
 			case <-checkIntervalTickerChan:
-				canDelete, err := canDeleteFile(logger, path, st.Offset, statFn)
-				if err != nil && !canDelete {
+				canDelete, err := canDeleteFile(logger, path, st.Offset, openFi, resolvedPath, statFn)
+				if !canDelete || err != nil {
 					return false, err
 				}
 			case <-graceTimerChan:
@@ -442,16 +484,18 @@ func waitGracePeriod(
 		}
 	}
 
-	return canDeleteFile(logger, path, st.Offset, statFn)
+	return canDeleteFile(logger, path, st.Offset, openFi, resolvedPath, statFn)
 }
 
-// canDeleteFile returns true if the file size has not changed and
+// canDeleteFile returns true if the file size and identity have not changed and
 // the file can be removed. If the file does not exist, false is returned.
 // If there is an error reading the file size, false and an error are returned.
 func canDeleteFile(
 	logger *logp.Logger,
 	path string,
 	expectedSize int64,
+	openFi os.FileInfo,
+	resolvedPath string,
 	statFn func(string) (os.FileInfo, error),
 ) (bool, error) {
 
@@ -464,6 +508,28 @@ func canDeleteFile(
 		}
 		// Return the error and cause the harvester to close
 		return false, fmt.Errorf("cannot stat '%s': %w", path, err)
+	}
+
+	if !os.SameFile(openFi, stat) {
+		logger.Warnf("'%s' was replaced, won't remove. Closing harvester", path)
+		return false, nil
+	}
+
+	currentResolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("cannot resolve '%s': %w", path, err)
+	}
+	if currentResolved != resolvedPath {
+		logger.Warnf(
+			"'%s' resolved path changed from '%s' to '%s', won't remove. Closing harvester",
+			path,
+			resolvedPath,
+			currentResolved,
+		)
+		return false, nil
 	}
 
 	// If the file has been written to, close the harvester so the filewatcher
@@ -495,11 +561,11 @@ func (inp *filestream) open(
 	canceler input.Canceler,
 	fs fileSource,
 	offset int64,
-) (reader.Reader, func(ctxtool.CancelContext), bool, error) {
+) (reader.Reader, os.FileInfo, func(ctxtool.CancelContext), bool, error) {
 
-	f, encoding, truncated, err := inp.openFile(log, fs.newPath, offset)
+	f, openFi, encoding, truncated, err := inp.openFile(log, fs.newPath, offset, fs.desc.Info)
 	if err != nil {
-		return nil, nil, truncated, err
+		return nil, nil, nil, truncated, err
 	}
 
 	if truncated {
@@ -529,12 +595,12 @@ func (inp *filestream) open(
 	logReader, startReadUntilEOF, err := newFileReader(
 		log, canceler, f, inp.readerConfig, closerCfg, inp.readUntilEOF.Enabled)
 	if err != nil {
-		return nil, nil, truncated, err
+		return nil, nil, nil, truncated, err
 	}
 
 	dbgReader, err := debug.AppendReaders(logReader, log)
 	if err != nil {
-		return nil, nil, truncated, err
+		return nil, nil, nil, truncated, err
 	}
 
 	// Configure MaxBytes limit for EncodeReader as multiplied by 4
@@ -551,7 +617,7 @@ func (inp *filestream) open(
 		MaxBytes:   encReaderMaxBytes,
 	}, log)
 	if err != nil {
-		return nil, nil, truncated, err
+		return nil, nil, nil, truncated, err
 	}
 
 	r = readfile.NewStripNewline(r, inp.readerConfig.LineTerminator)
@@ -574,7 +640,7 @@ func (inp *filestream) open(
 	}
 
 	ok = true // used for cleanup: no need to close the file
-	return r, startReadUntilEOF, truncated, nil
+	return r, openFi, startReadUntilEOF, truncated, nil
 }
 
 // openFile opens a file and checks for the encoding. In case the encoding cannot be detected
@@ -583,45 +649,65 @@ func (inp *filestream) open(
 // the file system is scanned.
 //
 // openFile will also detect and handle file truncation. If a file is truncated
-// then the 3rd return value is true.
+// then the 4th return value is true.
 func (inp *filestream) openFile(
 	log *logp.Logger,
 	path string,
 	offset int64,
-) (File, encoding.Encoding, bool, error) {
-	fi, err := os.Stat(path)
+	expectedInfo file.ExtendedFileInfo,
+) (File, os.FileInfo, encoding.Encoding, bool, error) {
+	_, isSymlink, err := inputfile.EvalSymlinkPath(path)
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("failed to stat source file %s: %w", path, err)
+		return nil, nil, nil, false, fmt.Errorf("failed to evaluate symlinks for %s: %w", path, err)
+	}
+
+	if isSymlink && !inp.symlinks {
+		return nil, nil, nil, false, fmt.Errorf("failed to open file %s: file is a symlink and symlinks are disabled", path)
+	}
+
+	statFi, err := os.Stat(path)
+	if err != nil {
+		return nil, nil, nil, false, fmt.Errorf("failed to stat file %s: %w", path, err)
 	}
 
 	// it must be checked if the file is not a named pipe before we try to open it
 	// if it is a named pipe os.OpenFile fails, so there is no need to try opening it.
-	if fi.Mode()&os.ModeNamedPipe != 0 {
-		return nil, nil, false, fmt.Errorf("failed to open file %s, named pipes are not supported", fi.Name())
+	if statFi.Mode()&os.ModeNamedPipe != 0 {
+		return nil, nil, nil, false, fmt.Errorf("failed to open file %s, named pipes are not supported", statFi.Name())
 	}
 
 	rawFile, err := file.ReadOpen(path)
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("failed opening %s: %w", path, err)
-	}
-
-	f, err := inp.newFile(rawFile)
-	if err != nil {
-		return nil, nil, false,
-			fmt.Errorf("failed to create a File from a os.File: %w", err)
+		return nil, nil, nil, false, fmt.Errorf("failed opening %s: %w", path, err)
 	}
 
 	ok := false
-	defer cleanup.IfNot(&ok, cleanup.IgnoreError(f.Close))
+	defer cleanup.IfNot(&ok, cleanup.IgnoreError(rawFile.Close))
 
-	fi, err = f.Stat()
+	fi, err := rawFile.Stat()
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("failed to stat source file %s: %w", path, err)
+		return nil, nil, nil, false, fmt.Errorf("failed to stat source file %s: %w", path, err)
+	}
+
+	if !os.SameFile(statFi, fi) {
+		return nil, nil, nil, false, fmt.Errorf("file %s changed while opening", path)
+	}
+
+	if expectedInfo != nil {
+		if expectedOS := expectedInfo.GetOSState(); expectedOS != (file.StateOS{}) && !expectedOS.IsSame(file.GetOSState(fi)) {
+			return nil, nil, nil, false, fmt.Errorf("file %s changed since it was scanned", path)
+		}
 	}
 
 	err = checkFileBeforeOpening(fi)
 	if err != nil {
-		return nil, nil, false, err
+		return nil, nil, nil, false, err
+	}
+
+	f, err := inp.newFile(rawFile)
+	if err != nil {
+		return nil, nil, nil, false,
+			fmt.Errorf("failed to create a File from an os.File: %w", err)
 	}
 
 	truncated := false
@@ -645,19 +731,19 @@ func (inp *filestream) openFile(
 
 	err = inp.initFileOffset(f, offset)
 	if err != nil {
-		return nil, nil, truncated, err
+		return nil, nil, nil, truncated, err
 	}
 
 	enc, err := inp.encodingFactory(f)
 	if err != nil {
 		if errors.Is(err, transform.ErrShortSrc) {
-			return nil, nil, truncated, fmt.Errorf("initialising encoding for '%v' failed due to file being too short", f)
+			return nil, nil, nil, truncated, fmt.Errorf("initialising encoding for '%v' failed due to file being too short", f)
 		}
-		return nil, nil, truncated, fmt.Errorf("initialising encoding for '%v' failed: %w", f, err)
+		return nil, nil, nil, truncated, fmt.Errorf("initialising encoding for '%v' failed: %w", f, err)
 	}
 
 	ok = true // no need to close the file
-	return f, enc, truncated, nil
+	return f, fi, enc, truncated, nil
 }
 
 // newFile wraps the given os.File into an appropriate File interface implementation.
