@@ -149,7 +149,7 @@ func TestFaultsGiveOneStatusPoint(t *testing.T) {
 		{"no snapshot yet", ok(kt.With(t, healthy, map[string]any{"stats": map[string]any{}, "last_update": nil})),
 			metricset.DispositionIncompletePayload, metricset.ReasonMissingCoreKey},
 		{"update time is not a time", ok(kt.With(t, healthy, map[string]any{"last_update": "yesterday"})),
-			metricset.DispositionIncompletePayload, metricset.ReasonMissingCoreKey},
+			metricset.DispositionIncompletePayload, metricset.ReasonDecodeError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := kt.FetchEvent(t, name, serve("9.6.0", tc.utilization))
