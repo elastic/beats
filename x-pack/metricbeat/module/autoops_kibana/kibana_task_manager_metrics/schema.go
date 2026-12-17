@@ -69,7 +69,7 @@ var body = s.Schema{
 func points(m *metricset.MetricSet, data map[string]any) ([]metricset.Point, metricset.Disposition, metricset.Reason) {
 	v, err := body.Apply(data, s.FailOnRequired)
 	if err != nil {
-		return nil, metricset.DispositionIncompletePayload, metricset.ReasonMissingCoreKey
+		return nil, metricset.DispositionIncompletePayload, metricset.ApplyReason(err)
 	}
 	// An answer without the per-task-type data of a caller that may not see it.
 	byType, _ := v["byType"].(map[string]any)
