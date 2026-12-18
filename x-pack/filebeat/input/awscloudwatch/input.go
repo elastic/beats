@@ -141,16 +141,13 @@ func (in *cloudwatchInput) Run(inputContext v2.Context, pipeline beat.Pipeline) 
 	in.status.UpdateStatus(status.Running, "Input is running")
 
 	cwPoller.metrics.logGroupsTotal.Add(uint64(len(logGroupIDs)))
-	err = cwPoller.startWorkers(ctx, svc, pipeline)
-	if err != nil {
-		in.status.UpdateStatus(status.Failed, fmt.Sprintf("Error starting input processors: %s", err.Error()))
-		return err
-	}
-
 	log.Debugf("Config latency = %s", cwPoller.config.Latency)
 	log.Debugf("Config scan_frequency = %s", cwPoller.config.ScanFrequency)
 	log.Debugf("Config api_sleep = %s", cwPoller.config.APISleep)
-	cwPoller.receive(ctx, logGroupIDs, time.Now)
+	if err := cwPoller.run(ctx, svc, pipeline, logGroupIDs, time.Now); err != nil {
+		in.status.UpdateStatus(status.Failed, fmt.Sprintf("CloudWatch polling failed: %s", err.Error()))
+		return err
+	}
 	in.status.UpdateStatus(status.Stopped, "Input execution ended")
 
 	return nil
