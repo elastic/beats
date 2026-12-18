@@ -7,6 +7,7 @@
 package azure
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -43,7 +44,7 @@ var (
 	countUnit = armmonitor.Unit("Count")
 )
 
-func mockMapResourceMetrics(client *Client, resources []*armresources.GenericResourceExpanded, resourceConfig ResourceConfig) ([]Metric, error) {
+func mockMapResourceMetrics(_ context.Context, client *Client, resources []*armresources.GenericResourceExpanded, resourceConfig ResourceConfig) ([]Metric, error) {
 	return nil, nil
 }
 
@@ -51,7 +52,7 @@ func TestInitResources(t *testing.T) {
 	logger := logptest.NewTestingLogger(t, "")
 	t.Run("return error when no resource options were configured", func(t *testing.T) {
 		client := NewMockClient(logger)
-		err := client.InitResources(mockMapResourceMetrics)
+		err := client.InitResources(t.Context(), mockMapResourceMetrics)
 		assert.Error(t, err, "no resource options were configured")
 	})
 	t.Run("return error no resources were found", func(t *testing.T) {
@@ -62,7 +63,7 @@ func TestInitResources(t *testing.T) {
 		client.AzureMonitorService = m
 		mr := MockReporterV2{}
 		mr.On("Error", mock.Anything).Return(true)
-		err := client.InitResources(mockMapResourceMetrics)
+		err := client.InitResources(t.Context(), mockMapResourceMetrics)
 		assert.Error(t, err, "no resources were found based on all the configurations options entered")
 		assert.Empty(t, client.ResourceConfigurations.Metrics)
 		m.AssertExpectations(t)
@@ -92,7 +93,7 @@ func TestGetMetricValues(t *testing.T) {
 		client.AzureMonitorService = m
 		mr := MockReporterV2{}
 		mr.On("Error", mock.Anything).Return(true)
-		metrics, succeeded, err := client.GetMetricValues(referenceTime, client.ResourceConfigurations.Metrics, &mr)
+		metrics, succeeded, err := client.GetMetricValues(t.Context(), referenceTime, client.ResourceConfigurations.Metrics, &mr)
 		assert.ErrorContains(t, err, "invalid parameters or no metrics found")
 		assert.Zero(t, succeeded)
 		assert.Empty(t, metrics)
@@ -117,7 +118,7 @@ func TestGetMetricValues(t *testing.T) {
 		client.AzureMonitorService = m
 		mr := MockReporterV2{}
 		mr.On("Error", mock.Anything).Return(true)
-		metricValues, succeeded, err := client.GetMetricValues(referenceTime, client.ResourceConfigurations.Metrics, &mr)
+		metricValues, succeeded, err := client.GetMetricValues(t.Context(), referenceTime, client.ResourceConfigurations.Metrics, &mr)
 		assert.ErrorContains(t, err, "invalid parameters or no metrics found")
 		assert.Zero(t, succeeded)
 		assert.Empty(t, metricValues)
@@ -176,7 +177,7 @@ func TestGetMetricValues(t *testing.T) {
 		client.AzureMonitorService = m
 		mr := MockReporterV2{}
 
-		metricValues, succeeded, err := client.GetMetricValues(referenceTime, client.ResourceConfigurations.Metrics, &mr)
+		metricValues, succeeded, err := client.GetMetricValues(t.Context(), referenceTime, client.ResourceConfigurations.Metrics, &mr)
 		require.NoError(t, err)
 		assert.Equal(t, 1, succeeded)
 
@@ -261,7 +262,7 @@ func TestGetMetricValues(t *testing.T) {
 		client.AzureMonitorService = m
 		mr := MockReporterV2{}
 
-		metricValues, succeeded, err := client.GetMetricValues(referenceTime, client.ResourceConfigurations.Metrics, &mr)
+		metricValues, succeeded, err := client.GetMetricValues(t.Context(), referenceTime, client.ResourceConfigurations.Metrics, &mr)
 		require.NoError(t, err)
 		assert.Equal(t, 3, succeeded)
 

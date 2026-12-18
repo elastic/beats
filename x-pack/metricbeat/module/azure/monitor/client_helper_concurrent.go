@@ -7,6 +7,7 @@
 package monitor
 
 import (
+	"context"
 	"fmt"
 	"sync"
 
@@ -18,11 +19,11 @@ import (
 )
 
 // concurrentMapMetrics fetches concurrently metric definitions and writes them in MetricDefinitionsChan channel
-func concurrentMapMetrics(client *azure.BatchClient, resources []*armresources.GenericResourceExpanded, resourceConfig azure.ResourceConfig, wg *sync.WaitGroup) {
+func concurrentMapMetrics(ctx context.Context, client *azure.BatchClient, resources []*armresources.GenericResourceExpanded, resourceConfig azure.ResourceConfig, wg *sync.WaitGroup) {
 	go func() {
 		defer wg.Done()
 		for _, resource := range resources {
-			res, err := getMappedResourceDefinitions(client, *resource.ID, *resource.Location, client.Config.SubscriptionId, resourceConfig)
+			res, err := getMappedResourceDefinitions(ctx, client, *resource.ID, *resource.Location, client.Config.SubscriptionId, resourceConfig)
 			if err != nil {
 				client.ResourceConfigurations.ErrorChan <- err // Send error and stop processing
 				return
@@ -38,7 +39,7 @@ func concurrentMapMetrics(client *azure.BatchClient, resources []*armresources.G
 }
 
 // getMappedResourceDefinitions fetches metric definitions and maps the metric related configuration to relevant azure monitor api parameters
-func getMappedResourceDefinitions(client *azure.BatchClient, resourceId string, location string, subscriptionId string, resourceConfig azure.ResourceConfig) ([]azure.Metric, error) {
+func getMappedResourceDefinitions(ctx context.Context, client *azure.BatchClient, resourceId string, location string, subscriptionId string, resourceConfig azure.ResourceConfig) ([]azure.Metric, error) {
 
 	var metrics []azure.Metric
 	// We use this map to avoid calling the metrics definition function for the same namespace and same resource
@@ -51,7 +52,7 @@ func getMappedResourceDefinitions(client *azure.BatchClient, resourceId string, 
 
 		metricDefinitions, exists := namespaceMetrics[metricConfig.Namespace]
 		if !exists {
-			metricDefinitions, err = client.AzureMonitorService.GetMetricDefinitionsWithRetry(resourceId, metricConfig.Namespace)
+			metricDefinitions, err = client.AzureMonitorService.GetMetricDefinitionsWithRetry(ctx, resourceId, metricConfig.Namespace)
 			if err != nil {
 				if metricConfig.IgnoreUnsupported && isUnsupportedPlatformMetricNamespace(err) {
 					client.Log.Infof("skipping resource %s namespace %s: %s", resourceId, metricConfig.Namespace, unsupportedPlatformMetricNamespaceMessage)

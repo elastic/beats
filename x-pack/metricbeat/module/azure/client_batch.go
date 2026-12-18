@@ -7,6 +7,7 @@
 package azure
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync"
@@ -39,7 +40,7 @@ type ResDefGroupingCriteria struct {
 }
 
 // concurrentMapResourceMetrics function type will map the configuration options to Batch Client metrics (depending on the metricset)
-type concurrentMapResourceMetrics func(client *BatchClient, resources []*armresources.GenericResourceExpanded, resourceConfig ResourceConfig, wg *sync.WaitGroup)
+type concurrentMapResourceMetrics func(ctx context.Context, client *BatchClient, resources []*armresources.GenericResourceExpanded, resourceConfig ResourceConfig, wg *sync.WaitGroup)
 
 // NewBatchClient instantiates the Azure monitoring batch client. Pass nil
 // for metrics to disable API instrumentation (e.g. in tests).
@@ -73,7 +74,7 @@ func NewBatchClient(config Config, logger *logp.Logger, metrics *monitoring.Regi
 
 // InitResources function will retrieve and validate the resources configured by the users and then map the information configured to client metrics.
 // the mapMetric function sent in this case will handle the mapping part as different metric and aggregation options work for different metricsets
-func (client *BatchClient) InitResources(fn concurrentMapResourceMetrics) error {
+func (client *BatchClient) InitResources(ctx context.Context, fn concurrentMapResourceMetrics) error {
 	if len(client.Config.Resources) == 0 {
 		return fmt.Errorf("no resource options defined")
 	}
@@ -103,7 +104,7 @@ func (client *BatchClient) InitResources(fn concurrentMapResourceMetrics) error 
 	client.Resources = []Resource{}
 	for _, resourceConfig := range client.Config.Resources {
 		// retrieve azure resources information
-		resourceList, err := client.AzureMonitorService.GetResourceDefinitions(resourceConfig.Id, resourceConfig.Group, resourceConfig.Type, resourceConfig.Query)
+		resourceList, err := client.AzureMonitorService.GetResourceDefinitions(ctx, resourceConfig.Id, resourceConfig.Group, resourceConfig.Type, resourceConfig.Query)
 		if err != nil {
 			err = fmt.Errorf("failed to retrieve resources: %w", err)
 			return err
@@ -137,7 +138,7 @@ func (client *BatchClient) InitResources(fn concurrentMapResourceMetrics) error 
 
 		// Collects and stores metrics definitions for the cloud resources.
 		wg.Add(1)
-		fn(client, resourceList, resourceConfig, &wg)
+		fn(ctx, client, resourceList, resourceConfig, &wg)
 		client.Log.Infof("Finished collection with %d metric definitions", len(resourceList))
 	}
 	// Only launch the closer goroutine if at least one resource config produced
@@ -157,7 +158,7 @@ func (client *BatchClient) InitResources(fn concurrentMapResourceMetrics) error 
 }
 
 // GetMetricsInBatch will query the batch API for each group
-func (client *BatchClient) GetMetricsInBatch(groupedMetrics map[ResDefGroupingCriteria][]Metric, referenceTime time.Time, reporter mb.ReporterV2) []Metric {
+func (client *BatchClient) GetMetricsInBatch(ctx context.Context, groupedMetrics map[ResDefGroupingCriteria][]Metric, referenceTime time.Time, reporter mb.ReporterV2) []Metric {
 	var result []Metric
 	for criteria, metricsDefinitions := range groupedMetrics {
 		// Same end time for all metrics in the same batch.
@@ -185,6 +186,7 @@ func (client *BatchClient) GetMetricsInBatch(groupedMetrics map[ResDefGroupingCr
 
 				// Make the batch API call (adjust parameters as needed)
 				response, err := client.AzureMonitorService.QueryResources(
+					ctx,
 					getResourceIDs(batchMetrics), // Get the resource IDs from the batch
 					criteria.SubscriptionID,
 					criteria.Namespace,

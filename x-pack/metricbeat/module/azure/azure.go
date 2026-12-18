@@ -7,6 +7,7 @@
 package azure
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"sync"
@@ -141,17 +142,17 @@ func NewMetricSet(base mb.BaseMetricSet) (*MetricSet, error) {
 // Fetch methods implements the data gathering and data conversion to the right metricset
 // It publishes the event which is then forwarded to the output. In case
 // of an error set the Error field of mb.Event or simply call report.Error().
-func (m *MetricSet) Fetch(report mb.ReporterV2) error {
+func (m *MetricSet) Fetch(ctx context.Context, report mb.ReporterV2) error {
 	if m.BatchClient != nil {
 		// EnableBatchApi is true
-		return fetchBatch(m, report)
+		return fetchBatch(ctx, m, report)
 	}
 	// default case
-	return fetch(m, report)
+	return fetch(ctx, m, report)
 }
 
 // fetch fetches metric definitions of requested resources, collects the metric values and publishes them
-func fetch(m *MetricSet, report mb.ReporterV2) error {
+func fetch(ctx context.Context, m *MetricSet, report mb.ReporterV2) error {
 	// Set the reference time for the current fetch.
 	//
 	// The reference time is used to calculate time intervals
@@ -178,7 +179,7 @@ func fetch(m *MetricSet, report mb.ReporterV2) error {
 	// The metricset periodically refreshes the information
 	// after `RefreshListInterval` (default 600s for
 	// most metricsets).
-	err := m.Client.InitResources(m.MapMetrics)
+	err := m.Client.InitResources(ctx, m.MapMetrics)
 	if err != nil {
 		return err
 	}
@@ -203,7 +204,7 @@ func fetch(m *MetricSet, report mb.ReporterV2) error {
 	var firstErr error
 	for _, metricsDefinition := range metricsByResourceId {
 		// Fetch metric values for each resource.
-		metricValues, succeeded, err := m.Client.GetMetricValues(referenceTime, metricsDefinition, report)
+		metricValues, succeeded, err := m.Client.GetMetricValues(ctx, referenceTime, metricsDefinition, report)
 		succeededQueries += succeeded
 		if err != nil {
 			// The error is already logged and reported per resource.
@@ -214,7 +215,7 @@ func fetch(m *MetricSet, report mb.ReporterV2) error {
 		}
 
 		// Turns metric values into events and sends them to Elasticsearch.
-		if err := m.Client.MapToEvents(metricValues, report); err != nil {
+		if err := m.Client.MapToEvents(ctx, metricValues, report); err != nil {
 			return fmt.Errorf("error mapping metrics to events: %w", err)
 		}
 	}
@@ -239,7 +240,7 @@ func metricValuesError(failed, total, succeededQueries int, firstErr error) erro
 
 // fetchBatch uses concurrency to collect metric definitions of requested resources,
 // collects the metrics using the batch Api and publishes them
-func fetchBatch(m *MetricSet, report mb.ReporterV2) error {
+func fetchBatch(ctx context.Context, m *MetricSet, report mb.ReporterV2) error {
 	// Set the reference time for the current fetch.
 	//
 	// The reference time is used to calculate time intervals
@@ -266,7 +267,7 @@ func fetchBatch(m *MetricSet, report mb.ReporterV2) error {
 	// The metricset periodically refreshes the information
 	// after `RefreshListInterval` (default 600s for
 	// most metricsets).
-	err := m.BatchClient.InitResources(m.ConcMapMetrics)
+	err := m.BatchClient.InitResources(ctx, m.ConcMapMetrics)
 	if err != nil {
 		return err
 	}
@@ -288,9 +289,9 @@ func fetchBatch(m *MetricSet, report mb.ReporterV2) error {
 				}
 				// process all stores in case there are remaining metricstores for which values are not collected.
 				m.BatchClient.Log.Debug("processAllStores")
-				metricValues := processAllStores(m.BatchClient, metricStores, referenceTime, report)
+				metricValues := processAllStores(ctx, m.BatchClient, metricStores, referenceTime, report)
 				if len(metricValues) > 0 {
-					if err := m.BatchClient.MapToEvents(metricValues, report); err != nil {
+					if err := m.BatchClient.MapToEvents(ctx, metricValues, report); err != nil {
 						m.BatchClient.Log.Errorf("error mapping metrics to events: %v", err)
 					}
 				}
@@ -312,12 +313,12 @@ func fetchBatch(m *MetricSet, report mb.ReporterV2) error {
 				for criteria, store := range metricStores {
 					if store.Size() >= BatchApiResourcesLimit {
 						m.BatchClient.Log.Debugf("Store %+v size is %d. Process the Store", criteria, store.Size())
-						metricValues = append(metricValues, processStore(m.BatchClient, criteria, store, referenceTime, report)...)
+						metricValues = append(metricValues, processStore(ctx, m.BatchClient, criteria, store, referenceTime, report)...)
 					}
 				}
 				// Map the collected metric values into events and publish them.
 				if len(metricValues) > 0 {
-					if err := m.BatchClient.MapToEvents(metricValues, report); err != nil {
+					if err := m.BatchClient.MapToEvents(ctx, metricValues, report); err != nil {
 						m.BatchClient.Log.Errorf("error mapping metrics to events: %v", err)
 					}
 				}
@@ -339,9 +340,9 @@ func fetchBatch(m *MetricSet, report mb.ReporterV2) error {
 		}
 	}
 	// process all stores in case there are remaining metricstores for which values are not collected.
-	metricValues := processAllStores(m.BatchClient, metricStores, referenceTime, report)
+	metricValues := processAllStores(ctx, m.BatchClient, metricStores, referenceTime, report)
 	if len(metricValues) > 0 {
-		if err := m.BatchClient.MapToEvents(metricValues, report); err != nil {
+		if err := m.BatchClient.MapToEvents(ctx, metricValues, report); err != nil {
 			m.BatchClient.Log.Errorf("error mapping metrics to events: %v", err)
 		}
 	}
