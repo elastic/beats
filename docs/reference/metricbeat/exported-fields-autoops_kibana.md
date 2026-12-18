@@ -64,3 +64,11 @@ stack: beta 9.6.1
 
 Background task utilization of Task Manager on a Kibana instance, reported in `autoops_kibana.otlp`.
 
+## kibana_task_manager_metrics [_kibana_task_manager_metrics]
+
+```{applies_to}
+stack: beta 9.6.1
+```
+
+Task claims, task runs, and overdue tasks of Task Manager on a Kibana instance, reported in `autoops_kibana.otlp`.
+
