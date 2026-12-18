@@ -59,8 +59,8 @@ Status, memory, event loop, CPU load, and HTTP request statistics for a Kibana i
 ## kibana_task_manager_btu [_kibana_task_manager_btu]
 
 ```{applies_to}
-stack: beta
+stack: beta 9.6.1
 ```
 
-Background task utilization of the task manager of a Kibana process. Its metrics are in `autoops_kibana.otlp`.
+Background task utilization of Task Manager on a Kibana instance, reported in `autoops_kibana.otlp`.
 
