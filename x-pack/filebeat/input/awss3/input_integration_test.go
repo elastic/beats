@@ -2,9 +2,10 @@
 // or more contributor license agreements. Licensed under the Elastic License;
 // you may not use this file except in compliance with the Elastic License.
 
-// See _meta/terraform/README.md for integration test usage instructions.
+// See integration_helpers_test.go and _meta/terraform/README.md for how
+// these tests run.
 
-//go:build integration && aws
+//go:build integration
 
 package awss3
 
@@ -25,12 +26,14 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v2"
 	"golang.org/x/sync/errgroup"
 
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	conf "github.com/elastic/beats/v7/pkg/config"
 	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 const terraformOutputYML = "_meta/terraform/outputs.yml"
@@ -145,7 +148,49 @@ func newV2Context() (v2.Context, func()) {
 	}, cancel
 }
 
+// TestInputRunSQSOnEmulator reads S3 objects through their SQS
+// notifications with the V1 input.
+func TestInputRunSQSOnEmulator(t *testing.T) {
+	e := emulatorForTest(t)
+	src := e.newSource(t, "v1-sqs")
+	uploadS3TestFiles(t, emulatorRegion, src.Bucket, e.S3, emulatorTestObjects...)
+
+	in := createSQSInput(t, e.inputConfig(map[string]any{
+		"queue_url":          src.QueueURL,
+		"number_of_workers":  1,
+		"visibility_timeout": "30s",
+		"file_selectors":     emulatorTestFileSelectors,
+	}))
+	pipeline := &countingPipeline{}
+	reg := monitoring.NewRegistry()
+	err := runUntil(t,
+		func(ctx context.Context) error { return in.Run(inputContext(t, ctx, reg), pipeline) },
+		// The 7 object notifications that can be read and the s3:TestEvent
+		// message are deleted. The message for invalid.json waits for its
+		// visibility timeout.
+		func() bool { return uintMetric(t, reg, "sqs_messages_deleted_total") == 8 },
+		func() string {
+			return fmt.Sprintf("published %v, deleted %d messages", pipeline.eventsByObject(), uintMetric(t, reg, "sqs_messages_deleted_total"))
+		},
+	)
+	require.NoError(t, err, "V1 SQS input run")
+	assert.Equal(t, emulatorTestEvents, pipeline.eventsByObject(), "events published for each object")
+
+	assert.EqualValues(t, 9, in.metrics.sqsMessagesReceivedTotal.Get()) // 8 object notifications and the s3:TestEvent message.
+	assert.EqualValues(t, 0, in.metrics.sqsMessagesInflight.Get())
+	assert.EqualValues(t, 1, in.metrics.sqsMessagesReturnedTotal.Get()) // invalid.json, so that it can eventually be DLQed.
+	assert.EqualValues(t, 0, in.metrics.sqsVisibilityTimeoutExtensionsTotal.Get())
+	assert.EqualValues(t, 0, in.metrics.s3ObjectsInflight.Get())
+	assert.EqualValues(t, 7, in.metrics.s3ObjectsRequestedTotal.Get()) // All but log.txt, which matches no file selector.
+	assert.Zero(t, in.metrics.sqsWorkerUtilization.Get())              // Workers are reset after processing and hence utilization should be 0 at the end
+	assert.Equal(t, 1, src.queueDepth(t), "messages left on the queue")
+}
+
 func TestInputRunSQSWithConfig(t *testing.T) {
+	// It runs the input against real SQS queue URLs, so it needs the AWS
+	// account that the Terraform module is applied to.
+	getTerraformOutputs(t)
+
 	tests := []struct {
 		name           string
 		queue_url      string

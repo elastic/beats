@@ -202,8 +202,8 @@ func GoFIPSOnlyIntegTest(ctx context.Context) error {
 
 // GoAWSS3IntegTest executes the Go integration tests of the aws-s3 input
 // only. They run against the AWS Emulator in Docker and need no AWS account.
-// Set TEST_TAGS=aws to also run the tests against real AWS resources; see
-// input/awss3/_meta/terraform/README.md.
+// The tests against real AWS resources also run once the Terraform module in
+// input/awss3/_meta/terraform has been applied; see its README.md.
 func GoAWSS3IntegTest(ctx context.Context) error {
 	args := devtools.DefaultGoTestIntegrationArgs(ctx)
 	args.TestName = "AWS S3 Integration"

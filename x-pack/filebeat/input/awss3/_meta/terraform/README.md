@@ -1,14 +1,15 @@
 # Terraform setup for AWS S3 Input Integration Tests
 
-These are the integration tests that run against real AWS resources. They are
-tagged `aws`, and CI runs them only for pull requests labelled `aws`.
-
-Most of the input's integration tests need no AWS account: they run against the
+The aws-s3 input's integration tests run against the
 [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html)
-in Docker, with the other integration tests (`mage goIntegTest`), on every
-x-pack/filebeat build. To run only the aws-s3 input's integration tests, run
-`mage goAWSS3IntegTest` in `x-pack/filebeat`; add `TEST_TAGS=aws` to include
-the tests against real AWS. See `emulator_integration_test.go`.
+in Docker and need no AWS account. They run with the other integration tests
+(`mage goIntegTest`) on every x-pack/filebeat build. To run only the aws-s3
+input's integration tests, run `mage goAWSS3IntegTest` in `x-pack/filebeat`. See
+`integration_helpers_test.go`.
+
+Some tests run against real AWS resources instead. They skip unless this
+Terraform module has been applied and has written `outputs.yml`. CI applies it
+only for pull requests labelled `aws`.
 
 This directory contains a Terraform module that creates the AWS resources needed
 for executing the integration tests for the `aws-s3` Filebeat input. It creates
@@ -46,7 +47,7 @@ to match the AWS region of the profile you are using.
 
     ```
     cd x-pack/filebeat/input/awss3
-    go test -tags aws,integration -run 'Test(V2)?InputRun.+' -v .
+    go test -tags integration -v .
     ```
 
 5. Cleanup AWS resources. Execute terraform to remove the SQS queue and delete

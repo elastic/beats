@@ -1,5 +1,5 @@
-# The AWS Emulator, which the aws-s3 input's emulator integration tests run
-# against (see emulator_integration_test.go). AWS does not publish it as an
+# The AWS Emulator, which the aws-s3 input's integration tests run against
+# (see integration_helpers_test.go). AWS does not publish it as an
 # image. The RPM is pinned by VERSION and its signature is checked against
 # AWS's signing key, whose id is pinned below (fingerprint
 # 98BCF336A3BE53B734E967C52E5BF49BD940F624). The build fails if the RPM is not
