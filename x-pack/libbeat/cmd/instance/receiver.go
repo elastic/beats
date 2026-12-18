@@ -187,6 +187,13 @@ func (br *BeatReceiver) Start(ctx context.Context, host component.Host) (retErr 
 	if w, ok := br.beater.(cfgfile.WithOtelFactoryWrapper); ok {
 		groupReporter = otelstatus.NewGroupStatusReporter(host)
 		w.WithOtelFactoryWrapper(otelstatus.StatusReporterFactory(groupReporter))
+		// A manager that gets its inputs over the control protocol reports the
+		// status of an input it can't turn into a beat config itself, through
+		// the same reporter the inputs report theirs. It is set before the
+		// beater runs, as the beater starts the manager.
+		if m, ok := br.beat.Manager.(otelmanager.WithRunnerReporter); ok {
+			m.SetRunnerReporter(groupReporter)
+		}
 	}
 
 	// We go through all extensions to find any that implement the DiagnosticExtension or
