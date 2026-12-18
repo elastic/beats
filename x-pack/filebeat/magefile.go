@@ -200,6 +200,23 @@ func GoFIPSOnlyIntegTest(ctx context.Context) error {
 	return devtools.GoIntegTestFromHost(ctx, args)
 }
 
+// GoAWSEmulatorTest runs the aws-s3 input integration tests against the AWS
+// Emulator in Docker. It needs Docker but no AWS account or credentials.
+func GoAWSEmulatorTest(ctx context.Context) error {
+	return devtools.GoTest(ctx, devtools.GoTestArgs{
+		TestName: "AWS Emulator Integration",
+		// No -race: the input's sqs.EndpointResolverFromURL, used when
+		// endpoint is set, is not safe for concurrent calls.
+		Race:            false,
+		Tags:            []string{"integration", "awsemulator"},
+		Packages:        []string{"./input/awss3"},
+		ExtraFlags:      []string{"-count=1", "-run=OnEmulator"},
+		OutputFile:      "build/TEST-go-aws_emulator_integration.out",
+		JUnitReportFile: "build/TEST-go-aws_emulator_integration.xml",
+		Timeout:         "15m",
+	})
+}
+
 // GoWindowsIntegTest executes the Go windows integration tests.
 func GoWindowsIntegTest(ctx context.Context) error {
 	return devtools.GoTest(ctx, devtools.DefaultGoWindowsTestIntegrationArgs())

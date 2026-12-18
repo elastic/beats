@@ -193,6 +193,33 @@ steps:
           - github_commit_status:
               context: "x-pack/filebeat: Go Integration Tests"
 
+      - label: ":ubuntu: x-pack/filebeat: AWS Emulator Integration Tests"
+        key: "x-pack-filebeat-mandatory-aws-emulator-test"
+        # The aws-s3 input against the AWS Emulator in Docker: no AWS account or
+        # credentials. The tests against real AWS are the "AWS Tests" step.
+        command: |
+          cd x-pack/filebeat
+          mage goAWSEmulatorTest
+        retry:
+          automatic:
+            - limit: 1
+        agents:
+          provider: "gcp"
+          image: "${IMAGE_UBUNTU_X86_64}"
+          machineType: "${GCP_DEFAULT_MACHINE_TYPE}"
+        artifact_paths:
+          - "x-pack/filebeat/build/*.xml"
+          - "x-pack/filebeat/build/*.json"
+        plugins:
+          - test-collector#v1.10.2:
+              files: "x-pack/filebeat/build/TEST-*.xml"
+              format: "junit"
+              branches: "^main$"
+              debug: true
+        notify:
+          - github_commit_status:
+              context: "x-pack/filebeat: AWS Emulator Integration Tests"
+
       - label: ":ubuntu: x-pack/filebeat: Go fips140=only Integration Tests"
         command: |
           cd x-pack/filebeat
@@ -491,8 +518,8 @@ steps:
 
       - label: ":ubuntu: x-pack/filebeat: AWS Tests"
         key: "x-pack-filebeat-extended-cloud-test"
-        skip: "skipping: elastic/ingest-dev#3467"
-        # Related issue: https://github.com/elastic/ingest-dev/issues/3467
+        # Creates real AWS resources with Terraform, so it runs only for PRs
+        # labelled aws. The emulator tests run in "AWS Emulator Integration Tests".
         if: build.env("GITHUB_PR_LABELS") =~ /.*aws.*/
         env:
           ASDF_TERRAFORM_VERSION: 1.0.2
