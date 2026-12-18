@@ -23,6 +23,7 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/common/reload"
 	"github.com/elastic/beats/v7/libbeat/management"
+	"github.com/elastic/beats/v7/libbeat/management/status"
 	conf "github.com/elastic/beats/v7/pkg/config"
 	"github.com/elastic/beats/v7/pkg/logp/logptest"
 	"github.com/elastic/elastic-agent-client/v7/pkg/client"
@@ -232,6 +233,115 @@ func TestUnitsManagerRendersConfig(t *testing.T) {
 	})
 }
 
+func TestUnitsManagerReportsTransformFailures(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		agent, inputs, m := startReadyUnitsManager(t, outputUnit(),
+			inputUnit(t, "a", "@every 1m", 1), inputUnit(t, "b", invalidSchedule, 1))
+		statuses := reportedStatuses(t, m)
+
+		// A unit the transform rejects cancels the whole reload, so the inputs
+		// that were running keep running. Here none had started yet.
+		assert.Empty(t, inputs.reloads(), "inputs must not be reloaded when a unit can't be transformed")
+		require.Len(t, statuses.all(), 1, "only the broken unit should be reported")
+		failure := statuses.all()[0]
+		assert.Equal(t, "b", failure.id, "the failure should be reported under the unit's config ID")
+		assert.Equal(t, status.Failed, failure.state, "a unit that can't be transformed should be failed")
+		assert.Contains(t, failure.msg, "invalid schedule", "the failure should carry the transform error")
+
+		// Fixing the unit applies it and clears the failure: the manager stops
+		// reporting for the unit, and the input it starts reports instead.
+		applyUnits(agent, outputUnit(), inputUnit(t, "a", "@every 1m", 1), inputUnit(t, "b", "@every 5m", 2))
+		assert.Equal(t, [][]string{{"a", "b"}}, inputs.reloads(), "the fixed units should be applied")
+		assert.Equal(t, []statusUpdate{failure}, statuses.all(), "the manager should report nothing more for the fixed unit")
+		assert.Equal(t, []string{"a", "b"}, statuses.runners(), "the inputs that run should be the ones reported")
+	})
+}
+
+func TestUnitsManagerClearsFailureOfRunningInput(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		agent, inputs, m := startReadyUnitsManager(t, outputUnit(), inputUnit(t, "a", "@every 1m", 1))
+		statuses := reportedStatuses(t, m)
+		require.Equal(t, [][]string{{"a"}}, inputs.reloads())
+
+		// The unit's new config is rejected, so its input keeps running with
+		// the config it has, while the unit is reported as failed.
+		applyUnits(agent, outputUnit(), inputUnit(t, "a", invalidSchedule, 2))
+		assert.Equal(t, [][]string{{"a"}}, inputs.reloads(), "the running input should be kept")
+		require.Len(t, statuses.all(), 1)
+		assert.Equal(t, status.Failed, statuses.all()[0].state)
+
+		// Going back to the config that is running fixes the unit without
+		// restarting its input, so the manager has to clear the failure: the
+		// input won't report its status again on its own.
+		applyUnits(agent, outputUnit(), inputUnit(t, "a", "@every 1m", 3))
+		require.Len(t, statuses.all(), 2)
+		assert.Equal(t, statusUpdate{id: "a", state: status.Running}, statuses.all()[1],
+			"the failure of a unit whose input runs should be cleared")
+	})
+}
+
+func TestUnitsManagerKeepsInputsRunningOnTransformFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		agent, inputs, m := startReadyUnitsManager(t, outputUnit(), inputUnit(t, "a", "@every 1m", 1))
+		statuses := reportedStatuses(t, m)
+		require.Equal(t, [][]string{{"a"}}, inputs.reloads())
+
+		// The broken unit doesn't stop the input that is already running.
+		applyUnits(agent, outputUnit(), inputUnit(t, "a", "@every 1m", 1), inputUnit(t, "b", invalidSchedule, 1))
+		assert.Equal(t, [][]string{{"a"}}, inputs.reloads(), "the running input should be kept")
+		require.Len(t, statuses.all(), 1)
+		assert.Equal(t, status.Failed, statuses.all()[0].state)
+
+		// Removing the broken unit leaves the configs unchanged, but its
+		// failure is still cleared: the manager stops reporting for the unit,
+		// and no input of it runs, so it is no longer reported at all. The
+		// reload that clears it is a no-op for the inputs, which are reloaded
+		// by config hash.
+		applyUnits(agent, outputUnit(), inputUnit(t, "a", "@every 1m", 1))
+		assert.Equal(t, [][]string{{"a"}, {"a"}}, inputs.reloads())
+		assert.Len(t, statuses.all(), 1, "the manager should report nothing more for the removed unit")
+		assert.Equal(t, []string{"a"}, statuses.runners(), "a removed unit should no longer be reported")
+
+		// With nothing failing, unchanged configs are skipped again.
+		unit := inputUnit(t, "a", "@every 1m", 1)
+		unit.LogLevel = proto.UnitLogLevel_TRACE
+		applyUnits(agent, outputUnit(), unit)
+		assert.Len(t, inputs.reloads(), 2, "unchanged configs should not be reloaded")
+	})
+}
+
+func TestUnitsManagerTransformFailureCancelsReload(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		agent, inputs, _ := startReadyUnitsManager(t, outputUnit(), inputUnit(t, "a", "@every 1m", 1))
+		require.Equal(t, []string{"@every 1m"}, inputs.last())
+
+		// A broken unit holds back the changes to the other units, as with the
+		// process manager: the beat config is generated for all of them
+		// together.
+		applyUnits(agent, outputUnit(), inputUnit(t, "a", "@every 5m", 2), inputUnit(t, "b", invalidSchedule, 1))
+		assert.Equal(t, []string{"@every 1m"}, inputs.last(), "the changed unit must not be applied either")
+
+		// Once the broken unit is gone, the held back change is retried.
+		applyUnits(agent, outputUnit(), inputUnit(t, "a", "@every 5m", 2))
+		assert.Equal(t, []string{"@every 5m"}, inputs.last(), "the change should be retried")
+	})
+}
+
+func TestUnitsManagerWithoutStatusReporter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		agent, inputs, m := newTestUnitsManager(t)
+		// A beater that reports no input status leaves the manager without a
+		// reporter; a broken unit is then only logged.
+		m.SetRunnerReporter(nil)
+		require.NoError(t, m.PreInit())
+		agent.setUnits(outputUnit(), inputUnit(t, "a", invalidSchedule, 1))
+		synctest.Wait()
+		m.PostInit()
+		synctest.Wait()
+		assert.Empty(t, inputs.reloads(), "inputs must not be reloaded when a unit can't be transformed")
+	})
+}
+
 // startReadyUnitsManager starts a UnitsManager, sends it units and calls
 // PostInit, so the units are applied.
 func startReadyUnitsManager(t *testing.T, units ...*proto.UnitExpected) (*unitsAgent, *recordingInputs, *UnitsManager) {
@@ -270,28 +380,121 @@ func newTestUnitsManager(t *testing.T) (*unitsAgent, *recordingInputs, *UnitsMan
 			grpc.WithContextDialer(agent.listener.dial),
 		))
 
-	inputs := &recordingInputs{}
+	reporter := &recordingReporter{}
+	inputs := &recordingInputs{reporter: reporter}
 	registry := reload.NewRegistry()
 	registry.MustRegisterInput(inputs)
 
 	m := NewUnitsManager(agentClient, registry, scheduleTransform, logptest.NewTestingLogger(t, ""))
+	m.SetRunnerReporter(reporter)
 	t.Cleanup(m.Stop)
 	return agent, inputs, m
 }
 
+// invalidSchedule is the schedule of a unit scheduleTransform rejects, as
+// Heartbeat's transform rejects a config it can't parse.
+const invalidSchedule = "invalid"
+
 // scheduleTransform turns an input unit into one input config holding the
-// unit's schedule.
+// unit's schedule. A unit with invalidSchedule fails to transform.
 func scheduleTransform(cfg *proto.UnitExpectedConfig, _ *client.AgentInfo) ([]*reload.ConfigWithMeta, error) {
-	c, err := conf.NewConfigFrom(map[string]any{"schedule": cfg.GetSource().AsMap()["schedule"]})
+	schedule := cfg.GetSource().AsMap()["schedule"]
+	if schedule == invalidSchedule {
+		return nil, errors.New("invalid schedule")
+	}
+	c, err := conf.NewConfigFrom(map[string]any{"id": cfg.GetId(), "schedule": schedule})
 	if err != nil {
 		return nil, err
 	}
 	return []*reload.ConfigWithMeta{{Config: c}}, nil
 }
 
+// statusUpdate is one status the manager reported for an input unit.
+type statusUpdate struct {
+	id    string
+	state status.Status
+	msg   string
+}
+
+// recordingReporter records every status the manager reports for an input. It
+// keeps an entry for each input a source wants running, and reports no status
+// for the others, as the group status reporter does.
+type recordingReporter struct {
+	mx      sync.Mutex
+	wanted  map[any][]string
+	updates []statusUpdate
+}
+
+func (r *recordingReporter) SetRunners(source any, ids []string) {
+	r.mx.Lock()
+	defer r.mx.Unlock()
+	if r.wanted == nil {
+		r.wanted = map[any][]string{}
+	}
+	if len(ids) == 0 {
+		delete(r.wanted, source)
+		return
+	}
+	r.wanted[source] = slices.Clone(ids)
+}
+
+func (r *recordingReporter) GetReporterForRunner(id string) status.StatusReporter {
+	r.mx.Lock()
+	defer r.mx.Unlock()
+	for _, ids := range r.wanted {
+		if slices.Contains(ids, id) {
+			return &recordingSubReporter{id: id, reporter: r}
+		}
+	}
+	return nil
+}
+
+// runners returns the IDs of the inputs the reporter has an entry for.
+func (r *recordingReporter) runners() []string {
+	r.mx.Lock()
+	defer r.mx.Unlock()
+	var ids []string
+	for _, wanted := range r.wanted {
+		for _, id := range wanted {
+			if !slices.Contains(ids, id) {
+				ids = append(ids, id)
+			}
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func (r *recordingReporter) all() []statusUpdate {
+	r.mx.Lock()
+	defer r.mx.Unlock()
+	return slices.Clone(r.updates)
+}
+
+type recordingSubReporter struct {
+	id       string
+	reporter *recordingReporter
+}
+
+func (s *recordingSubReporter) UpdateStatus(state status.Status, msg string) {
+	s.reporter.mx.Lock()
+	defer s.reporter.mx.Unlock()
+	s.reporter.updates = append(s.reporter.updates, statusUpdate{id: s.id, state: state, msg: msg})
+}
+
+// reportedStatuses returns the reporter the test manager reports through.
+func reportedStatuses(t *testing.T, m *UnitsManager) *recordingReporter {
+	r, ok := m.runnerReporter.(*recordingReporter)
+	require.True(t, ok, "the test manager should report through a recordingReporter")
+	return r
+}
+
 // recordingInputs records the input unit IDs of every reload, and the
-// schedules of the last one.
+// schedules of the last one. Like the status reporter factory a beat receiver
+// wraps its runner factory with, it tells the reporter which inputs it is
+// asked to run.
 type recordingInputs struct {
+	reporter  RunnerReporter
 	mx        sync.Mutex
 	unitIDs   [][]string
 	schedules []string
@@ -308,7 +511,7 @@ func (r *recordingInputs) failReloads(err error) {
 func (r *recordingInputs) Reload(configs []*reload.ConfigWithMeta) error {
 	r.mx.Lock()
 	defer r.mx.Unlock()
-	var ids, schedules []string
+	var ids, schedules, inputIDs []string
 	for _, c := range configs {
 		ids = append(ids, c.InputUnitID)
 		schedule, err := c.Config.String("schedule", -1)
@@ -316,9 +519,17 @@ func (r *recordingInputs) Reload(configs []*reload.ConfigWithMeta) error {
 			return err
 		}
 		schedules = append(schedules, schedule)
+		inputID, err := c.Config.String("id", -1)
+		if err != nil {
+			return err
+		}
+		inputIDs = append(inputIDs, inputID)
 	}
 	r.unitIDs = append(r.unitIDs, ids)
 	r.schedules = schedules
+	if r.reporter != nil {
+		r.reporter.SetRunners(r, inputIDs)
+	}
 	return r.err
 }
 
