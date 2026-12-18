@@ -12,7 +12,7 @@ Documents the bump-npcap GitHub Actions workflow and its configured execution.
 
 ## Purpose
 
-Keeps the [Npcap](https://npcap.com/) OEM installer version used by Packetbeat up to date. The workflow runs updatecli to detect the npcap version published in the `elastic/golang-crossbuild` repository, verifies that a matching crossbuild Docker image is available, and opens a pull request updating `x-pack/packetbeat/scripts/mage/pcap.go`, the npcap installer LICENSE file, and a changelog fragment. This keeps Packetbeat's Windows packet-capture dependency aligned with the crossbuild toolchain without manual intervention.
+Keeps the [Npcap](https://npcap.com/) OEM installer version used by Packetbeat up to date. The workflow runs updatecli to detect the npcap version published in the `elastic/golang-crossbuild` repository, verifies that a matching crossbuild Docker image is available, and opens a pull request updating `x-pack/packetbeat/scripts/mage/pcap.go`, the npcap installer LICENSE file, the version constant in the Packetbeat system test, and a changelog fragment. This keeps Packetbeat's Windows packet-capture dependency aligned with the crossbuild toolchain without manual intervention.
 
 ## When it runs
 
@@ -35,6 +35,7 @@ The updatecli pipeline it invokes:
 6. If a new version is confirmed available, opens a pull request updating:
    - `x-pack/packetbeat/scripts/mage/pcap.go` (`NpcapVersion` constant)
    - `x-pack/packetbeat/npcap/installer/LICENSE` (version line)
+   - `x-pack/packetbeat/tests/system/app_test.go` (`NpcapVersion` constant)
    - A new changelog fragment under `changelog/fragments/`
 
 The pull request carries the labels `automation`, `dependencies`, and `backport-active-all`.
