@@ -176,10 +176,19 @@ func CreateInputsFromStreamsForReceiver(raw *proto.UnitExpectedConfig, defaultDa
 }
 
 func createStreamRulesForReceiver(raw *proto.UnitExpectedConfig, streamSource map[string]any, stream *proto.Stream, defaultDataStreamType string, agentInfo *client.AgentInfo) (map[string]any, error) {
+	dsType, dataset, namespace := metadataFromDatastreamValues(defaultDataStreamType, raw, stream)
 	if _, exists := streamSource["index"]; exists {
 		delete(streamSource, "data_stream")
 	} else {
 		streamSource = injectIndexStream(defaultDataStreamType, raw, stream, streamSource)
+	}
+	switch raw.GetType() {
+	case "synthetics/browser", "synthetics/api":
+		// Heartbeat also needs the policy data stream to route events that
+		// have their own dataset, including events from monitors with an index.
+		streamSource["data_stream"] = map[string]any{
+			"type": dsType, "dataset": dataset, "namespace": namespace,
+		}
 	}
 
 	// Global processors from the input config are still injected individually.
@@ -195,7 +204,6 @@ func createStreamRulesForReceiver(raw *proto.UnitExpectedConfig, streamSource ma
 		return streamSource, nil
 	}
 
-	dsType, dataset, namespace := metadataFromDatastreamValues(defaultDataStreamType, raw, stream)
 	proc := generateAgentMetadataProcessor(
 		agentInfo,
 		raw.GetId(),
