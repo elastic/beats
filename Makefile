@@ -3,10 +3,6 @@ COVERAGE_DIR=$(BUILD_DIR)/coverage
 BEATS?=auditbeat filebeat heartbeat metricbeat packetbeat winlogbeat x-pack/auditbeat x-pack/dockerlogbeat x-pack/filebeat x-pack/heartbeat x-pack/metricbeat x-pack/osquerybeat x-pack/packetbeat x-pack/winlogbeat
 PROJECTS=libbeat x-pack/libbeat $(BEATS)
 PROJECTS_ENV=libbeat filebeat metricbeat
-PYTHON_ENV?=$(BUILD_DIR)/python-env
-PYTHON_EXE?=python3
-PYTHON_ENV_EXE=${PYTHON_ENV}/bin/$(notdir ${PYTHON_EXE})
-VENV_PARAMS?=
 FIND=find . -type f -not -path "*/build/*" -not -path "*/.git/*"
 XPACK_SUFFIX=x-pack/
 
@@ -87,7 +83,6 @@ clean: mage
 .PHONY: check
 check:
 	@$(foreach var,$(PROJECTS_CHECK),$(MAKE) -C $(var) check || exit 1;)
-	$(MAKE) check-python
 	# check if vendor folder does not exists
 	[ ! -d vendor ]
 	# Validate that all updates were committed
@@ -99,7 +94,6 @@ check:
 ## check : Run some checks similar to what the default check validation runs in the CI.
 .PHONY: check-default
 check-default:
-	@$(MAKE) check-python
 	@echo "The update goal is skipped to speed up the checks in the CI on a PR basis."
 	@$(MAKE) notice
 	@$(MAKE) check-headers
@@ -118,13 +112,6 @@ check-no-changes:
 	@git diff | cat
 	@git update-index --refresh
 	@git diff-index --exit-code HEAD --
-
-## check-python : Python Linting.
-.PHONY: check-python
-check-python: python-env
-	@. $(PYTHON_ENV)/bin/activate; \
-	$(FIND) -name *.py -name *.py -not -path "*/build/*" -exec $(PYTHON_ENV)/bin/autopep8 -d --max-line-length 120  {} \; | (! grep . -q) || (echo "Code differs from autopep8's style" && false); \
-	$(FIND) -name *.py -not -path "*/build/*" | xargs $(PYTHON_ENV)/bin/pylint --py3k -E || (echo "Code is not compatible with Python 3" && false)
 
 ## check-headers : Check the license headers.
 .PHONY: check-headers
@@ -149,10 +136,8 @@ misspell:
 
 ## fmt : TBD.
 .PHONY: fmt
-fmt: add-headers python-env
+fmt: add-headers
 	@$(foreach var,$(PROJECTS) dev-tools $(PROJECTS_XPACK_MAGE),$(MAKE) -C $(var) fmt || exit 1;)
-	@# Cleans also python files which are not part of the beats
-	@$(FIND) -name "*.py" -exec $(PYTHON_ENV)/bin/autopep8 --in-place --max-line-length 120 {} \;
 
 ## docs : Builds the documents for each beat
 .PHONY: docs
@@ -174,15 +159,6 @@ notice:
 		-noticeOut NOTICE.txt \
 		-depsOut ""
 
-
-## python-env : Sets up the virtual python environment.
-.PHONY: python-env
-python-env:
-	@test -f $(PYTHON_ENV)/bin/activate || ${PYTHON_EXE} -m venv $(VENV_PARAMS) $(PYTHON_ENV)
-	@. $(PYTHON_ENV)/bin/activate; \
-	${PYTHON_EXE} -m pip install -q --upgrade pip autopep8==1.5.4 pylint==2.4.4; \
-	find $(PYTHON_ENV) -type d -name dist-packages -exec sh -c "echo dist-packages > {}.pth" ';'
-	@# Work around pip bug. See: https://github.com/pypa/pip/issues/4464
 
 ## test-apm : Tests if apm works with the current code
 .PHONY: test-apm

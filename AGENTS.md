@@ -69,7 +69,7 @@ Before pushing, run `mage check` from the beat directory — it's a required CI 
 
 ```bash
 mage fmt                     # Format code + add license headers
-make check                   # Full check suite (lint, headers, go mod, python)
+make check                   # Full check suite (lint, headers, go mod)
 ```
 
 ### Linting
