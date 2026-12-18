@@ -26,6 +26,20 @@ Review important information about the  8.19.27 release.
 
 
 
+[discrete]
+[[new-features-8.19.27]]
+=== New features
+
+The 8.19.27 release adds the following new and notable features.
+
+
+
+
+**Filebeat**
+
+* Add workload identity federation authentication to the Azure Event Hub v2 input. https://github.com/elastic/beats/pull/54615[#54615] https://github.com/elastic/beats/issues/51992[#51992]
+
+
 
 
 

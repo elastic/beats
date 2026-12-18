@@ -23,6 +23,16 @@ https://github.com/elastic/beats/compare/v8.19.26\...v8.19.27[View commits]
 * Redact list values under sensitive keys, such as `tokens`, in diagnostics. https://github.com/elastic/beats/pull/54831[#54831]
 
 [discrete]
+[[new-features-8.19.27]]
+=== New features
+
+The 8.19.27 release adds the following new and notable features.
+
+**Filebeat**
+
+* Add workload identity federation authentication to the Azure Event Hub v2 input. https://github.com/elastic/beats/pull/54615[#54615] https://github.com/elastic/beats/issues/51992[#51992]
+
+[discrete]
 [[upgrades-8.19.27]]
 === Upgrades
 
