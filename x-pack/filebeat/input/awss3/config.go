@@ -362,9 +362,21 @@ func (c config) sqsConfigModifier(o *sqs.Options) {
 }
 
 // endpointFromURL returns the endpoint at url for a request in a region,
-// signed for that region. It replaces the SDK's s3 and sqs
-// EndpointResolverFromURL, whose resolvers write their endpoint's
-// SigningRegion on every call, a data race between concurrent requests.
+// signed for that region.
+//
+// It replaces the SDK's s3.EndpointResolverFromURL and
+// sqs.EndpointResolverFromURL, which are not safe for concurrent use. Their
+// resolver is a closure over one aws.Endpoint, and it sets that endpoint's
+// SigningRegion when it is empty and returns a copy of it. The SDK calls the
+// resolver for every request, and the input sends requests on one client from
+// several goroutines (SQS receives, message count polling, S3 workers), so
+// that write races with the reads of concurrent requests.
+//
+// This function shares nothing that can change: every call builds a new
+// endpoint from url, hostnameImmutable and the request's region. The result
+// is the endpoint the SDK's resolver returned, since a client always passes
+// its own region. TestConfigModifierEndpointConcurrent fails under -race if
+// the SDK's resolvers come back.
 //
 //nolint:staticcheck // the deprecated EndpointResolver interface needs aws.Endpoint
 func endpointFromURL(url string, hostnameImmutable bool) func(region string) awssdk.Endpoint {
