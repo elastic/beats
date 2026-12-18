@@ -24,6 +24,16 @@ import (
 	_ "github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_es/node_stats"
 	_ "github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_es/tasks_management"
 	_ "github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_es/tier_stats"
+<<<<<<< HEAD
+=======
+	_ "github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_kibana"
+	_ "github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_kibana/kibana_alerting_health"
+	_ "github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_kibana/kibana_cluster_rules_actions"
+	_ "github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_kibana/kibana_node_rules_actions"
+	_ "github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_kibana/kibana_stats"
+	_ "github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_kibana/kibana_task_manager_btu"
+	_ "github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_kibana/kibana_task_manager_metrics"
+>>>>>>> 48018df ([Kibana-monitoring] Add the kibana_task_manager_metrics metricset (#55226))
 	_ "github.com/elastic/beats/v7/x-pack/metricbeat/module/aws"
 	_ "github.com/elastic/beats/v7/x-pack/metricbeat/module/aws/awshealth"
 	_ "github.com/elastic/beats/v7/x-pack/metricbeat/module/aws/billing"
