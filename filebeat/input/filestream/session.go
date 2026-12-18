@@ -527,19 +527,18 @@ func (s *harvestSession) Poll() loginp.PollResult {
 		return s.closeOrFlush()
 	}
 
-	inactive := closer.Inactive > 0 && time.Since(s.lastData) > closer.Inactive
-
-	// GZIP offsets count decompressed bytes, so the size check is invalid and
-	// the scanner would not restart a GZIP harvester closed partway: resume
-	// until EOF, even if inactive. A slice cut by its budget may hold
-	// unpublished read-ahead: resume it unless inactive (closing frees its
-	// harvester slot, and the next scan restarts it). A buffered message past
-	// its deadline resumes to be flushed.
-	if s.src.desc.GZIP || (s.budgetCut && !inactive) || fi.Size() != s.readOffset || timedOut {
+	// GZIP offsets are tracked on the decompressed stream, so a size comparison
+	// is invalid; resume until the session reads to EOF (SliceDone). A slice cut
+	// by its budget resumes too: its read-ahead may hold unpublished lines, or it
+	// stopped short of EOF. It resumes even if a blocked publish outlasted
+	// close.on_state_change.inactive: closing would leave the lines already read
+	// to the next scan. A buffered message past its deadline also resumes,
+	// to be flushed: the file may not have changed at all.
+	if s.src.desc.GZIP || s.budgetCut || fi.Size() != s.readOffset || timedOut {
 		return loginp.PollResume
 	}
 
-	if inactive {
+	if closer.Inactive > 0 && time.Since(s.lastData) > closer.Inactive {
 		s.log.Debugf("File is inactive. Closing. Path='%s'", s.src.newPath)
 		if s.inp.deleterConfig.Enabled {
 			// Hand the file to a worker to run the (possibly blocking) delete

@@ -114,40 +114,20 @@ func TestHarvestSession_Poll(t *testing.T) {
 		require.True(t, s.pendingDelete, "the session should be flagged for deletion")
 	})
 
-	t.Run("a slice cut by its budget resumes unless the file went inactive", func(t *testing.T) {
-		tests := []struct {
-			name          string
-			idleFor       time.Duration
-			gzip          bool
-			deleteEnabled bool
-			want          loginp.PollResult
-			wantDelete    bool
-		}{
-			{name: "active", want: loginp.PollResume},
-			{name: "inactive", idleFor: time.Hour, want: loginp.PollClose},
-			{
-				name:          "inactive with delete enabled",
-				idleFor:       time.Hour,
-				deleteEnabled: true,
-				want:          loginp.PollResume,
-				wantDelete:    true,
-			},
-			{name: "inactive GZIP resumes to EOF", idleFor: time.Hour, gzip: true, want: loginp.PollResume},
-		}
-		for _, tc := range tests {
-			t.Run(tc.name, func(t *testing.T) {
+	t.Run("a slice cut by its budget resumes even if inactive", func(t *testing.T) {
+		for name, deleteEnabled := range map[string]bool{"delete disabled": false, "delete enabled": true} {
+			t.Run(name, func(t *testing.T) {
 				closer := closerConfig{OnStateChange: stateChangeCloserConfig{Inactive: time.Minute}}
 				s := newPollSession(t, closer, "hello\n")
-				// The read-ahead reached EOF, but a publish blocked past the
-				// budget before the line was published.
+				s.inp.deleterConfig.Enabled = deleteEnabled
+				// The read-ahead reached EOF, but a publish blocked past both the
+				// budget and the inactive timeout before the line was published.
 				s.state.Offset = 0
 				s.budgetCut = true
-				s.lastData = time.Now().Add(-tc.idleFor)
-				s.src.desc.GZIP = tc.gzip
-				s.inp.deleterConfig.Enabled = tc.deleteEnabled
+				s.lastData = time.Now().Add(-time.Hour)
 
-				assert.Equal(t, tc.want, s.Poll(), "Poll result")
-				assert.Equal(t, tc.wantDelete, s.pendingDelete, "session flagged for deletion")
+				assert.Equal(t, loginp.PollResume, s.Poll(), "the lines already read must be published before the session closes")
+				assert.False(t, s.pendingDelete, "the file must not be deleted before its lines are published")
 			})
 		}
 	})
