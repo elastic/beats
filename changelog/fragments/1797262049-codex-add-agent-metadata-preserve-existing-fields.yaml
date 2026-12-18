@@ -21,8 +21,8 @@ summary: Preserve Heartbeat Synthetics datasets and destinations in receiver mod
 description: |
   Heartbeat sends screenshot and network events to their own data streams in
   OTel receiver mode. A monitor's index setting does not override those
-  destinations. The add_agent_metadata processor fills in missing fields and
-  preserves dataset fields that Heartbeat already set.
+  destinations. Elastic Agent leaves the data stream and event.dataset of
+  Synthetics events to Heartbeat, as it does in process mode.
 
 # REQUIRED for breaking-change, deprecation, known-issue
 # impact:
