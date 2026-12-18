@@ -1,0 +1,22 @@
+This module collects metrics from Kibana. Every 30 seconds each metricset reports one event whose
+`autoops_kibana.otlp` field holds the metrics as an OTLP export request, or, when the metricset could
+not collect, a status metric that says why.
+
+[float]
+=== Compatibility
+
+The AutoOps Kibana module supports Kibana 8.0 and later. A metricset reports `unsupported_version`
+for a Kibana that is older than the first version that serves its endpoint.
+
+[float]
+=== Configuration
+
+The optional `role` setting tells the module what the Kibana process does: `ui`, `background_tasks` or
+`single`. When it is not set, the `ece.component` field of the entry decides.
+
+[float]
+=== Usage
+
+The AutoOps Kibana module is expected to be used by the
+[Elastic AutoOps Service](https://www.elastic.co/platform/autoops) and it is not intended to be
+used directly without AutoOps.

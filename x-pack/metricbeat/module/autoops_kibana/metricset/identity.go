@@ -20,11 +20,16 @@ const statusPath = "/api/status"
 
 var errNoIdentity = errors.New("response has no uuid or version")
 
-// InstanceInfo identifies one Kibana process.
+// InstanceInfo identifies one Kibana process and carries the status levels of
+// the same response, so a metricset that reports them needs no second request.
 type InstanceInfo struct {
 	UUID    string
 	Name    string
 	Version *version.V
+	// Levels are the names of the status levels of Kibana as a whole and of its
+	// Elasticsearch service. They are empty when the response has none.
+	OverallLevel       string
+	ElasticsearchLevel string
 }
 
 // IdentityError is the failure of the identity request, with the disposition
@@ -113,12 +118,21 @@ func identityFailure(d Disposition, r Reason, err error) (InstanceInfo, error) {
 }
 
 func decodeIdentity(body []byte) (InstanceInfo, error) {
+	type service struct {
+		Level string `json:"level"`
+	}
 	var doc struct {
 		Name    string `json:"name"`
 		UUID    string `json:"uuid"`
 		Version struct {
 			Number string `json:"number"`
 		} `json:"version"`
+		Status struct {
+			Overall service `json:"overall"`
+			Core    struct {
+				Elasticsearch service `json:"elasticsearch"`
+			} `json:"core"`
+		} `json:"status"`
 	}
 	if err := json.Unmarshal(body, &doc); err != nil {
 		return InstanceInfo{}, err
@@ -130,5 +144,11 @@ func decodeIdentity(body []byte) (InstanceInfo, error) {
 	if err != nil {
 		return InstanceInfo{}, err
 	}
-	return InstanceInfo{UUID: doc.UUID, Name: doc.Name, Version: v}, nil
+	return InstanceInfo{
+		UUID:               doc.UUID,
+		Name:               doc.Name,
+		Version:            v,
+		OverallLevel:       doc.Status.Overall.Level,
+		ElasticsearchLevel: doc.Status.Core.Elasticsearch.Level,
+	}, nil
 }
