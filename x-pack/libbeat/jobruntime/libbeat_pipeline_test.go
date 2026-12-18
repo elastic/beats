@@ -25,7 +25,7 @@ import (
 
 // These tests run a job against the libbeat publisher pipeline, as a Beat
 // would supply it, to check that its clients report events the way the
-// barrier counts them.
+// job pipeline counts them.
 
 // heldOutput is an output that acknowledges every batch, or, while held,
 // keeps the batches until it is released.

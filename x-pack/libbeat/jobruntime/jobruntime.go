@@ -144,7 +144,7 @@ func Run(ctx context.Context, job Job, input Input) Report {
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
 
-	pipeline := newBarrier(job.Pipeline)
+	pipeline := newJobPipeline(job.Pipeline)
 	// A cancelled job stops publishing.
 	defer context.AfterFunc(runCtx, pipeline.closeClients)()
 
