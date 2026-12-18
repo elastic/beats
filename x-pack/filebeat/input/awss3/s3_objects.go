@@ -403,8 +403,12 @@ func (p *s3ObjectProcessor) readFile(r io.Reader, logger *logp.Logger) error {
 	}
 
 	reader = readfile.NewStripNewline(reader, p.readerConfig.LineTerminator)
-	reader = p.readerConfig.Parsers.Create(reader, logger)
-	reader = readfile.NewLimitReader(reader, int(p.readerConfig.MaxBytes))
+	parsers, err := p.readerConfig.Parsers.Create(reader, logger)
+	if err != nil {
+		_ = reader.Close()
+		return fmt.Errorf("failed to create parsers: %w", err)
+	}
+	reader = readfile.NewLimitReader(parsers, int(p.readerConfig.MaxBytes))
 	defer reader.Close() // release to pool
 
 	var offset int64
