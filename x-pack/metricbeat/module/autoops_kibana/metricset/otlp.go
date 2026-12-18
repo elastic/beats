@@ -48,7 +48,9 @@ type PointSpec struct {
 // are consecutive in the slice given to Build and make one metric.
 type Point struct {
 	Spec *PointSpec
-	// Attrs are the values of Spec.AttrKeys, in the same order.
+	// Attrs are the values of Spec.AttrKeys, in the same order. An attribute with
+	// an empty value is not emitted, for a metric whose attribute is not set on
+	// every point.
 	Attrs []string
 	// Value is the value of every kind but DeltaHistogram. An integer metric truncates it.
 	Value float64
@@ -101,7 +103,9 @@ func Build(r Resource, scope string, ts, start time.Time, pts []Point) ([]byte, 
 		dpAttrs := appendPoint(metric, p, begin, end)
 		dpAttrs.EnsureCapacity(len(spec.AttrKeys))
 		for j, key := range spec.AttrKeys {
-			dpAttrs.PutStr(key, p.Attrs[j])
+			if p.Attrs[j] != "" {
+				dpAttrs.PutStr(key, p.Attrs[j])
+			}
 		}
 	}
 	return pmetricotlp.NewExportRequestFromMetrics(md).MarshalProto()
