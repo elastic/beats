@@ -199,9 +199,18 @@ func (in *inputV2) processSQSMessage(ctx context.Context, disc *sqsDiscoveryV2, 
 		publishCount++
 	})
 
-	if publishCount == 0 {
+	switch {
+	case result.stopped:
+		// The message is not deleted, so there is nothing to wait for: return
+		// it to the queue now. Its events are still counted, so the ACK
+		// handler keeps reading their ACKs after the deferred acks.Close.
+		// Otherwise those ACKs would fill its channel and block the queue's
+		// ACK loop for every input.
+		acks.Add(publishCount, nil)
 		result.Done()
-	} else {
+	case publishCount == 0:
+		result.Done()
+	default:
 		acks.Add(publishCount, result.Done)
 	}
 }
