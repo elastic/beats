@@ -6,9 +6,9 @@ tagged `aws`, and CI runs them only for pull requests labelled `aws`.
 Most of the input's integration tests need no AWS account: they run against the
 [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html)
 in Docker, with the other integration tests (`mage goIntegTest`), on every
-x-pack/filebeat build. To run only them, run
-`go test -tags integration -run OnEmulator -v .` in
-`x-pack/filebeat/input/awss3`. See `emulator_integration_test.go`.
+x-pack/filebeat build. To run only the aws-s3 input's integration tests, run
+`mage goAWSS3IntegTest` in `x-pack/filebeat`; add `TEST_TAGS=aws` to include
+the tests against real AWS. See `emulator_integration_test.go`.
 
 This directory contains a Terraform module that creates the AWS resources needed
 for executing the integration tests for the `aws-s3` Filebeat input. It creates

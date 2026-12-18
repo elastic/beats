@@ -5,10 +5,11 @@
 // The tests in this file run the aws-s3 input against the AWS Emulator
 // (https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html)
 // in Docker. They need Docker, but no AWS account or credentials, so they run
-// with the other integration tests (mage goIntegTest). To run only them:
+// with the other integration tests (mage goIntegTest). To run only the aws-s3
+// input's integration tests:
 //
-//	cd x-pack/filebeat/input/awss3
-//	go test -tags integration -run OnEmulator -v .
+//	cd x-pack/filebeat
+//	mage goAWSS3IntegTest
 //
 // The first test to need the emulator builds its image from
 // _meta/emulator/Dockerfile and starts it; TestMain removes it at the end.
