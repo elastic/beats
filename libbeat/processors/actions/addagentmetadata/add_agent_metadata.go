@@ -111,6 +111,17 @@ func (p *addAgentMetadata) Run(event *beat.Event) (*beat.Event, error) {
 			event.Fields = mapstr.M{}
 		}
 		event.Fields.DeepCloneUpdate(p.fields)
+<<<<<<< HEAD
+=======
+	}
+
+	// Append the AgentInfo tags to the event tags.
+	if len(p.tags) > 0 {
+		if event.Fields == nil {
+			event.Fields = mapstr.M{}
+		}
+		appendTags(event.Fields, p.tags)
+>>>>>>> 7bf1953 (Overwrite agent data stream fields again in receiver mode (#55407))
 	}
 
 	if len(p.meta) > 0 {
