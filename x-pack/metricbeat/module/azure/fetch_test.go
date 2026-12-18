@@ -24,6 +24,14 @@ import (
 // one metric definition to each of them.
 func fetchTestMetricSet(t *testing.T, service *MockService, resourceIDs ...string) *MetricSet {
 	t.Helper()
+	return fetchTestMetricSetWithNamespaces(t, service, []string{"Microsoft.Test/things"}, resourceIDs...)
+}
+
+// fetchTestMetricSetWithNamespaces returns a MetricSet whose client lists the given
+// resources and maps one metric definition per namespace to each of them. No namespaces
+// means the mapper skips every metric, as it does with `ignore_unsupported: true`.
+func fetchTestMetricSetWithNamespaces(t *testing.T, service *MockService, namespaces []string, resourceIDs ...string) *MetricSet {
+	t.Helper()
 	client := NewMockClient(logptest.NewTestingLogger(t, ""))
 	client.Config = resourceQueryConfig
 	client.AzureMonitorService = service
@@ -39,14 +47,16 @@ func fetchTestMetricSet(t *testing.T, service *MockService, resourceIDs ...strin
 	mapMetrics := func(_ *Client, resources []*armresources.GenericResourceExpanded, _ ResourceConfig) ([]Metric, error) {
 		var metrics []Metric
 		for _, r := range resources {
-			metrics = append(metrics, Metric{
-				ResourceId:    *r.ID,
-				ResourceSubId: *r.ID,
-				Namespace:     "Microsoft.Test/things",
-				Names:         []string{"Requests"},
-				Aggregations:  "Total",
-				TimeGrain:     "PT5M",
-			})
+			for _, namespace := range namespaces {
+				metrics = append(metrics, Metric{
+					ResourceId:    *r.ID,
+					ResourceSubId: *r.ID,
+					Namespace:     namespace,
+					Names:         []string{"Requests"},
+					Aggregations:  "Total",
+					TimeGrain:     "PT5M",
+				})
+			}
 		}
 		return metrics, nil
 	}
@@ -99,6 +109,51 @@ func TestFetchStatus(t *testing.T) {
 		assert.ErrorAs(t, err, new(mb.PartialMetricsError), "some resources failing must be reported as partial")
 		assert.Contains(t, err.Error(), "1 of 2 resources")
 		assert.Contains(t, err.Error(), "429 Too Many Requests")
+	})
+
+	t.Run("resources found but every metric skipped returns no error", func(t *testing.T) {
+		// With `ignore_unsupported: true` the mapper can skip every configured
+		// metric of a resource that was found. That is not a failure.
+		m := fetchTestMetricSetWithNamespaces(t, &MockService{}, nil, "res-1")
+
+		assert.NoError(t, fetch(m, newFetchReporter()))
+	})
+
+	t.Run("failure while the other resource is not due returns an error", func(t *testing.T) {
+		service := &MockService{}
+		service.On("GetMetricValues", "res-1", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+			Return([]armmonitor.Metric{}, "", errors.New("401 Unauthorized"))
+		service.On("GetMetricValues", "res-2", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+			Return([]armmonitor.Metric{}, "PT5M", nil).Once()
+		m := fetchTestMetricSet(t, service, "res-1", "res-2")
+
+		// First fetch: res-2 succeeds, so the failure of res-1 is partial.
+		err := fetch(m, newFetchReporter())
+		require.Error(t, err)
+		assert.ErrorAs(t, err, new(mb.PartialMetricsError), "a failure next to a successful query must be reported as partial")
+
+		// Second fetch: res-2 is not due (PT5M time grain), so no query succeeds.
+		err = fetch(m, newFetchReporter())
+		require.Error(t, err)
+		assert.NotErrorAs(t, err, new(mb.PartialMetricsError), "a failure next to a skipped resource must not be reported as partial")
+		assert.Contains(t, err.Error(), "401 Unauthorized")
+		service.AssertExpectations(t)
+	})
+
+	t.Run("success then failure for the same resource returns a partial metrics error", func(t *testing.T) {
+		service := &MockService{}
+		service.On("GetMetricValues", "res-1", "Microsoft.Test/ok", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+			Return([]armmonitor.Metric{}, "PT5M", nil)
+		service.On("GetMetricValues", "res-1", "Microsoft.Test/failing", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+			Return([]armmonitor.Metric{}, "", errors.New("500 Internal Server Error"))
+		m := fetchTestMetricSetWithNamespaces(t, service, []string{"Microsoft.Test/ok", "Microsoft.Test/failing"}, "res-1")
+
+		err := fetch(m, newFetchReporter())
+
+		require.Error(t, err)
+		assert.ErrorAs(t, err, new(mb.PartialMetricsError), "a resource with one successful query must be reported as partial")
+		assert.Contains(t, err.Error(), "1 of 1 resources")
+		assert.Contains(t, err.Error(), "500 Internal Server Error")
 	})
 
 	t.Run("no failures returns no error", func(t *testing.T) {

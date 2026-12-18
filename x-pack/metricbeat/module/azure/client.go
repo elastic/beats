@@ -141,11 +141,13 @@ func (client *Client) InitResources(fn mapResourceMetrics) error {
 	return nil
 }
 
-// GetMetricValues returns the metric values for the given cloud resources.
-// It returns an error when a call to the Azure API fails; the metric values
-// collected before the failure are still returned.
-func (client *Client) GetMetricValues(referenceTime time.Time, metrics []Metric, reporter mb.ReporterV2) ([]Metric, error) {
+// GetMetricValues returns the metric values for the given cloud resources and
+// the number of Azure API queries that succeeded. Metrics skipped because they
+// are not due for collection add no query. It returns an error when a query
+// fails; the metric values collected before the failure are still returned.
+func (client *Client) GetMetricValues(referenceTime time.Time, metrics []Metric, reporter mb.ReporterV2) ([]Metric, int, error) {
 	var result []Metric
+	var succeeded int
 
 	for _, metric := range metrics {
 		startTime, endTime := calculateTimespan(referenceTime, metric.TimeGrain, client.Config)
@@ -200,8 +202,9 @@ func (client *Client) GetMetricValues(referenceTime time.Time, metrics []Metric,
 			reporter.Error(err)
 
 			// Skip the remaining metrics of this resource.
-			return result, err
+			return result, succeeded, err
 		}
+		succeeded++
 
 		// Update the metric registry with the latest timestamp and
 		// time grain for each metric.
@@ -239,7 +242,7 @@ func (client *Client) GetMetricValues(referenceTime time.Time, metrics []Metric,
 		}
 	}
 
-	return result, nil
+	return result, succeeded, nil
 }
 
 // CreateMetric function will create a client metric based on the resource and metrics configured

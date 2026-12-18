@@ -183,9 +183,13 @@ func fetch(m *MetricSet, report mb.ReporterV2) error {
 		return err
 	}
 
-	if len(m.Client.ResourceConfigurations.Metrics) == 0 {
+	if len(m.Client.Resources) == 0 {
 		// Return an error so the metricset health reflects that nothing
 		// can be collected with the current configuration.
+		//
+		// We check the discovered resources, not the metric definitions:
+		// with `ignore_unsupported: true` the mapper can skip every metric
+		// of a resource that was found, which is not a failure.
 		return fmt.Errorf("no resources were found based on all the configurations options entered")
 	}
 
@@ -195,11 +199,12 @@ func fetch(m *MetricSet, report mb.ReporterV2) error {
 	// metric values for each cloud resource in one API call.
 	metricsByResourceId := groupMetricsDefinitionsByResourceId(m.Client.ResourceConfigurations.Metrics)
 
-	var failed int
+	var failed, succeededQueries int
 	var firstErr error
 	for _, metricsDefinition := range metricsByResourceId {
 		// Fetch metric values for each resource.
-		metricValues, err := m.Client.GetMetricValues(referenceTime, metricsDefinition, report)
+		metricValues, succeeded, err := m.Client.GetMetricValues(referenceTime, metricsDefinition, report)
+		succeededQueries += succeeded
 		if err != nil {
 			// The error is already logged and reported per resource.
 			failed++
@@ -214,18 +219,19 @@ func fetch(m *MetricSet, report mb.ReporterV2) error {
 		}
 	}
 
-	return metricValuesError(failed, len(metricsByResourceId), firstErr)
+	return metricValuesError(failed, len(metricsByResourceId), succeededQueries, firstErr)
 }
 
 // metricValuesError summarizes the failed metric value calls of one fetch, so the
-// metricset health reflects them: degraded when every resource failed, running
-// with a message when only some did.
-func metricValuesError(failed, total int, firstErr error) error {
+// metricset health reflects them: degraded when no query succeeded, running
+// with a message when some queries succeeded and others failed. Queries skipped
+// because their metrics were not due count as neither.
+func metricValuesError(failed, total, succeededQueries int, firstErr error) error {
 	if failed == 0 {
 		return nil
 	}
 	err := fmt.Errorf("failed to collect metric values for %d of %d resources, first error: %w", failed, total, firstErr)
-	if failed < total {
+	if succeededQueries > 0 {
 		return mb.PartialMetricsError{Err: err}
 	}
 	return err
