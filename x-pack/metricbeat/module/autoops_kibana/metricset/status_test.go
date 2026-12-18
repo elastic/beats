@@ -7,6 +7,7 @@
 package metricset
 
 import (
+	"errors"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -15,6 +16,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/pmetric"
+
+	s "github.com/elastic/beats/v7/libbeat/common/schema"
 )
 
 func TestStatusPoint(t *testing.T) {
@@ -46,6 +49,25 @@ func TestStatusPoint(t *testing.T) {
 					Value: int64(1),
 				}},
 			}}, decodeMetrics(sm))
+		})
+	}
+}
+
+func TestApplyReason(t *testing.T) {
+	missing := s.NewKeyNotFoundError("process.uptime_ms")
+	unreadable := s.NewWrongFormatError("status.overall", "unknown status level fine")
+
+	for _, tc := range []struct {
+		name string
+		err  error
+		want Reason
+	}{
+		{"missing key", missing, ReasonMissingCoreKey},
+		{"unreadable value", unreadable, ReasonDecodeError},
+		{"both, joined as Apply does", errors.Join(unreadable, missing), ReasonMissingCoreKey},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, ApplyReason(tc.err))
 		})
 	}
 }
