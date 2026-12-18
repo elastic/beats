@@ -236,7 +236,7 @@ func TestMaskerURL(t *testing.T) {
 			if err != nil {
 				t.Fatalf("failed to parse test URL: %v", err)
 			}
-			original, query := maskURL(u)
+			original, query := newMasker(nil).url(u)
 			if test.wantOriginal != "" && original != test.wantOriginal {
 				t.Errorf("unexpected original URL: got:%q want:%q", original, test.wantOriginal)
 			}
@@ -483,9 +483,9 @@ var maskBodyTests = []struct {
 func TestMaskBody(t *testing.T) {
 	for _, test := range maskBodyTests {
 		t.Run(test.name, func(t *testing.T) {
-			got := string(maskBody(test.contentType, []byte(test.body)))
+			got := string(newMasker(nil).body(test.contentType, []byte(test.body)))
 			if got != test.want {
-				t.Errorf("maskBody(%q, %q) = %q; want %q", test.contentType, test.body, got, test.want)
+				t.Errorf("body(%q, %q) = %q; want %q", test.contentType, test.body, got, test.want)
 			}
 		})
 	}
@@ -772,4 +772,312 @@ func TestNormalised(t *testing.T) {
 			t.Errorf("normalised(%q) = %q; want %q", test.in, got, test.want)
 		}
 	}
+}
+
+// A secret that, as written, differs from its URL query escaping.
+const (
+	plainSecret   = "FAKE-CRED-value-1234" //nolint:gosec // fake credential in a test
+	escapedSecret = "FAKE cred+value"      //nolint:gosec // fake credential in a test
+	queryEscaped  = "FAKE+cred%2Bvalue"    //nolint:gosec // fake credential in a test
+	shortSecret   = "short"
+)
+
+var maskBodySecretsTests = []struct {
+	name        string
+	secrets     []string
+	contentType string
+	body        string
+	want        string
+}{
+	{
+		name:        "json_unlisted_field",
+		secrets:     []string{plainSecret},
+		contentType: jsonType,
+		body:        `{"note":"see ` + plainSecret + ` here"}`,
+		want:        `{"note":"REDACTED"}`,
+	},
+	{
+		name:        "json_listed_field",
+		secrets:     []string{plainSecret},
+		contentType: jsonType,
+		body:        `{"password":"` + plainSecret + `"}`,
+		want:        `{"password":"REDACTED"}`,
+	},
+	{
+		name:        "form_unlisted_field",
+		secrets:     []string{plainSecret},
+		contentType: formType,
+		body:        "note=" + plainSecret + "&a=b",
+		want:        "a=b&note=REDACTED",
+	},
+	{
+		name:        "plain_text",
+		secrets:     []string{plainSecret},
+		contentType: "text/plain",
+		body:        "error for " + plainSecret,
+		want:        "error REDACTED",
+	},
+	{
+		name:        "plain_text_url_escaped",
+		secrets:     []string{escapedSecret},
+		contentType: "text/plain",
+		body:        "x=" + queryEscaped,
+		want:        "REDACTED",
+	},
+	{
+		name:        "unparseable_json_secret_only",
+		secrets:     []string{plainSecret},
+		contentType: jsonType,
+		body:        `{"note":"` + plainSecret + `"`,
+		want:        `{"REDACTED"`,
+	},
+	{
+		name:        "unparseable_json_listed_name_and_secret",
+		secrets:     []string{plainSecret},
+		contentType: jsonType,
+		body:        `{"access_token":"` + plainSecret + `"`,
+		want:        unparsedBody,
+	},
+	{
+		name:        "json_bare_string_body",
+		secrets:     []string{plainSecret},
+		contentType: jsonType,
+		body:        `"` + plainSecret + `"`,
+		want:        `"REDACTED"`,
+	},
+	{
+		name:        "json_secret_as_key",
+		secrets:     []string{plainSecret},
+		contentType: jsonType,
+		body:        `{"` + plainSecret + `":"x"}`,
+		want:        `{"REDACTED"}`,
+	},
+	{
+		name:        "form_secret_as_key",
+		secrets:     []string{plainSecret},
+		contentType: formType,
+		body:        plainSecret + "=x",
+		want:        "REDACTED",
+	},
+	{
+		name:        "json_escaped_secret",
+		secrets:     []string{`p&ss<word>"x\y`},
+		contentType: jsonType,
+		body:        `{"note":"p\u0026ss\u003cword\u003e\"x\\y"}`,
+		want:        `{"note":"REDACTED"}`,
+	},
+	{
+		// Four characters are eight bytes, which is not enough characters.
+		name:        "multibyte_secret_counts_characters",
+		secrets:     []string{"éééé"},
+		contentType: "text/plain",
+		body:        "éééé",
+		want:        "éééé",
+	},
+	{
+		// Text that looks like a form is a form only if it names a
+		// credential field, so a secret in it is masked as text.
+		name:        "plain_text_form_with_secret",
+		secrets:     []string{plainSecret},
+		contentType: "text/plain",
+		body:        "note=" + plainSecret + "&a=b",
+		want:        "REDACTED=b",
+	},
+	{
+		name:        "plain_text_form_with_listed_field_and_secret",
+		secrets:     []string{plainSecret},
+		contentType: "text/plain",
+		body:        "access_token=abc123&note=" + plainSecret,
+		want:        "access_token=REDACTED&REDACTED",
+	},
+	{
+		// Prose that contains an equals sign is not written again as a form.
+		name:        "plain_text_prose_with_equals_and_secret",
+		secrets:     []string{plainSecret},
+		contentType: "text/plain",
+		body:        "Login failed for user=bob, wrong value " + plainSecret + " given today.",
+		want:        "Login failed for user=bob, wrong REDACTED today.",
+	},
+	{
+		// Plain text that is not a form is searched as text.
+		name:        "plain_text_that_is_not_a_form_with_secret",
+		secrets:     []string{plainSecret},
+		contentType: "text/plain",
+		body:        "note=" + plainSecret + ";x=1",
+		want:        "REDACTED=1",
+	},
+	{
+		name:        "short_secret_ignored",
+		secrets:     []string{shortSecret},
+		contentType: "text/plain",
+		body:        "a " + shortSecret + " body",
+		want:        "a " + shortSecret + " body",
+	},
+	{
+		name:        "secret_that_is_a_prefix_of_another",
+		secrets:     []string{plainSecret, plainSecret + "-extended"},
+		contentType: "text/plain",
+		body:        plainSecret + "-extended and " + plainSecret,
+		want:        "REDACTED",
+	},
+}
+
+func TestMaskerBodySecrets(t *testing.T) {
+	for _, test := range maskBodySecretsTests {
+		t.Run(test.name, func(t *testing.T) {
+			got := string(secretMasker(test.secrets...).body(test.contentType, []byte(test.body)))
+			if got != test.want {
+				t.Errorf("body(%q, %q) = %q; want %q", test.contentType, test.body, got, test.want)
+			}
+		})
+	}
+}
+
+func TestMaskerSecretsInHeadersAndURLs(t *testing.T) {
+	m := secretMasker(plainSecret)
+
+	h := m.header(http.Header{
+		"X-Custom": {"prefix-" + plainSecret + "-suffix"},
+		"Accept":   {"*/*"},
+	})
+	want := http.Header{"X-Custom": {"REDACTED"}, "Accept": {"*/*"}}
+	if !cmp.Equal(want, h) {
+		t.Errorf("unexpected header:\n--- want:\n+++ got:\n%s", cmp.Diff(want, h))
+	}
+
+	// A secret in a URL-valued header is masked as well, whether it is in
+	// the query or elsewhere in the URL.
+	loc := m.header(http.Header{"Location": {"https://example.com/" + plainSecret + "/next?note=" + plainSecret + "&limit=5"}})
+	wantLoc := http.Header{"Location": {"https://example.REDACTED?limit=5&note=REDACTED"}}
+	if !cmp.Equal(wantLoc, loc) {
+		t.Errorf("unexpected Location header:\n--- want:\n+++ got:\n%s", cmp.Diff(wantLoc, loc))
+	}
+
+	u, err := url.Parse("https://example.com/" + plainSecret + "/path?note=" + plainSecret + "&limit=5")
+	if err != nil {
+		t.Fatalf("failed to parse test URL: %v", err)
+	}
+	original, query := m.url(u)
+	if wantOriginal := "https://example.REDACTED?limit=5&note=REDACTED"; original != wantOriginal {
+		t.Errorf("unexpected original URL: got:%q want:%q", original, wantOriginal)
+	}
+	if wantQuery := "limit=5&note=REDACTED"; query != wantQuery {
+		t.Errorf("unexpected query: got:%q want:%q", query, wantQuery)
+	}
+
+	// A secret with a slash and a space is escaped in a path as the URL
+	// writes it, which differs from the escaping of a path segment.
+	slashed := secretMasker("FAKE/cred value1")
+	u, err = url.Parse("https://example.com/api/FAKE/cred%20value1/x")
+	if err != nil {
+		t.Fatalf("failed to parse test URL: %v", err)
+	}
+	original, _ = slashed.url(u)
+	if wantOriginal := "https://example.com/REDACTED"; original != wantOriginal {
+		t.Errorf("unexpected original URL for a path with a slash: got:%q want:%q", original, wantOriginal)
+	}
+
+	// A secret with a space is escaped differently in a path and in a query.
+	spaced := secretMasker(escapedSecret)
+	u, err = url.Parse("https://example.com/" + url.PathEscape(escapedSecret) + "/path")
+	if err != nil {
+		t.Fatalf("failed to parse test URL: %v", err)
+	}
+	original, _ = spaced.url(u)
+	if wantOriginal := "https://example.REDACTED"; original != wantOriginal {
+		t.Errorf("unexpected original URL for a path-escaped secret: got:%q want:%q", original, wantOriginal)
+	}
+}
+
+func TestLoggingRoundTripperSetSecrets(t *testing.T) {
+	next := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return response(http.StatusBadRequest, jsonType, `{"error":"bad value `+plainSecret+`"}`, nil), nil
+	})
+	rt, buf := newTestTracer(t, 1<<20, next)
+	rt.SetSecrets(plainSecret, shortSecret)
+
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://example.com/api/"+plainSecret+"?note="+plainSecret, nil)
+	req.Header.Set("User-Agent", "agent "+plainSecret)
+	req.Header.Set("X-Custom", plainSecret)
+	resp, err := rt.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("unexpected error from RoundTrip: %v", err)
+	}
+	defer resp.Body.Close()
+
+	out := buf.String()
+	if strings.Contains(out, plainSecret) {
+		t.Errorf("trace must not contain the secret:\n%s", out)
+	}
+	for _, s := range []string{"bad REDACTED", "note=REDACTED", `"user_agent.original":"REDACTED"`, `"url.path":"/REDACTED"`} {
+		if !strings.Contains(out, s) {
+			t.Errorf("trace must contain %q:\n%s", s, out)
+		}
+	}
+}
+
+var secretSetMaskTests = []struct {
+	name   string
+	secret string
+	text   string
+	want   string
+}{
+	{name: "whole_text", secret: "hunter2hunter", text: "hunter2hunter", want: "REDACTED"},
+	{name: "no_match", secret: "hunter2hunter", text: "nothing to see", want: "nothing to see"},
+	{name: "neighbours_taken", secret: "hunter2hunter", text: "a b c hunter2hunter d e f", want: "a b REDACTED e f"},
+	{name: "start_of_text", secret: "hunter2hunter", text: "hunter2hunter then more", want: "REDACTED more"},
+	{name: "end_of_text", secret: "hunter2hunter", text: "more then hunter2hunter", want: "more REDACTED"},
+	{name: "bearer_prefix", secret: "hunter2hunter", text: "Bearer hunter2hunter", want: "REDACTED"},
+	{
+		// The rest of a word that contains the secret goes with it, so the
+		// text does not show that the secret is a prefix of a longer word.
+		name:   "containing_word",
+		secret: "password",
+		text:   "this passwordless login is fine",
+		want:   "REDACTED is fine",
+	},
+	{name: "two_matches_merge", secret: "hunter2hunter", text: "x hunter2hunter y hunter2hunter z", want: "REDACTED"},
+	{name: "two_matches_apart", secret: "hunter2hunter", text: "a b hunter2hunter c d e f g hunter2hunter h i", want: "a REDACTED d e f REDACTED i"},
+	{name: "multibyte_words", secret: "hunter2hunter", text: "é ü hunter2hunter ö ñ", want: "é REDACTED ñ"},
+	{name: "punctuation_kept", secret: "hunter2hunter", text: "a, (hunter2hunter); b", want: "REDACTED"},
+	{name: "url", secret: "hunter2hunter", text: "https://example.com/hunter2hunter/path?limit=5", want: "https://example.REDACTED?limit=5"},
+}
+
+func TestSecretSetMask(t *testing.T) {
+	for _, test := range secretSetMaskTests {
+		t.Run(test.name, func(t *testing.T) {
+			got := newSecretSet([]string{test.secret}).mask(test.text)
+			if got != test.want {
+				t.Errorf("mask(%q) = %q; want %q", test.text, got, test.want)
+			}
+		})
+	}
+}
+
+func TestMaskerSecretsInQueryNamesAndLinks(t *testing.T) {
+	m := secretMasker(plainSecret)
+
+	// A secret that is a query parameter name is masked in the query as well
+	// as in the URL.
+	u, err := url.Parse("https://example.com/api?" + plainSecret + "=1&limit=5")
+	if err != nil {
+		t.Fatalf("failed to parse test URL: %v", err)
+	}
+	original, query := m.url(u)
+	if strings.Contains(original, plainSecret) || strings.Contains(query, plainSecret) {
+		t.Errorf("url(%v) = %q, %q; want neither to contain the secret", u, original, query)
+	}
+
+	// A secret in one link of a Link header is masked when another link has a
+	// credential masked by name.
+	h := m.header(http.Header{"Link": {`<https://a.example/x?access_token=abc>; rel="first", <https://a.example/` + plainSecret + `/y>; rel="next"`}})
+	if got := h.Get("Link"); strings.Contains(got, plainSecret) || strings.Contains(got, "access_token=abc") {
+		t.Errorf("Link header = %q; want the secret and the named token masked", got)
+	}
+}
+
+func secretMasker(secrets ...string) masker {
+	m := newMasker(nil)
+	m.secrets = newSecretSet(secrets)
+	return m
 }
