@@ -21,6 +21,11 @@
 #                 status.unauthorized.<v>.json  GET /api/status, when Kibana answers 401        (8.x)
 #                 status.redacted.<v>.json      GET /api/status, when Kibana answers 200        (9.x)
 #   degraded      status.degraded.<v>.json      GET /api/status with Elasticsearch stopped      HTTP 503
+#   alerting      the endpoints of the ENDPOINTS table below, each from the first version that serves it:
+#                 <name>.healthy.<v>.json       the path of the table                           HTTP 200
+#                 <name>.unauthorized.<v>.json  the same with a wrong password                  HTTP 401
+#                 It is a state of its own, so that adding endpoints to a version that is already
+#                 captured does not overwrite its status and stats files.
 #
 # A fixture is the response body byte for byte: nothing is edited, redacted or
 # reformatted. A state that does not answer with its expected HTTP status
@@ -39,6 +44,15 @@ KIBANA=$PREFIX-kibana
 ES_PORT=19200
 KIBANA_PORT=15601
 SETTLE_SECONDS=15
+
+# The endpoints of the `alerting` state: <name in the file names> <path> <first Kibana version that serves it>.
+ENDPOINTS=(
+  "alerting_health /api/alerting/_health 8.0.0"
+  "node_rules /api/monitoring_collection/node_rules 8.3.0"
+  "node_actions /api/monitoring_collection/node_actions 8.3.0"
+  "cluster_rules /api/monitoring_collection/cluster_rules 8.3.0"
+  "cluster_actions /api/monitoring_collection/cluster_actions 8.3.0"
+)
 
 OUT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 WORK=$(mktemp -d)
@@ -170,6 +184,22 @@ check_version() {
   [ "$(jq -r "$2" "$OUT_DIR/$1")" = "$VERSION" ] || die "$1 reports Kibana $(jq -r "$2" "$OUT_DIR/$1"), expected $VERSION"
 }
 
+# version_at_least <x.y.z>: whether the Kibana version being captured is that version or later.
+version_at_least() {
+  [ "$(printf '%s\n%s\n' "$1" "$VERSION" | sort -V | head -n1)" = "$1" ]
+}
+
+# capture_endpoints <state> <expected-http-status> <user> <password>: stores the endpoints of the table that this Kibana version serves.
+capture_endpoints() {
+  local endpoint name path since
+  for endpoint in "${ENDPOINTS[@]}"; do
+    read -r name path since <<<"$endpoint"
+    version_at_least "$since" || continue
+    poll "$2" 60 "$3" "$4" "$path"
+    store "$name.$1.$VERSION.json" "$path"
+  done
+}
+
 capture_version() {
   VERSION=$1
   local states=",$2,"
@@ -196,6 +226,10 @@ capture_version() {
       *) die "GET /api/status with a wrong password answered HTTP $CODE, expected 401 or 200" ;;
     esac
   fi
+  if [[ $states == *,alerting,* ]]; then
+    capture_endpoints healthy 200 elastic "$ELASTIC_PASSWORD"
+    capture_endpoints unauthorized 401 elastic "$WRONG_PASSWORD"
+  fi
   if [[ $states == *,degraded,* ]]; then
     docker stop "$ES" >/dev/null
     poll 503 300 elastic "$ELASTIC_PASSWORD" /api/status
@@ -217,7 +251,7 @@ for arg in "$@"; do
   [[ ${arg%%:*} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "not a x.y.z version: ${arg%%:*}"
   if [[ $arg == *:* ]]; then
     for state in $(tr ',' ' ' <<<"${arg#*:}"); do
-      case $state in healthy | unauthorized | degraded) ;; *) die "unknown state: $state" ;; esac
+      case $state in healthy | unauthorized | degraded | alerting) ;; *) die "unknown state: $state" ;; esac
     done
   fi
 done

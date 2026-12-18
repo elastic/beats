@@ -15,7 +15,10 @@ host name and the random UUIDs of that Kibana and cluster.
 
 `<metricset|status>.<state>.<x.y.z>.json`, where `x.y.z` is the Kibana version that
 answered and there is exactly one per name. `status` is the identity request
-`GET /api/status`; `stats` is the `kibana_stats` request.
+`GET /api/status`; `stats` is the `kibana_stats` request; `alerting_health` is the
+`kibana_alerting_health` request, `node_rules` and `node_actions` are the two requests of
+`kibana_node_rules_actions`, and `cluster_rules` and `cluster_actions` the two of
+`kibana_cluster_rules_actions`.
 
 The body is the whole fixture: like the `autoops_es` fixtures, the file does not store
 the HTTP status. The test server answers with the status given in the table below for
@@ -41,6 +44,10 @@ compared with a lower-privileged user. The state is how the response was provoke
 | `status.unauthorized.<v>.json` | `GET /api/status` | 401 | a wrong password (8.x only, see below) |
 | `status.redacted.<v>.json` | `GET /api/status` | 200 | a wrong password (9.x only, see below) |
 | `status.degraded.<v>.json` | `GET /api/status` | 503 | the Elasticsearch container stopped, valid credentials, polled until the answer was 503 |
+| `alerting_health.healthy.<v>.json` | `GET /api/alerting/_health` | 200 | Kibana reported available, then 15 s of settling; no rules defined |
+| `node_rules.healthy.<v>.json`, `node_actions.healthy.<v>.json` | `GET /api/monitoring_collection/node_rules`, `/node_actions` | 200 | same, from 8.3; every counter is 0 |
+| `cluster_rules.healthy.<v>.json`, `cluster_actions.healthy.<v>.json` | `GET /api/monitoring_collection/cluster_rules`, `/cluster_actions` | 200 | same, from 8.3; no overdue task, so count and both delays are 0 |
+| `<endpoint>.unauthorized.<v>.json` | each of the five endpoints above | 401 | a wrong password |
 
 | Kibana and Elasticsearch | files | captured (UTC) | command |
 |---|---|---|---|
@@ -52,9 +59,16 @@ compared with a lower-privileged user. The state is how the response was provoke
 | 9.6.0 | `status.healthy`, `stats.healthy`, `stats.unauthorized`, `status.redacted` | 07:36:39 | `./capture.sh 9.6.0:healthy,unauthorized,degraded` |
 | 9.6.0 | `status.degraded` | 07:37:19 | same |
 | 8.8.2 | `status.healthy`, `stats.healthy` | 08:13:45 | `./capture.sh 8.8.2:healthy` |
+| 8.0.1 | `alerting_health.healthy`, `alerting_health.unauthorized` | 08:51:18 | `./capture.sh 8.0.1:alerting` |
+| 8.3.3 | the five `.healthy` and five `.unauthorized` files of the alerting state | 08:52:36 | `./capture.sh 8.3.3:alerting` |
+| 8.7.1 | same | 08:53:15 | `./capture.sh 8.7.1:alerting` |
+| 9.6.0 | same | 08:54:00 | `./capture.sh 9.6.0:alerting` |
 
 8.0.1 and 8.7.1 are the last patch of their minor. 9.6.0 was the newest 9.x release
-when the files were captured.
+when the files were captured. The `alerting` captures ran in containers of their own, so they
+are not from the same moment as the `status` and `stats` files of the version. 8.0.1 has only the alerting health files: the
+`monitoring_collection` endpoints are asked for from 8.3, the floor of their metricsets, and were
+not requested on 8.0.1.
 
 ## What the states look like
 
@@ -68,6 +82,19 @@ when the files were captured.
   Unavailable","message":"License is not available."}`, on 9.6.0
   `{"status":{"overall":{"level":"critical"}}}` (it took about 40 s after the stop
   before 9.6.0 answered 503).
+
+- **Alerting health.** The 200 answer has `is_sufficiently_secure`,
+  `has_permanent_encryption_key` and `alerting_framework_health` with `decryption_health`,
+  `execution_health` and `read_health`, each `{status, timestamp}`. Kibana 8.0.1, 8.3.3 and
+  8.7.1 send the same object a second time under the misspelled key `alerting_framework_heath`,
+  with a `_deprecated` note; 9.6.0 sends only the correct key.
+- **Monitoring collection.** Each answer holds the metric under the name of the type
+  (`node_rules`: `failures`, `executions`, `timeouts`; `cluster_rules`: `overdue.count` and
+  `overdue.delay.p50`, `.p99`) next to `cluster_uuid` and `kibana`. They are served with no
+  setting on 8.3.3, 8.7.1 and 9.6.0. The captures hold zeros: no rule ran and nothing was
+  overdue, so the unit of the delay is not in them (Kibana's source computes it in
+  milliseconds).
+- **Wrong credentials** answer 401 on all five endpoints, on every captured version.
 
 ## Where a field first appears
 
@@ -90,21 +117,25 @@ absent from 8.0.1 and present from 8.7.1.
   (healthy only) and one 9.x; add versions with `capture.sh`.
 - **`/api/stats` with Elasticsearch stopped.** Not stored.
 - **Non-JSON answers**, such as the plain text above. The script stores JSON only.
-- **The other endpoints** (alerting health, monitoring_collection, Task Manager), the
-  UI and background-tasks processes of a multi-process Kibana and the redacted Task
-  Manager metrics. Later changes add them.
+- **`monitoring_collection` on 8.0.1.** Not requested: the metricsets that read it start at
+  8.3.
+- **Non-zero rule, action and overdue values.** Every capture is from a Kibana with no rules.
+- **The Task Manager endpoints**, the UI and background-tasks processes of a multi-process
+  Kibana and the redacted Task Manager metrics. Later changes add them.
 
 ## Adding or refreshing a capture
 
 Needs `docker`, `curl`, `jq` and `openssl`. From this directory:
 
 ```
-./capture.sh 9.6.0:healthy,unauthorized,degraded
+./capture.sh 9.6.0:healthy,unauthorized,degraded,alerting
 ```
 
 `capture.sh` starts an Elasticsearch and a Kibana container of the version, with names
 starting `kibana-ech-e0-` on a network of its own and the ports 127.0.0.1:19200 and
 127.0.0.1:15601, writes the files next to itself and removes what it started. The
-state list defaults to `healthy,degraded`. The passwords and keys are random for each
+state list defaults to `healthy,degraded`. The `alerting` state stores the endpoints of the
+`ENDPOINTS` table of the script, each from the first version that serves it, and is a state
+of its own so that it can be run on a version whose other files already exist. The passwords and keys are random for each
 run and never written down. A state that does not answer with its expected HTTP status
 fails the run and writes no file for it. Add the new lines to the tables above.
