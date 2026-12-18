@@ -1,0 +1,350 @@
+// Copyright Elasticsearch B.V. and/or licensed to Elasticsearch B.V. under one
+// or more contributor license agreements. Licensed under the Elastic License;
+// you may not use this file except in compliance with the Elastic License.
+
+package awss3
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
+	"github.com/elastic/beats/v7/libbeat/beat"
+	"github.com/elastic/beats/v7/libbeat/management/status"
+	"github.com/elastic/beats/v7/libbeat/outputs"
+	"github.com/elastic/beats/v7/libbeat/publisher"
+	"github.com/elastic/beats/v7/libbeat/publisher/pipeline"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/monitoring"
+	"github.com/elastic/beats/v7/x-pack/libbeat/jobruntime"
+	"github.com/elastic/beats/v7/x-pack/libbeat/schedule"
+)
+
+// These tests run the aws-s3 V2 SQS input as bounded jobs with
+// jobruntime.Run, against an in-memory queue and bucket and a libbeat
+// publisher pipeline, as a Beat would supply it.
+
+const testQueueURL = "https://sqs.us-east-1.amazonaws.com/123456789012/test-queue"
+
+// memoryQueue is an SQS queue. A received message is in flight until it is
+// deleted, or made visible again by a visibility change to zero.
+type memoryQueue struct {
+	mu         sync.Mutex
+	visible    []types.Message
+	inFlight   map[string]types.Message
+	deleted    []string
+	receives   int
+	receiveErr error
+	// onReceive, if set, runs before each receive returns.
+	onReceive func()
+}
+
+var _ sqsAPI = (*memoryQueue)(nil)
+
+func newMemoryQueue(msgs ...types.Message) *memoryQueue {
+	return &memoryQueue{visible: msgs, inFlight: map[string]types.Message{}}
+}
+
+func (q *memoryQueue) ReceiveMessage(_ context.Context, maxMessages int) ([]types.Message, error) {
+	if q.onReceive != nil {
+		q.onReceive()
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.receives++
+	if q.receiveErr != nil {
+		return nil, q.receiveErr
+	}
+	n := min(maxMessages, len(q.visible))
+	msgs := slices.Clone(q.visible[:n])
+	q.visible = q.visible[n:]
+	for _, m := range msgs {
+		q.inFlight[*m.MessageId] = m
+	}
+	return msgs, nil
+}
+
+func (q *memoryQueue) DeleteMessage(_ context.Context, msg *types.Message) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	delete(q.inFlight, *msg.MessageId)
+	q.deleted = append(q.deleted, *msg.MessageId)
+	return nil
+}
+
+func (q *memoryQueue) ChangeMessageVisibility(_ context.Context, msg *types.Message, timeout time.Duration) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if m, ok := q.inFlight[*msg.MessageId]; ok && timeout == 0 {
+		delete(q.inFlight, *msg.MessageId)
+		q.visible = append(q.visible, m)
+	}
+	return nil
+}
+
+func (q *memoryQueue) GetQueueAttributes(context.Context, []types.QueueAttributeName) (map[string]string, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return map[string]string{string(sqsApproximateNumberOfMessages): strconv.Itoa(len(q.visible))}, nil
+}
+
+func (q *memoryQueue) deletedCount() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.deleted)
+}
+
+// memoryBucket is an S3 bucket of text objects, by key.
+type memoryBucket map[string]string
+
+var _ s3API = memoryBucket(nil)
+
+func (b memoryBucket) GetObject(_ context.Context, _, _, key string) (*s3.GetObjectOutput, error) {
+	body, ok := b[key]
+	if !ok {
+		return nil, fmt.Errorf("no object %q", key)
+	}
+	return newS3GetObjectResponse(key, []byte(body), "text/plain"), nil
+}
+
+func (memoryBucket) CopyObject(context.Context, string, string, string, string, string) (*s3.CopyObjectOutput, error) {
+	return nil, nil
+}
+
+func (memoryBucket) DeleteObject(context.Context, string, string, string) (*s3.DeleteObjectOutput, error) {
+	return nil, nil
+}
+
+func (memoryBucket) ListObjectsPaginator(string, string, string) s3Pager { return nil }
+
+// testObjects returns n objects of two lines each, and an SQS message
+// notifying each.
+func testObjects(t *testing.T, n int) (memoryBucket, []types.Message) {
+	t.Helper()
+	bucket := memoryBucket{}
+	msgs := make([]types.Message, n)
+	for i := range n {
+		key := fmt.Sprintf("object-%d.log", i)
+		bucket[key] = fmt.Sprintf("%s line 1\n%s line 2\n", key, key)
+		msg, err := newSQSMessage(newS3Event(key))
+		require.NoError(t, err)
+		msgs[i] = msg
+	}
+	return bucket, msgs
+}
+
+// recordingOutput acknowledges every batch and records its events.
+type recordingOutput struct {
+	mu     sync.Mutex
+	events []beat.Event
+}
+
+func (o *recordingOutput) Publish(_ context.Context, b publisher.Batch) error {
+	o.mu.Lock()
+	for _, e := range b.Events() {
+		o.events = append(o.events, e.Content)
+	}
+	o.mu.Unlock()
+	b.ACK()
+	return nil
+}
+
+func (o *recordingOutput) Close() error   { return nil }
+func (o *recordingOutput) String() string { return "recording" }
+
+// messages returns the message field of every event received, sorted.
+func (o *recordingOutput) messages() []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	out := make([]string, 0, len(o.events))
+	for _, e := range o.events {
+		msg, _ := e.Fields.GetValue("message")
+		s, _ := msg.(string)
+		out = append(out, s)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func (o *recordingOutput) fields() []mapstr.M {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	out := make([]mapstr.M, 0, len(o.events))
+	for _, e := range o.events {
+		out = append(out, e.Fields)
+	}
+	slices.SortFunc(out, func(a, b mapstr.M) int { return strings.Compare(a.String(), b.String()) })
+	return out
+}
+
+func newHostPipeline(t *testing.T, out outputs.Client) beat.PipelineConnector {
+	t.Helper()
+	queue := conf.Namespace{}
+	require.NoError(t, queue.Unpack(conf.MustNewConfigFrom(map[string]any{
+		"mem": map[string]any{"events": 64, "flush.min_events": 1, "flush.timeout": 0},
+	})))
+	p, err := pipeline.New(
+		beat.Info{Logger: logp.NewNopLogger()},
+		pipeline.Monitors{},
+		queue,
+		outputs.Group{Clients: []outputs.Client{out}, BatchSize: 10},
+		pipeline.Settings{},
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = p.Disconnect(ctx)
+	})
+	return p
+}
+
+func testSQSConfig() config {
+	cfg := defaultConfig()
+	cfg.QueueURL = testQueueURL
+	cfg.NumberOfWorkers = 2
+	return cfg
+}
+
+// sqsJob is the aws-s3 V2 SQS input as a job's component: built with the
+// job's scheduler, reporting its status to the job and publishing through the
+// job's pipeline. This is what a Filebeat adapter does for any input, short of
+// building the AWS clients from the input's config.
+func sqsJob(log *logp.Logger, queue sqsAPI, bucket s3API) jobruntime.Input {
+	return func(ctx context.Context, env jobruntime.Env) error {
+		return runSQSTestInput(ctx, log, env.Scheduler, env.Status, env.Pipeline, queue, bucket)
+	}
+}
+
+func runSQSTestInput(ctx context.Context, log *logp.Logger, scheduler schedule.Scheduler, reporter status.StatusReporter, pipeline beat.PipelineConnector, queue sqsAPI, bucket s3API) error {
+	in, err := newInputV2(testSQSConfig(), nil, nil, scheduler, log)
+	if err != nil {
+		return err
+	}
+	inputCtx := v2.Context{
+		Logger:          log,
+		ID:              "aws-s3-test",
+		Cancelation:     ctx,
+		MetricsRegistry: monitoring.NewRegistry(),
+	}.WithStatusReporter(reporter)
+	health := newSQSHealth(inputCtx, log.Named("health"))
+	return in.runSQSWithClients(ctx, log, health, queue, bucket, pipeline, inputCtx)
+}
+
+func linesOf(bucket memoryBucket) []string {
+	var lines []string
+	for _, body := range bucket {
+		lines = append(lines, strings.Split(strings.TrimSuffix(body, "\n"), "\n")...)
+	}
+	slices.Sort(lines)
+	return lines
+}
+
+func TestInputV2SQSAsJob(t *testing.T) {
+	t.Run("a job drains the queue and ends exhausted", func(t *testing.T) {
+		log := logptest.NewTestingLogger(t, "")
+		bucket, msgs := testObjects(t, 5)
+		queue := newMemoryQueue(msgs...)
+		out := &recordingOutput{}
+
+		rep := jobruntime.Run(t.Context(), jobruntime.Job{Pipeline: newHostPipeline(t, out), Budget: time.Minute}, sqsJob(log, queue, bucket))
+
+		require.NoError(t, rep.Err)
+		assert.True(t, rep.Complete())
+		assert.Equal(t, schedule.Exhausted, rep.Outcome)
+		assert.EqualValues(t, 10, rep.Published)
+		assert.EqualValues(t, 10, rep.Acked)
+		assert.Equal(t, linesOf(bucket), out.messages(), "every line of every object, once")
+		assert.Equal(t, status.Running, rep.Health.Status)
+		// The input deletes a message after its events are acknowledged,
+		// on a goroutine of its own, so a job can end before its deletes.
+		// The Filebeat adapter is to wait for them (elastic/ingest-dev#11027,
+		// B4).
+		assert.Eventually(t, func() bool { return queue.deletedCount() == 5 }, 5*time.Second, 10*time.Millisecond)
+	})
+
+	t.Run("a spent budget ends the job with more and the next job carries on", func(t *testing.T) {
+		log := logptest.NewTestingLogger(t, "")
+		bucket, msgs := testObjects(t, 6)
+		queue := newMemoryQueue(msgs...)
+		const budget = 50 * time.Millisecond
+		// The first receive outlasts the budget, so the job stops after
+		// handing on its messages.
+		var once sync.Once
+		queue.onReceive = func() { once.Do(func() { time.Sleep(2 * budget) }) }
+		out := &recordingOutput{}
+		host := newHostPipeline(t, out)
+
+		first := jobruntime.Run(t.Context(), jobruntime.Job{Pipeline: host, Budget: budget}, sqsJob(log, queue, bucket))
+		require.NoError(t, first.Err)
+		assert.True(t, first.Complete())
+		assert.Equal(t, schedule.More, first.Outcome)
+		assert.EqualValues(t, 4, first.Published, "one receive of number_of_workers messages")
+
+		second := jobruntime.Run(t.Context(), jobruntime.Job{Pipeline: host, Budget: time.Minute}, sqsJob(log, queue, bucket))
+		require.NoError(t, second.Err)
+		assert.True(t, second.Complete())
+		assert.Equal(t, schedule.Exhausted, second.Outcome)
+		assert.EqualValues(t, 8, second.Published)
+
+		assert.Equal(t, linesOf(bucket), out.messages(), "every line of every object, once, across the two jobs")
+	})
+
+	t.Run("a failed receive fails the job", func(t *testing.T) {
+		log := logptest.NewTestingLogger(t, "")
+		queue := newMemoryQueue()
+		queue.receiveErr = errors.New("connection reset")
+		out := &recordingOutput{}
+
+		rep := jobruntime.Run(t.Context(), jobruntime.Job{Pipeline: newHostPipeline(t, out), Budget: time.Minute}, sqsJob(log, queue, memoryBucket{}))
+
+		require.ErrorContains(t, rep.Err, "connection reset")
+		assert.False(t, rep.Complete())
+		assert.Zero(t, rep.Outcome)
+		assert.Equal(t, 1, queue.receives, "the job does not retry: the host schedules the next job")
+		// The input reports Degraded only after three consecutive failed
+		// receives, counted by one input instance. A job builds its input
+		// for one cycle, so its health stays Running
+		// (elastic/ingest-dev#11027, triage).
+		assert.Equal(t, status.Running, rep.Health.Status)
+	})
+
+	t.Run("a job publishes the same events as Filebeat's loop", func(t *testing.T) {
+		log := logptest.NewTestingLogger(t, "")
+		bucket, msgs := testObjects(t, 3)
+
+		jobOut := &recordingOutput{}
+		jobQueue := newMemoryQueue(msgs...)
+		rep := jobruntime.Run(t.Context(), jobruntime.Job{Pipeline: newHostPipeline(t, jobOut), Budget: time.Minute}, sqsJob(log, jobQueue, bucket))
+		require.True(t, rep.Complete(), "%v", rep.Err)
+
+		loopOut := &recordingOutput{}
+		loopQueue := newMemoryQueue(msgs...)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() {
+			done <- runSQSTestInput(ctx, log, schedule.Periodic, nil, newHostPipeline(t, loopOut), loopQueue, bucket)
+		}()
+		require.Eventually(t, func() bool { return loopQueue.deletedCount() == 3 }, 5*time.Second, 10*time.Millisecond)
+		cancel()
+		require.NoError(t, <-done)
+
+		require.Len(t, jobOut.fields(), 6)
+		assert.Equal(t, loopOut.fields(), jobOut.fields())
+	})
+}

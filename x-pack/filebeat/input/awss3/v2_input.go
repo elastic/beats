@@ -103,6 +103,11 @@ func (in *inputV2) runSQS(ctx context.Context, log *logp.Logger, awsCfg awssdk.C
 	}
 	s3API := newAWSs3API(s3.NewFromConfig(awsCfg, in.config.s3ConfigModifier), log)
 
+	return in.runSQSWithClients(ctx, log, health, sqsAPI, s3API, pipeline, inputCtx)
+}
+
+// runSQSWithClients runs the SQS input against the given SQS and S3 clients.
+func (in *inputV2) runSQSWithClients(ctx context.Context, log *logp.Logger, health *sqsHealth, sqsAPI sqsAPI, s3API s3API, pipeline beat.Pipeline, inputCtx v2.Context) error {
 	// Validate the pipeline (including processors) before starting the
 	// receive loop so config errors are reported without needing an SQS
 	// round-trip. On failure, block until cancelled so the DEGRADED status
