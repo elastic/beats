@@ -1,8 +1,10 @@
 - key: autoops_kibana
   title: "AutoOps Kibana"
   release: beta
+  version:
+    beta: 9.6.1
   description: >
-    AutoOps Kibana module
+    The AutoOps Kibana module collects metrics from Kibana for the Elastic AutoOps service.
   fields:
     - name: autoops_kibana
       type: group
@@ -14,5 +16,5 @@
           index: false
           doc_values: false
           description: >
-            One OTLP metrics export request, protobuf encoded and then base64 encoded, with
-            the metrics a metricset collected from a Kibana process, or the metric that says why it could not.
+            An OpenTelemetry Protocol (OTLP) metrics export request, encoded with Protocol Buffers and then base64.
+            It contains the metrics that a metricset collected from a Kibana instance or, if collection failed, a status metric that explains why.
