@@ -32,6 +32,22 @@ stack: beta 9.6.1
 
 Alerting framework health for a Kibana instance, reported in `autoops_kibana.otlp`.
 
+## kibana_cluster_rules_actions [_kibana_cluster_rules_actions]
+
+```{applies_to}
+stack: beta 9.6.1
+```
+
+Overdue rule and action tasks across all Kibana instances connected to the same Elasticsearch cluster, reported in `autoops_kibana.otlp`.
+
+## kibana_node_rules_actions [_kibana_node_rules_actions]
+
+```{applies_to}
+stack: beta 9.6.1
+```
+
+Rule and action runs on a Kibana instance, including failures and timeouts, reported in `autoops_kibana.otlp`.
+
 ## kibana_stats [_kibana_stats]
 
 ```{applies_to}
