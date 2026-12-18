@@ -1,0 +1,26 @@
+kind: known-issue
+
+summary: |
+  Windows symlinks differing only by case may be missed in case-sensitive folders.
+
+description: |
+  Windows folders are case-insensitive by default, so Filebeat compares
+  paths without checking letter case when a parent folder denies
+  attribute-read permissions. If a Windows NTFS folder has per-directory
+  case sensitivity enabled and contains a symlink or junction whose target
+  differs only by capitalization (for example, `logs` pointing to `LOGS`)
+  above a restricted folder, Filebeat treats the path as a regular path
+  rather than a symlink.
+
+impact: |
+  In that rare setup, Filestream and Log inputs may follow the symlink
+  even when `symlinks` is disabled, and `exclude_files` rules matching
+  only the target's capitalization may not apply.
+
+action: |
+  Avoid naming a symlink and its target with identical names differing
+  only by letter case in case-sensitive NTFS directories, or grant
+  attribute-read permissions on intermediate folders so Filebeat can
+  inspect links directly.
+
+component: filebeat
