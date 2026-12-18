@@ -39,20 +39,28 @@ type MonitorService struct {
 	metricNamespaceClient     *armmonitor.MetricNamespacesClient
 	resourceClient            *armresources.Client
 	queryResourceClientConfig queryResourceClientConfig
-	context                   context.Context
 	log                       *logp.Logger
+	clientOptions             policy.ClientOptions
 }
 
 const (
 	metricNameLimit        = 20
 	ApiVersion             = "2021-04-01"
 	BatchApiResourcesLimit = 50
+
+	// defaultTryTimeout bounds a single HTTP attempt to the Azure APIs. The Azure
+	// SDK sets no per-attempt timeout by default, so a stalled connection would
+	// block the fetch, and every later fetch of the metricset, forever.
+	defaultTryTimeout = 60 * time.Second
 )
 
 // NewService instantiates the Azure monitoring service
 func NewService(config Config, logger *logp.Logger) (*MonitorService, error) {
 	clientOptions := policy.ClientOptions{
 		Cloud: BuildCloudConfig(config),
+		Retry: policy.RetryOptions{
+			TryTimeout: defaultTryTimeout,
+		},
 	}
 
 	if config.EnableBatchApi {
@@ -68,6 +76,12 @@ func NewService(config Config, logger *logp.Logger) (*MonitorService, error) {
 		return nil, fmt.Errorf("couldn't create client credentials: %w", err)
 	}
 
+	return newService(config, credential, clientOptions, logger)
+}
+
+// newService instantiates the Azure monitoring service with the given credential
+// and client options.
+func newService(config Config, credential azcore.TokenCredential, clientOptions policy.ClientOptions, logger *logp.Logger) (*MonitorService, error) {
 	metricsClient, err := armmonitor.NewMetricsClient(config.SubscriptionId, credential, &arm.ClientOptions{
 		ClientOptions: clientOptions,
 	})
@@ -110,15 +124,15 @@ func NewService(config Config, logger *logp.Logger) (*MonitorService, error) {
 		metricNamespaceClient:     metricNamespaceClient,
 		resourceClient:            resourceClient,
 		queryResourceClientConfig: queryResourceClientConfig,
-		context:                   context.Background(),
 		log:                       logger.Named("azure monitor service"),
+		clientOptions:             clientOptions,
 	}
 
 	return service, nil
 }
 
 // GetResourceDefinitions will retrieve the azure resources based on the options entered
-func (service MonitorService) GetResourceDefinitions(id []string, group []string, rType string, query string) ([]*armresources.GenericResourceExpanded, error) {
+func (service MonitorService) GetResourceDefinitions(ctx context.Context, id []string, group []string, rType string, query string) ([]*armresources.GenericResourceExpanded, error) {
 	var resourceQuery string
 	var resourceList []*armresources.GenericResourceExpanded
 
@@ -132,7 +146,7 @@ func (service MonitorService) GetResourceDefinitions(id []string, group []string
 			})
 
 			for pager.More() {
-				nextResult, err := pager.NextPage(service.context)
+				nextResult, err := pager.NextPage(ctx)
 				if err != nil {
 					return nil, err
 				}
@@ -168,7 +182,7 @@ func (service MonitorService) GetResourceDefinitions(id []string, group []string
 		Filter: &resourceQuery,
 	})
 	for pager.More() {
-		nextResult, err := pager.NextPage(service.context)
+		nextResult, err := pager.NextPage(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -182,8 +196,8 @@ func (service MonitorService) GetResourceDefinitions(id []string, group []string
 }
 
 // GetResourceDefinitionById will retrieve the azure resource based on the resource Id
-func (service MonitorService) GetResourceDefinitionById(id string) (armresources.GenericResource, error) {
-	resp, err := service.resourceClient.GetByID(service.context, id, ApiVersion, nil)
+func (service MonitorService) GetResourceDefinitionById(ctx context.Context, id string) (armresources.GenericResource, error) {
+	resp, err := service.resourceClient.GetByID(ctx, id, ApiVersion, nil)
 	if err != nil {
 		return armresources.GenericResource{}, err
 	}
@@ -192,13 +206,13 @@ func (service MonitorService) GetResourceDefinitionById(id string) (armresources
 }
 
 // GetMetricNamespaces will return all supported namespaces based on the resource id and namespace
-func (service *MonitorService) GetMetricNamespaces(resourceId string) (armmonitor.MetricNamespaceCollection, error) {
+func (service *MonitorService) GetMetricNamespaces(ctx context.Context, resourceId string) (armmonitor.MetricNamespaceCollection, error) {
 	pager := service.metricNamespaceClient.NewListPager(resourceId, nil)
 
 	metricNamespaceCollection := armmonitor.MetricNamespaceCollection{}
 
 	for pager.More() {
-		nextPage, err := pager.NextPage(service.context)
+		nextPage, err := pager.NextPage(ctx)
 		if err != nil {
 			return armmonitor.MetricNamespaceCollection{}, err
 		}
@@ -211,7 +225,7 @@ func (service *MonitorService) GetMetricNamespaces(resourceId string) (armmonito
 
 // sleepIfPossible will check for the error 429 in the azure response, and look for the retry after header.
 // If the header is present, then metricbeat will sleep for that duration, otherwise it will return an error.
-func (service *MonitorService) sleepIfPossible(err error, resourceId string, namespace string) error {
+func (service *MonitorService) sleepIfPossible(ctx context.Context, err error, resourceId string, namespace string) error {
 	errorMsg := "no metric definitions were found for resource " + resourceId + " and namespace " + namespace
 
 	var respError *azcore.ResponseError
@@ -237,7 +251,13 @@ func (service *MonitorService) sleepIfPossible(err error, resourceId string, nam
 	}
 
 	service.log.Infof("%s, metricbeat will try again after %s seconds", errorMsg, retryAfter)
-	time.Sleep(duration)
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
+		return fmt.Errorf("%s, stopped waiting to try again: %w", errorMsg, ctx.Err())
+	}
 	service.log.Infof("%s, metricbeat finished sleeping and will try again now", errorMsg)
 
 	return nil
@@ -245,7 +265,7 @@ func (service *MonitorService) sleepIfPossible(err error, resourceId string, nam
 
 // GetMetricDefinitionsWithRetry will return all supported metrics based on the resource id and namespace
 // It will check for an error when moving the pager to the next page, and retry if possible.
-func (service *MonitorService) GetMetricDefinitionsWithRetry(resourceId string, namespace string) (armmonitor.MetricDefinitionCollection, error) {
+func (service *MonitorService) GetMetricDefinitionsWithRetry(ctx context.Context, resourceId string, namespace string) (armmonitor.MetricDefinitionCollection, error) {
 	opts := &armmonitor.MetricDefinitionsClientListOptions{}
 
 	if namespace != "" {
@@ -257,10 +277,14 @@ func (service *MonitorService) GetMetricDefinitionsWithRetry(resourceId string, 
 	metricDefinitionCollection := armmonitor.MetricDefinitionCollection{}
 
 	for pager.More() {
-		nextPage, err := pager.NextPage(service.context)
+		nextPage, err := pager.NextPage(ctx)
 		if err != nil {
-			retryError := service.sleepIfPossible(err, resourceId, namespace)
+			retryError := service.sleepIfPossible(ctx, err, resourceId, namespace)
 			if retryError != nil {
+				if ctx.Err() != nil {
+					// The fetch was stopped while waiting for Retry-After.
+					return armmonitor.MetricDefinitionCollection{}, retryError
+				}
 				return armmonitor.MetricDefinitionCollection{}, err
 			}
 			continue
@@ -272,6 +296,7 @@ func (service *MonitorService) GetMetricDefinitionsWithRetry(resourceId string, 
 }
 
 func (service *MonitorService) QueryResources(
+	ctx context.Context,
 	resourceIDs []string,
 	subscriptionID string,
 	namespace string,
@@ -329,7 +354,7 @@ func (service *MonitorService) QueryResources(
 	for i := 0; i < len(resourceIDs); i += BatchApiResourcesLimit {
 		end := min(i+BatchApiResourcesLimit, len(resourceIDs))
 		r, err := queryResourceClient.QueryResources(
-			service.context,
+			ctx,
 			subscriptionID,
 			namespace,
 			metricNames,
@@ -351,7 +376,7 @@ func (service *MonitorService) QueryResources(
 }
 
 // GetMetricValues will return the metric values based on the resource and metric details
-func (service *MonitorService) GetMetricValues(resourceId string, namespace string, timegrain string, timespan string, metricNames []string, aggregations string, filter string) ([]armmonitor.Metric, string, error) {
+func (service *MonitorService) GetMetricValues(ctx context.Context, resourceId string, namespace string, timegrain string, timespan string, metricNames []string, aggregations string, filter string) ([]armmonitor.Metric, string, error) {
 	var tg *string
 	var interval string
 
@@ -392,7 +417,7 @@ func (service *MonitorService) GetMetricValues(resourceId string, namespace stri
 			opts.Metricnamespace = &namespace
 		}
 
-		resp, err := service.metricsClient.List(service.context, resourceId, opts)
+		resp, err := service.metricsClient.List(ctx, resourceId, opts)
 
 		// check for applied charges before returning any errors
 		if resp.Cost != nil && *resp.Cost != 0 {
