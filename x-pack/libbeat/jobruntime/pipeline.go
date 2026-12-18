@@ -13,13 +13,14 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 )
 
-// barrier is the pipeline a job's component publishes through. It wraps the
-// host's pipeline to count, across every client the component connects, the
-// events published, dropped by processors and acknowledged, so that the job
-// can wait until everything it published was acknowledged. It also closes
-// the component's clients when the job is cancelled.
+// jobPipeline is the pipeline a job's component connects its clients to and
+// publishes through. It wraps the host's pipeline to count, across every
+// client the component connects, the events published, dropped by processors
+// and acknowledged, so that the job can wait until everything it published
+// was acknowledged. It also closes the component's clients when the job is
+// cancelled.
 //
-// Counts come from each client's EventListener, which the barrier wraps
+// Counts come from each client's EventListener, which the pipeline wraps
 // around the component's own. An acknowledgement is counted only once the
 // component's listener has handled it: input-cursor writes the cursor of the
 // acknowledged events there, so "every event acknowledged" also means "the
@@ -28,12 +29,12 @@ import (
 // A client connected with publish mode DropIfFull is not supported: the
 // pipeline reports an event it drops for a full queue as published, and
 // never acknowledges it.
-type barrier struct {
-	pipeline beat.PipelineConnector
+type jobPipeline struct {
+	host beat.PipelineConnector
 
 	mu      sync.Mutex
 	closed  bool // the job was cancelled: clients are closed as they connect
-	clients map[*barrierClient]struct{}
+	clients map[*jobClient]struct{}
 	count   eventCounts
 	// changed is signalled when events are acknowledged, for waitAcked.
 	changed chan struct{}
@@ -43,32 +44,32 @@ type eventCounts struct {
 	published, dropped, acked int64
 }
 
-func newBarrier(pipeline beat.PipelineConnector) *barrier {
-	return &barrier{
-		pipeline: pipeline,
-		clients:  map[*barrierClient]struct{}{},
-		changed:  make(chan struct{}, 1),
+func newJobPipeline(host beat.PipelineConnector) *jobPipeline {
+	return &jobPipeline{
+		host:    host,
+		clients: map[*jobClient]struct{}{},
+		changed: make(chan struct{}, 1),
 	}
 }
 
-func (b *barrier) Connect() (beat.Client, error) {
-	return b.ConnectWith(beat.ClientConfig{})
+func (p *jobPipeline) Connect() (beat.Client, error) {
+	return p.ConnectWith(beat.ClientConfig{})
 }
 
-func (b *barrier) ConnectWith(cfg beat.ClientConfig) (beat.Client, error) {
-	cfg.EventListener = &countingListener{b: b, next: cfg.EventListener}
-	inner, err := b.pipeline.ConnectWith(cfg)
+func (p *jobPipeline) ConnectWith(cfg beat.ClientConfig) (beat.Client, error) {
+	cfg.EventListener = &countingListener{p: p, next: cfg.EventListener}
+	inner, err := p.host.ConnectWith(cfg)
 	if err != nil {
 		return nil, err
 	}
-	c := &barrierClient{b: b, inner: inner}
+	c := &jobClient{p: p, inner: inner}
 
-	b.mu.Lock()
-	closed := b.closed
+	p.mu.Lock()
+	closed := p.closed
 	if !closed {
-		b.clients[c] = struct{}{}
+		p.clients[c] = struct{}{}
 	}
-	b.mu.Unlock()
+	p.mu.Unlock()
 	if closed {
 		// Connected after the job was cancelled: the client accepts
 		// nothing, as it would had it connected before.
@@ -79,18 +80,18 @@ func (b *barrier) ConnectWith(cfg beat.ClientConfig) (beat.Client, error) {
 
 // Disconnect does nothing: the host owns the pipeline. It is part of
 // beat.Pipeline.
-func (b *barrier) Disconnect(context.Context) error { return nil }
+func (p *jobPipeline) Disconnect(context.Context) error { return nil }
 
 // closeClients closes every client the component has open, and every client
 // it connects from now on. A closed client drops what is published to it.
-func (b *barrier) closeClients() {
-	b.mu.Lock()
-	b.closed = true
-	clients := make([]*barrierClient, 0, len(b.clients))
-	for c := range b.clients {
+func (p *jobPipeline) closeClients() {
+	p.mu.Lock()
+	p.closed = true
+	clients := make([]*jobClient, 0, len(p.clients))
+	for c := range p.clients {
 		clients = append(clients, c)
 	}
-	b.mu.Unlock()
+	p.mu.Unlock()
 	for _, c := range clients {
 		c.closeAsync()
 	}
@@ -98,16 +99,16 @@ func (b *barrier) closeClients() {
 
 // waitAcked waits until every published event was acknowledged, or until ctx
 // ends. It is the checkpoint barrier.
-func (b *barrier) waitAcked(ctx context.Context) error {
+func (p *jobPipeline) waitAcked(ctx context.Context) error {
 	for {
-		c := b.counts()
+		c := p.counts()
 		if c.acked >= c.published {
 			return nil
 		}
 		select {
-		case <-b.changed:
+		case <-p.changed:
 		case <-ctx.Done():
-			c = b.counts()
+			c = p.counts()
 			if c.acked >= c.published {
 				return nil
 			}
@@ -116,22 +117,22 @@ func (b *barrier) waitAcked(ctx context.Context) error {
 	}
 }
 
-func (b *barrier) counts() eventCounts {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.count
+func (p *jobPipeline) counts() eventCounts {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.count
 }
 
-func (b *barrier) forget(c *barrierClient) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	delete(b.clients, c)
+func (p *jobPipeline) forget(c *jobClient) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.clients, c)
 }
 
-// barrierClient is a client of the host's pipeline that stops publishing
+// jobClient is a client of the host's pipeline that stops publishing
 // when its job is cancelled.
-type barrierClient struct {
-	b      *barrier
+type jobClient struct {
+	p      *jobPipeline
 	inner  beat.Client
 	closed atomic.Bool
 
@@ -139,14 +140,14 @@ type barrierClient struct {
 	closeErr  error
 }
 
-func (c *barrierClient) Publish(e beat.Event) {
+func (c *jobClient) Publish(e beat.Event) {
 	if c.closed.Load() {
 		return
 	}
 	c.inner.Publish(e)
 }
 
-func (c *barrierClient) PublishAll(events []beat.Event) {
+func (c *jobClient) PublishAll(events []beat.Event) {
 	if c.closed.Load() {
 		return
 	}
@@ -155,10 +156,10 @@ func (c *barrierClient) PublishAll(events []beat.Event) {
 
 // Close closes the client. Events published before Close are still
 // acknowledged.
-func (c *barrierClient) Close() error {
+func (c *jobClient) Close() error {
 	c.closed.Store(true)
 	c.closeOnce.Do(func() {
-		c.b.forget(c)
+		c.p.forget(c)
 		c.closeErr = c.inner.Close()
 	})
 	return c.closeErr
@@ -167,26 +168,26 @@ func (c *barrierClient) Close() error {
 // closeAsync stops the client accepting events at once, and closes the
 // pipeline's client without waiting: a libbeat pipeline client's Close waits
 // for a Publish blocked on a full queue to return.
-func (c *barrierClient) closeAsync() {
+func (c *jobClient) closeAsync() {
 	c.closed.Store(true)
 	go func() { _ = c.Close() }()
 }
 
-// countingListener counts a client's events for its barrier and passes them
-// on to the component's own listener.
+// countingListener counts a client's events for its job pipeline and passes
+// them on to the component's own listener.
 type countingListener struct {
-	b    *barrier
+	p    *jobPipeline
 	next beat.EventListener
 }
 
 func (l *countingListener) AddEvent(e beat.Event, published bool) {
-	l.b.mu.Lock()
+	l.p.mu.Lock()
 	if published {
-		l.b.count.published++
+		l.p.count.published++
 	} else {
-		l.b.count.dropped++
+		l.p.count.dropped++
 	}
-	l.b.mu.Unlock()
+	l.p.mu.Unlock()
 	if l.next != nil {
 		l.next.AddEvent(e, published)
 	}
@@ -198,11 +199,11 @@ func (l *countingListener) ACKEvents(n int) {
 	if l.next != nil {
 		l.next.ACKEvents(n)
 	}
-	l.b.mu.Lock()
-	l.b.count.acked += int64(n)
-	l.b.mu.Unlock()
+	l.p.mu.Lock()
+	l.p.count.acked += int64(n)
+	l.p.mu.Unlock()
 	select {
-	case l.b.changed <- struct{}{}:
+	case l.p.changed <- struct{}{}:
 	default:
 	}
 }
