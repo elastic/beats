@@ -27,10 +27,10 @@ Field is not indexed.
 ## kibana_alerting_health [_kibana_alerting_health]
 
 ```{applies_to}
-stack: beta
+stack: beta 9.6.1
 ```
 
-Health of the alerting framework of a Kibana process. Its metrics are in `autoops_kibana.otlp`.
+Alerting framework health for a Kibana instance, reported in `autoops_kibana.otlp`.
 
 ## kibana_stats [_kibana_stats]
 
