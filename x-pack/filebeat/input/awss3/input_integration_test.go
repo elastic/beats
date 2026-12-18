@@ -30,7 +30,6 @@ import (
 	"go.yaml.in/yaml/v2"
 	"golang.org/x/sync/errgroup"
 
-	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	conf "github.com/elastic/beats/v7/pkg/config"
 	"github.com/elastic/beats/v7/pkg/logp"
 )
@@ -156,15 +155,6 @@ func createInput(t *testing.T, cfg *conf.C) *sqsReaderInput {
 	return createSQSInput(t, cfg)
 }
 
-func newV2Context() (v2.Context, func()) {
-	ctx, cancel := context.WithCancel(context.Background())
-	return v2.Context{
-		Logger:      logp.NewLogger(inputName).With("id", inputID),
-		ID:          inputID,
-		Cancelation: ctx,
-	}, cancel
-}
-
 // Creates a default config for AWS Emulator based tests
 func defaultTestConfig(region, queueURL string) config {
 	c := config{
@@ -280,9 +270,10 @@ func TestInputRunSQSWithConfig(t *testing.T) {
 			want:      "us-east-1",
 		},
 		{
+			// Any sqs.<region>.* host gives its region.
 			name:      "no region custom queue domain",
 			queue_url: "https://sqs.us-east-1.xyz.abc/627959692251/test-s3-logs",
-			wantErr:   errBadQueueURL,
+			want:      "us-east-1",
 		},
 		{
 			name:      "region",
@@ -291,10 +282,11 @@ func TestInputRunSQSWithConfig(t *testing.T) {
 			want:      "us-west-2",
 		},
 		{
+			// default_region applies only when the queue URL gives no region.
 			name:           "default_region",
 			queue_url:      "https://sqs.us-east-1.amazonaws.com/627959692251/test-s3-logs",
 			default_region: "us-west-2",
-			want:           "us-west-2",
+			want:           "us-east-1",
 		},
 		{
 			name:           "region and default_region",
@@ -381,7 +373,7 @@ func TestInputRunSQSWithConfig(t *testing.T) {
 
 		s3Input := createInput(t, conf.MustNewConfigFrom(config))
 
-		inputCtx, cancel := newV2Context()
+		inputCtx, cancel := newV2ContextWithRegistry(t)
 		t.Cleanup(cancel)
 		time.AfterFunc(5*time.Second, func() {
 			cancel()
@@ -401,20 +393,10 @@ func TestInputRunSQSWithConfig(t *testing.T) {
 			t.Fatal(test.name, err)
 		}
 
-		// If the endpoint starts with s3, the endpoint resolver should be null at this point
-		// If the endpoint does not start with s3, the endpointresolverwithoptions should be set
-		// If the endpoint is not set, the endpoint resolver should be null
-		if test.endpoint == "" {
-			assert.Nil(t, s3Input.awsConfig.EndpointResolver, test.name)
-			assert.Nil(t, s3Input.awsConfig.EndpointResolverWithOptions, test.name)
-		} else if strings.HasPrefix(test.endpoint, "https://s3") {
-			// S3 resolvers are added later in the code than this integration test covers
-			assert.Nil(t, s3Input.awsConfig.EndpointResolver, test.name)
-			assert.Nil(t, s3Input.awsConfig.EndpointResolverWithOptions, test.name)
-		} else { // If the endpoint is specified but is not s3
-			assert.Nil(t, s3Input.awsConfig.EndpointResolver, test.name)
-			assert.NotNil(t, s3Input.awsConfig.EndpointResolverWithOptions, test.name)
-		}
+		// The endpoint is never set on the shared AWS config: the S3 and SQS
+		// clients apply it in s3ConfigModifier and sqsConfigModifier.
+		assert.Nil(t, s3Input.awsConfig.EndpointResolver, test.name)            //nolint:staticcheck // checks the deprecated field is unset
+		assert.Nil(t, s3Input.awsConfig.EndpointResolverWithOptions, test.name) //nolint:staticcheck // checks the deprecated field is unset
 
 		assert.EqualValues(t, test.want, s3Input.awsConfig.Region, test.name)
 	}
@@ -444,7 +426,7 @@ func TestInputRunSQS(t *testing.T) {
 
 	sqsInput := createSQSInput(t, makeTestConfigSQS(tfConfig.QueueURL))
 
-	inputCtx, cancel := newV2Context()
+	inputCtx, cancel := newV2ContextWithRegistry(t)
 	t.Cleanup(cancel)
 	time.AfterFunc(15*time.Second, func() {
 		cancel()
@@ -466,7 +448,7 @@ func TestInputRunSQS(t *testing.T) {
 	assert.EqualValues(t, 0, sqsInput.metrics.sqsVisibilityTimeoutExtensionsTotal.Get())
 	assert.EqualValues(t, 0, sqsInput.metrics.s3ObjectsInflight.Get())
 	assert.EqualValues(t, 7, sqsInput.metrics.s3ObjectsRequestedTotal.Get())
-	assert.EqualValues(t, 12, sqsInput.metrics.s3EventsCreatedTotal.Get())
+	assert.EqualValues(t, 0, sqsInput.metrics.s3EventsCreatedTotal.Get()) // Only the S3 polling input counts the events it creates.
 	assert.Greater(t, sqsInput.metrics.sqsLagTime.Mean(), 0.0)
 	assert.EqualValues(t, 0.0, sqsInput.metrics.sqsWorkerUtilization.Get()) // Workers are reset after processing and hence utilization should be 0 at the end
 }
@@ -492,7 +474,7 @@ func TestInputRunS3(t *testing.T) {
 
 	s3Input := createS3Input(t, makeTestConfigS3(tfConfig.BucketName))
 
-	inputCtx, cancel := newV2Context()
+	inputCtx, cancel := newV2ContextWithRegistry(t)
 	t.Cleanup(cancel)
 	time.AfterFunc(15*time.Second, func() {
 		cancel()
@@ -755,7 +737,7 @@ func TestInputRunSNS(t *testing.T) {
 
 	sqsInput := createSQSInput(t, makeTestConfigSQS(tfConfig.QueueURLForSNS))
 
-	inputCtx, cancel := newV2Context()
+	inputCtx, cancel := newV2ContextWithRegistry(t)
 	t.Cleanup(cancel)
 	time.AfterFunc(15*time.Second, func() {
 		cancel()
@@ -777,7 +759,7 @@ func TestInputRunSNS(t *testing.T) {
 	assert.EqualValues(t, 0, sqsInput.metrics.sqsVisibilityTimeoutExtensionsTotal.Get())
 	assert.EqualValues(t, 0, sqsInput.metrics.s3ObjectsInflight.Get())
 	assert.EqualValues(t, 7, sqsInput.metrics.s3ObjectsRequestedTotal.Get())
-	assert.EqualValues(t, 12, sqsInput.metrics.s3EventsCreatedTotal.Get())
+	assert.EqualValues(t, 0, sqsInput.metrics.s3EventsCreatedTotal.Get()) // Only the S3 polling input counts the events it creates.
 	assert.Greater(t, sqsInput.metrics.sqsLagTime.Mean(), 0.0)
 	assert.EqualValues(t, 0.0, sqsInput.metrics.sqsWorkerUtilization.Get()) // Workers are reset after processing and hence utilization should be 0 at the end
 }
@@ -806,7 +788,7 @@ func TestInputRunEventbridgeSQS(t *testing.T) {
 
 	sqsInput := createSQSInput(t, makeTestConfigSQS(tfConfig.QueueURLForEB))
 
-	inputCtx, cancel := newV2Context()
+	inputCtx, cancel := newV2ContextWithRegistry(t)
 	t.Cleanup(cancel)
 	time.AfterFunc(15*time.Second, func() {
 		cancel()
@@ -828,7 +810,7 @@ func TestInputRunEventbridgeSQS(t *testing.T) {
 	assert.EqualValues(t, 0, sqsInput.metrics.sqsVisibilityTimeoutExtensionsTotal.Get())
 	assert.EqualValues(t, 0, sqsInput.metrics.s3ObjectsInflight.Get())
 	assert.EqualValues(t, 7, sqsInput.metrics.s3ObjectsRequestedTotal.Get())
-	assert.EqualValues(t, 12, sqsInput.metrics.s3EventsCreatedTotal.Get())
+	assert.EqualValues(t, 0, sqsInput.metrics.s3EventsCreatedTotal.Get()) // Only the S3 polling input counts the events it creates.
 	assert.Greater(t, sqsInput.metrics.sqsLagTime.Mean(), 0.0)
 	assert.EqualValues(t, 0.0, sqsInput.metrics.sqsWorkerUtilization.Get()) // Workers are reset after processing and hence utilization should be 0 at the end
 }

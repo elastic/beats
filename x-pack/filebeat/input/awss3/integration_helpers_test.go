@@ -125,8 +125,10 @@ func startAWSEmulator(ctx context.Context) (*awsEmulator, func(), error) {
 		"-p", fmt.Sprintf("127.0.0.1:%d:%d", port, port),
 		"-e", "HOME="+home, "-v", home+":"+home,
 		image, "-p", strconv.Itoa(port), "--telemetry", "off",
-		// Ends the emulator if the test binary dies without removing it.
-		"--idle-timeout", "600",
+		// Ends the emulator if the test binary dies without removing it. It is
+		// longer than mage's 15m test timeout, so the emulator outlives any
+		// run, however long the tests between two emulator tests take.
+		"--idle-timeout", "3600",
 	).CombinedOutput()
 	if err != nil {
 		_ = os.RemoveAll(home)
