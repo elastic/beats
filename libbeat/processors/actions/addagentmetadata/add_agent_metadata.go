@@ -117,7 +117,8 @@ func (p *addAgentMetadata) Run(event *beat.Event) (*beat.Event, error) {
 		if event.Fields == nil {
 			event.Fields = mapstr.M{}
 		}
-		event.Fields.DeepCloneUpdate(p.fields)
+		// Keep fields already set by the input or an earlier processor.
+		event.Fields.DeepCloneUpdateNoOverwrite(p.fields)
 	}
 
 	// Append the AgentInfo tags to the event tags.
