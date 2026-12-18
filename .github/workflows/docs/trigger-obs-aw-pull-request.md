@@ -16,7 +16,7 @@ Dispatches to the configured reusable workflow `elastic/oblt-aw/.github/workflow
 
 ## When it runs
 
-- `pull_request`: types: `["opened", "synchronize", "reopened", "labeled"]`
+- `pull_request`: types: `["opened", "synchronize", "reopened", "labeled", "ready_for_review"]`
 
 ## Execution flow
 
