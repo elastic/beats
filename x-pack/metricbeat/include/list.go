@@ -30,6 +30,7 @@ import (
 	_ "github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_kibana/kibana_node_rules_actions"
 	_ "github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_kibana/kibana_stats"
 	_ "github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_kibana/kibana_task_manager_btu"
+	_ "github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_kibana/kibana_task_manager_metrics"
 	_ "github.com/elastic/beats/v7/x-pack/metricbeat/module/aws"
 	_ "github.com/elastic/beats/v7/x-pack/metricbeat/module/aws/awshealth"
 	_ "github.com/elastic/beats/v7/x-pack/metricbeat/module/aws/billing"
