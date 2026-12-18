@@ -35,18 +35,18 @@ Alerting framework health for a Kibana instance, reported in `autoops_kibana.otl
 ## kibana_cluster_rules_actions [_kibana_cluster_rules_actions]
 
 ```{applies_to}
-stack: beta
+stack: beta 9.6.1
 ```
 
-Overdue rule and action tasks of the Kibana cluster. Its metrics are in `autoops_kibana.otlp`.
+Overdue rule and action tasks across all Kibana instances connected to the same Elasticsearch cluster, reported in `autoops_kibana.otlp`.
 
 ## kibana_node_rules_actions [_kibana_node_rules_actions]
 
 ```{applies_to}
-stack: beta
+stack: beta 9.6.1
 ```
 
-Rule and action runs of a Kibana process. Its metrics are in `autoops_kibana.otlp`.
+Rule and action runs on a Kibana instance, including failures and timeouts, reported in `autoops_kibana.otlp`.
 
 ## kibana_stats [_kibana_stats]
 
