@@ -20,6 +20,7 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/x-pack/libbeat/schedule"
 )
 
 // sqsDiscoveryV2 implements the SQS receive loop and notification parsing for
@@ -289,36 +290,44 @@ func (d *sqsDiscoveryV2) filterRecords(records []s3EventV2) ([]s3EventV2, error)
 
 // ReceiveUntilIdle is one cycle of the SQS receive loop. It receives messages
 // and hands each to handle until a receive comes back empty, when the queue
-// looks idle. A failed receive is reported through the input's status and
-// logged, and ends the cycle; the scheduler decides when to retry. It also
-// returns when ctx ends. ctx bounds receiving only: handle is not given it, so
-// work handle starts outlives the cycle. handle runs on the caller's goroutine
-// and may still be processing messages when the cycle returns.
-func (d *sqsDiscoveryV2) ReceiveUntilIdle(ctx context.Context, maxMessages int, handle func(types.Message)) {
+// looks idle, and returns Exhausted. After handing on the messages of a
+// non-empty receive it checks budget, and returns More once it is spent: every
+// message received so far is then with handle, so this is a safe point. A
+// failed receive is reported through the input's status and logged, and ends
+// the cycle with the error; the scheduler decides when to retry. When ctx
+// ends it returns ctx.Err() and no outcome. ctx bounds receiving only: handle
+// is not given it, so work handle starts outlives the cycle. handle runs on
+// the caller's goroutine and may still be processing messages when the cycle
+// returns.
+func (d *sqsDiscoveryV2) ReceiveUntilIdle(ctx context.Context, budget schedule.Budget, maxMessages int, handle func(types.Message)) (schedule.Outcome, error) {
 	if maxMessages <= 0 {
-		return
+		return 0, fmt.Errorf("invalid SQS receive size %d", maxMessages)
 	}
 	for ctx.Err() == nil {
 		msgs, err := d.sqs.ReceiveMessage(ctx, maxMessages)
-		if ctx.Err() != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
 			// Stopped during the receive: not a failed receive.
-			return
+			return 0, ctxErr
 		}
 		if err != nil {
 			reportSQSReceiveError(d.log, d.health, d.queueURL, err)
-			return
+			return 0, fmt.Errorf("SQS receive from queue '%s' failed: %w", d.queueURL, err)
 		}
 		if len(msgs) == 0 {
 			// The queue looks idle; the input is running.
 			d.health.UpdateStatus(status.Running, "Input is running")
-			return
+			return schedule.Exhausted, nil
 		}
 		reportSQSReceived(d.log, d.health, d.metrics, msgs)
 		for _, msg := range msgs {
-			if ctx.Err() != nil {
-				return
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return 0, ctxErr
 			}
 			handle(msg)
 		}
+		if budget.Spent() {
+			return schedule.More, nil
+		}
 	}
+	return 0, ctx.Err()
 }

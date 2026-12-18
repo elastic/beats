@@ -1,0 +1,432 @@
+// Copyright Elasticsearch B.V. and/or licensed to Elasticsearch B.V. under one
+// or more contributor license agreements. Licensed under the Elastic License;
+// you may not use this file except in compliance with the Elastic License.
+
+package jobruntime
+
+import (
+	"context"
+	"errors"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/elastic/beats/v7/libbeat/beat"
+	"github.com/elastic/beats/v7/libbeat/common/acker"
+	"github.com/elastic/beats/v7/libbeat/management/status"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/x-pack/libbeat/schedule"
+)
+
+// The tests run in synctest bubbles: time is fake and advances only when
+// every goroutine in the bubble is blocked, so budgets and timeouts are
+// exact.
+
+const (
+	budget       = 10 * time.Second
+	hardStop     = 5 * time.Second
+	drainTimeout = 3 * time.Second
+	interval     = time.Minute // the component's own interval; a job ignores it
+)
+
+// component is a periodic component as a Beat runs it: it connects a client,
+// hands its cycle to the scheduler it is given, and returns when the schedule
+// ends. Its cycle publishes through publish.
+type component struct {
+	// listener is the component's own EventListener, if any.
+	listener beat.EventListener
+	// cycle is one pass of the component's work.
+	cycle func(ctx context.Context, budget schedule.Budget, publish func(beat.Event)) (schedule.Outcome, error)
+}
+
+func (c component) input() Input {
+	return func(ctx context.Context, env Env) error {
+		client, err := env.Pipeline.ConnectWith(beat.ClientConfig{EventListener: c.listener})
+		if err != nil {
+			return err
+		}
+		defer client.Close()
+		env.Status.UpdateStatus(status.Running, "running")
+		err = env.Scheduler.Run(ctx, interval, func(ctx context.Context, budget schedule.Budget) (schedule.Outcome, error) {
+			return c.cycle(ctx, budget, client.Publish)
+		})
+		env.Status.UpdateStatus(status.Stopped, "stopped")
+		if ctx.Err() != nil {
+			// Stopping is not an error.
+			return nil
+		}
+		return err
+	}
+}
+
+func event(i int) beat.Event {
+	return beat.Event{Timestamp: time.Now(), Fields: mapstr.M{"i": i}}
+}
+
+func dropped() beat.Event {
+	return beat.Event{Timestamp: time.Now(), Fields: mapstr.M{"drop": true}}
+}
+
+// publishN is a cycle that publishes n events and is then exhausted.
+func publishN(n int) func(context.Context, schedule.Budget, func(beat.Event)) (schedule.Outcome, error) {
+	return func(_ context.Context, _ schedule.Budget, publish func(beat.Event)) (schedule.Outcome, error) {
+		for i := range n {
+			publish(event(i))
+		}
+		return schedule.Exhausted, nil
+	}
+}
+
+func TestRun(t *testing.T) {
+	t.Run("an exhausted cycle whose events are all acknowledged is complete", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := newFakePipeline()
+			p.autoAck = true
+			rep := Run(t.Context(), Job{Pipeline: p, Budget: budget}, component{cycle: publishN(3)}.input())
+
+			require.NoError(t, rep.Err)
+			assert.True(t, rep.Complete())
+			assert.Equal(t, schedule.Exhausted, rep.Outcome)
+			assert.False(t, rep.Cancelled)
+			assert.True(t, rep.Drained)
+			assert.EqualValues(t, 3, rep.Published)
+			assert.EqualValues(t, 3, rep.Acked)
+			assert.Zero(t, rep.Dropped)
+			assert.True(t, p.allClosed())
+		})
+	})
+
+	t.Run("a cycle stops at a safe point once the budget is spent", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := newFakePipeline()
+			p.autoAck = true
+			const step = 3 * time.Second
+			start := time.Now()
+			var published int
+			rep := Run(t.Context(), Job{Pipeline: p, Budget: budget}, component{
+				cycle: func(_ context.Context, budget schedule.Budget, publish func(beat.Event)) (schedule.Outcome, error) {
+					for !budget.Spent() {
+						time.Sleep(step)
+						publish(event(published))
+						published++
+					}
+					return schedule.More, nil
+				},
+			}.input())
+
+			require.NoError(t, rep.Err)
+			assert.True(t, rep.Complete())
+			assert.Equal(t, schedule.More, rep.Outcome)
+			assert.Equal(t, 4, published, "the budget is spent after the fourth step")
+			assert.EqualValues(t, 4, rep.Acked)
+			assert.Equal(t, 4*step, time.Since(start))
+		})
+	})
+
+	t.Run("without a budget the budget is never spent", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := newFakePipeline()
+			rep := Run(t.Context(), Job{Pipeline: p}, component{
+				cycle: func(_ context.Context, budget schedule.Budget, _ func(beat.Event)) (schedule.Outcome, error) {
+					time.Sleep(time.Hour)
+					assert.False(t, budget.Spent())
+					return schedule.Exhausted, nil
+				},
+			}.input())
+			require.NoError(t, rep.Err)
+			assert.True(t, rep.Complete(), "no hard stop without a budget")
+		})
+	})
+
+	t.Run("the job waits until every published event is acknowledged", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := newFakePipeline()
+			const ackDelay = time.Second
+			// The component's listener writes its cursor when events are
+			// acknowledged, as input-cursor does.
+			var cursor atomic.Int64
+			listener := acker.EventPrivateReporter(func(_ int, private []any) {
+				last, _ := private[len(private)-1].(int)
+				cursor.Store(int64(last))
+			})
+			var returned time.Time
+			go func() {
+				// Acknowledge one event at a time, after the component
+				// has returned.
+				synctest.Wait()
+				returned = time.Now()
+				for range 3 {
+					time.Sleep(ackDelay)
+					p.ack(1)
+				}
+			}()
+			rep := Run(t.Context(), Job{Pipeline: p, Budget: budget}, component{
+				listener: listener,
+				cycle: func(_ context.Context, _ schedule.Budget, publish func(beat.Event)) (schedule.Outcome, error) {
+					for i := range 3 {
+						e := event(i)
+						e.Private = i + 1
+						publish(e)
+					}
+					return schedule.Exhausted, nil
+				},
+			}.input())
+
+			require.NoError(t, rep.Err)
+			assert.True(t, rep.Complete())
+			assert.Equal(t, 3*ackDelay, time.Since(returned), "returns with the last acknowledgement")
+			assert.EqualValues(t, 3, cursor.Load(), "the cursor of the last event is written before the job returns")
+		})
+	})
+
+	t.Run("events dropped by processors are counted and not waited for", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := newFakePipeline()
+			p.autoAck = true
+			rep := Run(t.Context(), Job{Pipeline: p, Budget: budget}, component{
+				cycle: func(_ context.Context, _ schedule.Budget, publish func(beat.Event)) (schedule.Outcome, error) {
+					publish(event(0))
+					publish(dropped())
+					publish(dropped())
+					return schedule.Exhausted, nil
+				},
+			}.input())
+
+			require.NoError(t, rep.Err)
+			assert.True(t, rep.Complete())
+			assert.EqualValues(t, 1, rep.Published)
+			assert.EqualValues(t, 2, rep.Dropped)
+			assert.EqualValues(t, 1, rep.Acked)
+		})
+	})
+
+	t.Run("a drain that times out fails the job", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := newFakePipeline()
+			start := time.Now()
+			rep := Run(t.Context(), Job{Pipeline: p, Budget: budget, DrainTimeout: drainTimeout}, component{cycle: publishN(3)}.input())
+
+			require.ErrorContains(t, rep.Err, "drain timed out with 3 of 3 published events not acknowledged")
+			assert.False(t, rep.Complete())
+			assert.False(t, rep.Drained)
+			assert.Equal(t, schedule.Exhausted, rep.Outcome, "the cycle finished")
+			assert.EqualValues(t, 3, rep.Published)
+			assert.Zero(t, rep.Acked)
+			assert.Equal(t, drainTimeout, time.Since(start))
+		})
+	})
+
+	t.Run("a cycle that overruns its budget is cancelled at the hard stop", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := newFakePipeline()
+			p.autoAck = true
+			start := time.Now()
+			rep := Run(t.Context(), Job{Pipeline: p, Budget: budget, HardStop: hardStop}, component{
+				cycle: func(ctx context.Context, _ schedule.Budget, publish func(beat.Event)) (schedule.Outcome, error) {
+					publish(event(0))
+					<-ctx.Done()
+					// Whatever a cycle returns after its context ended,
+					// it did not finish.
+					return schedule.Exhausted, nil
+				},
+			}.input())
+
+			require.NoError(t, rep.Err)
+			assert.False(t, rep.Complete())
+			assert.True(t, rep.Cancelled)
+			assert.Zero(t, rep.Outcome)
+			assert.True(t, rep.Drained, "what was published before the cancellation is drained")
+			assert.EqualValues(t, 1, rep.Acked)
+			assert.Equal(t, budget+hardStop, time.Since(start))
+		})
+	})
+
+	t.Run("a job cancelled from outside drains what was published", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := newFakePipeline()
+			ctx, cancel := context.WithCancel(t.Context())
+			rep := Run(ctx, Job{Pipeline: p, Budget: budget, DrainTimeout: drainTimeout}, component{
+				cycle: func(ctx context.Context, _ schedule.Budget, publish func(beat.Event)) (schedule.Outcome, error) {
+					publish(event(0))
+					publish(event(1))
+					cancel()
+					synctest.Wait()   // until the cancellation closed the clients
+					publish(event(2)) // dropped
+					go func() {
+						time.Sleep(time.Second)
+						p.ack(2)
+					}()
+					<-ctx.Done()
+					return schedule.Exhausted, nil
+				},
+			}.input())
+
+			require.NoError(t, rep.Err)
+			assert.True(t, rep.Cancelled)
+			assert.True(t, rep.Drained)
+			assert.EqualValues(t, 2, rep.Published)
+			assert.EqualValues(t, 2, rep.Acked)
+		})
+	})
+
+	t.Run("a cancelled job closes its clients so a blocked publish returns", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := newFakePipeline()
+			p.queueSize = 2 // and nothing is ever acknowledged
+			start := time.Now()
+			rep := Run(t.Context(), Job{Pipeline: p, Budget: budget, HardStop: hardStop, DrainTimeout: drainTimeout}, component{
+				cycle: func(ctx context.Context, _ schedule.Budget, publish func(beat.Event)) (schedule.Outcome, error) {
+					for i := 0; ctx.Err() == nil; i++ {
+						publish(event(i))
+					}
+					return schedule.Exhausted, nil
+				},
+			}.input())
+
+			assert.True(t, rep.Cancelled)
+			assert.False(t, rep.Drained)
+			require.ErrorContains(t, rep.Err, "drain timed out with 2 of 2 published events not acknowledged")
+			assert.Equal(t, budget+hardStop+drainTimeout, time.Since(start))
+			assert.True(t, p.allClosed())
+		})
+	})
+
+	t.Run("a component that does not return after the cancellation is abandoned", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := newFakePipeline()
+			release := make(chan struct{})
+			defer close(release)
+			start := time.Now()
+			rep := Run(t.Context(), Job{Pipeline: p, Budget: budget, HardStop: hardStop, DrainTimeout: drainTimeout}, component{
+				cycle: func(context.Context, schedule.Budget, func(beat.Event)) (schedule.Outcome, error) {
+					<-release // ignores its context
+					return schedule.Exhausted, nil
+				},
+			}.input())
+
+			require.ErrorContains(t, rep.Err, "the component did not return within 3s of the job's cancellation")
+			assert.True(t, rep.Cancelled)
+			assert.False(t, rep.Complete())
+			assert.Equal(t, budget+hardStop+drainTimeout, time.Since(start))
+		})
+	})
+
+	t.Run("a client connected after the cancellation accepts nothing", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := newFakePipeline()
+			p.autoAck = true
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			rep := Run(ctx, Job{Pipeline: p}, func(_ context.Context, env Env) error {
+				synctest.Wait() // until the cancellation closed the clients
+				client, err := env.Pipeline.Connect()
+				require.NoError(t, err)
+				client.Publish(event(0))
+				return client.Close()
+			})
+			assert.True(t, rep.Cancelled)
+			assert.Zero(t, rep.Published)
+		})
+	})
+
+	t.Run("a failed cycle fails the job", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := newFakePipeline()
+			p.autoAck = true
+			rep := Run(t.Context(), Job{Pipeline: p, Budget: budget}, component{
+				cycle: func(_ context.Context, _ schedule.Budget, publish func(beat.Event)) (schedule.Outcome, error) {
+					publish(event(0))
+					return 0, errors.New("receive failed")
+				},
+			}.input())
+			require.EqualError(t, rep.Err, "receive failed")
+			assert.False(t, rep.Complete())
+			assert.False(t, rep.Cancelled)
+			assert.Zero(t, rep.Outcome)
+			assert.True(t, rep.Drained, "what the cycle published is still drained")
+		})
+	})
+
+	t.Run("a cycle with no outcome and no error fails the job", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			rep := Run(t.Context(), Job{Pipeline: newFakePipeline()}, component{
+				cycle: func(context.Context, schedule.Budget, func(beat.Event)) (schedule.Outcome, error) {
+					return 0, nil
+				},
+			}.input())
+			require.EqualError(t, rep.Err, "the cycle ended with no outcome and no error")
+			assert.False(t, rep.Complete())
+		})
+	})
+
+	t.Run("a component that fails to start fails the job", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			rep := Run(t.Context(), Job{Pipeline: newFakePipeline()}, func(context.Context, Env) error {
+				return errors.New("bad config")
+			})
+			require.EqualError(t, rep.Err, "bad config")
+			assert.False(t, rep.Complete())
+			assert.False(t, rep.Cancelled)
+		})
+	})
+
+	t.Run("a component that returns without running a cycle fails the job", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			rep := Run(t.Context(), Job{Pipeline: newFakePipeline()}, func(context.Context, Env) error {
+				return nil
+			})
+			require.EqualError(t, rep.Err, "the component returned without finishing a cycle")
+			assert.False(t, rep.Complete())
+		})
+	})
+
+	t.Run("a job runs one cycle", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var cycles int
+			cycle := func(context.Context, schedule.Budget) (schedule.Outcome, error) {
+				cycles++
+				return schedule.Exhausted, nil
+			}
+			var second error
+			rep := Run(t.Context(), Job{Pipeline: newFakePipeline()}, func(ctx context.Context, env Env) error {
+				if err := env.Scheduler.Run(ctx, interval, cycle); err != nil {
+					return err
+				}
+				second = env.Scheduler.Run(ctx, interval, cycle)
+				return nil
+			})
+			require.NoError(t, rep.Err)
+			assert.Equal(t, 1, cycles)
+			require.EqualError(t, second, "schedule: Once runs one cycle")
+		})
+	})
+
+	t.Run("the report carries the component's last status", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			rep := Run(t.Context(), Job{Pipeline: newFakePipeline()}, func(ctx context.Context, env Env) error {
+				env.Status.UpdateStatus(status.Starting, "starting")
+				return env.Scheduler.Run(ctx, interval, func(context.Context, schedule.Budget) (schedule.Outcome, error) {
+					env.Status.UpdateStatus(status.Degraded, "401 Unauthorized")
+					// Stopping and Stopped say nothing about its health.
+					env.Status.UpdateStatus(status.Stopping, "stopping")
+					env.Status.UpdateStatus(status.Stopped, "stopped")
+					return schedule.Exhausted, nil
+				})
+			})
+			assert.True(t, rep.Complete(), "a degraded component can complete its job")
+			assert.Equal(t, Health{Status: status.Degraded, Message: "401 Unauthorized"}, rep.Health)
+		})
+	})
+
+	t.Run("a job needs a pipeline", func(t *testing.T) {
+		rep := Run(t.Context(), Job{}, func(context.Context, Env) error {
+			t.Fatal("the component is not run")
+			return nil
+		})
+		require.EqualError(t, rep.Err, "jobruntime: a job needs a pipeline")
+	})
+}
