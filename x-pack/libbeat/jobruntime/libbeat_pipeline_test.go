@@ -6,6 +6,7 @@ package jobruntime
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -16,10 +17,14 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common/acker"
 	"github.com/elastic/beats/v7/libbeat/outputs"
+	"github.com/elastic/beats/v7/libbeat/processors"
+	_ "github.com/elastic/beats/v7/libbeat/processors/actions" // drop_event and add_fields
 	"github.com/elastic/beats/v7/libbeat/publisher"
 	"github.com/elastic/beats/v7/libbeat/publisher/pipeline"
+	"github.com/elastic/beats/v7/libbeat/publisher/processing"
 	conf "github.com/elastic/beats/v7/pkg/config"
 	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/x-pack/libbeat/schedule"
 )
 
@@ -28,16 +33,20 @@ import (
 // job pipeline counts them.
 
 // heldOutput is an output that acknowledges every batch, or, while held,
-// keeps the batches until it is released.
+// keeps the batches until it is released. It records the events it is given.
 type heldOutput struct {
 	mu      sync.Mutex
 	held    bool
 	batches []publisher.Batch
+	events  []beat.Event
 }
 
 func (o *heldOutput) Publish(_ context.Context, b publisher.Batch) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	for _, e := range b.Events() {
+		o.events = append(o.events, e.Content)
+	}
 	if o.held {
 		o.batches = append(o.batches, b)
 		return nil
@@ -56,21 +65,34 @@ func (o *heldOutput) release() {
 	o.batches = nil
 }
 
+func (o *heldOutput) received() []beat.Event {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return slices.Clone(o.events)
+}
+
 func (o *heldOutput) Close() error   { return nil }
 func (o *heldOutput) String() string { return "held" }
 
+// newLibbeatPipeline returns a publisher pipeline built as a Beat builds
+// it, with the Beat's processing support: clients' processors, fields and
+// tags run in it, and it adds the fields a Beat adds to every event.
 func newLibbeatPipeline(t *testing.T, out outputs.Client, queueEvents int) *pipeline.Pipeline {
 	t.Helper()
+	info := beat.Info{Beat: "testbeat", Logger: logp.NewNopLogger()}
+	support, err := processing.MakeDefaultBeatSupport(true)(info, info.Logger, conf.NewConfig())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = support.Close() })
 	queue := conf.Namespace{}
 	require.NoError(t, queue.Unpack(conf.MustNewConfigFrom(map[string]any{
 		"mem": map[string]any{"events": queueEvents, "flush.min_events": 1, "flush.timeout": 0},
 	})))
 	p, err := pipeline.New(
-		beat.Info{Logger: logp.NewNopLogger()},
+		info,
 		pipeline.Monitors{},
 		queue,
 		outputs.Group{Clients: []outputs.Client{out}, BatchSize: 10},
-		pipeline.Settings{},
+		pipeline.Settings{Processors: support},
 	)
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -149,5 +171,60 @@ func TestRunWithLibbeatPipeline(t *testing.T) {
 		assert.True(t, rep.Cancelled)
 		assert.False(t, rep.Drained)
 		assert.Less(t, time.Since(start), budget+hardStop+drainTimeout+time.Second)
+	})
+
+	t.Run("the client's processors run behind the job pipeline", func(t *testing.T) {
+		out := &heldOutput{}
+		p := newLibbeatPipeline(t, out, 100)
+
+		// As Filebeat sets them from an input's processors, fields and
+		// tags settings.
+		procs, err := processors.New(processors.PluginConfig{
+			conf.MustNewConfigFrom(map[string]any{
+				"drop_event": map[string]any{"when": map[string]any{"equals": map[string]any{"drop": true}}},
+			}),
+			conf.MustNewConfigFrom(map[string]any{
+				"add_fields": map[string]any{"target": "", "fields": map[string]any{"processed": true}},
+			}),
+		}, logp.NewNopLogger())
+		require.NoError(t, err)
+		clientProcessing := beat.ProcessingConfig{
+			Processor:     procs,
+			EventMetadata: mapstr.EventMetadata{Tags: []string{"from-job"}},
+		}
+
+		rep := Run(t.Context(), Job{Pipeline: p, Budget: time.Minute}, func(ctx context.Context, env Env) error {
+			client, err := env.Pipeline.ConnectWith(beat.ClientConfig{
+				Processing:    clientProcessing,
+				EventListener: acker.Counting(func(int) {}),
+			})
+			if err != nil {
+				return err
+			}
+			defer client.Close()
+			return env.Scheduler.Run(ctx, time.Minute, func(context.Context, schedule.Budget) (schedule.Outcome, error) {
+				client.Publish(event(0))
+				client.Publish(dropped())
+				client.Publish(event(1))
+				client.Publish(dropped())
+				client.Publish(event(2))
+				return schedule.Exhausted, nil
+			})
+		})
+
+		require.NoError(t, rep.Err)
+		assert.True(t, rep.Complete(), "the drain does not wait for dropped events")
+		assert.EqualValues(t, 3, rep.Published)
+		assert.EqualValues(t, 2, rep.Dropped)
+		assert.EqualValues(t, 3, rep.Acked)
+
+		received := out.received()
+		require.Len(t, received, 3)
+		for _, e := range received {
+			assert.Equal(t, true, e.Fields["processed"], "added by the client's add_fields")
+			assert.Equal(t, []string{"from-job"}, e.Fields["tags"], "added from the client's event metadata")
+			assert.Contains(t, e.Fields, "agent", "added by the Beat's processing")
+			assert.NotContains(t, e.Fields, "drop")
+		}
 	})
 }
