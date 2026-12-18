@@ -30,8 +30,9 @@ const defaultProcFailThreshold = 3
 // reporter. Processing code reports events (Set*/Clear*); the aggregator
 // decides what state to publish based on active conditions.
 //
-// sqsHealth implements status.StatusReporter so it can be passed to
-// readSQSMessages (which expects that interface) without signature changes.
+// sqsHealth implements status.StatusReporter so it can be passed to the SQS
+// receive reporting (reportSQSReceiveError, reportSQSReceived), which expects
+// that interface.
 type sqsHealth struct {
 	mu       sync.Mutex
 	reporter status.StatusReporter
@@ -77,13 +78,13 @@ func newSQSHealth(reporter status.StatusReporter, log *logp.Logger) *sqsHealth {
 	}
 }
 
-// UpdateStatus satisfies status.StatusReporter. It is called by
-// readSQSMessages (which reports receive-level Degraded/Running) and by
+// UpdateStatus satisfies status.StatusReporter. It is called by the SQS
+// receive loop (which reports receive-level Degraded/Running) and by
 // lifecycle code (Starting, Configuring, Failed, Stopped).
 //
 // Lifecycle states pass through directly and reset runtime conditions.
-// Running from readSQSMessages clears the receive condition.
-// Degraded from readSQSMessages tracks consecutive receive failures.
+// Running from the receive loop clears the receive condition.
+// Degraded from the receive loop tracks consecutive receive failures.
 func (h *sqsHealth) UpdateStatus(s status.Status, msg string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

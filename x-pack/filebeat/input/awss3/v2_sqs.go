@@ -18,6 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
+	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/pkg/logp"
 )
 
@@ -324,17 +325,38 @@ func (d *sqsDiscoveryV2) filterRecords(records []s3EventV2) ([]s3EventV2, error)
 	return out, nil
 }
 
-// ReceiveLoop is the main SQS receive loop. It blocks until ctx is cancelled.
-// For each received message, it calls handle which is responsible for
-// processing and finalizing the message.
-func (d *sqsDiscoveryV2) ReceiveLoop(ctx context.Context, maxMessages int, handle func(context.Context, types.Message)) {
+// ReceiveUntilIdle is one cycle of the SQS receive loop. It receives messages
+// and hands each to handle until a receive comes back empty, when the queue
+// looks idle. A failed receive is reported through the input's status and
+// logged, and ends the cycle; the scheduler decides when to retry. It also
+// returns when ctx ends. ctx bounds receiving only: handle is not given it, so
+// work handle starts outlives the cycle. handle runs on the caller's goroutine
+// and may still be processing messages when the cycle returns.
+func (d *sqsDiscoveryV2) ReceiveUntilIdle(ctx context.Context, maxMessages int, handle func(types.Message)) {
+	if maxMessages <= 0 {
+		return
+	}
 	for ctx.Err() == nil {
-		msgs := readSQSMessages(ctx, d.log, d.health, d.sqs, d.metrics, maxMessages, d.queueURL)
+		msgs, err := d.sqs.ReceiveMessage(ctx, maxMessages)
+		if ctx.Err() != nil {
+			// Stopped during the receive: not a failed receive.
+			return
+		}
+		if err != nil {
+			reportSQSReceiveError(d.log, d.health, d.queueURL, err)
+			return
+		}
+		if len(msgs) == 0 {
+			// The queue looks idle; the input is running.
+			d.health.UpdateStatus(status.Running, "Input is running")
+			return
+		}
+		reportSQSReceived(d.log, d.health, d.metrics, msgs)
 		for _, msg := range msgs {
 			if ctx.Err() != nil {
 				return
 			}
-			handle(ctx, msg)
+			handle(msg)
 		}
 	}
 }
