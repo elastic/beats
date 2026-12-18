@@ -22,7 +22,7 @@ This pipeline is used for scheduled builds. The checked-in YAML does not record 
 
 | Step | Runs when / agent | Depends on | Configured work |
 | --- | --- | --- | --- |
-| :pipeline: Generate trigger steps for $PIPELINES_TO_TRIGGER | agents `{"image": "docker.elastic.co/ci-agent-images/platform-ingest/buildkite-agent-beats-ci-with-hooks:0.1", "useCustomGlobalHooks": true}` | None declared | runs `.buildkite/pipeline-scheduler.py` |
+| :pipeline: Generate trigger steps for $PIPELINES_TO_TRIGGER | agents `{"image": "docker.elastic.co/ci-agent-images/platform-ingest/buildkite-agent-beats-ci-with-hooks:latest", "useCustomGlobalHooks": true}` | None declared | runs `.buildkite/pipeline-scheduler.py` |
 
 ## Inputs, outputs, and access
 
