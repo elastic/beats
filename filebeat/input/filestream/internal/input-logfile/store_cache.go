@@ -63,7 +63,7 @@ func acquireStore(logger *logp.Logger, states statestore.States, prefix string) 
 	if interval > 0 {
 		runFn = func(ctx context.Context, e *cacheEntry) {
 			log.Debugw("filestream shared store cleaner started")
-			runCleaner(log, ctx, e.store, interval)
+			runCleaner(ctx, log, e.store, interval)
 			log.Debugw("filestream shared store cleaner stopped")
 		}
 	}
