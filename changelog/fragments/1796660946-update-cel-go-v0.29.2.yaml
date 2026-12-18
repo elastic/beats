@@ -18,7 +18,15 @@ summary: Update github.com/google/cel-go to v0.29.2 to address CVE-2026-83530.
 # REQUIRED for breaking-change, deprecation, known-issue
 # Long description; in case the summary is not enough to describe the change
 # this field accommodate a description without length limits.
+<<<<<<< HEAD:changelog/fragments/1796660946-update-cel-go-v0.29.2.yaml
 # description:
+=======
+description: |
+  Heartbeat sends screenshot and network events to their own data streams in
+  OTel receiver mode. A monitor's index setting does not override those
+  destinations. Elastic Agent leaves the data stream and event.dataset of
+  Synthetics events to Heartbeat, as it does in process mode.
+>>>>>>> 7bf1953 (Overwrite agent data stream fields again in receiver mode (#55407)):changelog/fragments/1797262049-codex-add-agent-metadata-preserve-existing-fields.yaml
 
 # REQUIRED for breaking-change, deprecation, known-issue
 # impact:

@@ -193,6 +193,30 @@ func TestAddAgentMetadata_PreservesExistingSubMaps(t *testing.T) {
 	assert.Equal(t, testCfg.DataStream.Dataset, ev["dataset"])
 }
 
+// The policy data stream must win over values the input set itself, matching
+// the add_fields processors used in process mode. Metricbeat, for example, sets
+// event.dataset to <module>.<metricset>, which the policy dataset replaces.
+func TestAddAgentMetadata_OverwritesInputDataStream(t *testing.T) {
+	p := New(testCfg)
+	event := &beat.Event{
+		Timestamp: time.Now(),
+		Fields: mapstr.M{
+			"event":       mapstr.M{"dataset": "system.load", "module": "system"},
+			"data_stream": mapstr.M{"dataset": "system.load", "namespace": "other", "type": "logs"},
+		},
+	}
+
+	result, err := p.Run(event)
+	require.NoError(t, err)
+
+	flat := result.Fields.Flatten()
+	assert.Equal(t, testCfg.DataStream.Dataset, flat["event.dataset"], "policy dataset must replace event.dataset")
+	assert.Equal(t, "system", flat["event.module"], "other event fields must be kept")
+	assert.Equal(t, testCfg.DataStream.Dataset, flat["data_stream.dataset"])
+	assert.Equal(t, testCfg.DataStream.Namespace, flat["data_stream.namespace"])
+	assert.Equal(t, testCfg.DataStream.Type, flat["data_stream.type"])
+}
+
 func TestAddAgentMetadata_EventsDoNotAliasCachedMaps(t *testing.T) {
 	p := New(testCfg)
 
