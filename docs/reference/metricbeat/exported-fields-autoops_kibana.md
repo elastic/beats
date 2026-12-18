@@ -24,6 +24,14 @@ Fields of the AutoOps Kibana module.
 Field is not indexed.
 
 
+## kibana_alerting_health [_kibana_alerting_health]
+
+```{applies_to}
+stack: beta 9.6.1
+```
+
+Alerting framework health for a Kibana instance, reported in `autoops_kibana.otlp`.
+
 ## kibana_stats [_kibana_stats]
 
 ```{applies_to}
