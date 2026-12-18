@@ -3,9 +3,9 @@
 // you may not use this file except in compliance with the Elastic License.
 
 // Helpers shared by the integration tests against real AWS (tag aws) and
-// against the AWS Emulator (tag awsemulator).
+// against the AWS Emulator.
 
-//go:build integration && (aws || awsemulator)
+//go:build integration
 
 package awss3
 

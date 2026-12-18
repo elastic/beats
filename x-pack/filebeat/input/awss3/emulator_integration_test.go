@@ -4,26 +4,24 @@
 
 // The tests in this file run the aws-s3 input against the AWS Emulator
 // (https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html)
-// in Docker. They need Docker, but no AWS account or credentials, and CI runs
-// them on every x-pack/filebeat build:
-//
-//	cd x-pack/filebeat
-//	mage goAWSEmulatorTest
-//
-// or directly:
+// in Docker. They need Docker, but no AWS account or credentials, so they run
+// with the other integration tests (mage goIntegTest). To run only them:
 //
 //	cd x-pack/filebeat/input/awss3
-//	go test -tags integration,awsemulator -run OnEmulator -v .
+//	go test -tags integration -run OnEmulator -v .
 //
 // The first test to need the emulator builds its image from
 // _meta/emulator/Dockerfile and starts it; TestMain removes it at the end.
 // Each test creates its own bucket and queue with a unique name, so the tests
 // share one emulator without seeing each other's data.
 //
-// The tests that create real AWS resources with Terraform are tagged aws
-// instead; see _meta/terraform/README.md.
+// The tests that create real AWS resources with Terraform are tagged aws as
+// well; see _meta/terraform/README.md.
+//
+// They do not run in the fips140=only integration tests (requirefips): the
+// SQS client's MD5 message checksum is not allowed there.
 
-//go:build integration && awsemulator
+//go:build integration && !requirefips
 
 package awss3
 
@@ -151,11 +149,7 @@ func emulatorForTest(t *testing.T) *awsEmulator {
 // folder mounted at the same path, and it runs as the current user so that
 // they are readable here. The returned function removes the container.
 func startAWSEmulator(ctx context.Context) (*awsEmulator, func(), error) {
-	//nolint:gosec // G204: a test running docker with arguments it builds itself
-	build := exec.CommandContext(ctx, "docker", "build", "-q", "-t", "beats-awss3-emulator", filepath.Join("_meta", "emulator"))
-	// The Dockerfile needs BuildKit: it uses RUN --mount and TARGETARCH.
-	build.Env = append(os.Environ(), "DOCKER_BUILDKIT=1")
-	out, err := build.CombinedOutput()
+	out, err := docker(ctx, "build", "-q", "-t", "beats-awss3-emulator", filepath.Join("_meta", "emulator")).CombinedOutput()
 	if err != nil {
 		return nil, nil, fmt.Errorf("docker build _meta/emulator: %w\n%s", err, out)
 	}
@@ -173,8 +167,7 @@ func startAWSEmulator(ctx context.Context) (*awsEmulator, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	//nolint:gosec // G204: a test running docker with arguments it builds itself
-	out, err = exec.CommandContext(ctx, "docker", "run", "-d", "--rm",
+	out, err = docker(ctx, "run", "-d", "--rm",
 		"--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
 		"-p", fmt.Sprintf("127.0.0.1:%d:%d", port, port),
 		"-e", "HOME="+home, "-v", home+":"+home,
@@ -188,7 +181,7 @@ func startAWSEmulator(ctx context.Context) (*awsEmulator, func(), error) {
 	}
 	id := strings.TrimSpace(string(out))
 	stop := func() {
-		_ = exec.CommandContext(context.Background(), "docker", "rm", "-f", id).Run()
+		_ = docker(context.Background(), "rm", "-f", id).Run()
 		_ = os.RemoveAll(home)
 	}
 
@@ -200,7 +193,7 @@ func startAWSEmulator(ctx context.Context) (*awsEmulator, func(), error) {
 		healthy = emulatorHealthy(ctx, e.Endpoint, e.CAFile)
 	}
 	if !healthy {
-		logs, _ := exec.CommandContext(ctx, "docker", "logs", id).CombinedOutput()
+		logs, _ := docker(ctx, "logs", id).CombinedOutput()
 		stop()
 		return nil, nil, fmt.Errorf("the AWS Emulator was not healthy after a minute. Its logs:\n%s", logs)
 	}
@@ -242,6 +235,14 @@ func startAWSEmulator(ctx context.Context) (*awsEmulator, func(), error) {
 	e.S3 = s3.NewFromConfig(cfg, func(o *s3.Options) { o.UsePathStyle = true })
 	e.SQS = sqs.NewFromConfig(cfg)
 	return e, stop, nil
+}
+
+// docker returns the docker command with args.
+func docker(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	// The Dockerfile needs BuildKit: it uses RUN --mount and TARGETARCH.
+	cmd.Env = append(os.Environ(), "DOCKER_BUILDKIT=1")
+	return cmd
 }
 
 func emulatorHealthy(ctx context.Context, endpoint, caFile string) bool {
