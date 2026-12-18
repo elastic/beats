@@ -55,12 +55,14 @@ var syslogFormats = map[string]syslogFormat{
 	"auto":    syslogFormatAuto,
 }
 
-var defaultConfig = config{
-	ForwarderConfig: harvester.ForwarderConfig{
-		Type: "syslog",
-	},
-	Format:   syslogFormatRFC3164,
-	Timezone: cfgtype.MustNewTimezone("Local"),
+// defaultConfig returns a new config on every call because Unpack writes the
+// configured timezone into Timezone, which inputs must not share.
+func defaultConfig() config {
+	return config{
+		Type:     "syslog",
+		Format:   syslogFormatRFC3164,
+		Timezone: cfgtype.MustNewTimezone("Local"),
+	}
 }
 
 type syslogTCP struct {

@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -60,4 +61,32 @@ func TestTimezoneUnpackFixedZone(t *testing.T) {
 	offsetMinute := offset.Minute()
 	require.Equal(t, 5, offsetHour)
 	require.Equal(t, 30, offsetMinute)
+}
+
+// TestTimezoneUnpackDoesNotChangeSharedLocations unpacks into timezones created
+// from names that Go resolves to process-wide locations.
+func TestTimezoneUnpackDoesNotChangeSharedLocations(t *testing.T) {
+	instant := time.Date(2026, time.July, 1, 12, 0, 0, 0, time.UTC)
+	testCases := []struct {
+		name   string
+		shared *time.Location
+	}{
+		{"Local", time.Local},
+		{"UTC", time.UTC},
+		{"+05", time.FixedZone("", 5*60*60)},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			wantName := tc.shared.String()
+			_, wantOffset := instant.In(tc.shared).Zone()
+
+			tz := MustNewTimezone(tc.name)
+			require.NoError(t, tz.Unpack("Asia/Kathmandu"), "Unpack(\"Asia/Kathmandu\") into MustNewTimezone(%q)", tc.name)
+			assert.Equal(t, "Asia/Kathmandu", tz.Location().String(), "timezone after Unpack")
+
+			_, gotOffset := instant.In(tc.shared).Zone()
+			assert.Equal(t, wantName, tc.shared.String(), "name of the shared %q location after Unpack", tc.name)
+			assert.Equal(t, wantOffset, gotOffset, "offset of the shared %q location after Unpack", tc.name)
+		})
+	}
 }
