@@ -1,0 +1,40 @@
+- name: ipc
+  type: group
+  release: ga
+  description: >
+    System V IPC
+  fields:
+    - name: sem
+      type: group
+      description: >
+        System V semaphore statistics
+      fields:
+        - name: arrays
+          type: long
+          description: >
+            Number of semaphore sets currently allocated.
+        - name: semaphores
+          type: long
+          description: >
+            Total number of semaphores across all sets.
+        - name: limits
+          type: group
+          description: >
+            Kernel semaphore limits (kernel.sem).
+          fields:
+            - name: max_per_array
+              type: long
+              description: >
+                Maximum number of semaphores per set (SEMMSL).
+            - name: max_system
+              type: long
+              description: >
+                System-wide maximum number of semaphores (SEMMNS).
+            - name: max_ops_per_call
+              type: long
+              description: >
+                Maximum number of operations per semop call (SEMOPM).
+            - name: max_arrays
+              type: long
+              description: >
+                Maximum number of semaphore sets (SEMMNI).

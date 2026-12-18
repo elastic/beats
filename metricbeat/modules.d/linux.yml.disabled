@@ -7,6 +7,7 @@
     - "pageinfo"
     - "memory"
     # - ksm
+    # - ipc
     # - conntrack
     # - iostat
     # - pressure
