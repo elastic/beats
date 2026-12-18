@@ -49,6 +49,7 @@ import (
 	inputcursor "github.com/elastic/beats/v7/filebeat/input/v2/input-cursor"
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/feature"
+	"github.com/elastic/beats/v7/libbeat/management"
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/libbeat/statestore"
 	"github.com/elastic/beats/v7/pkg/logp"
@@ -80,6 +81,7 @@ func Plugin(log *logp.Logger, store statestore.States) v2.Plugin {
 		Name:      inputName,
 		Stability: feature.Stable,
 		Manager:   NewInputManager(log, store),
+		Actions:   []management.Action{celActions},
 	}
 }
 
@@ -200,6 +202,13 @@ func (i input) run(env v2.Context, src *source, cursor map[string]any, pub input
 		return err
 	}
 	defer otelMetrics.Shutdown(ctx)
+	if len(cfg.Actions) != 0 || cfg.ActionRequests {
+		remove, err := registerActions(ctx, cfg, log, env, otelTracerProvider)
+		if err != nil {
+			return err
+		}
+		defer remove()
+	}
 	metricsRecorder, err := newMetricsRecorder(metrics, otelMetrics)
 	if err != nil {
 		return err

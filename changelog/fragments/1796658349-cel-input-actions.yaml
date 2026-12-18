@@ -1,0 +1,4 @@
+kind: feature
+summary: Add on-demand actions to the CEL input, so Elastic Agent can ask a running input to make an HTTP request with its auth.
+component: filebeat
+pr: https://github.com/elastic/beats/pull/55158

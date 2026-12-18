@@ -21,6 +21,7 @@ import (
 	"fmt"
 
 	"github.com/elastic/beats/v7/libbeat/feature"
+	"github.com/elastic/beats/v7/libbeat/management"
 )
 
 // Plugin describes an input type. Input types should provide a constructor
@@ -65,6 +66,12 @@ type Plugin struct {
 	// FIPS-capable Filebeat distributions. If set to true, FIPS-capable Filebeat
 	// distributions will exit with an error if this plugin is configured for use.
 	ExcludeFromFIPS bool
+
+	// Actions are on-demand actions the input type serves when Filebeat runs
+	// under Elastic Agent. Each is registered once for the whole Beat;
+	// management.ActionTargetFromContext tells the handler which unit an
+	// action was sent to.
+	Actions []management.Action
 }
 
 func (p Plugin) validate() error {

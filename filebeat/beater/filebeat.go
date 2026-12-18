@@ -413,6 +413,16 @@ func (fb *Filebeat) Run(b *beat.Beat) error {
 
 	defer v2InputLoader.Close()
 
+	for _, p := range v2Inputs {
+		if b.Manager == nil {
+			break
+		}
+		for _, action := range p.Actions {
+			b.Manager.RegisterAction(action)
+			defer b.Manager.UnregisterAction(action)
+		}
+	}
+
 	inputLoader := channel.RunnerFactoryWithCommonInputSettings(b.Info, compat.Combine(
 		compat.RunnerFactory(inputInfo, b.Monitoring.InputsRegistry(), v2InputLoader),
 		input.NewRunnerFactory(pipelineConnector, registrar, fb.done, b.Info),
