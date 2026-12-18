@@ -13,13 +13,15 @@
 // A cycle runs on a Budget and says how it ended: Exhausted when there is
 // nothing more to do now, More when it stopped at a safe point because its
 // budget was spent. Under Periodic the budget is never spent, so a
-// component's budget checks change nothing there. A scheduler that runs a
-// bounded amount of work, such as one cycle for an external job runner,
-// gives the cycle a budget that can run out and reads how it ended.
+// component's budget checks change nothing there. Once runs a single cycle
+// on a budget that is spent at a deadline, and records how it ended, for a
+// host that decides itself when the component works.
 package schedule
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"time"
 )
 
@@ -99,3 +101,80 @@ func (periodic) Run(ctx context.Context, interval time.Duration, cycle Cycle) er
 type unlimited struct{}
 
 func (unlimited) Spent() bool { return false }
+
+// Once runs a single cycle, on a budget that is spent at a deadline, and
+// records how it ended. It is the scheduler of a host that decides itself
+// when a component works, one bounded cycle at a time: it does not wait for
+// the component's interval, and the schedule ends after the cycle. The host
+// reads the cycle's result with Result.
+//
+// A cycle that returns after ctx ended did not finish, whatever it returned,
+// and Once does not record it: a component that is stopping may reach the end
+// of its cycle with its work cut short.
+type Once struct {
+	deadline time.Time // zero: no budget
+
+	mu       sync.Mutex
+	started  bool
+	finished bool
+	result   Result
+}
+
+// Result is how a cycle that finished ended.
+type Result struct {
+	// Outcome is Exhausted or More, or zero if the cycle failed with no
+	// outcome.
+	Outcome Outcome
+	// Err is the error that ended the cycle, if any.
+	Err error
+}
+
+// NewOnce returns a Once whose budget is spent at deadline. A zero deadline
+// means no budget: the cycle ends when there is nothing more to do.
+func NewOnce(deadline time.Time) *Once {
+	return &Once{deadline: deadline}
+}
+
+// Run runs cycle once, with o as its budget. It returns nil when the cycle
+// finished, ctx.Err() when ctx ended before or during the cycle, and an error
+// when called again: Once runs one cycle.
+func (o *Once) Run(ctx context.Context, _ time.Duration, cycle Cycle) error {
+	o.mu.Lock()
+	if o.started {
+		o.mu.Unlock()
+		// Several cycles, one per source of a component for example, would
+		// need a rule to merge their results.
+		return errors.New("schedule: Once runs one cycle")
+	}
+	o.started = true
+	o.mu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	outcome, err := cycle(ctx, o)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if err == nil && outcome != Exhausted && outcome != More {
+		err = errors.New("the cycle ended with no outcome and no error")
+	}
+
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.finished = true
+	o.result = Result{Outcome: outcome, Err: err}
+	return nil
+}
+
+// Spent reports whether the deadline has passed. It is the cycle's Budget.
+func (o *Once) Spent() bool {
+	return !o.deadline.IsZero() && !time.Now().Before(o.deadline)
+}
+
+// Result returns how the cycle ended, and false if no cycle finished.
+func (o *Once) Result() (Result, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.result, o.finished
+}

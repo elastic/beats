@@ -401,7 +401,7 @@ func TestRun(t *testing.T) {
 			})
 			require.NoError(t, rep.Err)
 			assert.Equal(t, 1, cycles)
-			require.EqualError(t, second, "jobruntime: a job runs one cycle")
+			require.EqualError(t, second, "schedule: Once runs one cycle")
 		})
 	})
 

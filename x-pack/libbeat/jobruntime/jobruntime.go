@@ -9,7 +9,7 @@
 //
 // A component that works through a schedule.Scheduler can be run by a Beat on
 // its interval (schedule.Periodic) or here, one job at a time. Run gives the
-// component a scheduler that runs a single cycle on the job's budget, and
+// component a schedule.Once that runs a single cycle on the job's budget, and
 // stops the job from outside if the cycle overruns. It wraps the host's
 // pipeline to count what the job publishes and wait, at the end of the job,
 // until every published event was acknowledged. The Report then says how the
@@ -60,8 +60,9 @@ type Job struct {
 
 // Env is what a job gives its component.
 type Env struct {
-	// Scheduler runs one cycle on the job's budget. The adapter hands it to
-	// the component in place of schedule.Periodic.
+	// Scheduler is a schedule.Once: it runs one cycle on the job's budget.
+	// The adapter hands it to the component in place of
+	// schedule.Periodic.
 	Scheduler schedule.Scheduler
 	// Pipeline is Job.Pipeline as the job sees it. The component must
 	// publish through it, not through Job.Pipeline, for its events to be
@@ -153,7 +154,7 @@ func Run(ctx context.Context, job Job, input Input) Report {
 		deadline = time.Now().Add(job.Budget)
 		stopHardStop = time.AfterFunc(job.Budget+hardStop, cancelRun).Stop
 	}
-	sched := newOnce(deadline)
+	sched := schedule.NewOnce(deadline)
 	health := &healthRecorder{}
 
 	returned := make(chan error, 1)
@@ -181,8 +182,8 @@ func Run(ctx context.Context, job Job, input Input) Report {
 		case <-drainCtx.Done():
 		}
 	}
-	cycle := sched.result()
-	cancelled := !cycle.finished && runCtx.Err() != nil
+	cycle, finished := sched.Result()
+	cancelled := !finished && runCtx.Err() != nil
 
 	// The checkpoint barrier: wait until every event the component
 	// published was acknowledged, and so its cursor, if it keeps one,
@@ -200,16 +201,16 @@ func Run(ctx context.Context, job Job, input Input) Report {
 		Drained:   drainErr == nil,
 		Health:    health.get(),
 	}
-	if cycle.finished {
-		rep.Outcome = cycle.outcome
+	if finished {
+		rep.Outcome = cycle.Outcome
 	}
 
 	var errs []error
 	if !inputReturned {
 		errs = append(errs, fmt.Errorf("the component did not return within %v of the job's cancellation", drainTimeout))
 	}
-	errs = append(errs, drainErr, inputErr, cycle.err)
-	if inputReturned && !cycle.finished && !cancelled && inputErr == nil {
+	errs = append(errs, drainErr, inputErr, cycle.Err)
+	if inputReturned && !finished && !cancelled && inputErr == nil {
 		errs = append(errs, errors.New("the component returned without finishing a cycle"))
 	}
 	rep.Err = errors.Join(errs...)
