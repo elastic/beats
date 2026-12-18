@@ -516,7 +516,7 @@ the container as /sys/fs/cgroup/unified and start the system module with the hos
 			if ok {
 				// If the cached entry for controllerPath is not older than 5 minutes,
 				// return the cached entry.
-				if time.Since(cacheEntry.added) < 5*time.Minute {
+				if time.Since(cacheEntry.added) < v2ControllerPathCacheTTL {
 					cPaths.V2 = cacheEntry.pathList.V2
 					r.v2ControllerPathCache.Unlock()
 					continue
@@ -540,9 +540,11 @@ the container as /sys/fs/cgroup/unified and start the system module with the hos
 					cPaths.V2[controllerName] = ControllerPath{ControllerPath: path, FullPath: controllerPath, IsV2: true}
 				}
 			}
+			now := time.Now()
 			r.v2ControllerPathCache.Lock()
+			r.v2ControllerPathCache.evictExpiredLocked(now)
 			r.v2ControllerPathCache.cache[controllerPath] = pathListWithTime{
-				added:    time.Now(),
+				added:    now,
 				pathList: cPaths,
 			}
 			r.v2ControllerPathCache.Unlock()
