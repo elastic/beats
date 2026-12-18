@@ -726,7 +726,7 @@ func TestRequestErrorClassification(t *testing.T) {
 		"denied":               {err: &vaultapi.ResponseError{StatusCode: http.StatusForbidden}},
 		"connection refused":   {err: viaClient(&url.Error{Op: "Get", URL: "https://vault/v1/secret/data/app", Err: refused}), wantConnection: true, wantRetry: true},
 		"untrusted authority":  {err: viaClient(&url.Error{Op: "Get", URL: "https://vault/v1/secret/data/app", Err: x509.UnknownAuthorityError{}}), wantConnection: true},
-		"verification failure": {err: viaClient(&url.Error{Op: "Get", URL: "https://vault/v1/secret/data/app", Err: &tls.CertificateVerificationError{Err: x509.HostnameError{Host: "vault"}}}), wantConnection: true},
+		"verification failure": {err: viaClient(&url.Error{Op: "Get", URL: "https://vault/v1/secret/data/app", Err: &tls.CertificateVerificationError{Err: x509.HostnameError{Certificate: &x509.Certificate{}, Host: "vault"}}}), wantConnection: true},
 		"unexpected response":  {err: viaClient(errors.New("missing expected 'data' element"))},
 	}
 	for name, tc := range tests {
