@@ -1,6 +1,8 @@
 - name: kibana_cluster_rules_actions
   type: group
   release: beta
+  version:
+    beta: 9.6.1
   description: >
-    Overdue rule and action tasks of the Kibana cluster. Its metrics are in `autoops_kibana.otlp`.
+    Overdue rule and action tasks across all Kibana instances connected to the same Elasticsearch cluster, reported in `autoops_kibana.otlp`.
   fields: []
