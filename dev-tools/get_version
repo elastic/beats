@@ -14,8 +14,8 @@ def get_filepath(filename):
         # Community beat detected
         filename = os.path.join(script_directory[:index], filename)
         if os.path.exists(filename):
-            return filename # Community beat version exists
-    return  os.path.abspath(os.path.join(script_directory, os.pardir, "libbeat","version","version.go"))
+            return filename  # Community beat version exists
+    return os.path.abspath(os.path.join(script_directory, os.pardir, "libbeat", "version", "version.go"))
 
 
 def main():
@@ -31,7 +31,8 @@ def main():
             if match:
                 print(match.group('version'))
                 return
-        print ("No version found in file {}".format(goversion_filepath))
+        print("No version found in file {}".format(goversion_filepath))
+
 
 if __name__ == "__main__":
     main()
