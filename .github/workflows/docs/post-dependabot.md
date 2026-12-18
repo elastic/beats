@@ -23,7 +23,7 @@ Runs the configured `update-notice`, `manage-pr-reviewers` job(s) for **post-dep
 | Job | Runs when / runner | Depends on | Configured work |
 | --- | --- | --- | --- |
 | update-notice | runner `ubuntu-latest` | None declared | Step uses `actions/checkout@v7`; Step uses `actions/setup-go@v7`; Step input names `["go-version-file"]`; update NOTICE.txt runs a shell command; check for modified NOTICE.txt runs a shell command; commit NOTICE.txt runs a shell command |
-| manage-pr-reviewers | runner `ubuntu-latest` | None declared | Add reviewers (obs-infraobs-integrations) if PR has Team:Obs-InfraObs label runs a shell command |
+| manage-pr-reviewers | runner `ubuntu-latest` | None declared | Add reviewers (obs-signals-integrations-team) if PR has Team:Obs-InfraObs label runs a shell command |
 
 ## Inputs, outputs, and access
 
