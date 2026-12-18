@@ -42,13 +42,14 @@ var Boundary = time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 
 // Response is what a test server answers.
 type Response struct {
-	Status int
-	Body   []byte
+	Status   int
+	Body     []byte
+	Requests *atomic.Int32 // counts the requests to the path, when set
 }
 
 // Identity is the answer to GET /api/status of a Kibana of the version.
 func Identity(version string) Response {
-	return Response{http.StatusOK, fmt.Appendf(nil, `{"name":"kb","uuid":"u1","version":{"number":%q}}`, version)}
+	return Response{Status: http.StatusOK, Body: fmt.Appendf(nil, `{"name":"kb","uuid":"u1","version":{"number":%q}}`, version)}
 }
 
 // Fixture returns the body of the fixture.
@@ -81,7 +82,8 @@ func With(t *testing.T, body []byte, values map[string]any) []byte {
 // NewMetricSet returns the metricset of the module that polls a server, which
 // answers the paths of routes. The test fails on a request to any other path,
 // on a query string, and on a request that starts before the last one ended.
-func NewMetricSet(t *testing.T, name string, routes map[string]Response) *metricset.MetricSet {
+// cfg adds settings to the entry of the module, such as `role` and `fields`.
+func NewMetricSet(t *testing.T, name string, routes map[string]Response, cfg ...map[string]any) *metricset.MetricSet {
 	t.Helper()
 	var inFlight atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -95,15 +97,20 @@ func NewMetricSet(t *testing.T, name string, routes map[string]Response) *metric
 			http.Error(w, "unexpected path", http.StatusInternalServerError)
 			return
 		}
+		if resp.Requests != nil {
+			resp.Requests.Add(1)
+		}
 		assert.Empty(t, r.URL.RawQuery)
 		w.WriteHeader(resp.Status)
 		_, _ = w.Write(resp.Body)
 	}))
 	t.Cleanup(srv.Close)
 
-	ms, ok := mbtest.NewMetricSet(t, map[string]any{
-		"module": metricset.ModuleName, "metricsets": []string{name}, "hosts": []string{srv.URL},
-	}).(*metricset.MetricSet)
+	entry := map[string]any{"module": metricset.ModuleName, "metricsets": []string{name}, "hosts": []string{srv.URL}}
+	for _, c := range cfg {
+		maps.Copy(entry, c)
+	}
+	ms, ok := mbtest.NewMetricSet(t, entry).(*metricset.MetricSet)
 	require.True(t, ok)
 	t.Cleanup(func() { _ = ms.Close() })
 	return ms

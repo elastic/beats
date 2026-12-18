@@ -56,3 +56,11 @@ stack: beta 9.6.1
 
 Status, memory, event loop, CPU load, and HTTP request statistics for a Kibana instance, reported in `autoops_kibana.otlp`.
 
+## kibana_task_manager_btu [_kibana_task_manager_btu]
+
+```{applies_to}
+stack: beta 9.6.1
+```
+
+Background task utilization of Task Manager on a Kibana instance, reported in `autoops_kibana.otlp`.
+
