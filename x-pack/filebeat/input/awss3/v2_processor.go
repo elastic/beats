@@ -158,6 +158,16 @@ func (op *objectProcessorV2) ProcessObject(ctx context.Context, log *logp.Logger
 		}
 	}
 
+	// An object read to its end after the input stopped is cancelled, not
+	// processed. On a plain input stop every event published here is still
+	// accepted and ACKed. But when the Beat shuts down, its queue closes and
+	// drops events without Publish saying so, so reaching the end of the
+	// object does not prove every event was published. Treating it as
+	// cancelled means it is read again rather than possibly lost.
+	if err := ctx.Err(); err != nil {
+		return eventCount, err
+	}
+
 	op.metrics.s3ObjectSizeInBytes.Update(mReader.totalBytesReadCurrent)
 	return eventCount, nil
 }

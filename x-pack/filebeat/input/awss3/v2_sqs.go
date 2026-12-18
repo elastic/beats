@@ -21,6 +21,11 @@ import (
 	"github.com/elastic/beats/v7/pkg/logp"
 )
 
+// sqsStopReturnTimeout bounds the call that makes a stopped message visible
+// again. The input's stop waits for it, and if it fails the message only
+// comes back after the visibility timeout, so a stop does not wait long.
+const sqsStopReturnTimeout = 5 * time.Second
+
 // sqsDiscoveryV2 implements the SQS receive loop and notification parsing for
 // the V2 input. It delegates S3 object processing to objectProcessorV2.
 type sqsDiscoveryV2 struct {
@@ -35,6 +40,7 @@ type sqsDiscoveryV2 struct {
 	log               *logp.Logger
 	health            *sqsHealth
 	warnOnce          sync.Once
+	stopReturnTimeout time.Duration
 }
 
 // sqsDiscoveryV2Config holds the parameters for creating V2 SQS discovery.
@@ -63,6 +69,7 @@ func newSQSDiscoveryV2(cfg sqsDiscoveryV2Config) *sqsDiscoveryV2 {
 		metrics:           cfg.Metrics,
 		log:               cfg.Log,
 		health:            cfg.Health,
+		stopReturnTimeout: sqsStopReturnTimeout,
 	}
 }
 
@@ -75,7 +82,12 @@ type sqsResultV2 struct {
 	cancelKeep   context.CancelFunc
 	waitKeep     func()
 	err          error
-	finalizers   []func() error
+	// stopped is set when processing failed because the input stopped: its
+	// context ended. It is decided from the context, not from err, because
+	// a network timeout while the input runs matches
+	// context.DeadlineExceeded too, and must count as a failure.
+	stopped    bool
+	finalizers []func() error
 }
 
 // ProcessMessage parses an SQS message, processes each S3 object notification,
@@ -115,6 +127,7 @@ func (d *sqsDiscoveryV2) ProcessMessage(ctx context.Context, msg *types.Message,
 		cancelKeep:   keepCancel,
 		waitKeep:     func() { <-keepDone },
 		err:          procErr,
+		stopped:      procErr != nil && ctx.Err() != nil,
 		finalizers:   finalizers,
 	}
 }
@@ -149,6 +162,24 @@ func (r sqsResultV2) Done() {
 	}
 
 	procErr := r.err
+	if r.stopped {
+		// The input stopped while processing the message. That says nothing
+		// about the message, so a stop does not delete it, even at
+		// max_receive_count. Make it visible again now rather than after the
+		// visibility timeout, so the next receiver takes it over at once.
+		//
+		// SQS still raises ApproximateReceiveCount on every receive, so a
+		// stopped attempt uses one up, here and in any redrive policy. A
+		// message that keeps being stopped can reach the limit, and then one
+		// real failure deletes it with no retry.
+		ctx, cancel := context.WithTimeout(context.Background(), d.stopReturnTimeout)
+		defer cancel()
+		if err := d.sqs.ChangeMessageVisibility(ctx, r.msg, 0); err != nil {
+			d.log.Warnw("Failed to return SQS message after the input stopped; it returns after the visibility timeout.", "error", err)
+		}
+		d.metrics.sqsMessagesReturnedTotal.Inc()
+		return
+	}
 	if d.maxReceiveCount > 0 && r.receiveCount >= d.maxReceiveCount {
 		procErr = nonRetryableErrorWrap(fmt.Errorf(
 			"sqs ApproximateReceiveCount <%v> exceeds threshold %v: %w",
@@ -211,13 +242,20 @@ func (d *sqsDiscoveryV2) processNotifications(ctx context.Context, log *logp.Log
 			procErr = fmt.Errorf(
 				"failed processing S3 object %q in bucket %q (record %d of %d): %w",
 				evt.S3.Object.Key, evt.S3.Bucket.Name, i+1, len(s3Events), procErr)
-			d.health.SetProcessingError(procErr)
+			// A stop says nothing about the input's health, whatever error
+			// it surfaced as. Decide from the context, as for the message.
+			if ctx.Err() == nil {
+				d.health.SetProcessingError(procErr)
+			}
 			errs = append(errs, procErr)
 			continue
 		}
 		if n > 0 {
 			finalizers = append(finalizers, func() error {
-				return d.processor.Finalize(ctx, d.s3Move, evt)
+				// Finalizers run after the events were ACKed and the
+				// message deleted, which can be after the input stopped.
+				// The backup must still happen then.
+				return d.processor.Finalize(context.WithoutCancel(ctx), d.s3Move, evt)
 			})
 		}
 	}
