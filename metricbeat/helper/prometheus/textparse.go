@@ -334,6 +334,13 @@ const (
 	suffixInfo    = "_info"
 )
 
+const (
+	// invalidQuantile marks a summary sample without a parsable quantile label.
+	invalidQuantile = -1
+	// invalidUpperBound marks a histogram bucket without a parsable le label.
+	invalidUpperBound = math.MaxUint64
+)
+
 // Counters have _total suffix
 func isTotal(name string) bool {
 	return strings.HasSuffix(name, suffixTotal)
@@ -367,7 +374,9 @@ func isInfo(name string) bool {
 	return strings.HasSuffix(name, suffixInfo)
 }
 
-func summaryMetricName(name string, s float64, qv string, lbls string, summariesByName map[string]map[string]*OpenMetric) (string, *OpenMetric) {
+// summaryMetricName returns the metric name without the suffix, its summary and
+// whether this sample is the first one of the summary series.
+func summaryMetricName(name string, s float64, qv string, lbls string, summariesByName map[string]map[string]*OpenMetric) (string, *OpenMetric, bool) {
 	var summary = &Summary{}
 	var quantile = []*Quantile{}
 	var quant = &Quantile{}
@@ -382,7 +391,7 @@ func summaryMetricName(name string, s float64, qv string, lbls string, summaries
 	default:
 		f, err := strconv.ParseFloat(qv, 64)
 		if err != nil {
-			f = -1
+			f = invalidQuantile
 		}
 		quant.Quantile = &f
 		quant.Value = &s
@@ -407,18 +416,19 @@ func summaryMetricName(name string, s float64, qv string, lbls string, summaries
 	} else if quant.Quantile != nil {
 		metric.Summary.Quantile = append(metric.Summary.Quantile, quant)
 	}
-	return name, metric
+	return name, metric, !ok
 }
 
 /*
-histogramMetricName returns the metric name without the suffix and its histogram.
+histogramMetricName returns the metric name without the suffix, its histogram and whether this sample is the first one
+of the histogram series.
 OpenMetric suffixes: https://github.com/OpenObservability/OpenMetrics/blob/main/specification/OpenMetrics.md#suffixes.
 Prometheus histogram suffixes: https://prometheus.io/docs/concepts/metric_types/#histogram.
 OpenMetric includes the extra suffix _created, that falls under default in this function.
 OpenMetric also includes _g* suffixes that are not present for Prometheus metrics and are taken care of separately in
 this function.
 */
-func histogramMetricName(name string, s float64, qv string, lbls string, t *int64, isGaugeHistogram bool, e *exemplar.Exemplar, histogramsByName map[string]map[string]*OpenMetric) (string, *OpenMetric) {
+func histogramMetricName(name string, s float64, qv string, lbls string, t *int64, isGaugeHistogram bool, e *exemplar.Exemplar, histogramsByName map[string]map[string]*OpenMetric) (string, *OpenMetric, bool) {
 	var histogram = &Histogram{}
 	var bucket = []*Bucket{}
 	var bkt = &Bucket{}
@@ -439,7 +449,7 @@ func histogramMetricName(name string, s float64, qv string, lbls string, t *int6
 	case isBucket(name):
 		f, err := strconv.ParseFloat(qv, 64)
 		if err != nil {
-			f = math.MaxUint64
+			f = invalidUpperBound
 		}
 		bkt.UpperBound = &f
 		bkt.CumulativeCount = &s
@@ -452,7 +462,7 @@ func histogramMetricName(name string, s float64, qv string, lbls string, t *int6
 		}
 		name = strings.TrimSuffix(name, suffixBucket)
 	default:
-		return "", nil
+		return "", nil, false
 	}
 
 	_, k := histogramsByName[name]
@@ -475,7 +485,53 @@ func histogramMetricName(name string, s float64, qv string, lbls string, t *int6
 		metric.Histogram.Bucket = append(metric.Histogram.Bucket, bkt)
 	}
 
-	return name, metric
+	return name, metric, !ok
+}
+
+// seriesLabels returns the labels without quantile and le, which identify a
+// single sample of a summary or histogram series rather than the series.
+func seriesLabels(labelPairs []*labels.Label) []*labels.Label {
+	out := make([]*labels.Label, 0, len(labelPairs))
+	for _, l := range labelPairs {
+		if l.Name != model.QuantileLabel && l.Name != labels.BucketLabel {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// hasValidSample reports whether a summary or histogram series holds at least
+// one recognized sample. Series built only from unrecognized samples, such as a
+// _total sample under a summary or a bucket without an le label, are dropped.
+func hasValidSample(m *OpenMetric) bool {
+	if s := m.Summary; s != nil {
+		if s.SampleCount != nil || s.SampleSum != nil {
+			return true
+		}
+		for _, q := range s.Quantile {
+			if q.GetQuantile() != invalidQuantile {
+				return true
+			}
+		}
+	}
+	if h := m.Histogram; h != nil {
+		if h.SampleCount != nil || h.SampleSum != nil {
+			return true
+		}
+		for _, b := range h.Bucket {
+			if b.GetUpperBound() != invalidUpperBound {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// pendingMetric is a summary or histogram series waiting to be added to its
+// family once all samples have been parsed.
+type pendingMetric struct {
+	family *MetricFamily
+	metric *OpenMetric
 }
 
 func ParseMetricFamilies(b []byte, contentType string, ts time.Time, logger *logp.Logger) ([]*MetricFamily, error) {
@@ -504,6 +560,8 @@ func ParseMetricFamilies(b []byte, contentType string, ts time.Time, logger *log
 		fam                  *MetricFamily
 		// metricTypes stores the metric type for each metric name.
 		metricTypes = make(map[string]model.MetricType)
+		// pending stores summary and histogram series in the order they first appear.
+		pending []pendingMetric
 	)
 
 	// safeExemplar wraps parser.Exemplar with panic recovery.
@@ -711,30 +769,32 @@ func ParseMetricFamilies(b []byte, contentType string, ts time.Time, logger *log
 			var info = &Info{Value: &value}
 			metric = &OpenMetric{Name: &metricName, Info: info, Label: labelPairs}
 		case model.MetricTypeSummary:
-			lookupMetricName, metric = summaryMetricName(metricName, v, qv, lbls.String(), summariesByName)
-			metric.Label = labelPairs
-			if !isSum(metricName) {
+			var isNew bool
+			lookupMetricName, metric, isNew = summaryMetricName(metricName, v, qv, lbls.String(), summariesByName)
+			if !isNew {
 				// Avoid registering the metric multiple times.
 				continue
 			}
+			metric.Label = seriesLabels(labelPairs)
 		case model.MetricTypeHistogram:
 			if hasExemplar := safeExemplar(&e); hasExemplar {
 				exm = &e
 			}
-			lookupMetricName, metric = histogramMetricName(metricName, v, qv, lbls.String(), &t, false, exm, histogramsByName)
+			var isNew bool
+			lookupMetricName, metric, isNew = histogramMetricName(metricName, v, qv, lbls.String(), &t, false, exm, histogramsByName)
 			if metric == nil {
 				continue
 			}
-			metric.Label = labelPairs
-			if !isSum(metricName) {
+			if !isNew {
 				// Avoid registering the metric multiple times.
 				continue
 			}
+			metric.Label = seriesLabels(labelPairs)
 		case model.MetricTypeGaugeHistogram:
 			if hasExemplar := safeExemplar(&e); hasExemplar {
 				exm = &e
 			}
-			lookupMetricName, metric = histogramMetricName(metricName, v, qv, lbls.String(), &t, true, exm, histogramsByName)
+			lookupMetricName, metric, _ = histogramMetricName(metricName, v, qv, lbls.String(), &t, true, exm, histogramsByName)
 			if metric == nil { // metric name does not have a suffix supported for the type gauge histogram
 				continue
 			}
@@ -780,7 +840,20 @@ func ParseMetricFamilies(b []byte, contentType string, ts time.Time, logger *log
 			metric.TimestampMs = &t
 		}
 
+		if mt == model.MetricTypeSummary || mt == model.MetricTypeHistogram {
+			// Every summary and histogram sample is optional, including _sum, so the
+			// series is only added once all of its samples have been parsed.
+			pending = append(pending, pendingMetric{family: fam, metric: metric})
+			continue
+		}
+
 		fam.Metric = append(fam.Metric, metric)
+	}
+
+	for _, pm := range pending {
+		if hasValidSample(pm.metric) {
+			pm.family.Metric = append(pm.family.Metric, pm.metric)
+		}
 	}
 
 	families := make([]*MetricFamily, 0, len(metricFamiliesByName))

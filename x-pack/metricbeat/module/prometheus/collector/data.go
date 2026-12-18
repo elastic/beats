@@ -107,14 +107,22 @@ func (g *typedGenerator) GeneratePromEvents(mf *p.MetricFamily) []collector.Prom
 
 		summary := metric.GetSummary()
 		if summary != nil {
-			if !math.IsNaN(summary.GetSampleSum()) && !math.IsInf(summary.GetSampleSum(), 0) {
-				events = append(events, collector.PromEvent{
-					Data: mapstr.M{
-						name + "_sum":   g.rateCounterFloat64(name, labels, summary.GetSampleSum()),
-						name + "_count": g.rateCounterUint64(name, labels, uint64(summary.GetSampleCount())),
-					},
-					Labels: labels,
-				})
+			// _sum and _count are optional, so a missing one is not reported as 0.
+			sum, count := summary.SampleSum, summary.SampleCount
+			if sum == nil || (!math.IsNaN(*sum) && !math.IsInf(*sum, 0)) {
+				data := mapstr.M{}
+				if sum != nil {
+					data[name+"_sum"] = g.rateCounterFloat64(name, labels, *sum)
+				}
+				if count != nil {
+					data[name+"_count"] = g.rateCounterUint64(name, labels, uint64(*count))
+				}
+				if len(data) > 0 {
+					events = append(events, collector.PromEvent{
+						Data:   data,
+						Labels: labels,
+					})
+				}
 			}
 
 			for _, quantile := range summary.GetQuantile() {

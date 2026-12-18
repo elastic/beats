@@ -98,13 +98,10 @@ func (p *promEventGenerator) GeneratePromEvents(mf *p.MetricFamily) []PromEvent 
 
 		summary := metric.GetSummary()
 		if summary != nil {
-			if !math.IsNaN(summary.GetSampleSum()) && !math.IsInf(summary.GetSampleSum(), 0) {
+			if fields := sumAndCount(name, summary.SampleSum, summary.SampleCount); len(fields) > 0 {
 				events = append(events, PromEvent{
 					Data: mapstr.M{
-						"metrics": mapstr.M{
-							name + "_sum":   summary.GetSampleSum(),
-							name + "_count": uint64(summary.GetSampleCount()),
-						},
+						"metrics": fields,
 					},
 					Labels: labels,
 				})
@@ -130,13 +127,10 @@ func (p *promEventGenerator) GeneratePromEvents(mf *p.MetricFamily) []PromEvent 
 
 		histogram := metric.GetHistogram()
 		if histogram != nil {
-			if !math.IsNaN(histogram.GetSampleSum()) && !math.IsInf(histogram.GetSampleSum(), 0) {
+			if fields := sumAndCount(name, histogram.SampleSum, histogram.SampleCount); len(fields) > 0 {
 				events = append(events, PromEvent{
 					Data: mapstr.M{
-						"metrics": mapstr.M{
-							name + "_sum":   histogram.GetSampleSum(),
-							name + "_count": uint64(histogram.GetSampleCount()),
-						},
+						"metrics": fields,
 					},
 					Labels: labels,
 				})
@@ -176,4 +170,21 @@ func (p *promEventGenerator) GeneratePromEvents(mf *p.MetricFamily) []PromEvent 
 		}
 	}
 	return events
+}
+
+// sumAndCount returns the _sum and _count fields of a summary or histogram.
+// Both are optional in the exposition formats, so a missing one is not
+// reported as 0. A NaN or Inf sum drops both fields.
+func sumAndCount(name string, sum, count *float64) mapstr.M {
+	if sum != nil && (math.IsNaN(*sum) || math.IsInf(*sum, 0)) {
+		return nil
+	}
+	fields := mapstr.M{}
+	if sum != nil {
+		fields[name+"_sum"] = *sum
+	}
+	if count != nil {
+		fields[name+"_count"] = uint64(*count)
+	}
+	return fields
 }
