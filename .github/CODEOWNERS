@@ -152,6 +152,7 @@ changelog/fragments/
 /x-pack/filebeat/input/o365audit/ @elastic/security-service-integrations
 /x-pack/filebeat/input/salesforce @elastic/obs-signals-integrations-team
 /x-pack/filebeat/input/streaming/ @elastic/security-service-integrations
+/x-pack/filebeat/jobruntime/ @elastic/ingest-managed-jobs
 /x-pack/filebeat/module/activemq @elastic/obs-signals-integrations-team
 /x-pack/filebeat/module/aws @elastic/obs-ds-hosted-services
 /x-pack/filebeat/module/aws/cloudtrail @elastic/obs-signals-integrations-team

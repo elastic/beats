@@ -7,7 +7,6 @@
 package awss3
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"strconv"
@@ -23,18 +22,21 @@ import (
 	"github.com/stretchr/testify/require"
 
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
+	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/logp/logptest"
-	"github.com/elastic/beats/v7/pkg/monitoring"
+	fbjobruntime "github.com/elastic/beats/v7/x-pack/filebeat/jobruntime"
 	"github.com/elastic/beats/v7/x-pack/libbeat/jobruntime"
 	"github.com/elastic/beats/v7/x-pack/libbeat/schedule"
 )
 
 // TestV2InputSQSJobsOnEmulator runs the aws-s3 V2 SQS input as bounded jobs
 // against the AWS Emulator. Each job builds the input from its config with
-// the job's scheduler, as Filebeat builds it with its own, so the input runs
-// its AWS SDK clients against a real S3 bucket and SQS queue.
+// the job's scheduler through Filebeat's job adapter, as Filebeat builds it
+// with its own, so the input runs its AWS SDK clients against a real S3 bucket
+// and SQS queue.
 func TestV2InputSQSJobsOnEmulator(t *testing.T) {
 	log := logptest.NewTestingLogger(t, "")
 	emulator := emulatorForTest(t)
@@ -95,19 +97,8 @@ func TestV2InputSQSJobsOnEmulator(t *testing.T) {
 		// poll short.
 		"sqs.wait_time": "1s",
 	})
-	job := func(ctx context.Context, env jobruntime.Env) error {
-		in, err := Plugin(env.Logger, openTestStatestore(), nil, env.Scheduler).Manager.Create(cfg)
-		if err != nil {
-			return err
-		}
-		inputCtx := v2.Context{
-			Logger:          env.Logger,
-			ID:              env.ID,
-			Cancelation:     ctx,
-			MetricsRegistry: monitoring.NewRegistry(),
-		}.WithStatusReporter(env.Status)
-		return in.Run(inputCtx, env.Pipeline)
-	}
+	job, err := fbjobruntime.NewInput(beat.Info{Beat: "filebeat"}, emulatorPlugin(), cfg)
+	require.NoError(t, err)
 
 	out := &recordingOutput{}
 	host := newHostPipeline(t, out)
@@ -137,4 +128,12 @@ func TestV2InputSQSJobsOnEmulator(t *testing.T) {
 		sqstypes.QueueAttributeNameApproximateNumberOfMessages,
 		sqstypes.QueueAttributeNameApproximateNumberOfMessagesNotVisible,
 	), "every message, the s3:TestEvent included, was deleted")
+}
+
+// emulatorPlugin returns the aws-s3 plugin a job runs, over an in-memory
+// store: SQS mode keeps no cursor.
+func emulatorPlugin() fbjobruntime.PluginFactory {
+	return func(log *logp.Logger, scheduler schedule.Scheduler) v2.Plugin {
+		return Plugin(log, openTestStatestore(), nil, scheduler)
+	}
 }
