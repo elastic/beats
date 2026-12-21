@@ -19,12 +19,6 @@ entries:
       component: filebeat
       pr:
         - https://github.com/elastic/beats/pull/54615
-        - https://github.com/elastic/beats/pull/53985
-        - https://github.com/elastic/beats/pull/55367
-        - https://github.com/elastic/beats/pull/55187
-        - https://github.com/elastic/beats/pull/55289
-        - https://github.com/elastic/beats/pull/55403
-        - https://github.com/elastic/beats/pull/55407
       issue:
         - https://github.com/elastic/beats/issues/51992
       impact: ""
@@ -38,16 +32,8 @@ entries:
       description: ""
       component: filebeat
       pr:
-        - https://github.com/elastic/beats/pull/53985
         - https://github.com/elastic/beats/pull/54976
-        - https://github.com/elastic/beats/pull/55367
-        - https://github.com/elastic/beats/pull/55187
-        - https://github.com/elastic/beats/pull/55289
-        - https://github.com/elastic/beats/pull/55403
-        - https://github.com/elastic/beats/pull/55407
-      issue:
-        - https://github.com/elastic/beats/issues/55185
-        - https://github.com/elastic/beats/issues/54894
+      issue: []
       impact: ""
       action: ""
       timestamp: 1795845261
@@ -71,17 +57,9 @@ entries:
         request.redirect settings exclude.
       component: filebeat
       pr:
-        - https://github.com/elastic/beats/pull/53985
         - https://github.com/elastic/beats/pull/55193
-        - https://github.com/elastic/beats/pull/55367
-        - https://github.com/elastic/beats/pull/55187
-        - https://github.com/elastic/beats/pull/55289
-        - https://github.com/elastic/beats/pull/55403
-        - https://github.com/elastic/beats/pull/55407
       issue:
         - https://github.com/elastic/beats/issues/54439
-        - https://github.com/elastic/beats/issues/55185
-        - https://github.com/elastic/beats/issues/54894
       impact: ""
       action: ""
       timestamp: 1796103908
@@ -104,15 +82,8 @@ entries:
       component: filebeat
       pr:
         - https://github.com/elastic/beats/pull/55194
-        - https://github.com/elastic/beats/pull/55367
-        - https://github.com/elastic/beats/pull/55187
-        - https://github.com/elastic/beats/pull/55289
-        - https://github.com/elastic/beats/pull/55403
-        - https://github.com/elastic/beats/pull/55407
       issue:
         - https://github.com/elastic/beats/issues/54438
-        - https://github.com/elastic/beats/issues/55185
-        - https://github.com/elastic/beats/issues/54894
       impact: ""
       action: ""
       timestamp: 1796104839
@@ -132,17 +103,9 @@ entries:
         negative page_size or token_grace_period is rejected at startup.
       component: filebeat
       pr:
-        - https://github.com/elastic/beats/pull/53985
         - https://github.com/elastic/beats/pull/55192
-        - https://github.com/elastic/beats/pull/55367
-        - https://github.com/elastic/beats/pull/55187
-        - https://github.com/elastic/beats/pull/55289
-        - https://github.com/elastic/beats/pull/55403
-        - https://github.com/elastic/beats/pull/55407
       issue:
         - https://github.com/elastic/beats/issues/54437
-        - https://github.com/elastic/beats/issues/55185
-        - https://github.com/elastic/beats/issues/54894
       impact: ""
       action: ""
       timestamp: 1796105859
@@ -154,16 +117,8 @@ entries:
       description: ""
       component: all
       pr:
-        - https://github.com/elastic/beats/pull/53985
         - https://github.com/elastic/beats/pull/55114
-        - https://github.com/elastic/beats/pull/55367
-        - https://github.com/elastic/beats/pull/55187
-        - https://github.com/elastic/beats/pull/55289
-        - https://github.com/elastic/beats/pull/55403
-        - https://github.com/elastic/beats/pull/55407
-      issue:
-        - https://github.com/elastic/beats/issues/55185
-        - https://github.com/elastic/beats/issues/54894
+      issue: []
       impact: ""
       action: ""
       timestamp: 1796380942
@@ -187,14 +142,7 @@ entries:
       component: filebeat
       pr:
         - https://github.com/elastic/beats/pull/55147
-        - https://github.com/elastic/beats/pull/55367
-        - https://github.com/elastic/beats/pull/55187
-        - https://github.com/elastic/beats/pull/55289
-        - https://github.com/elastic/beats/pull/55403
-        - https://github.com/elastic/beats/pull/55407
-      issue:
-        - https://github.com/elastic/beats/issues/55185
-        - https://github.com/elastic/beats/issues/54894
+      issue: []
       impact: ""
       action: ""
       timestamp: 1796628489
@@ -206,16 +154,8 @@ entries:
       description: ""
       component: filebeat
       pr:
-        - https://github.com/elastic/beats/pull/53985
         - https://github.com/elastic/beats/pull/55160
-        - https://github.com/elastic/beats/pull/55367
-        - https://github.com/elastic/beats/pull/55187
-        - https://github.com/elastic/beats/pull/55289
-        - https://github.com/elastic/beats/pull/55403
-        - https://github.com/elastic/beats/pull/55407
-      issue:
-        - https://github.com/elastic/beats/issues/55185
-        - https://github.com/elastic/beats/issues/54894
+      issue: []
       impact: ""
       action: ""
       timestamp: 1796660946
@@ -227,16 +167,8 @@ entries:
       description: ""
       component: heartbeat
       pr:
-        - https://github.com/elastic/beats/pull/53985
         - https://github.com/elastic/beats/pull/55242
-        - https://github.com/elastic/beats/pull/55367
-        - https://github.com/elastic/beats/pull/55187
-        - https://github.com/elastic/beats/pull/55289
-        - https://github.com/elastic/beats/pull/55403
-        - https://github.com/elastic/beats/pull/55407
-      issue:
-        - https://github.com/elastic/beats/issues/55185
-        - https://github.com/elastic/beats/issues/54894
+      issue: []
       impact: ""
       action: ""
       timestamp: 1796834116
