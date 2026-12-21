@@ -114,7 +114,6 @@ func TestV2InputSQSJobsOnEmulator(t *testing.T) {
 
 	first := jobruntime.Run(t.Context(), jobruntime.Job{Pipeline: host, Budget: time.Millisecond}, job)
 	require.NoError(t, first.Err)
-	assert.True(t, first.Complete())
 	assert.Equal(t, schedule.More, first.Outcome, "the budget was spent with messages left")
 	assert.Less(t, first.Published, int64(len(want)), "one receive of number_of_workers messages")
 	assert.Equal(t, first.Published, first.Acked)
@@ -125,7 +124,6 @@ func TestV2InputSQSJobsOnEmulator(t *testing.T) {
 
 	second := jobruntime.Run(t.Context(), jobruntime.Job{Pipeline: host, Budget: time.Minute}, job)
 	require.NoError(t, second.Err)
-	assert.True(t, second.Complete())
 	assert.Equal(t, schedule.Exhausted, second.Outcome, "the job drained the queue")
 	assert.Equal(t, second.Published, second.Acked)
 	assert.Equal(t, status.Running, second.Health.Status)

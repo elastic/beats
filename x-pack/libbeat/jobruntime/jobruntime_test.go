@@ -89,7 +89,6 @@ func TestRun(t *testing.T) {
 			rep := Run(t.Context(), Job{Pipeline: p, Budget: budget}, testInput{cycle: publishN(3)}.run())
 
 			require.NoError(t, rep.Err)
-			assert.True(t, rep.Complete())
 			assert.Equal(t, schedule.Exhausted, rep.Outcome)
 			assert.False(t, rep.Cancelled)
 			assert.True(t, rep.Drained)
@@ -119,7 +118,6 @@ func TestRun(t *testing.T) {
 			}.run())
 
 			require.NoError(t, rep.Err)
-			assert.True(t, rep.Complete())
 			assert.Equal(t, schedule.More, rep.Outcome)
 			assert.Equal(t, 4, published, "the budget is spent after the fourth step")
 			assert.EqualValues(t, 4, rep.Acked)
@@ -138,7 +136,6 @@ func TestRun(t *testing.T) {
 				},
 			}.run())
 			require.NoError(t, rep.Err)
-			assert.True(t, rep.Complete(), "nothing ends a job without a budget but its context")
 		})
 	})
 
@@ -177,7 +174,6 @@ func TestRun(t *testing.T) {
 			}.run())
 
 			require.NoError(t, rep.Err)
-			assert.True(t, rep.Complete())
 			assert.Equal(t, 3*ackDelay, time.Since(returned), "returns with the last acknowledgement")
 			assert.EqualValues(t, 3, cursor.Load(), "the cursor of the last event is written before the job returns")
 		})
@@ -197,7 +193,6 @@ func TestRun(t *testing.T) {
 			}.run())
 
 			require.NoError(t, rep.Err)
-			assert.True(t, rep.Complete())
 			assert.EqualValues(t, 1, rep.Published)
 			assert.EqualValues(t, 2, rep.Dropped)
 			assert.EqualValues(t, 1, rep.Acked)
@@ -211,7 +206,6 @@ func TestRun(t *testing.T) {
 			rep := Run(t.Context(), Job{Pipeline: p, Budget: budget, ShutdownTimeout: shutdownTimeout}, testInput{cycle: publishN(3)}.run())
 
 			require.ErrorContains(t, rep.Err, "drain timed out with 3 of 3 published events not acknowledged")
-			assert.False(t, rep.Complete())
 			assert.False(t, rep.Drained)
 			assert.Equal(t, schedule.Exhausted, rep.Outcome, "the cycle finished")
 			assert.EqualValues(t, 3, rep.Published)
@@ -259,7 +253,6 @@ func TestRun(t *testing.T) {
 			}.run())
 
 			require.EqualError(t, rep.Err, "the input did not stop within the 5s shutdown timeout")
-			assert.False(t, rep.Complete())
 			assert.True(t, rep.Cancelled)
 			assert.Zero(t, rep.Outcome)
 			assert.True(t, rep.Drained, "what was acknowledged before the end is drained")
@@ -288,7 +281,8 @@ func TestRun(t *testing.T) {
 				},
 			}.run())
 
-			require.NoError(t, rep.Err)
+			require.ErrorIs(t, rep.Err, context.Canceled)
+			require.ErrorContains(t, rep.Err, "the job was cancelled before its cycle finished")
 			assert.True(t, rep.Cancelled)
 			assert.True(t, rep.Drained)
 			assert.EqualValues(t, 2, rep.Published)
@@ -315,6 +309,7 @@ func TestRun(t *testing.T) {
 			require.ErrorContains(t, rep.Err, "the input did not stop within the 5s shutdown timeout")
 			require.ErrorContains(t, rep.Err, "drain timed out with 2 of 2 published events not acknowledged")
 			assert.Equal(t, budget+shutdownTimeout, time.Since(start))
+			synctest.Wait() // the job pipeline closes clients on goroutines of their own
 			assert.True(t, p.allClosed())
 			// The bubble ends only once the input returned: its
 			// blocked publish was released.
@@ -336,7 +331,6 @@ func TestRun(t *testing.T) {
 
 			require.ErrorContains(t, rep.Err, "the input did not stop within the 5s shutdown timeout")
 			assert.True(t, rep.Cancelled)
-			assert.False(t, rep.Complete())
 			assert.Equal(t, budget+shutdownTimeout, time.Since(start))
 		})
 	})
@@ -354,6 +348,7 @@ func TestRun(t *testing.T) {
 				client.Publish(event(0))
 				return client.Close()
 			})
+			require.ErrorIs(t, rep.Err, context.Canceled)
 			assert.True(t, rep.Cancelled)
 			assert.Zero(t, rep.Published)
 		})
@@ -370,7 +365,6 @@ func TestRun(t *testing.T) {
 				},
 			}.run())
 			require.EqualError(t, rep.Err, "receive failed")
-			assert.False(t, rep.Complete())
 			assert.False(t, rep.Cancelled)
 			assert.Zero(t, rep.Outcome)
 			assert.True(t, rep.Drained, "what the cycle published is still drained")
@@ -385,7 +379,6 @@ func TestRun(t *testing.T) {
 				},
 			}.run())
 			require.EqualError(t, rep.Err, "the cycle ended with no outcome and no error")
-			assert.False(t, rep.Complete())
 		})
 	})
 
@@ -395,7 +388,6 @@ func TestRun(t *testing.T) {
 				return errors.New("bad config")
 			})
 			require.EqualError(t, rep.Err, "bad config")
-			assert.False(t, rep.Complete())
 			assert.False(t, rep.Cancelled)
 		})
 	})
@@ -406,7 +398,6 @@ func TestRun(t *testing.T) {
 				return nil
 			})
 			require.EqualError(t, rep.Err, "the input returned without finishing a cycle")
-			assert.False(t, rep.Complete())
 		})
 	})
 
@@ -443,7 +434,7 @@ func TestRun(t *testing.T) {
 					return schedule.Exhausted, nil
 				})
 			})
-			assert.True(t, rep.Complete(), "a degraded input can complete its job")
+			require.NoError(t, rep.Err, "a job succeeds with its input degraded")
 			assert.Equal(t, Health{Status: status.Degraded, Message: "401 Unauthorized"}, rep.Health)
 		})
 	})

@@ -78,12 +78,18 @@ type Env struct {
 // as a failed setup.
 type Input func(ctx context.Context, env Env) error
 
-// Report is the result of a job.
+// Report is the result of a job. Err is nil when the job succeeded: its cycle
+// finished and everything it published was acknowledged. The other fields
+// say how the job went, whether or not it succeeded.
 type Report struct {
+	// Err is why the job did not succeed: the input's error, the cycle's
+	// error, events not acknowledged in time, an input that did not stop
+	// in time or returned without finishing a cycle, or a cancellation.
+	Err error
+
 	// Outcome is how the cycle ended: schedule.Exhausted when there was
 	// nothing more to do, schedule.More when the budget was spent with work
-	// left. Zero when the cycle did not finish: the job was cancelled, or
-	// the input failed or never ran a cycle.
+	// left. Zero when the cycle did not finish.
 	Outcome schedule.Outcome
 	// Cancelled is true when the job was stopped, from outside or at the
 	// end of its shutdown timeout, before the cycle finished: whatever the
@@ -100,22 +106,11 @@ type Report struct {
 	// when its events are acknowledged, so a drained job has written them.
 	Drained bool
 
-	// Health is the last status the input reported. A job can be Complete
-	// with the input Degraded: a source that answers every
-	// request with an error leaves nothing to publish and nothing to wait
-	// for, and the input reports the failure through its status.
+	// Health is the last status the input reported. A job can succeed with
+	// the input Degraded: a source that answers every request with an
+	// error leaves nothing to publish and nothing to wait for, and the
+	// input reports the failure through its status.
 	Health Health
-
-	// Err is why the job failed: the input's error, the cycle's error,
-	// events not acknowledged in time, an input that did not stop in
-	// time, or one that returned without finishing a cycle.
-	Err error
-}
-
-// Complete reports whether the job did what it was given: the cycle finished
-// and everything it published was acknowledged.
-func (r Report) Complete() bool {
-	return r.Err == nil && !r.Cancelled && r.Outcome != 0 && r.Drained
 }
 
 // Run runs one job of an input, through the adapter input. It blocks until
@@ -209,13 +204,16 @@ func Run(ctx context.Context, job Job, input Input) Report {
 	}
 
 	var errs []error
-	if !inputReturned {
+	switch {
+	case !inputReturned:
 		errs = append(errs, fmt.Errorf("the input did not stop within the %v shutdown timeout", shutdownTimeout))
-	}
-	errs = append(errs, drainErr, inputErr, cycle.Err)
-	if inputReturned && !finished && !cancelled && inputErr == nil {
+	case cancelled:
+		// Only ctx cancels a job whose input returned.
+		errs = append(errs, fmt.Errorf("the job was cancelled before its cycle finished: %w", context.Cause(ctx)))
+	case !finished && inputErr == nil:
 		errs = append(errs, errors.New("the input returned without finishing a cycle"))
 	}
+	errs = append(errs, drainErr, inputErr, cycle.Err)
 	rep.Err = errors.Join(errs...)
 	return rep
 }

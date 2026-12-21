@@ -136,7 +136,6 @@ func TestRunWithLibbeatPipeline(t *testing.T) {
 		}.run())
 
 		require.NoError(t, rep.Err)
-		assert.True(t, rep.Complete())
 		assert.EqualValues(t, 25, rep.Published)
 		assert.EqualValues(t, 25, rep.Acked)
 		mu.Lock()
@@ -213,7 +212,6 @@ func TestRunWithLibbeatPipeline(t *testing.T) {
 		})
 
 		require.NoError(t, rep.Err)
-		assert.True(t, rep.Complete(), "the drain does not wait for dropped events")
 		assert.EqualValues(t, 3, rep.Published)
 		assert.EqualValues(t, 2, rep.Dropped)
 		assert.EqualValues(t, 3, rep.Acked)
