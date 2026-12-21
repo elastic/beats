@@ -110,15 +110,21 @@ func (in *inputV2) runSQS(ctx context.Context, log *logp.Logger, awsCfg awssdk.C
 func (in *inputV2) runSQSWithClients(ctx context.Context, log *logp.Logger, health *sqsHealth, sqsAPI sqsAPI, s3API s3API, pipeline beat.Pipeline, inputCtx v2.Context) error {
 	// Validate the pipeline (including processors) before starting the
 	// receive loop so config errors are reported without needing an SQS
-	// round-trip. On failure, block until cancelled so the DEGRADED status
-	// remains visible to the management framework (which overwrites status
-	// when Run returns).
+	// round-trip. On failure, keep the DEGRADED status visible until the
+	// schedule ends (the management framework overwrites status when Run
+	// returns): each cycle fails with the error.
 	probeACK := newAWSACKHandler()
 	probeClient, err := createPipelineClient(pipeline, probeACK)
 	if err != nil {
 		health.SetWorkerError(err)
-		<-ctx.Done()
-		return nil
+		err = fmt.Errorf("failed to create pipeline client: %w", err)
+		_ = in.scheduler.Run(ctx, sqsRetryDelay, func(context.Context, schedule.Budget) (schedule.Outcome, error) {
+			return 0, err
+		})
+		if ctx.Err() != nil {
+			return nil
+		}
+		return err
 	}
 	probeACK.Close()
 	probeClient.Close()

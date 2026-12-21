@@ -39,7 +39,8 @@ type Job struct {
 	// input as Env.Logger. Status changes are logged to it.
 	Logger *logp.Logger
 	// Budget is how long the input may work before it stops at its next safe
-	// point with schedule.More. Zero means no budget.
+	// point with schedule.More. It is required, so that a job always ends
+	// within Budget plus ShutdownTimeout.
 	Budget time.Duration
 	// ShutdownTimeout bounds stopping. It starts when the budget is spent, the
 	// input returns or ctx is cancelled, and covers the input returning and its
@@ -105,6 +106,9 @@ func Run(ctx context.Context, job Job, input Input) Report {
 	if job.ID == "" || job.InputType == "" {
 		return Report{Err: errors.New("jobruntime: a job needs an ID and an input type")}
 	}
+	if job.Budget <= 0 {
+		return Report{Err: errors.New("jobruntime: a job needs a budget")}
+	}
 	log := job.Logger.Named(job.InputType).With("id", job.ID)
 	shutdownTimeout := job.ShutdownTimeout
 	if shutdownTimeout <= 0 {
@@ -118,17 +122,9 @@ func Run(ctx context.Context, job Job, input Input) Report {
 	// A cancelled job stops publishing.
 	defer context.AfterFunc(runCtx, pipeline.closeClients)()
 
-	var (
-		deadline  time.Time
-		budgetEnd <-chan time.Time
-	)
-	if job.Budget > 0 {
-		deadline = time.Now().Add(job.Budget)
-		timer := time.NewTimer(job.Budget)
-		defer timer.Stop()
-		budgetEnd = timer.C
-	}
-	sched := schedule.NewOnce(deadline)
+	sched := schedule.NewOnce(time.Now().Add(job.Budget))
+	budgetEnd := time.NewTimer(job.Budget)
+	defer budgetEnd.Stop()
 	health := &healthRecorder{log: log}
 
 	returned := make(chan error, 1)
@@ -143,7 +139,7 @@ func Run(ctx context.Context, job Job, input Input) Report {
 	select {
 	case inputErr = <-returned:
 		inputReturned = true
-	case <-budgetEnd:
+	case <-budgetEnd.C:
 	case <-runCtx.Done():
 	}
 
@@ -193,6 +189,10 @@ func Run(ctx context.Context, job Job, input Input) Report {
 		errs = append(errs, fmt.Errorf("the job was cancelled before its cycle finished: %w", context.Cause(ctx)))
 	case !finished && inputErr == nil:
 		errs = append(errs, errors.New("the input returned without finishing a cycle"))
+	}
+	if cycle.Err != nil && errors.Is(inputErr, cycle.Err) {
+		// The input returned the error that ended its cycle.
+		cycle.Err = nil
 	}
 	errs = append(errs, drainErr, inputErr, cycle.Err)
 	rep.Err = errors.Join(errs...)

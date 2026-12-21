@@ -7,6 +7,7 @@ package jobruntime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -65,6 +66,22 @@ func (c testInput) run() Input {
 			return nil
 		}
 		return err
+	}
+}
+
+// contextPublishInput is an input whose one cycle connects a client and runs
+// publish with it.
+func contextPublishInput(publish func(context.Context, beat.Client)) Input {
+	return func(ctx context.Context, env Env) error {
+		client, err := env.Pipeline.Connect()
+		if err != nil {
+			return err
+		}
+		defer client.Close()
+		return env.Scheduler.Run(ctx, interval, func(ctx context.Context, _ schedule.Budget) (schedule.Outcome, error) {
+			publish(ctx, client)
+			return schedule.Exhausted, nil
+		})
 	}
 }
 
@@ -131,20 +148,6 @@ func TestRun(t *testing.T) {
 			assert.Equal(t, 4, published, "the budget is spent after the fourth step")
 			assert.EqualValues(t, 4, rep.Acked)
 			assert.Equal(t, 4*step, time.Since(start))
-		})
-	})
-
-	t.Run("without a budget the budget is never spent", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			p := newFakePipeline()
-			rep := Run(t.Context(), Job{ID: testID, InputType: testType, Logger: testLogger(t), Pipeline: p}, testInput{
-				cycle: func(_ context.Context, budget schedule.Budget, _ func(beat.Event)) (schedule.Outcome, error) {
-					time.Sleep(time.Hour)
-					assert.False(t, budget.Spent())
-					return schedule.Exhausted, nil
-				},
-			}.run())
-			require.NoError(t, rep.Err)
 		})
 	})
 
@@ -375,7 +378,7 @@ func TestRun(t *testing.T) {
 			p.autoAck = true
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
-			rep := Run(ctx, Job{ID: testID, InputType: testType, Logger: testLogger(t), Pipeline: p}, func(_ context.Context, env Env) error {
+			rep := Run(ctx, Job{ID: testID, InputType: testType, Logger: testLogger(t), Pipeline: p, Budget: budget}, func(_ context.Context, env Env) error {
 				synctest.Wait() // until the cancellation closed the clients
 				client, err := env.Pipeline.Connect()
 				require.NoError(t, err)
@@ -407,7 +410,7 @@ func TestRun(t *testing.T) {
 
 	t.Run("a cycle with no outcome and no error fails the job", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			rep := Run(t.Context(), Job{ID: testID, InputType: testType, Logger: testLogger(t), Pipeline: newFakePipeline()}, testInput{
+			rep := Run(t.Context(), Job{ID: testID, InputType: testType, Logger: testLogger(t), Pipeline: newFakePipeline(), Budget: budget}, testInput{
 				cycle: func(context.Context, schedule.Budget, func(beat.Event)) (schedule.Outcome, error) {
 					return 0, nil
 				},
@@ -418,7 +421,7 @@ func TestRun(t *testing.T) {
 
 	t.Run("an input that fails to start fails the job", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			rep := Run(t.Context(), Job{ID: testID, InputType: testType, Logger: testLogger(t), Pipeline: newFakePipeline()}, func(context.Context, Env) error {
+			rep := Run(t.Context(), Job{ID: testID, InputType: testType, Logger: testLogger(t), Pipeline: newFakePipeline(), Budget: budget}, func(context.Context, Env) error {
 				return errors.New("bad config")
 			})
 			require.EqualError(t, rep.Err, "bad config")
@@ -428,7 +431,7 @@ func TestRun(t *testing.T) {
 
 	t.Run("an input that returns without running a cycle fails the job", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			rep := Run(t.Context(), Job{ID: testID, InputType: testType, Logger: testLogger(t), Pipeline: newFakePipeline()}, func(context.Context, Env) error {
+			rep := Run(t.Context(), Job{ID: testID, InputType: testType, Logger: testLogger(t), Pipeline: newFakePipeline(), Budget: budget}, func(context.Context, Env) error {
 				return nil
 			})
 			require.EqualError(t, rep.Err, "the input returned without finishing a cycle")
@@ -443,7 +446,7 @@ func TestRun(t *testing.T) {
 				return schedule.Exhausted, nil
 			}
 			var second error
-			rep := Run(t.Context(), Job{ID: testID, InputType: testType, Logger: testLogger(t), Pipeline: newFakePipeline()}, func(ctx context.Context, env Env) error {
+			rep := Run(t.Context(), Job{ID: testID, InputType: testType, Logger: testLogger(t), Pipeline: newFakePipeline(), Budget: budget}, func(ctx context.Context, env Env) error {
 				if err := env.Scheduler.Run(ctx, interval, cycle); err != nil {
 					return err
 				}
@@ -458,7 +461,7 @@ func TestRun(t *testing.T) {
 
 	t.Run("the report carries the input's last status", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			rep := Run(t.Context(), Job{ID: testID, InputType: testType, Logger: testLogger(t), Pipeline: newFakePipeline()}, func(ctx context.Context, env Env) error {
+			rep := Run(t.Context(), Job{ID: testID, InputType: testType, Logger: testLogger(t), Pipeline: newFakePipeline(), Budget: budget}, func(ctx context.Context, env Env) error {
 				env.Status.UpdateStatus(status.Starting, "starting")
 				return env.Scheduler.Run(ctx, interval, func(context.Context, schedule.Budget) (schedule.Outcome, error) {
 					env.Status.UpdateStatus(status.Degraded, "401 Unauthorized")
@@ -476,7 +479,7 @@ func TestRun(t *testing.T) {
 	t.Run("a job logs every change of its input's status", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			log, logs := logptest.NewTestingLoggerWithObserver(t, "")
-			rep := Run(t.Context(), Job{ID: testID, InputType: testType, Logger: log, Pipeline: newFakePipeline()}, func(ctx context.Context, env Env) error {
+			rep := Run(t.Context(), Job{ID: testID, InputType: testType, Logger: log, Pipeline: newFakePipeline(), Budget: budget}, func(ctx context.Context, env Env) error {
 				assert.Equal(t, testID, env.ID)
 				assert.Equal(t, testType, env.InputType)
 				env.Logger.Info("built with the job's logger")
@@ -519,8 +522,8 @@ func TestRun(t *testing.T) {
 
 	t.Run("a job needs an ID and an input type", func(t *testing.T) {
 		for _, job := range []Job{
-			{InputType: testType, Logger: testLogger(t), Pipeline: newFakePipeline()},
-			{ID: testID, Logger: testLogger(t), Pipeline: newFakePipeline()},
+			{InputType: testType, Logger: testLogger(t), Pipeline: newFakePipeline(), Budget: budget},
+			{ID: testID, Logger: testLogger(t), Pipeline: newFakePipeline(), Budget: budget},
 		} {
 			rep := Run(t.Context(), job, func(context.Context, Env) error {
 				t.Fatal("the input is not run")
@@ -528,6 +531,61 @@ func TestRun(t *testing.T) {
 			})
 			require.EqualError(t, rep.Err, "jobruntime: a job needs an ID and an input type")
 		}
+	})
+
+	t.Run("a job needs a budget", func(t *testing.T) {
+		rep := Run(t.Context(), Job{ID: testID, InputType: testType, Logger: testLogger(t), Pipeline: newFakePipeline()}, func(context.Context, Env) error {
+			t.Fatal("the input is not run")
+			return nil
+		})
+		require.EqualError(t, rep.Err, "jobruntime: a job needs a budget")
+	})
+
+	t.Run("an input that returns its cycle's error fails the job with it once", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			rep := Run(t.Context(), Job{ID: testID, InputType: testType, Logger: testLogger(t), Pipeline: newFakePipeline(), Budget: budget}, func(ctx context.Context, env Env) error {
+				cycleErr := errors.New("pipeline setup failed")
+				if err := env.Scheduler.Run(ctx, interval, func(context.Context, schedule.Budget) (schedule.Outcome, error) {
+					return 0, cycleErr
+				}); err != nil {
+					return err
+				}
+				return fmt.Errorf("input failed: %w", cycleErr)
+			})
+			require.EqualError(t, rep.Err, "input failed: pipeline setup failed")
+		})
+	})
+
+	t.Run("a client forwards PublishContext to the host's client", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := newFakePipeline()
+			p.autoAck = true
+			p.contextPublisher = true
+			p.contextErr = errors.New("rejected by the host")
+			rep := Run(t.Context(), Job{ID: testID, InputType: testType, Logger: testLogger(t), Pipeline: p, Budget: budget}, contextPublishInput(func(ctx context.Context, client beat.Client) {
+				cp, ok := client.(beat.ContextPublisher)
+				require.True(t, ok, "a job's client is a beat.ContextPublisher")
+				assert.EqualError(t, cp.PublishContext(ctx, event(0)), "rejected by the host")
+				require.NoError(t, client.Close())
+				assert.ErrorIs(t, cp.PublishContext(ctx, event(1)), beat.ErrClientClosed)
+			}))
+			require.NoError(t, rep.Err)
+			assert.EqualValues(t, 1, rep.Published)
+		})
+	})
+
+	t.Run("PublishContext publishes like Publish when the host's client cannot", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := newFakePipeline()
+			p.autoAck = true
+			rep := Run(t.Context(), Job{ID: testID, InputType: testType, Logger: testLogger(t), Pipeline: p, Budget: budget}, contextPublishInput(func(ctx context.Context, client beat.Client) {
+				cp, ok := client.(beat.ContextPublisher)
+				require.True(t, ok)
+				assert.NoError(t, cp.PublishContext(ctx, event(0)))
+			}))
+			require.NoError(t, rep.Err)
+			assert.EqualValues(t, 1, rep.Published)
+		})
 	})
 
 	t.Run("a job needs a pipeline", func(t *testing.T) {

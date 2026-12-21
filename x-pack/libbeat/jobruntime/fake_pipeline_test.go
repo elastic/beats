@@ -18,10 +18,14 @@ import (
 // test acknowledges them with ack, in order. Publish blocks while the client
 // has queueSize events waiting. As with a libbeat pipeline client, Close waits
 // for a Publish in progress to return and does not release it. With autoAck,
-// every event is acknowledged as soon as it is queued.
+// every event is acknowledged as soon as it is queued. With contextPublisher,
+// clients implement beat.ContextPublisher: PublishContext publishes like
+// Publish and returns contextErr.
 type fakePipeline struct {
-	queueSize int // zero: unbounded
-	autoAck   bool
+	queueSize        int // zero: unbounded
+	autoAck          bool
+	contextPublisher bool
+	contextErr       error
 
 	mu      sync.Mutex
 	cond    *sync.Cond
@@ -42,7 +46,17 @@ func (p *fakePipeline) ConnectWith(cfg beat.ClientConfig) (beat.Client, error) {
 	p.mu.Lock()
 	p.clients = append(p.clients, c)
 	p.mu.Unlock()
+	if p.contextPublisher {
+		return &fakeContextClient{c}, nil
+	}
 	return c, nil
+}
+
+type fakeContextClient struct{ *fakeClient }
+
+func (c *fakeContextClient) PublishContext(_ context.Context, e beat.Event) error {
+	c.Publish(e)
+	return c.p.contextErr
 }
 
 func (p *fakePipeline) Disconnect(context.Context) error { return nil }

@@ -179,6 +179,20 @@ func (o *recordingOutput) Publish(_ context.Context, b publisher.Batch) error {
 func (o *recordingOutput) Close() error   { return nil }
 func (o *recordingOutput) String() string { return "recording" }
 
+// failingPipeline is a pipeline that refuses every client, as a pipeline
+// with a bad processors config does.
+type failingPipeline struct{}
+
+func (failingPipeline) Connect() (beat.Client, error) {
+	return failingPipeline{}.ConnectWith(beat.ClientConfig{})
+}
+
+func (failingPipeline) ConnectWith(beat.ClientConfig) (beat.Client, error) {
+	return nil, errors.New("bad processors")
+}
+
+func (failingPipeline) Disconnect(context.Context) error { return nil }
+
 // unackedOutput accepts every batch and acknowledges none.
 type unackedOutput struct{}
 
@@ -323,6 +337,36 @@ func TestInputV2SQSAsJob(t *testing.T) {
 		require.NoError(t, rep.Err)
 		assert.Equal(t, status.Degraded, rep.Health.Status)
 		assert.Contains(t, rep.Health.Message, "could not delete it from the queue")
+	})
+
+	t.Run("a pipeline that cannot connect fails the job at once", func(t *testing.T) {
+		log := logptest.NewTestingLogger(t, "")
+		bucket, msgs := testObjects(t, 2)
+		queue := newMemoryQueue(msgs...)
+
+		rep := jobruntime.Run(t.Context(), jobruntime.Job{ID: sqsJobID, InputType: inputName, Logger: log, Pipeline: failingPipeline{}, Budget: time.Minute}, sqsJob(queue, bucket))
+
+		require.EqualError(t, rep.Err, "failed to create pipeline client: bad processors")
+		assert.Equal(t, status.Degraded, rep.Health.Status)
+		assert.Zero(t, queue.receives)
+	})
+
+	t.Run("under Periodic a pipeline that cannot connect waits until stopped", func(t *testing.T) {
+		log := logptest.NewTestingLogger(t, "")
+		bucket, msgs := testObjects(t, 2)
+		ctx, cancel := context.WithCancel(t.Context())
+		returned := make(chan error, 1)
+		go func() {
+			returned <- runSQSTestInput(ctx, sqsJobID, log, schedule.Periodic, &noopStatusReporter{}, failingPipeline{}, newMemoryQueue(msgs...), bucket)
+		}()
+
+		select {
+		case err := <-returned:
+			t.Fatalf("the input returned before it was stopped: %v", err)
+		case <-time.After(100 * time.Millisecond):
+		}
+		cancel()
+		assert.NoError(t, <-returned, "stopping is not an error")
 	})
 
 	t.Run("the wait for deletes ends with the job's shutdown timeout", func(t *testing.T) {

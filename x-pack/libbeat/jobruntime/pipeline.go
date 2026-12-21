@@ -20,6 +20,10 @@ import (
 //
 // Publish mode DropIfFull is not supported: the pipeline reports an event it
 // drops for a full queue as published, and never acknowledges it.
+//
+// Every client gets an EventListener, so a host pipeline that cancels a
+// PublishContext only for clients without one, as libbeat's does, never
+// cancels a job's publishes.
 type jobPipeline struct {
 	host beat.PipelineConnector
 	log  *logp.Logger
@@ -36,6 +40,11 @@ type jobPipeline struct {
 type eventCounts struct {
 	published, dropped, acked int64
 }
+
+var (
+	_ beat.PipelineConnector = (*jobPipeline)(nil)
+	_ beat.ContextPublisher  = (*jobClient)(nil)
+)
 
 func newJobPipeline(host beat.PipelineConnector, log *logp.Logger) *jobPipeline {
 	return &jobPipeline{
@@ -131,7 +140,7 @@ type jobClient struct {
 	inner beat.Client
 
 	mu         sync.Mutex
-	publishing int  // Publish and PublishAll calls in progress
+	publishing int  // publish calls in progress
 	stopped    bool // accepts no more events
 	closed     bool // the host's client is closed, or being closed
 }
@@ -150,6 +159,20 @@ func (c *jobClient) PublishAll(events []beat.Event) {
 	}
 	defer c.end()
 	c.inner.PublishAll(events)
+}
+
+// PublishContext implements beat.ContextPublisher. It publishes like Publish
+// if the host's client does not implement it.
+func (c *jobClient) PublishContext(ctx context.Context, e beat.Event) error {
+	if !c.begin() {
+		return beat.ErrClientClosed
+	}
+	defer c.end()
+	if cp, ok := c.inner.(beat.ContextPublisher); ok {
+		return cp.PublishContext(ctx, e)
+	}
+	c.inner.Publish(e)
+	return nil
 }
 
 // Close closes the client. Events published before Close are still
