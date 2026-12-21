@@ -153,12 +153,11 @@ func (h *sqsHealth) SetProcessingError(err error) {
 	}
 }
 
-// Ended is called when the input ended on its own: it will receive and
-// process nothing more, so it will not recover from the failures it last
-// saw. A run of receive or processing failures still below its threshold is
-// then how the input ended, and degrades it. A Beat's input runs until it is
-// stopped and never calls this; one that runs one cycle at a time, as a job,
-// reports through it how the cycle left the input.
+// Ended is called when the input's schedule ended while the input was not
+// stopped: it will receive and process nothing more, so it will not recover
+// from the failures it last saw. A run of receive or processing failures still
+// below its threshold is then how the input ended, and degrades it. An input
+// stopped through its context does not call this.
 func (h *sqsHealth) Ended() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
