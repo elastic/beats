@@ -217,8 +217,7 @@ func Run(ctx context.Context, job Job, input Input) Report {
 	var drainErr error
 	if unacked := counts.published - counts.acked; unacked > 0 {
 		drainErr = fmt.Errorf("drain timed out with %d of %d published events not acknowledged", unacked, counts.published)
-		log.Warnf("%d of %d published events were not acknowledged when the job ended. "+
-			"They may still be delivered, and a later run may deliver them again.", unacked, counts.published)
+		log.Warnf("%d of %d published events were not acknowledged when the job ended.", unacked, counts.published)
 	}
 	// Close what the input left open; it publishes nothing more.
 	pipeline.closeClients()
