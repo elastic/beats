@@ -251,7 +251,7 @@ func BenchmarkFillLogRecordFromEvent(b *testing.B) {
 
 				for b.Loop() {
 					logRecord := plog.NewLogRecord()
-					if err := fillLogRecordFromEvent(logRecord, pubEvent, beatInfo, logger, false); err != nil {
+					if err := fillLogRecordFromEvent(logRecord, pubEvent.Content, beatInfo, logger, false); err != nil {
 						b.Fatal(err)
 					}
 				}

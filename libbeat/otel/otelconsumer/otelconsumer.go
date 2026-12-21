@@ -151,6 +151,41 @@ func (out *otelConsumer) logsPublish(ctx context.Context, batch publisher.Batch)
 // eventsToLogs converts a group of Beat events to a single plog.Logs, using the
 // given beat.Info for metadata.
 func (out *otelConsumer) eventsToLogs(events []publisher.Event, beatInfo *beat.Info) plog.Logs {
+	pLogs, logRecords := newLogs(len(events))
+	for _, event := range events {
+		logRecord := logRecords.AppendEmpty()
+		if err := fillLogRecordFromEvent(logRecord, event.Content, out.beatInfo, out.log, out.isReceiverTest); err != nil {
+			out.log.Errorf("received an error while converting map to plog.Log, some fields might be missing: %v", err)
+		}
+	}
+	return pLogs
+}
+
+// EventsToLogs converts events to plog.Logs as the Beats receivers do, for a
+// caller that sends Beat events to a consumer.Logs without a publisher
+// pipeline. Conversion errors are logged to log; the affected records may miss
+// fields.
+func EventsToLogs(events []beat.Event, beatInfo beat.Info, log *logp.Logger) plog.Logs {
+	pLogs, logRecords := newLogs(len(events))
+	for _, event := range events {
+		logRecord := logRecords.AppendEmpty()
+		if err := fillLogRecordFromEvent(logRecord, event, beatInfo, log, false); err != nil {
+			log.Errorf("received an error while converting map to plog.Log, some fields might be missing: %v", err)
+		}
+	}
+	return pLogs
+}
+
+// newLogs returns an empty plog.Logs with room for n records, and the record
+// slice to append them to.
+//
+// The encoding we choose is to set all fields in a Map in the Body of the log
+// record. Each log record encodes a single beats event. This way we have full
+// control over the final structure of the log in the destination, as long as
+// the exporter allows it. For example, the elasticsearchexporter has an
+// encoding specifically for this.
+// See https://github.com/open-telemetry/opentelemetry-collector-contrib/issues/35444.
+func newLogs(n int) (plog.Logs, plog.LogRecordSlice) {
 	pLogs := plog.NewLogs()
 	resourceLogs := pLogs.ResourceLogs().AppendEmpty()
 	sourceLogs := resourceLogs.ScopeLogs().AppendEmpty()
@@ -160,33 +195,17 @@ func (out *otelConsumer) eventsToLogs(events []publisher.Event, beatInfo *beat.I
 
 	logRecords := sourceLogs.LogRecords()
 	// Pre-size the record slice so it isn't repeatedly grown as we append one
-	// record per event below.
-	logRecords.EnsureCapacity(len(events))
-
-	// Convert the batch of events to Otel plog.Logs. The encoding we
-	// choose here is to set all fields in a Map in the Body of the log
-	// record. Each log record encodes a single beats event.
-	// This way we have full control over the final structure of the log in the
-	// destination, as long as the exporter allows it.
-	// For example, the elasticsearchexporter has an encoding specifically for this.
-	// See https://github.com/open-telemetry/opentelemetry-collector-contrib/issues/35444.
-	logRecords.EnsureCapacity(len(events))
-	for _, event := range events {
-		logRecord := logRecords.AppendEmpty()
-		if err := fillLogRecordFromEvent(logRecord, event, out.beatInfo, out.log, out.isReceiverTest); err != nil {
-			out.log.Errorf("received an error while converting map to plog.Log, some fields might be missing: %v", err)
-		}
-	}
-
-	return pLogs
+	// record per event.
+	logRecords.EnsureCapacity(n)
+	return pLogs, logRecords
 }
 
 func (out *otelConsumer) String() string {
 	return "otelconsumer"
 }
 
-func fillLogRecordFromEvent(logRecord plog.LogRecord, event publisher.Event, beatInfo beat.Info, log *logp.Logger, isReceiverTest bool) error {
-	if id, ok := event.Content.Meta["_id"]; ok {
+func fillLogRecordFromEvent(logRecord plog.LogRecord, event beat.Event, beatInfo beat.Info, log *logp.Logger, isReceiverTest bool) error {
+	if id, ok := event.Meta["_id"]; ok {
 		// Specify the id as an attribute used by the elasticsearchexporter
 		// to set the final document ID in Elasticsearch.
 		// When using the bodymap encoding in the exporter all attributes
@@ -207,15 +226,15 @@ func fillLogRecordFromEvent(logRecord plog.LogRecord, event publisher.Event, bea
 	}
 
 	// if pipeline field is set on event metadata
-	if s, ok := event.Content.Meta["pipeline"].(string); ok {
+	if s, ok := event.Meta["pipeline"].(string); ok {
 		logRecord.Attributes().PutStr("elasticsearch.ingest_pipeline", s)
 	}
 
-	beatEvent := event.Content.Fields
+	beatEvent := event.Fields
 	if beatEvent == nil {
 		beatEvent = mapstr.M{}
 	}
-	logRecord.SetTimestamp(pcommon.NewTimestampFromTime(event.Content.Timestamp))
+	logRecord.SetTimestamp(pcommon.NewTimestampFromTime(event.Timestamp))
 
 	// Set the timestamp for when the event was first seen by the pipeline.
 	observedTimestamp := logRecord.Timestamp()
@@ -254,7 +273,7 @@ func fillLogRecordFromEvent(logRecord plog.LogRecord, event publisher.Event, bea
 	// Elasticsearch index, potentially overwriting the non-standard
 	// data stream index. This matches the behavior of the Beats
 	// index selector.
-	if s, ok := event.Content.Meta["raw_index"].(string); ok {
+	if s, ok := event.Meta["raw_index"].(string); ok {
 		logRecord.Attributes().PutStr(esIndexAttribute, s)
 	}
 
@@ -268,7 +287,7 @@ func fillLogRecordFromEvent(logRecord plog.LogRecord, event publisher.Event, bea
 		return err
 	}
 
-	bodyMap.PutStr("@timestamp", otelmap.FormatTimestamp(event.Content.Timestamp))
+	bodyMap.PutStr("@timestamp", otelmap.FormatTimestamp(event.Timestamp))
 	if beatInfo.IncludeMetadata {
 		extra := [...]struct{ k, v string }{
 			{"beat", beatInfo.Beat},
@@ -276,8 +295,8 @@ func fillLogRecordFromEvent(logRecord plog.LogRecord, event publisher.Event, bea
 			{"type", "_doc"},
 		}
 		pmeta := bodyMap.PutEmpty("@metadata").SetEmptyMap()
-		pmeta.EnsureCapacity(len(event.Content.Meta) + len(extra))
-		if err := otelmap.FromMapstr(pmeta, event.Content.Meta); err != nil {
+		pmeta.EnsureCapacity(len(event.Meta) + len(extra))
+		if err := otelmap.FromMapstr(pmeta, event.Meta); err != nil {
 			return err
 		}
 		for _, kv := range extra {
