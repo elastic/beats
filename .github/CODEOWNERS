@@ -212,7 +212,9 @@ changelog/fragments/
 /x-pack/heartbeat/ @elastic/obs-signals-logs-team
 /x-pack/heartbeat/hbreceiver/ @elastic/elastic-agent-data-plane
 /x-pack/libbeat/common/identityfederation/ @elastic/cloud-services
+/x-pack/libbeat/jobruntime/ @elastic/ingest-managed-jobs
 /x-pack/libbeat/reader/parquet/ @elastic/security-service-integrations
+/x-pack/libbeat/schedule/ @elastic/ingest-managed-jobs
 /x-pack/metricbeat/ @elastic/elastic-agent-data-plane
 /x-pack/metricbeat/docs/ # Listed without an owner to avoid maintaining doc ownership for each input and module.
 /x-pack/metricbeat/module/activemq @elastic/obs-signals-integrations-team
