@@ -1,0 +1,245 @@
+version: 9.5.9
+entries:
+    - kind: bug-fix
+      summary: Limit Heartbeat HTTP response body validation to 4 MiB by default.
+      description: Add response.check_body_max_bytes to configure the buffered response body used by HTTP body and JSON checks, replacing the fixed 100 MiB limit with a 4 MiB default. A larger response.include_body_max_bytes increases this limit when response.include_body is always or on_error. The full response is still downloaded and hashed.
+      component: heartbeat
+      pr:
+        - https://github.com/elastic/beats/pull/52983
+      issue: []
+      impact: Checks that require content beyond the new default limit can fail. JSON checks can fail to parse a response that exceeds the limit.
+      action: Set response.check_body_max_bytes to a larger positive byte count for monitors that validate larger response bodies. Use 104857600 to restore the previous 100 MiB validation limit.
+      timestamp: 1792666359
+      file:
+        name: 1792666359-hb-limit-http-response-flag.yaml
+        checksum: 4c9fb5fab7b81b3a45e87d0ba0af6c161aba7f75
+    - kind: feature
+      summary: Add workload identity federation to the Azure Event Hub v2 input.
+      description: ""
+      component: filebeat
+      pr:
+        - https://github.com/elastic/beats/pull/54615
+        - https://github.com/elastic/beats/pull/53985
+        - https://github.com/elastic/beats/pull/55367
+        - https://github.com/elastic/beats/pull/55187
+        - https://github.com/elastic/beats/pull/55289
+        - https://github.com/elastic/beats/pull/55403
+        - https://github.com/elastic/beats/pull/55407
+      issue:
+        - https://github.com/elastic/beats/issues/51992
+      impact: ""
+      action: ""
+      timestamp: 1794317023
+      file:
+        name: 1794317023-feat-azure-eventhub-workload-identity.yaml
+        checksum: 44a6ef011e7e7fe7a8fa01733c71bed1fae27fcb
+    - kind: bug-fix
+      summary: Keep Azure Event Hub WebSocket connections open after the dial context ends.
+      description: ""
+      component: filebeat
+      pr:
+        - https://github.com/elastic/beats/pull/53985
+        - https://github.com/elastic/beats/pull/54976
+        - https://github.com/elastic/beats/pull/55367
+        - https://github.com/elastic/beats/pull/55187
+        - https://github.com/elastic/beats/pull/55289
+        - https://github.com/elastic/beats/pull/55403
+        - https://github.com/elastic/beats/pull/55407
+      issue:
+        - https://github.com/elastic/beats/issues/55185
+        - https://github.com/elastic/beats/issues/54894
+      impact: ""
+      action: ""
+      timestamp: 1795845261
+      file:
+        name: 1795845261-fix-azure-eventhub-websocket-lifetime.yaml
+        checksum: 81ff9f7a119cd68dde737a804e5a494591299149
+    - kind: bug-fix
+      summary: Fix retries, errors and failed enrichment in the legacy entity analytics Okta provider.
+      description: |
+        With use_minimal_state: false, the Okta provider now retries OAuth2
+        requests that fail with a server or network error, limits OAuth2 token
+        retries to 10 in any five minutes, and limits the retries of requests
+        that enrich users to 20 in any five minutes. After a 429 response it waits
+        for the rate limit to reset, also when limit_fixed is set, instead of
+        retrying at once. It requests the first JWK token with the first API
+        request, so that a transient failure no longer stops the input, and
+        includes the HTTP status in API errors. When a request to refresh a
+        user's groups, factors, roles, permissions or devices fails, the stored
+        data is kept, unless Okta reports it was not found. With OAuth2, the
+        access token is no longer sent to redirect targets that the
+        request.redirect settings exclude.
+      component: filebeat
+      pr:
+        - https://github.com/elastic/beats/pull/53985
+        - https://github.com/elastic/beats/pull/55193
+        - https://github.com/elastic/beats/pull/55367
+        - https://github.com/elastic/beats/pull/55187
+        - https://github.com/elastic/beats/pull/55289
+        - https://github.com/elastic/beats/pull/55403
+        - https://github.com/elastic/beats/pull/55407
+      issue:
+        - https://github.com/elastic/beats/issues/54439
+        - https://github.com/elastic/beats/issues/55185
+        - https://github.com/elastic/beats/issues/54894
+      impact: ""
+      action: ""
+      timestamp: 1796103908
+      file:
+        name: 1796103908-entityanalytics-okta-legacy-fixes.yaml
+        checksum: 594e302bf6793709f3301e73483938dc17bfb8e2
+    - kind: bug-fix
+      summary: Fix stale state, retries and timeouts in the legacy Entra ID provider.
+      description: |
+        With use_minimal_state: false, the Entra ID (azure-ad) provider now replaces
+        its stored users, devices, groups and memberships on each full sync, so
+        removed memberships and deleted entities no longer persist. If a listing
+        has no users, no devices or no groups, while more than one is stored, it
+        keeps those and fails the sync after storing the rest. It sends a deleted
+        user or device once and then removes it, removes deleted groups from their
+        members, stops storing transitive groups as direct groups, lists entities
+        again when a delta token expires, retries failed Graph API requests, times
+        requests out after 90 seconds by default, and no longer keeps MFA and
+        sign-in activity from earlier enrichments in published users.
+      component: filebeat
+      pr:
+        - https://github.com/elastic/beats/pull/55194
+        - https://github.com/elastic/beats/pull/55367
+        - https://github.com/elastic/beats/pull/55187
+        - https://github.com/elastic/beats/pull/55289
+        - https://github.com/elastic/beats/pull/55403
+        - https://github.com/elastic/beats/pull/55407
+      issue:
+        - https://github.com/elastic/beats/issues/54438
+        - https://github.com/elastic/beats/issues/55185
+        - https://github.com/elastic/beats/issues/54894
+      impact: ""
+      action: ""
+      timestamp: 1796104839
+      file:
+        name: 1796104839-entityanalytics-azuread-legacy-fixes.yaml
+        checksum: c70ac874134c04c8136ab5d0c975e2773e32816f
+    - kind: bug-fix
+      summary: Fix deleted computers, paging and error handling in the legacy Jamf provider.
+      description: |
+        With use_minimal_state: false, the Jamf provider no longer reports known
+        managed computers as deleted, and a managed computer that an earlier
+        version stored as deleted is sent once as modified. It no longer fails on
+        a computer without a managed flag, fetches all pages when page_size is
+        not set, and renews its API token before it expires. An error or empty
+        response fails the sync with an error that includes the HTTP status,
+        including a server error that is still failing after the retries. A
+        negative page_size or token_grace_period is rejected at startup.
+      component: filebeat
+      pr:
+        - https://github.com/elastic/beats/pull/53985
+        - https://github.com/elastic/beats/pull/55192
+        - https://github.com/elastic/beats/pull/55367
+        - https://github.com/elastic/beats/pull/55187
+        - https://github.com/elastic/beats/pull/55289
+        - https://github.com/elastic/beats/pull/55403
+        - https://github.com/elastic/beats/pull/55407
+      issue:
+        - https://github.com/elastic/beats/issues/54437
+        - https://github.com/elastic/beats/issues/55185
+        - https://github.com/elastic/beats/issues/54894
+      impact: ""
+      action: ""
+      timestamp: 1796105859
+      file:
+        name: 1796105859-entityanalytics-jamf-legacy-fixes.yaml
+        checksum: fcd3eb37bb6a16a6b9f5a438a50139ba8648e550
+    - kind: bug-fix
+      summary: Ensure we correctly redact header keys when present as key/value pairs.
+      description: ""
+      component: all
+      pr:
+        - https://github.com/elastic/beats/pull/53985
+        - https://github.com/elastic/beats/pull/55114
+        - https://github.com/elastic/beats/pull/55367
+        - https://github.com/elastic/beats/pull/55187
+        - https://github.com/elastic/beats/pull/55289
+        - https://github.com/elastic/beats/pull/55403
+        - https://github.com/elastic/beats/pull/55407
+      issue:
+        - https://github.com/elastic/beats/issues/55185
+        - https://github.com/elastic/beats/issues/54894
+      impact: ""
+      action: ""
+      timestamp: 1796380942
+      file:
+        name: 1796380942-fix-redaction-key.yaml
+        checksum: 536f3598ff4ecf68d8b9c27c3dfce594bc4c1ad5
+    - kind: bug-fix
+      summary: Fix entity analytics minimal-state deletions, retries and Active Directory sync gaps.
+      description: |
+        With use_minimal_state, a full sync that lists no users or no devices
+        where the previous one listed more than one no longer reports them all
+        as deleted. Azure Active Directory and Jamf retry transient request
+        failures as Okta does, and Okta retries its OAuth2 token requests. An
+        Azure Active Directory sync no longer fails when a group is deleted
+        while it runs, and reports failed MFA, sign-in activity and device
+        owner enrichment as an incomplete sync. Active Directory keeps a
+        cursor for each kind, so incremental syncs no longer skip changes;
+        removes the member attribute from groups in user and device documents
+        unless the new preserve_group_member_list option is set; and limits
+        the empty group search to the base DN's scope.
+      component: filebeat
+      pr:
+        - https://github.com/elastic/beats/pull/55147
+        - https://github.com/elastic/beats/pull/55367
+        - https://github.com/elastic/beats/pull/55187
+        - https://github.com/elastic/beats/pull/55289
+        - https://github.com/elastic/beats/pull/55403
+        - https://github.com/elastic/beats/pull/55407
+      issue:
+        - https://github.com/elastic/beats/issues/55185
+        - https://github.com/elastic/beats/issues/54894
+      impact: ""
+      action: ""
+      timestamp: 1796628489
+      file:
+        name: 1796628489-fix-entityanalytics-minimal-entcollect-bump-2.yaml
+        checksum: d46379901a3cd88f1b34bcc7e1138e73284b6d9a
+    - kind: security
+      summary: Update github.com/google/cel-go to v0.29.2 to address CVE-2026-83530.
+      description: ""
+      component: filebeat
+      pr:
+        - https://github.com/elastic/beats/pull/53985
+        - https://github.com/elastic/beats/pull/55160
+        - https://github.com/elastic/beats/pull/55367
+        - https://github.com/elastic/beats/pull/55187
+        - https://github.com/elastic/beats/pull/55289
+        - https://github.com/elastic/beats/pull/55403
+        - https://github.com/elastic/beats/pull/55407
+      issue:
+        - https://github.com/elastic/beats/issues/55185
+        - https://github.com/elastic/beats/issues/54894
+      impact: ""
+      action: ""
+      timestamp: 1796660946
+      file:
+        name: 1796660946-update-cel-go-v0.29.2.yaml
+        checksum: a1c97677d90b4a8c2bdde669f3c9ff83a79e3c8d
+    - kind: other
+      summary: Bump Node.js to 26.15.0 and npm to 12.2.3 in the Heartbeat Docker images.
+      description: ""
+      component: heartbeat
+      pr:
+        - https://github.com/elastic/beats/pull/53985
+        - https://github.com/elastic/beats/pull/55242
+        - https://github.com/elastic/beats/pull/55367
+        - https://github.com/elastic/beats/pull/55187
+        - https://github.com/elastic/beats/pull/55289
+        - https://github.com/elastic/beats/pull/55403
+        - https://github.com/elastic/beats/pull/55407
+      issue:
+        - https://github.com/elastic/beats/issues/55185
+        - https://github.com/elastic/beats/issues/54894
+      impact: ""
+      action: ""
+      timestamp: 1796834116
+      file:
+        name: 1796834116-bump-heartbeat-nodejs-26.15.0.yaml
+        checksum: 561049c6dd89895d3fee7842f84bc0fc6b624bf1
