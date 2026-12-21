@@ -1,0 +1,4 @@
+kind: bug-fix
+summary: Wait for more data in Packetbeat Redis parser when a RESP array header is split across TCP segments.
+component: packetbeat
+issue: https://github.com/elastic/beats/issues/55390
