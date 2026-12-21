@@ -97,6 +97,14 @@ func (periodic) Run(ctx context.Context, interval time.Duration, cycle Cycle) er
 	}
 }
 
+// deadline is a Budget spent at a time. The zero deadline is never spent.
+type deadline time.Time
+
+func (d deadline) Spent() bool {
+	t := time.Time(d)
+	return !t.IsZero() && !time.Now().Before(t)
+}
+
 // unlimited is a Budget that is never spent.
 type unlimited struct{}
 
@@ -112,7 +120,7 @@ func (unlimited) Spent() bool { return false }
 // and Once does not record it: a component that is stopping may reach the end
 // of its cycle with its work cut short.
 type Once struct {
-	deadline time.Time // zero: no budget
+	budget deadline
 
 	mu       sync.Mutex
 	started  bool
@@ -129,15 +137,20 @@ type Result struct {
 	Err error
 }
 
-// NewOnce returns a Once whose budget is spent at deadline. A zero deadline
-// means no budget: the cycle ends when there is nothing more to do.
-func NewOnce(deadline time.Time) *Once {
-	return &Once{deadline: deadline}
+// NewOnce returns a Once that runs its cycle on a budget spent at the given
+// time. The zero time means no budget: the cycle ends when there is nothing
+// more to do.
+func NewOnce(at time.Time) *Once {
+	return &Once{budget: deadline(at)}
 }
 
-// Run runs cycle once, with o as its budget. It returns nil when the cycle
-// finished, ctx.Err() when ctx ended before or during the cycle, and an error
-// when called again: Once runs one cycle.
+// Run runs cycle a single time, on the budget given to NewOnce, and records
+// how it ended for Result. It ignores interval: the host decides when the
+// next cycle runs.
+//
+// Run returns nil once the cycle has finished, whether it succeeded or not,
+// and ctx.Err() if ctx ends before or while the cycle runs. A second call
+// returns an error and runs nothing.
 func (o *Once) Run(ctx context.Context, _ time.Duration, cycle Cycle) error {
 	o.mu.Lock()
 	if o.started {
@@ -152,7 +165,7 @@ func (o *Once) Run(ctx context.Context, _ time.Duration, cycle Cycle) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	outcome, err := cycle(ctx, o)
+	outcome, err := cycle(ctx, o.budget)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
@@ -165,11 +178,6 @@ func (o *Once) Run(ctx context.Context, _ time.Duration, cycle Cycle) error {
 	o.finished = true
 	o.result = Result{Outcome: outcome, Err: err}
 	return nil
-}
-
-// Spent reports whether the deadline has passed. It is the cycle's Budget.
-func (o *Once) Spent() bool {
-	return !o.deadline.IsZero() && !time.Now().Before(o.deadline)
 }
 
 // Result returns how the cycle ended, and false if no cycle finished.
