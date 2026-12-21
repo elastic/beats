@@ -22,6 +22,7 @@ import (
 	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/paths"
 	awscommon "github.com/elastic/beats/v7/x-pack/libbeat/common/aws"
+	"github.com/elastic/beats/v7/x-pack/libbeat/schedule"
 	"github.com/elastic/beats/v7/x-pack/libbeat/statusreporterhelper"
 )
 
@@ -29,21 +30,23 @@ import (
 // the features.AwsS3V2 flag. It is a drop-in replacement for the legacy
 // SQS reader and S3 poller inputs.
 type inputV2 struct {
-	config config
-	store  statestore.States
-	path   *paths.Path
-	log    *logp.Logger
+	config    config
+	store     statestore.States
+	path      *paths.Path
+	scheduler schedule.Scheduler
+	log       *logp.Logger
 }
 
-func newInputV2(cfg config, store statestore.States, path *paths.Path, log *logp.Logger) (*inputV2, error) {
+func newInputV2(cfg config, store statestore.States, path *paths.Path, scheduler schedule.Scheduler, log *logp.Logger) (*inputV2, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid aws-s3 v2 config: %w", err)
 	}
 	return &inputV2{
-		config: cfg,
-		store:  store,
-		path:   path,
-		log:    log,
+		config:    cfg,
+		store:     store,
+		path:      path,
+		scheduler: scheduler,
+		log:       log,
 	}, nil
 }
 
@@ -157,22 +160,35 @@ func (in *inputV2) runSQS(ctx context.Context, log *logp.Logger, awsCfg awssdk.C
 	sem := make(chan struct{}, in.config.NumberOfWorkers)
 	var wg sync.WaitGroup
 
-	disc.ReceiveLoop(ctx, in.config.NumberOfWorkers, func(msgCtx context.Context, msg types.Message) {
-		select {
-		case sem <- struct{}{}:
-		case <-ctx.Done():
-			return
-		}
-		wg.Add(1)
-		go func() {
-			defer func() { <-sem; wg.Done() }()
-			in.processSQSMessage(msgCtx, disc, co, msg, pipeline, metrics)
-		}()
+	// The scheduler decides when the input receives. Each cycle receives
+	// until the queue looks idle or a receive fails; sqsRetryDelay is the
+	// input's wait between the end of one cycle and the start of the next.
+	// Messages being processed carry on after their cycle ended; only
+	// receiving stops. The cycle's context bounds receiving; waiting for a
+	// worker and processing use the input's ctx, so only stopping the input
+	// abandons a message already received.
+	err = in.scheduler.Run(ctx, sqsRetryDelay, func(cycleCtx context.Context) {
+		disc.ReceiveUntilIdle(cycleCtx, in.config.NumberOfWorkers, func(msg types.Message) {
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			wg.Add(1)
+			go func() {
+				defer func() { <-sem; wg.Done() }()
+				in.processSQSMessage(ctx, disc, co, msg, pipeline, metrics)
+			}()
+		})
 	})
 
 	wg.Wait()
 	health.UpdateStatus(status.Stopped, "Input execution ended")
-	return nil
+	if ctx.Err() != nil {
+		// Stopping is not an error, as before.
+		return nil
+	}
+	return err
 }
 
 func (in *inputV2) processSQSMessage(ctx context.Context, disc *sqsDiscoveryV2, co *concurrencyObserver, msg types.Message, pipeline beat.Pipeline, metrics *inputMetrics) {

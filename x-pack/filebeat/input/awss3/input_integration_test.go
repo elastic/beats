@@ -32,6 +32,7 @@ import (
 
 	conf "github.com/elastic/beats/v7/pkg/config"
 	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/x-pack/libbeat/schedule"
 )
 
 const (
@@ -134,7 +135,7 @@ file_selectors:
 
 func createSQSInput(t *testing.T, cfg *conf.C) *sqsReaderInput {
 	t.Helper()
-	in, err := Plugin(logp.NewLogger(inputName), openTestStatestore(), nil).Manager.Create(cfg)
+	in, err := Plugin(logp.NewLogger(inputName), openTestStatestore(), nil, schedule.Periodic).Manager.Create(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +144,7 @@ func createSQSInput(t *testing.T, cfg *conf.C) *sqsReaderInput {
 
 func createS3Input(t *testing.T, cfg *conf.C) *s3PollerInput {
 	t.Helper()
-	in, err := Plugin(logp.NewLogger(inputName), openTestStatestore(), nil).Manager.Create(cfg)
+	in, err := Plugin(logp.NewLogger(inputName), openTestStatestore(), nil, schedule.Periodic).Manager.Create(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
