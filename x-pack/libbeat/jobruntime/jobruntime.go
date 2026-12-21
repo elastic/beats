@@ -41,9 +41,7 @@ const defaultShutdownTimeout = 30 * time.Second
 type Job struct {
 	// ID identifies the job, and is the ID of the input it runs: the same
 	// for every run of the job, as an input's id is for every start in a
-	// Beat. Under managed integrations it is the coordinator's job ID, the
-	// stream ID Fleet compiles, which Elastic Agent gives the same input
-	// as its id.
+	// Beat.
 	ID string
 	// InputType is the type of the input the job runs, such as aws-s3.
 	InputType string

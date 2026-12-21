@@ -11,7 +11,7 @@ import (
 	"github.com/elastic/beats/v7/pkg/logp"
 )
 
-// Health is an input's status, as it reports it to Elastic Agent.
+// Health is an input's status, as it reports it through its status reporter.
 type Health struct {
 	Status  status.Status
 	Message string
