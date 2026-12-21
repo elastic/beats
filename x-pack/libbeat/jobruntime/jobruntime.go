@@ -10,7 +10,7 @@
 // A component that works through a schedule.Scheduler can be run by a Beat on
 // its interval (schedule.Periodic) or here, one job at a time. Run gives the
 // component a schedule.Once that runs a single cycle on the job's budget, and
-// stops the job from outside if the cycle overruns. It wraps the host's
+// bounds how long the job takes to stop once the budget is spent. It wraps the host's
 // pipeline to count what the job publishes and wait, at the end of the job,
 // until every published event was acknowledged. The Report then says how the
 // cycle ended, whether everything it published was acknowledged, and the
@@ -32,10 +32,7 @@ import (
 	"github.com/elastic/beats/v7/x-pack/libbeat/schedule"
 )
 
-const (
-	defaultHardStop     = 30 * time.Second
-	defaultDrainTimeout = 30 * time.Second
-)
+const defaultShutdownTimeout = 30 * time.Second
 
 // Job is one bounded run of a component.
 type Job struct {
@@ -49,13 +46,14 @@ type Job struct {
 	// schedule.More. Zero means no budget: the cycle ends when there is
 	// nothing more to do, and only ctx stops it from outside.
 	Budget time.Duration
-	// HardStop is how long after the budget the job is cancelled if the
-	// component has not reached a safe point. Zero means 30s.
-	HardStop time.Duration
-	// DrainTimeout bounds the wait, once the component returned or the job
-	// was cancelled, for the component to return and for what it published
-	// to be acknowledged. Zero means 30s.
-	DrainTimeout time.Duration
+	// ShutdownTimeout is how long the job may take to stop. It starts when
+	// the budget is spent, the component returns or ctx is cancelled,
+	// whichever is first, and covers the component reaching a safe point
+	// and returning, and the acknowledgement of everything it published.
+	// When it ends the job is over: a component still running is
+	// cancelled and abandoned. A job with a budget so ends by Budget plus
+	// ShutdownTimeout. Zero means 30s.
+	ShutdownTimeout time.Duration
 }
 
 // Env is what a job gives its component.
@@ -76,7 +74,8 @@ type Env struct {
 
 // Input runs one job of a component: it builds the component from env, runs
 // it with ctx and returns when the component returned. ctx is cancelled when
-// the job is stopped from outside or overruns its budget. The returned error
+// the job is stopped from outside, or when its shutdown timeout ends with the
+// component still running. The returned error
 // is the component's own, such as a failed setup.
 type Input func(ctx context.Context, env Env) error
 
@@ -87,9 +86,10 @@ type Report struct {
 	// left. Zero when the cycle did not finish: the job was cancelled, or
 	// the component failed or never ran a cycle.
 	Outcome schedule.Outcome
-	// Cancelled is true when the job was stopped from outside, or overran
-	// its budget, before the cycle finished. Events the cycle published
-	// were still drained, but whatever it was doing was cut short.
+	// Cancelled is true when the job was stopped, from outside or at the
+	// end of its shutdown timeout, before the cycle finished: whatever the
+	// cycle was doing was cut short. What it published before is counted,
+	// and the job still waits for it to be acknowledged.
 	Cancelled bool
 
 	// Published counts the events handed to the pipeline, Dropped the
@@ -97,8 +97,9 @@ type Report struct {
 	// events acknowledged.
 	Published, Dropped, Acked int64
 	// Drained is true when every published event was acknowledged before
-	// the drain deadline. A component that keeps a cursor writes it when
-	// its events are acknowledged, so a drained job has written them.
+	// the shutdown timeout ended. A component that keeps a cursor writes
+	// it when its events are acknowledged, so a drained job has written
+	// them.
 	Drained bool
 
 	// Health is the last status the component reported. A job can be
@@ -108,8 +109,8 @@ type Report struct {
 	Health Health
 
 	// Err is why the job failed: the component's error, the cycle's error,
-	// a drain timeout, or a component that returned without finishing a
-	// cycle.
+	// events not acknowledged in time, a component that did not stop in
+	// time, or one that returned without finishing a cycle.
 	Err error
 }
 
@@ -121,24 +122,21 @@ func (r Report) Complete() bool {
 
 // Run runs one job of the component that input builds. It blocks until the
 // component returned and the events it published were acknowledged, or until
-// the drain deadline.
+// the shutdown timeout ended.
 //
-// The job is cancelled when ctx is, or when the component has not finished
-// its cycle at Budget plus HardStop. A cancelled job's pipeline clients are
-// closed, so the component stops publishing, and the job waits up to
-// DrainTimeout for the component to return and its events to be
-// acknowledged. A component still running then is abandoned and reported.
+// The shutdown timeout starts when the budget is spent, the component
+// returns or ctx is cancelled. A spent budget leaves the component running to
+// its next safe point. A cancelled ctx cancels the component and closes the
+// job's pipeline clients, so it stops publishing. When the shutdown timeout
+// ends, a component still running is cancelled the same way and abandoned,
+// and the job is reported as it stands.
 func Run(ctx context.Context, job Job, input Input) Report {
 	if job.Pipeline == nil {
 		return Report{Err: errors.New("jobruntime: a job needs a pipeline")}
 	}
-	hardStop := job.HardStop
-	if hardStop <= 0 {
-		hardStop = defaultHardStop
-	}
-	drainTimeout := job.DrainTimeout
-	if drainTimeout <= 0 {
-		drainTimeout = defaultDrainTimeout
+	shutdownTimeout := job.ShutdownTimeout
+	if shutdownTimeout <= 0 {
+		shutdownTimeout = defaultShutdownTimeout
 	}
 
 	runCtx, cancelRun := context.WithCancel(ctx)
@@ -148,11 +146,15 @@ func Run(ctx context.Context, job Job, input Input) Report {
 	// A cancelled job stops publishing.
 	defer context.AfterFunc(runCtx, pipeline.closeClients)()
 
-	var deadline time.Time
-	stopHardStop := func() bool { return false }
+	var (
+		deadline  time.Time
+		budgetEnd <-chan time.Time
+	)
 	if job.Budget > 0 {
 		deadline = time.Now().Add(job.Budget)
-		stopHardStop = time.AfterFunc(job.Budget+hardStop, cancelRun).Stop
+		timer := time.NewTimer(job.Budget)
+		defer timer.Stop()
+		budgetEnd = timer.C
 	}
 	sched := schedule.NewOnce(deadline)
 	health := &healthRecorder{}
@@ -169,17 +171,20 @@ func Run(ctx context.Context, job Job, input Input) Report {
 	select {
 	case inputErr = <-returned:
 		inputReturned = true
-		stopHardStop()
+	case <-budgetEnd:
 	case <-runCtx.Done():
 	}
 
-	drainCtx, cancelDrain := context.WithTimeout(context.Background(), drainTimeout)
-	defer cancelDrain()
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancelShutdown()
 	if !inputReturned {
 		select {
 		case inputErr = <-returned:
 			inputReturned = true
-		case <-drainCtx.Done():
+		case <-shutdownCtx.Done():
+			// The job is over. The component stops publishing, and a
+			// cycle it finishes from now on is not recorded.
+			cancelRun()
 		}
 	}
 	cycle, finished := sched.Result()
@@ -188,7 +193,7 @@ func Run(ctx context.Context, job Job, input Input) Report {
 	// The checkpoint barrier: wait until every event the component
 	// published was acknowledged, and so its cursor, if it keeps one,
 	// written.
-	drainErr := pipeline.waitAcked(drainCtx)
+	drainErr := pipeline.waitAcked(shutdownCtx)
 	counts := pipeline.counts()
 	// Close what the component left open; it publishes nothing more.
 	pipeline.closeClients()
@@ -207,7 +212,7 @@ func Run(ctx context.Context, job Job, input Input) Report {
 
 	var errs []error
 	if !inputReturned {
-		errs = append(errs, fmt.Errorf("the component did not return within %v of the job's cancellation", drainTimeout))
+		errs = append(errs, fmt.Errorf("the component did not stop within the %v shutdown timeout", shutdownTimeout))
 	}
 	errs = append(errs, drainErr, inputErr, cycle.Err)
 	if inputReturned && !finished && !cancelled && inputErr == nil {

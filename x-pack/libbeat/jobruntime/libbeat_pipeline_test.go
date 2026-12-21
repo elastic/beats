@@ -144,18 +144,17 @@ func TestRunWithLibbeatPipeline(t *testing.T) {
 		assert.Equal(t, 25, cursor, "the last event's cursor is written before the job returns")
 	})
 
-	t.Run("a component blocked on a full queue does not hold the job past its drain timeout", func(t *testing.T) {
+	t.Run("a component blocked on a full queue does not hold the job past its shutdown timeout", func(t *testing.T) {
 		out := &heldOutput{held: true}
 		p := newLibbeatPipeline(t, out, 32)
 		defer out.release() // lets the abandoned component return
 
 		const (
-			budget       = 100 * time.Millisecond
-			hardStop     = 100 * time.Millisecond
-			drainTimeout = 100 * time.Millisecond
+			budget          = 100 * time.Millisecond
+			shutdownTimeout = 100 * time.Millisecond
 		)
 		start := time.Now()
-		rep := Run(t.Context(), Job{Pipeline: p, Budget: budget, HardStop: hardStop, DrainTimeout: drainTimeout}, component{
+		rep := Run(t.Context(), Job{Pipeline: p, Budget: budget, ShutdownTimeout: shutdownTimeout}, component{
 			listener: acker.Counting(func(int) {}),
 			cycle: func(ctx context.Context, _ schedule.Budget, publish func(beat.Event)) (schedule.Outcome, error) {
 				for i := 0; ctx.Err() == nil; i++ {
@@ -166,11 +165,12 @@ func TestRunWithLibbeatPipeline(t *testing.T) {
 		}.input())
 
 		// A libbeat pipeline client with an EventListener cannot release a
-		// Publish blocked on a full queue, so the component is abandoned.
-		require.ErrorContains(t, rep.Err, "the component did not return")
+		// Publish blocked on a full queue, so the component is abandoned
+		// still blocked.
+		require.ErrorContains(t, rep.Err, "the component did not stop")
 		assert.True(t, rep.Cancelled)
 		assert.False(t, rep.Drained)
-		assert.Less(t, time.Since(start), budget+hardStop+drainTimeout+time.Second)
+		assert.Less(t, time.Since(start), budget+shutdownTimeout+time.Second)
 	})
 
 	t.Run("the client's processors run behind the job pipeline", func(t *testing.T) {
