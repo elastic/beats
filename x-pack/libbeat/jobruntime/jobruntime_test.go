@@ -229,8 +229,7 @@ func TestRun(t *testing.T) {
 			log, logs := logptest.NewTestingLoggerWithObserver(t, "")
 			rep := Run(t.Context(), Job{ID: testID, InputType: testType, Logger: log, Pipeline: p, Budget: budget, ShutdownTimeout: shutdownTimeout}, testInput{cycle: publishN(3)}.run())
 			require.ErrorContains(t, rep.Err, "drain timed out with 3 of 3 published events not acknowledged")
-			assert.Equal(t, 1, logs.FilterMessage("3 of 3 published events were not acknowledged when the job ended. "+
-				"They may still be delivered, and a later run may deliver them again.").Len())
+			assert.Equal(t, 1, logs.FilterMessage("3 of 3 published events were not acknowledged when the job ended.").Len())
 
 			// The output delivers them after all.
 			p.ack(3)
