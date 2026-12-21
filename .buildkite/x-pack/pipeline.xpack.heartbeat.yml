@@ -91,10 +91,10 @@ steps:
         key: "mandatory-linux-unit-test"
         command: |
           set -euo pipefail
-          echo "~~~ Installing @elastic/synthetics"
-          npm install -g @elastic/synthetics
-          echo "~~~ Running tests"
           cd x-pack/heartbeat
+          echo "~~~ Installing @elastic/synthetics"
+          npm install -g @elastic/synthetics@stack_release
+          echo "~~~ Running tests"
           mage build unitTest
         retry:
           automatic:
@@ -114,7 +114,7 @@ steps:
         command: |
           set -euo pipefail
           echo "~~~ Installing @elastic/synthetics"
-          npm install -g @elastic/synthetics
+          npm install -g @elastic/synthetics@stack_release
           echo "~~~ Running tests"
           cd x-pack/heartbeat
           mage goIntegTest
@@ -216,7 +216,7 @@ steps:
         command: |
           set -euo pipefail
           echo "~~~ Installing @elastic/synthetics"
-          npm install -g @elastic/synthetics
+          npm install -g @elastic/synthetics@stack_release
           echo "~~~ Running tests"
           cd x-pack/heartbeat
           mage build unitTest
