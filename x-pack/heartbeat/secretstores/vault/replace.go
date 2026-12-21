@@ -20,6 +20,7 @@ import (
 	ucfg "github.com/elastic/go-ucfg"
 
 	"github.com/elastic/beats/v7/heartbeat/monitors/secretstores"
+	"github.com/elastic/beats/v7/heartbeat/monitors/stdfields"
 )
 
 // referencePattern matches vault://<content>, also inside a longer value, as
@@ -64,6 +65,9 @@ func (s *store) Replace(ctx context.Context, cfg *conf.C, scope secretstores.Sco
 	fn := func(v string) (string, error) {
 		return replaceReferences(v, scope, func(content string) (string, error) {
 			replaced = true
+			if _, _, err := parseReference(content); err != nil {
+				return "", fmt.Errorf("vault: invalid reference: %w", err)
+			}
 			value, err := s.resolve(ctx, content)
 			if err != nil {
 				return "", &resolveError{err: err}
@@ -105,7 +109,8 @@ func (e *resolveError) Unwrap() error { return e.err }
 // undefined. It reports whether it removed a param.
 func (s *store) replaceSettings(ctx context.Context, m map[string]any, scope secretstores.Scope, fn func(string) (string, error)) (dropped bool, err error) {
 	var params map[string]any
-	if typ, _ := m["type"].(string); typ == "browser" {
+	typ, _ := m["type"].(string)
+	if stdfields.IsSyntheticsType(typ) {
 		params, _ = m["params"].(map[string]any)
 	}
 	if params == nil {
@@ -130,7 +135,7 @@ func (s *store) replaceSettings(ctx context.Context, m map[string]any, scope sec
 		}
 		delete(params, name)
 		dropped = true
-		s.logger.Warnf("Leaving param %q out of the browser monitor, it could not be resolved from connection %q: %v", name, scope.Name, err)
+		s.logger.Warnf("Leaving param %q out of the %s monitor, it could not be resolved from connection %q: %v", name, typ, scope.Name, err)
 	}
 	return dropped, nil
 }

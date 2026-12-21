@@ -281,7 +281,24 @@ func TestReplaceBrowserParams(t *testing.T) {
 			wantErr: `field "nope" not found`,
 		},
 		{
+			name:   "browser alias (synthetics/synthetic) leaves out unresolvable param",
+			cfg:    map[string]any{"type": "synthetics/synthetic", "params": map[string]any{"ok": good, "bad": missing}},
+			want:   map[string]any{"type": "synthetics/synthetic", "params": map[string]any{"ok": "s3cr3t"}},
+			warned: []string{`"bad"`, `"main"`, `field "nope" not found`},
+		},
+		{
+			name:   "api synthetics monitor leaves out unresolvable param",
+			cfg:    map[string]any{"type": "api", "params": map[string]any{"ok": good, "bad": missing}},
+			want:   map[string]any{"type": "api", "params": map[string]any{"ok": "s3cr3t"}},
+			warned: []string{`"bad"`, `"main"`, `field "nope" not found`},
+		},
+		{
 			name:    "invalid reference in params still fails",
+			cfg:     map[string]any{"type": "browser", "params": map[string]any{"bad": "vault://main@app#x#y", "ok": good}},
+			wantErr: "vault: invalid reference",
+		},
+		{
+			name:    "unknown connection reference in params still fails",
 			cfg:     map[string]any{"type": "browser", "params": map[string]any{"bad": "vault://other@app#x#y", "ok": good}},
 			wantErr: "vault: invalid reference",
 		},
