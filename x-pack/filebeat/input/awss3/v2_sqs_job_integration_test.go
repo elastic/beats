@@ -119,6 +119,9 @@ func TestV2InputSQSJobsOnEmulator(t *testing.T) {
 	assert.Less(t, first.Published, int64(len(want)), "one receive of number_of_workers messages")
 	assert.Equal(t, first.Published, first.Acked)
 	assert.Equal(t, status.Running, first.Health.Status)
+	// A job returns once the messages it received are deleted. With a 5m
+	// visibility timeout, one it left undeleted would still be in flight.
+	assert.Zero(t, queueDepth(sqstypes.QueueAttributeNameApproximateNumberOfMessagesNotVisible), "the first job's messages were deleted")
 
 	second := jobruntime.Run(t.Context(), jobruntime.Job{Pipeline: host, Budget: time.Minute}, job)
 	require.NoError(t, second.Err)
@@ -130,15 +133,8 @@ func TestV2InputSQSJobsOnEmulator(t *testing.T) {
 	t.Logf("the first job published %d events, the second %d", first.Published, second.Published)
 	assert.EqualValues(t, len(want), first.Published+second.Published)
 	assert.Equal(t, want, out.messages(), "every line of every object, once, across the two jobs")
-
-	// A message is deleted once its events are acknowledged, on a goroutine
-	// of the input's own, so a job can end before its deletes. The Filebeat
-	// adapter is to wait for them (elastic/ingest-dev#11027, B4). With a 5m
-	// visibility timeout, a message left undeleted stays in the queue.
-	assert.Eventually(t, func() bool {
-		return queueDepth(
-			sqstypes.QueueAttributeNameApproximateNumberOfMessages,
-			sqstypes.QueueAttributeNameApproximateNumberOfMessagesNotVisible,
-		) == 0
-	}, 30*time.Second, 100*time.Millisecond, "every message, the s3:TestEvent included, was deleted")
+	assert.Zero(t, queueDepth(
+		sqstypes.QueueAttributeNameApproximateNumberOfMessages,
+		sqstypes.QueueAttributeNameApproximateNumberOfMessagesNotVisible,
+	), "every message, the s3:TestEvent included, was deleted")
 }

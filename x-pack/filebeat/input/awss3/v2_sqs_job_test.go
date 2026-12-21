@@ -50,8 +50,11 @@ type memoryQueue struct {
 	deleted    []string
 	receives   int
 	receiveErr error
+	deleteErr  error
 	// onReceive, if set, runs before each receive returns.
 	onReceive func()
+	// onDelete, if set, runs before each delete returns.
+	onDelete func()
 }
 
 var _ sqsAPI = (*memoryQueue)(nil)
@@ -80,8 +83,14 @@ func (q *memoryQueue) ReceiveMessage(_ context.Context, maxMessages int) ([]type
 }
 
 func (q *memoryQueue) DeleteMessage(_ context.Context, msg *types.Message) error {
+	if q.onDelete != nil {
+		q.onDelete()
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if q.deleteErr != nil {
+		return q.deleteErr
+	}
 	delete(q.inFlight, *msg.MessageId)
 	q.deleted = append(q.deleted, *msg.MessageId)
 	return nil
@@ -166,6 +175,13 @@ func (o *recordingOutput) Publish(_ context.Context, b publisher.Batch) error {
 
 func (o *recordingOutput) Close() error   { return nil }
 func (o *recordingOutput) String() string { return "recording" }
+
+// unackedOutput accepts every batch and acknowledges none.
+type unackedOutput struct{}
+
+func (unackedOutput) Publish(context.Context, publisher.Batch) error { return nil }
+func (unackedOutput) Close() error                                   { return nil }
+func (unackedOutput) String() string                                 { return "unacked" }
 
 // messages returns the message field of every event received, sorted.
 func (o *recordingOutput) messages() []string {
@@ -271,11 +287,61 @@ func TestInputV2SQSAsJob(t *testing.T) {
 		assert.EqualValues(t, 10, rep.Acked)
 		assert.Equal(t, linesOf(bucket), out.messages(), "every line of every object, once")
 		assert.Equal(t, status.Running, rep.Health.Status)
-		// The input deletes a message after its events are acknowledged,
-		// on a goroutine of its own, so a job can end before its deletes.
-		// The Filebeat adapter is to wait for them (elastic/ingest-dev#11027,
-		// B4).
-		assert.Eventually(t, func() bool { return queue.deletedCount() == 5 }, 5*time.Second, 10*time.Millisecond)
+		assert.Equal(t, 5, queue.deletedCount(), "the job returns once every message is deleted")
+	})
+
+	t.Run("a job waits for its messages to be deleted", func(t *testing.T) {
+		log := logptest.NewTestingLogger(t, "")
+		bucket, msgs := testObjects(t, 3)
+		queue := newMemoryQueue(msgs...)
+		// A message is deleted after its events are acknowledged, on the
+		// input's ACK handler: slow the deletes down so a job that did not
+		// wait for them would return first.
+		queue.onDelete = func() { time.Sleep(100 * time.Millisecond) }
+		out := &recordingOutput{}
+
+		rep := jobruntime.Run(t.Context(), jobruntime.Job{Pipeline: newHostPipeline(t, out), Budget: time.Minute}, sqsJob(log, queue, bucket))
+
+		require.NoError(t, rep.Err)
+		assert.True(t, rep.Complete())
+		assert.Equal(t, 3, queue.deletedCount())
+	})
+
+	t.Run("a failed delete degrades the job's health", func(t *testing.T) {
+		log := logptest.NewTestingLogger(t, "")
+		bucket, msgs := testObjects(t, 2)
+		queue := newMemoryQueue(msgs...)
+		queue.deleteErr = errors.New("access denied")
+		out := &recordingOutput{}
+
+		rep := jobruntime.Run(t.Context(), jobruntime.Job{Pipeline: newHostPipeline(t, out), Budget: time.Minute}, sqsJob(log, queue, bucket))
+
+		// Every event was published and acknowledged, so the job is
+		// complete; the input says through its health that its messages
+		// will be delivered again.
+		require.NoError(t, rep.Err)
+		assert.True(t, rep.Complete())
+		assert.Equal(t, status.Degraded, rep.Health.Status)
+		assert.Contains(t, rep.Health.Message, "could not delete it from the queue")
+	})
+
+	t.Run("the wait for deletes ends with the job's shutdown timeout", func(t *testing.T) {
+		log := logptest.NewTestingLogger(t, "")
+		bucket, msgs := testObjects(t, 2)
+		queue := newMemoryQueue(msgs...)
+		const budget, shutdownTimeout = 200 * time.Millisecond, 200 * time.Millisecond
+		start := time.Now()
+
+		rep := jobruntime.Run(t.Context(), jobruntime.Job{Pipeline: newHostPipeline(t, unackedOutput{}), Budget: budget, ShutdownTimeout: shutdownTimeout}, sqsJob(log, queue, bucket))
+
+		// Nothing is acknowledged, so nothing is deleted. The input waits
+		// for its deletes as long as its budget allows and is then
+		// cancelled, so the job ends at budget plus shutdown timeout.
+		require.ErrorContains(t, rep.Err, "drain timed out with 4 of 4 published events not acknowledged")
+		assert.False(t, rep.Complete())
+		assert.Equal(t, schedule.Exhausted, rep.Outcome, "the cycle finished")
+		assert.Zero(t, queue.deletedCount())
+		assert.Less(t, time.Since(start), budget+shutdownTimeout+time.Second)
 	})
 
 	t.Run("a spent budget ends the job with more and the next job carries on", func(t *testing.T) {
@@ -317,11 +383,11 @@ func TestInputV2SQSAsJob(t *testing.T) {
 		assert.False(t, rep.Complete())
 		assert.Zero(t, rep.Outcome)
 		assert.Equal(t, 1, queue.receives, "the job does not retry: the host schedules the next job")
-		// The input reports Degraded only after three consecutive failed
-		// receives, counted by one input instance. A job builds its input
-		// for one cycle, so its health stays Running
-		// (elastic/ingest-dev#11027, triage).
-		assert.Equal(t, status.Running, rep.Health.Status)
+		// A Beat's input degrades after three consecutive failed receives,
+		// as it retries. A job's input ends after its failed receive, so
+		// that failure is how it ended.
+		assert.Equal(t, status.Degraded, rep.Health.Status)
+		assert.Contains(t, rep.Health.Message, "cannot reach SQS")
 	})
 
 	t.Run("a job publishes the same events as Filebeat's loop", func(t *testing.T) {

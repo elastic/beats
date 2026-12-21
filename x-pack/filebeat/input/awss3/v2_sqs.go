@@ -43,6 +43,10 @@ type sqsDiscoveryV2 struct {
 	health            *sqsHealth
 	warnOnce          sync.Once
 	stopReturnTimeout time.Duration
+
+	// undone counts the messages ProcessMessage handed out whose Done has
+	// not finished.
+	undone undoneMessages
 }
 
 // sqsDiscoveryV2Config holds the parameters for creating V2 SQS discovery.
@@ -96,6 +100,7 @@ type sqsResultV2 struct {
 // and returns a result that must be finalized via Done() after all events are
 // ACKed.
 func (d *sqsDiscoveryV2) ProcessMessage(ctx context.Context, msg *types.Message, pub func(beat.Event)) sqsResultV2 {
+	d.undone.add()
 	log := d.log.With("message_id", *msg.MessageId, "message_receipt_time", time.Now().UTC())
 
 	keepCtx, keepCancel := context.WithCancel(ctx)
@@ -138,6 +143,7 @@ func (d *sqsDiscoveryV2) ProcessMessage(ctx context.Context, msg *types.Message,
 // (delete or return), and runs S3 finalizers on success.
 func (r sqsResultV2) Done() {
 	d := r.disc
+	defer d.undone.done()
 	r.cancelKeep()
 	r.waitKeep()
 
@@ -202,6 +208,56 @@ func (r sqsResultV2) Done() {
 
 	d.metrics.sqsMessagesReturnedTotal.Inc()
 	d.log.Warnf("SQS message will return after visibility timeout: %v", procErr)
+}
+
+// WaitDone waits until every message ProcessMessage handed out is done: its
+// events acknowledged, the message deleted or returned to the queue, and its
+// S3 finalizers run. It returns ctx.Err() if ctx ends first.
+func (d *sqsDiscoveryV2) WaitDone(ctx context.Context) error {
+	return d.undone.wait(ctx)
+}
+
+// undoneMessages counts messages that are not done yet.
+type undoneMessages struct {
+	mu sync.Mutex
+	n  int
+	// none is closed when n drops to zero. It is nil while nobody waits.
+	none chan struct{}
+}
+
+func (u *undoneMessages) add() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.n++
+}
+
+func (u *undoneMessages) done() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.n--
+	if u.n == 0 && u.none != nil {
+		close(u.none)
+		u.none = nil
+	}
+}
+
+func (u *undoneMessages) wait(ctx context.Context) error {
+	u.mu.Lock()
+	if u.n == 0 {
+		u.mu.Unlock()
+		return nil
+	}
+	if u.none == nil {
+		u.none = make(chan struct{})
+	}
+	none := u.none
+	u.mu.Unlock()
+	select {
+	case <-none:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // keepalive extends the SQS message visibility timeout periodically.

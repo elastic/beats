@@ -199,6 +199,14 @@ func (in *inputV2) runSQSWithClients(ctx context.Context, log *logp.Logger, heal
 	})
 
 	wg.Wait()
+	// A schedule that ends while ctx is live, as a job's does, ended the
+	// input's work: wait until every message is done, deleted or returned
+	// with its events acknowledged, so that the input returns with its work
+	// finished and its failures reported. A stop does not wait: ctx bounds
+	// the wait, and a Beat's schedule ends only when ctx does.
+	if ctx.Err() == nil && disc.WaitDone(ctx) == nil {
+		health.Ended()
+	}
 	health.UpdateStatus(status.Stopped, "Input execution ended")
 	if ctx.Err() != nil {
 		// Stopping is not an error, as before.

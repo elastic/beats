@@ -45,6 +45,7 @@ type sqsHealth struct {
 
 	consecutiveProcFails int
 	procFailThreshold    int
+	lastProcErr          error
 
 	currentStatus status.Status
 	currentMsg    string
@@ -109,10 +110,7 @@ func (h *sqsHealth) UpdateStatus(s status.Status, msg string) {
 	case status.Degraded:
 		h.consecutiveRecvFails++
 		if h.consecutiveRecvFails >= h.recvFailThreshold {
-			h.conditions[condReceive] = healthCondition{
-				msg: "The input cannot reach SQS: messages are not being collected. Check network connectivity, AWS credentials, and queue permissions.",
-				at:  time.Now(),
-			}
+			h.setReceiveFailed()
 		}
 		h.update()
 	}
@@ -148,12 +146,47 @@ func (h *sqsHealth) SetProcessingError(err error) {
 		return
 	}
 	h.consecutiveProcFails++
+	h.lastProcErr = err
 	if h.consecutiveProcFails >= h.procFailThreshold {
-		h.conditions[condProcess] = healthCondition{
-			msg: fmt.Sprintf("The input cannot process S3 objects (%d consecutive failures): %s", h.consecutiveProcFails, err),
-			at:  time.Now(),
-		}
+		h.setProcessingFailed()
 		h.update()
+	}
+}
+
+// Ended is called when the input ended on its own: it will receive and
+// process nothing more, so it will not recover from the failures it last
+// saw. A run of receive or processing failures still below its threshold is
+// then how the input ended, and degrades it. A Beat's input runs until it is
+// stopped and never calls this; one that runs one cycle at a time, as a job,
+// reports through it how the cycle left the input.
+func (h *sqsHealth) Ended() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return
+	}
+	if h.consecutiveRecvFails > 0 {
+		h.setReceiveFailed()
+	}
+	if h.consecutiveProcFails > 0 {
+		h.setProcessingFailed()
+	}
+	h.update()
+}
+
+// setReceiveFailed must be called with h.mu held.
+func (h *sqsHealth) setReceiveFailed() {
+	h.conditions[condReceive] = healthCondition{
+		msg: "The input cannot reach SQS: messages are not being collected. Check network connectivity, AWS credentials, and queue permissions.",
+		at:  time.Now(),
+	}
+}
+
+// setProcessingFailed must be called with h.mu held.
+func (h *sqsHealth) setProcessingFailed() {
+	h.conditions[condProcess] = healthCondition{
+		msg: fmt.Sprintf("The input cannot process S3 objects (%d consecutive failures): %s", h.consecutiveProcFails, h.lastProcErr),
+		at:  time.Now(),
 	}
 }
 
