@@ -114,7 +114,15 @@ func (in *inputV2) runSQSWithClients(ctx context.Context, log *logp.Logger, heal
 	probeACK := newAWSACKHandler()
 	probeClient, err := createPipelineClient(pipeline, probeACK)
 	if err != nil {
-		health.UpdateStatus(status.Failed, fmt.Sprintf("Pipeline client setup failed: %s", err))
+		health.SetWorkerError(err)
+		if in.scheduler == schedule.Periodic {
+			// The input runs for as long as ctx: block until cancelled so
+			// the DEGRADED status remains visible to the management
+			// framework (which overwrites status when Run returns).
+			<-ctx.Done()
+			return nil
+		}
+		// The scheduler's host decides what follows a failed input.
 		return fmt.Errorf("failed to create pipeline client: %w", err)
 	}
 	probeACK.Close()

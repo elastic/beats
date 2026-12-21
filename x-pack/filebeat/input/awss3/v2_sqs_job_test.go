@@ -193,6 +193,24 @@ func (failingPipeline) ConnectWith(beat.ClientConfig) (beat.Client, error) {
 
 func (failingPipeline) Disconnect(context.Context) error { return nil }
 
+// recordingStatusReporter keeps the last status reported to it.
+type recordingStatusReporter struct {
+	mu     sync.Mutex
+	status status.Status
+}
+
+func (r *recordingStatusReporter) UpdateStatus(s status.Status, _ string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.status = s
+}
+
+func (r *recordingStatusReporter) last() status.Status {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.status
+}
+
 // unackedOutput accepts every batch and acknowledges none.
 type unackedOutput struct{}
 
@@ -347,8 +365,29 @@ func TestInputV2SQSAsJob(t *testing.T) {
 		rep := jobruntime.Run(t.Context(), jobruntime.Job{ID: sqsJobID, InputType: inputName, Logger: log, Pipeline: failingPipeline{}, Budget: time.Minute}, sqsJob(queue, bucket))
 
 		require.EqualError(t, rep.Err, "failed to create pipeline client: bad processors")
-		assert.Equal(t, jobruntime.Health{Status: status.Failed, Message: "Pipeline client setup failed: bad processors"}, rep.Health)
+		assert.Equal(t, status.Degraded, rep.Health.Status)
+		assert.Contains(t, rep.Health.Message, "bad processors")
 		assert.Zero(t, queue.receives)
+	})
+
+	t.Run("under Periodic a pipeline that cannot connect waits until stopped", func(t *testing.T) {
+		log := logptest.NewTestingLogger(t, "")
+		bucket, msgs := testObjects(t, 2)
+		reporter := &recordingStatusReporter{}
+		ctx, cancel := context.WithCancel(t.Context())
+		returned := make(chan error, 1)
+		go func() {
+			returned <- runSQSTestInput(ctx, sqsJobID, log, schedule.Periodic, reporter, failingPipeline{}, newMemoryQueue(msgs...), bucket)
+		}()
+
+		select {
+		case err := <-returned:
+			t.Fatalf("the input returned before it was stopped: %v", err)
+		case <-time.After(100 * time.Millisecond):
+		}
+		assert.Equal(t, status.Degraded, reporter.last())
+		cancel()
+		assert.NoError(t, <-returned, "stopping is not an error")
 	})
 
 	t.Run("the wait for deletes ends with the job's shutdown timeout", func(t *testing.T) {
