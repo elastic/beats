@@ -237,8 +237,8 @@ func testSQSConfig() config {
 	return cfg
 }
 
-// sqsJob is the aws-s3 V2 SQS input as a job's component: built with the
-// job's scheduler, reporting its status to the job and publishing through the
+// sqsJob runs the aws-s3 V2 SQS input as a job: built with the job's
+// scheduler, reporting its status to the job and publishing through the
 // job's pipeline. This is what a Filebeat adapter does for any input, short of
 // building the AWS clients from the input's config.
 func sqsJob(log *logp.Logger, queue sqsAPI, bucket s3API) jobruntime.Input {

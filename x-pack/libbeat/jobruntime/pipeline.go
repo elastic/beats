@@ -13,16 +13,16 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 )
 
-// jobPipeline is the pipeline a job's component connects its clients to and
+// jobPipeline is the pipeline a job's input connects its clients to and
 // publishes through. It wraps the host's pipeline to count, across every
-// client the component connects, the events published, dropped by processors
+// client the input connects, the events published, dropped by processors
 // and acknowledged, so that the job can wait until everything it published
-// was acknowledged. It also closes the component's clients when the job is
+// was acknowledged. It also closes the input's clients when the job is
 // cancelled.
 //
 // Counts come from each client's EventListener, which the pipeline wraps
-// around the component's own. An acknowledgement is counted only once the
-// component's listener has handled it: input-cursor writes the cursor of the
+// around the input's own. An acknowledgement is counted only once the
+// input's listener has handled it: input-cursor writes the cursor of the
 // acknowledged events there, so "every event acknowledged" also means "the
 // cursor written".
 //
@@ -82,7 +82,7 @@ func (p *jobPipeline) ConnectWith(cfg beat.ClientConfig) (beat.Client, error) {
 // beat.Pipeline.
 func (p *jobPipeline) Disconnect(context.Context) error { return nil }
 
-// closeClients closes every client the component has open, and every client
+// closeClients closes every client the input has open, and every client
 // it connects from now on. A closed client drops what is published to it.
 func (p *jobPipeline) closeClients() {
 	p.mu.Lock()
@@ -174,7 +174,7 @@ func (c *jobClient) closeAsync() {
 }
 
 // countingListener counts a client's events for its job pipeline and passes
-// them on to the component's own listener.
+// them on to the input's own listener.
 type countingListener struct {
 	p    *jobPipeline
 	next beat.EventListener
@@ -194,8 +194,8 @@ func (l *countingListener) AddEvent(e beat.Event, published bool) {
 }
 
 func (l *countingListener) ACKEvents(n int) {
-	// The component's listener first: an acknowledgement counts once the
-	// component has handled it.
+	// The input's listener first: an acknowledgement counts once the
+	// input has handled it.
 	if l.next != nil {
 		l.next.ACKEvents(n)
 	}

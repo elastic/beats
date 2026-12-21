@@ -118,12 +118,12 @@ func TestRunWithLibbeatPipeline(t *testing.T) {
 			cursor, _ = private[len(private)-1].(int)
 		})
 		go func() {
-			// Acknowledge everything only well after the component
+			// Acknowledge everything only well after the input
 			// returned: the job must wait for it.
 			time.Sleep(200 * time.Millisecond)
 			out.release()
 		}()
-		rep := Run(t.Context(), Job{Pipeline: p, Budget: time.Minute}, component{
+		rep := Run(t.Context(), Job{Pipeline: p, Budget: time.Minute}, testInput{
 			listener: listener,
 			cycle: func(_ context.Context, _ schedule.Budget, publish func(beat.Event)) (schedule.Outcome, error) {
 				for i := range 25 {
@@ -133,7 +133,7 @@ func TestRunWithLibbeatPipeline(t *testing.T) {
 				}
 				return schedule.Exhausted, nil
 			},
-		}.input())
+		}.run())
 
 		require.NoError(t, rep.Err)
 		assert.True(t, rep.Complete())
@@ -144,17 +144,17 @@ func TestRunWithLibbeatPipeline(t *testing.T) {
 		assert.Equal(t, 25, cursor, "the last event's cursor is written before the job returns")
 	})
 
-	t.Run("a component blocked on a full queue does not hold the job past its shutdown timeout", func(t *testing.T) {
+	t.Run("an input blocked on a full queue does not hold the job past its shutdown timeout", func(t *testing.T) {
 		out := &heldOutput{held: true}
 		p := newLibbeatPipeline(t, out, 32)
-		defer out.release() // lets the abandoned component return
+		defer out.release() // lets the abandoned input return
 
 		const (
 			budget          = 100 * time.Millisecond
 			shutdownTimeout = 100 * time.Millisecond
 		)
 		start := time.Now()
-		rep := Run(t.Context(), Job{Pipeline: p, Budget: budget, ShutdownTimeout: shutdownTimeout}, component{
+		rep := Run(t.Context(), Job{Pipeline: p, Budget: budget, ShutdownTimeout: shutdownTimeout}, testInput{
 			listener: acker.Counting(func(int) {}),
 			cycle: func(ctx context.Context, _ schedule.Budget, publish func(beat.Event)) (schedule.Outcome, error) {
 				for i := 0; ctx.Err() == nil; i++ {
@@ -162,12 +162,12 @@ func TestRunWithLibbeatPipeline(t *testing.T) {
 				}
 				return schedule.Exhausted, nil
 			},
-		}.input())
+		}.run())
 
 		// A libbeat pipeline client with an EventListener cannot release a
-		// Publish blocked on a full queue, so the component is abandoned
+		// Publish blocked on a full queue, so the input is abandoned
 		// still blocked.
-		require.ErrorContains(t, rep.Err, "the component did not stop")
+		require.ErrorContains(t, rep.Err, "the input did not stop")
 		assert.True(t, rep.Cancelled)
 		assert.False(t, rep.Drained)
 		assert.Less(t, time.Since(start), budget+shutdownTimeout+time.Second)

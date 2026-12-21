@@ -10,14 +10,14 @@ import (
 	"github.com/elastic/beats/v7/libbeat/management/status"
 )
 
-// Health is a component's status, as it reports it to Elastic Agent.
+// Health is an input's status, as it reports it to Elastic Agent.
 type Health struct {
 	Status  status.Status
 	Message string
 }
 
-// healthRecorder is the status reporter of a job's component: it keeps the
-// last status reported. Stopping and Stopped are not kept: a component that
+// healthRecorder is the status reporter of a job's input: it keeps the
+// last status reported. Stopping and Stopped are not kept: an input that
 // ends after its one cycle reports them at the end of every job, and they
 // say nothing about its health.
 type healthRecorder struct {
