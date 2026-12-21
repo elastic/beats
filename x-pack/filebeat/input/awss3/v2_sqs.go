@@ -44,9 +44,9 @@ type sqsDiscoveryV2 struct {
 	warnOnce          sync.Once
 	stopReturnTimeout time.Duration
 
-	// undone counts the messages ProcessMessage handed out whose Done has
+	// inFlight counts the messages ProcessMessage handed out whose Done has
 	// not finished.
-	undone undoneMessages
+	inFlight inFlightMessages
 }
 
 // sqsDiscoveryV2Config holds the parameters for creating V2 SQS discovery.
@@ -100,7 +100,7 @@ type sqsResultV2 struct {
 // and returns a result that must be finalized via Done() after all events are
 // ACKed.
 func (d *sqsDiscoveryV2) ProcessMessage(ctx context.Context, msg *types.Message, pub func(beat.Event)) sqsResultV2 {
-	d.undone.add()
+	d.inFlight.add()
 	log := d.log.With("message_id", *msg.MessageId, "message_receipt_time", time.Now().UTC())
 
 	keepCtx, keepCancel := context.WithCancel(ctx)
@@ -143,7 +143,7 @@ func (d *sqsDiscoveryV2) ProcessMessage(ctx context.Context, msg *types.Message,
 // (delete or return), and runs S3 finalizers on success.
 func (r sqsResultV2) Done() {
 	d := r.disc
-	defer d.undone.done()
+	defer d.inFlight.done()
 	r.cancelKeep()
 	r.waitKeep()
 
@@ -214,44 +214,45 @@ func (r sqsResultV2) Done() {
 // events acknowledged, the message deleted or returned to the queue, and its
 // S3 finalizers run. It returns ctx.Err() if ctx ends first.
 func (d *sqsDiscoveryV2) WaitDone(ctx context.Context) error {
-	return d.undone.wait(ctx)
+	return d.inFlight.wait(ctx)
 }
 
-// undoneMessages counts messages that are not done yet.
-type undoneMessages struct {
+// inFlightMessages counts the messages handed out for processing whose Done
+// has not finished.
+type inFlightMessages struct {
 	mu sync.Mutex
 	n  int
 	// none is closed when n drops to zero. It is nil while nobody waits.
 	none chan struct{}
 }
 
-func (u *undoneMessages) add() {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	u.n++
+func (m *inFlightMessages) add() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.n++
 }
 
-func (u *undoneMessages) done() {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	u.n--
-	if u.n == 0 && u.none != nil {
-		close(u.none)
-		u.none = nil
+func (m *inFlightMessages) done() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.n--
+	if m.n == 0 && m.none != nil {
+		close(m.none)
+		m.none = nil
 	}
 }
 
-func (u *undoneMessages) wait(ctx context.Context) error {
-	u.mu.Lock()
-	if u.n == 0 {
-		u.mu.Unlock()
+func (m *inFlightMessages) wait(ctx context.Context) error {
+	m.mu.Lock()
+	if m.n == 0 {
+		m.mu.Unlock()
 		return nil
 	}
-	if u.none == nil {
-		u.none = make(chan struct{})
+	if m.none == nil {
+		m.none = make(chan struct{})
 	}
-	none := u.none
-	u.mu.Unlock()
+	none := m.none
+	m.mu.Unlock()
 	select {
 	case <-none:
 		return nil
