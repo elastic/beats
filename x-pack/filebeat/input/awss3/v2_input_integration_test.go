@@ -2,33 +2,11 @@
 // or more contributor license agreements. Licensed under the Elastic License;
 // you may not use this file except in compliance with the Elastic License.
 
-// These tests exercise the V2 aws-s3 input end-to-end against localstack
-// (or real AWS when terraform outputs are present).
-//
-// To run the localstack tests:
-//
-//	docker run -d --name localstack -p 4566:4566 -e SERVICES=s3,sqs localstack/localstack:3.8
-//	cd x-pack/filebeat/input/awss3/_meta/terraform
-//	terraform init
-//	terraform apply -target=aws_s3_bucket.filebeat-integtest-localstack \
-//	    -target=aws_sqs_queue.filebeat-integtest-localstack \
-//	    -target=aws_s3_bucket_notification.bucket_notification-localstack \
-//	    -target=local_file.secrets-localstack -auto-approve
-//	cd ../..
-//	export AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test AWS_DEFAULT_REGION=us-east-1
-//	go test -tags integration,aws -run "TestV2InputRun.*Localstack" -v .
-//
-// Cleanup:
-//
-//	cd _meta/terraform && terraform destroy \
-//	    -target=aws_s3_bucket_notification.bucket_notification-localstack \
-//	    -target=aws_sqs_queue.filebeat-integtest-localstack \
-//	    -target=aws_s3_bucket.filebeat-integtest-localstack \
-//	    -target=local_file.secrets-localstack \
-//	    -target=random_string.random_localstack -auto-approve
-//	docker rm -f localstack
+// These tests exercise the V2 aws-s3 input end-to-end against the AWS
+// Emulator (or real AWS when terraform outputs are present). See
+// integration_helpers_test.go and _meta/terraform/README.md for how they run.
 
-//go:build integration && aws
+//go:build integration
 
 package awss3
 
@@ -51,20 +29,20 @@ import (
 	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
-// TestV2InputRunSQSOnLocalstack verifies SQS-driven processing through
-// the V2 input code path using localstack.
-func TestV2InputRunSQSOnLocalstack(t *testing.T) {
+// TestV2InputRunSQSOnEmulator verifies SQS-driven processing through
+// the V2 input code path using the AWS Emulator.
+func TestV2InputRunSQSOnEmulator(t *testing.T) {
 	logp.TestingSetup()
 
-	tfConfig := getTerraformOutputs(t, true)
-	region := tfConfig.AWSRegion
-	bucketName := tfConfig.BucketName
-	queueURL := tfConfig.QueueURL
+	// The test creates its own S3 bucket and SQS queue on the emulator, so
+	// the queue starts empty.
+	emulator := emulatorForTest(t)
+	bucketAndQueue := emulator.newBucketAndQueue(t, "v2-sqs")
+	region := emulatorRegion
+	bucketName := bucketAndQueue.Bucket
+	queueURL := bucketAndQueue.QueueURL
 
-	awsCfg, err := makeLocalstackConfig(region)
-	require.NoError(t, err, "localstack config")
-
-	drainSQS(t, region, queueURL, awsCfg)
+	awsCfg := emulator.AWSConfig
 
 	s3Client := s3.NewFromConfig(awsCfg, func(o *s3.Options) {
 		o.UsePathStyle = true
@@ -83,7 +61,10 @@ func TestV2InputRunSQSOnLocalstack(t *testing.T) {
 	sqsCfg := conf.MustNewConfigFrom(map[string]any{
 		"queue_url":          queueURL,
 		"region":             region,
-		"endpoint":           "http://localhost:4566",
+		"endpoint":           emulator.Endpoint,
+		"access_key_id":      emulator.Key,
+		"secret_access_key":  emulator.Secret,
+		"ssl":                map[string]any{"certificate_authorities": []string{emulator.CAFile}},
 		"number_of_workers":  1,
 		"visibility_timeout": "30s",
 		"path_style":         true,
@@ -132,17 +113,117 @@ func TestV2InputRunSQSOnLocalstack(t *testing.T) {
 	t.Logf("V2 SQS input published %d events", eventCount)
 }
 
+<<<<<<< HEAD
 // TestV2InputRunS3PollingOnLocalstack verifies S3 polling through
 // the V2 input code path using localstack.
 func TestV2InputRunS3PollingOnLocalstack(t *testing.T) {
+=======
+// TestV2InputStopSQSOnEmulator stops the V2 SQS input while it is reading
+// an object and checks what SQS sees: the message is not deleted, and it is
+// visible again at once rather than after its visibility timeout.
+func TestV2InputStopSQSOnEmulator(t *testing.T) {
 	logp.TestingSetup()
 
-	tfConfig := getTerraformOutputs(t, true)
-	region := tfConfig.AWSRegion
-	bucketName := tfConfig.BucketName
+	// The test creates its own S3 bucket and SQS queue on the emulator, so
+	// the queue starts empty.
+	emulator := emulatorForTest(t)
+	bucketAndQueue := emulator.newBucketAndQueue(t, "v2-stop")
+	region := emulatorRegion
+	bucketName := bucketAndQueue.Bucket
+	queueURL := bucketAndQueue.QueueURL
 
-	awsCfg, err := makeLocalstackConfig(region)
-	require.NoError(t, err, "localstack config")
+	awsCfg := emulator.AWSConfig
+
+	// An NDJSON object of many lines: the reader checks for a stop before
+	// each one, so the stop lands mid-object.
+	const lines = 1000
+	key := fmt.Sprintf("stop-%d.ndjson", time.Now().UnixNano())
+	s3Client := s3.NewFromConfig(awsCfg, func(o *s3.Options) {
+		o.UsePathStyle = true
+	})
+	_, err := s3Client.PutObject(t.Context(), &s3.PutObjectInput{
+		Bucket:      awssdk.String(bucketName),
+		Key:         awssdk.String(key),
+		Body:        strings.NewReader(strings.Repeat(`{"message":"line"}`+"\n", lines)),
+		ContentType: awssdk.String(contentTypeNDJSON),
+	})
+	require.NoError(t, err, "upload %s", key)
+	t.Cleanup(func() {
+		_, _ = s3Client.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: awssdk.String(bucketName), Key: awssdk.String(key)})
+	})
+
+	// A visibility timeout far longer than the test waits below: a message
+	// that comes back in time was returned by the input.
+	sqsCfg := conf.MustNewConfigFrom(map[string]any{
+		"queue_url":          queueURL,
+		"region":             region,
+		"endpoint":           emulator.Endpoint,
+		"access_key_id":      emulator.Key,
+		"secret_access_key":  emulator.Secret,
+		"ssl":                map[string]any{"certificate_authorities": []string{emulator.CAFile}},
+		"number_of_workers":  1,
+		"visibility_timeout": "5m",
+		"path_style":         true,
+	})
+	v2in := createV2Input(t, sqsCfg)
+
+	inputCtx, cancel := newV2ContextWithRegistry(t)
+	t.Cleanup(cancel)
+	// The input stops as soon as the object's first event is published.
+	pipeline := &countingPipeline{onFirstPublish: cancel}
+	noEvents := time.AfterFunc(60*time.Second, cancel)
+	defer noEvents.Stop()
+
+	require.NoError(t, v2in.Run(inputCtx, pipeline), "V2 SQS input run")
+
+	published := pipeline.events.Load()
+	t.Logf("V2 SQS input published %d of %d events before it stopped", published, lines)
+	require.Positive(t, published, "the input never read the object")
+	require.Less(t, published, int64(lines), "the input read the whole object; the stop did not land mid-object")
+
+	sqsAPI := &awsSQSAPI{
+		client: sqs.NewFromConfig(awsCfg, func(o *sqs.Options) {
+			o.Region = region
+		}),
+		queueURL:          queueURL,
+		apiTimeout:        time.Minute,
+		visibilityTimeout: 30 * time.Second,
+		longPollWaitTime:  2 * time.Second,
+	}
+	// A deleted message never comes back, and a message left to its 5m
+	// visibility timeout does not come back in time.
+	var found bool
+	for deadline := time.Now().Add(15 * time.Second); !found && time.Now().Before(deadline); {
+		msgs, err := sqsAPI.ReceiveMessage(t.Context(), 10)
+		require.NoError(t, err)
+		for _, msg := range msgs {
+			if msg.Body == nil || !strings.Contains(*msg.Body, key) {
+				continue
+			}
+			found = true
+			// The input received it before, so this is the same message
+			// again, not a new one.
+			n, err := strconv.Atoi(msg.Attributes[sqsApproximateReceiveCountAttribute])
+			require.NoError(t, err)
+			assert.GreaterOrEqual(t, n, 2, "receive count of the stopped message")
+			require.NoError(t, sqsAPI.DeleteMessage(t.Context(), &msg))
+		}
+	}
+	require.True(t, found, "the message for %s was not visible again after the stop: the input deleted it, or left it hidden for its visibility timeout", key)
+}
+
+// TestV2InputRunS3PollingOnEmulator verifies S3 polling through
+// the V2 input code path using the AWS Emulator.
+func TestV2InputRunS3PollingOnEmulator(t *testing.T) {
+>>>>>>> bfa00c9 (aws-s3: run the integration tests against the AWS Emulator in CI (#55423))
+	logp.TestingSetup()
+
+	emulator := emulatorForTest(t)
+	bucketAndQueue := emulator.newBucketAndQueue(t, "v2-poll")
+	region := emulatorRegion
+	bucketName := bucketAndQueue.Bucket
+
+	awsCfg := emulator.AWSConfig
 
 	s3Client := s3.NewFromConfig(awsCfg, func(o *s3.Options) {
 		o.UsePathStyle = true
@@ -161,7 +242,10 @@ func TestV2InputRunS3PollingOnLocalstack(t *testing.T) {
 	pollingCfg := conf.MustNewConfigFrom(map[string]any{
 		"non_aws_bucket_name":  bucketName,
 		"region":               region,
-		"endpoint":             "http://localhost:4566",
+		"endpoint":             emulator.Endpoint,
+		"access_key_id":        emulator.Key,
+		"secret_access_key":    emulator.Secret,
+		"ssl":                  map[string]any{"certificate_authorities": []string{emulator.CAFile}},
 		"number_of_workers":    1,
 		"bucket_list_interval": "2s",
 		"path_style":           true,
@@ -209,7 +293,7 @@ func TestV2InputRunS3PollingOnLocalstack(t *testing.T) {
 func TestV2InputRunSQS(t *testing.T) {
 	logp.TestingSetup()
 
-	tfConfig := getTerraformOutputs(t, false)
+	tfConfig := terraformOutputsOrSkip(t)
 	awsCfg := makeAWSConfig(t, tfConfig.AWSRegion)
 
 	drainSQS(t, tfConfig.AWSRegion, tfConfig.QueueURL, awsCfg)
@@ -251,7 +335,7 @@ func TestV2InputRunSQS(t *testing.T) {
 func TestV2InputRunS3(t *testing.T) {
 	logp.TestingSetup()
 
-	tfConfig := getTerraformOutputs(t, false)
+	tfConfig := terraformOutputsOrSkip(t)
 	awsCfg := makeAWSConfig(t, tfConfig.AWSRegion)
 
 	s3Client := s3.NewFromConfig(awsCfg)
@@ -292,7 +376,7 @@ func TestV2InputRunS3(t *testing.T) {
 func TestV2InputRunSNS(t *testing.T) {
 	logp.TestingSetup()
 
-	tfConfig := getTerraformOutputs(t, false)
+	tfConfig := terraformOutputsOrSkip(t)
 	awsCfg := makeAWSConfig(t, tfConfig.AWSRegion)
 
 	drainSQS(t, tfConfig.AWSRegion, tfConfig.QueueURLForSNS, awsCfg)

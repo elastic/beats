@@ -36,16 +36,6 @@ terraformDestroy() {
   return 0
 }
 
-dockerUp() {
-  echo "~~~ Run docker compose services for emulated cloud env"
-  docker compose -f .buildkite/deploy/docker/docker-compose.yml up -d
-}
-
-dockerTeardown() {
-  echo "~~~ Docker Compose Teardown"
-  docker compose -f .buildkite/deploy/docker/docker-compose.yml down -v
-}
-
 terraformSetup() {
   max_retries=2
   timeout=5
@@ -78,10 +68,8 @@ terraformSetup() {
 
 teardown() {
   terraformDestroy
-  dockerTeardown
 }
 
 trap 'teardown' EXIT
 
-dockerUp
 terraformSetup

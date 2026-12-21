@@ -493,8 +493,9 @@ steps:
 
       - label: ":ubuntu: x-pack/filebeat: AWS Tests"
         key: "x-pack-filebeat-extended-cloud-test"
-        skip: "skipping: elastic/ingest-dev#3467"
-        # Related issue: https://github.com/elastic/ingest-dev/issues/3467
+        # Creates real AWS resources with Terraform, so it runs only for PRs
+        # labelled aws. The aws-s3 tests against the AWS Emulator need no AWS
+        # account and run in "Go Integration Tests".
         if: build.env("GITHUB_PR_LABELS") =~ /.*aws.*/
         env:
           ASDF_TERRAFORM_VERSION: 1.0.2
