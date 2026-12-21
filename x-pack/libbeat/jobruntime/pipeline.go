@@ -6,10 +6,10 @@ package jobruntime
 
 import (
 	"context"
-	"fmt"
 	"sync"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 // jobPipeline is the pipeline a job's input connects its clients to and
@@ -30,9 +30,11 @@ import (
 // never acknowledges it.
 type jobPipeline struct {
 	host beat.PipelineConnector
+	log  *logp.Logger
 
 	mu      sync.Mutex
 	closed  bool // the job was cancelled: clients are closed as they connect
+	ended   bool // the job has ended: acknowledgements from now on are late
 	clients map[*jobClient]struct{}
 	count   eventCounts
 	// changed is signalled when events are acknowledged, for waitAcked.
@@ -43,9 +45,10 @@ type eventCounts struct {
 	published, dropped, acked int64
 }
 
-func newJobPipeline(host beat.PipelineConnector) *jobPipeline {
+func newJobPipeline(host beat.PipelineConnector, log *logp.Logger) *jobPipeline {
 	return &jobPipeline{
 		host:    host,
+		log:     log,
 		clients: map[*jobClient]struct{}{},
 		changed: make(chan struct{}, 1),
 	}
@@ -98,27 +101,29 @@ func (p *jobPipeline) closeClients() {
 
 // waitAcked waits until every published event was acknowledged, or until ctx
 // ends. It is the checkpoint barrier.
-func (p *jobPipeline) waitAcked(ctx context.Context) error {
+func (p *jobPipeline) waitAcked(ctx context.Context) {
 	for {
-		c := p.counts()
+		p.mu.Lock()
+		c := p.count
+		p.mu.Unlock()
 		if c.acked >= c.published {
-			return nil
+			return
 		}
 		select {
 		case <-p.changed:
 		case <-ctx.Done():
-			c = p.counts()
-			if c.acked >= c.published {
-				return nil
-			}
-			return fmt.Errorf("drain timed out with %d of %d published events not acknowledged", c.published-c.acked, c.published)
+			return
 		}
 	}
 }
 
-func (p *jobPipeline) counts() eventCounts {
+// end marks the job ended and returns its final counts. An event acknowledged
+// from now on is counted in neither: it is logged as acknowledged after the
+// job ended.
+func (p *jobPipeline) end() eventCounts {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.ended = true
 	return p.count
 }
 
@@ -242,8 +247,17 @@ func (l *countingListener) ACKEvents(n int) {
 		l.next.ACKEvents(n)
 	}
 	l.p.mu.Lock()
-	l.p.count.acked += int64(n)
+	late := l.p.ended
+	if !late {
+		l.p.count.acked += int64(n)
+	}
 	l.p.mu.Unlock()
+	if late {
+		// The job reported its events as not acknowledged: they were
+		// delivered after all.
+		l.p.log.Infof("Events acknowledged after the job ended: %d", n)
+		return
+	}
 	select {
 	case l.p.changed <- struct{}{}:
 	default:

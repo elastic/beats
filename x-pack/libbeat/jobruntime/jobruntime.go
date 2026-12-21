@@ -161,7 +161,7 @@ func Run(ctx context.Context, job Job, input Input) Report {
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
 
-	pipeline := newJobPipeline(job.Pipeline)
+	pipeline := newJobPipeline(job.Pipeline, log)
 	// A cancelled job stops publishing.
 	defer context.AfterFunc(runCtx, pipeline.closeClients)()
 
@@ -212,8 +212,14 @@ func Run(ctx context.Context, job Job, input Input) Report {
 	// The checkpoint barrier: wait until every event the input
 	// published was acknowledged, and so its cursor, if it keeps one,
 	// written.
-	drainErr := pipeline.waitAcked(shutdownCtx)
-	counts := pipeline.counts()
+	pipeline.waitAcked(shutdownCtx)
+	counts := pipeline.end()
+	var drainErr error
+	if unacked := counts.published - counts.acked; unacked > 0 {
+		drainErr = fmt.Errorf("drain timed out with %d of %d published events not acknowledged", unacked, counts.published)
+		log.Warnf("%d of %d published events were not acknowledged when the job ended. "+
+			"They may still be delivered, and a later run may deliver them again.", unacked, counts.published)
+	}
 	// Close what the input left open; it publishes nothing more.
 	pipeline.closeClients()
 

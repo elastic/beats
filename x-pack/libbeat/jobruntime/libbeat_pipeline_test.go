@@ -7,6 +7,8 @@ package jobruntime
 import (
 	"context"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -24,6 +26,7 @@ import (
 	"github.com/elastic/beats/v7/libbeat/publisher/processing"
 	conf "github.com/elastic/beats/v7/pkg/config"
 	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/x-pack/libbeat/schedule"
 )
@@ -161,8 +164,11 @@ func TestRunWithLibbeatPipeline(t *testing.T) {
 			},
 		}.run()
 		returned := make(chan struct{})
+		// Its events are acknowledged after the job ended, and maybe after
+		// the test: log to the observer only.
+		log, logs := logptest.NewTestingLoggerWithObserver(t, "")
 		start := time.Now()
-		rep := Run(t.Context(), Job{ID: testID, InputType: testType, Logger: testLogger(t), Pipeline: p, Budget: budget, ShutdownTimeout: shutdownTimeout}, func(ctx context.Context, env Env) error {
+		rep := Run(t.Context(), Job{ID: testID, InputType: testType, Logger: log, Pipeline: p, Budget: budget, ShutdownTimeout: shutdownTimeout}, func(ctx context.Context, env Env) error {
 			defer close(returned)
 			return input(ctx, env)
 		})
@@ -183,6 +189,16 @@ func TestRunWithLibbeatPipeline(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("the abandoned input did not return once its publish could")
 		}
+		// The events the job left in the queue are delivered after all.
+		unacked := int(rep.Published - rep.Acked)
+		assert.Eventually(t, func() bool {
+			late := 0
+			for _, entry := range logs.FilterMessageSnippet("Events acknowledged after the job ended: ").All() {
+				n, _ := strconv.Atoi(strings.TrimPrefix(entry.Message, "Events acknowledged after the job ended: "))
+				late += n
+			}
+			return late >= unacked
+		}, 10*time.Second, 10*time.Millisecond, "the %d events left in the queue were not acknowledged", unacked)
 	})
 
 	t.Run("the client's processors run behind the job pipeline", func(t *testing.T) {
