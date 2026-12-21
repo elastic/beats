@@ -41,5 +41,4 @@ Only the checked-in pipeline YAML and referenced local scripts are described her
 ## Sources
 
 - Pipeline: [`.buildkite/aws-tests-pipeline.yml`](../aws-tests-pipeline.yml)
-- Referenced local file: [`.buildkite/deploy/docker/docker-compose.yml`](../deploy/docker/docker-compose.yml)
 - Referenced local file: [`.buildkite/scripts/initCloudEnv.sh`](../scripts/initCloudEnv.sh)

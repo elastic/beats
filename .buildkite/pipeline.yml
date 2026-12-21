@@ -109,7 +109,6 @@ steps:
         - .buildkite/pipeline.yml
         - .buildkite/scripts/**
         - .buildkite/hooks/**
-        - .buildkite/deploy/docker/docker-compose.yml
     trigger: "beats-xpack-filebeat"
     build:
       commit: "${BUILDKITE_COMMIT}"
@@ -200,7 +199,6 @@ steps:
         - .buildkite/pipeline.yml
         - .buildkite/scripts/**
         - .buildkite/hooks/**
-        - .buildkite/deploy/docker/docker-compose.yml
     trigger: "beats-xpack-metricbeat"
     build:
       commit: "${BUILDKITE_COMMIT}"
