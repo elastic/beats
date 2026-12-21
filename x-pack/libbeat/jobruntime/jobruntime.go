@@ -59,7 +59,7 @@ type Job struct {
 
 // Env is what a job gives its input.
 type Env struct {
-	// Scheduler is a schedule.Once: it runs one cycle on the job's budget.
+	// Scheduler runs the input's cycles for this job, on the job's budget.
 	// The adapter hands it to the input in place of schedule.Periodic.
 	Scheduler schedule.Scheduler
 	// Pipeline is Job.Pipeline as the job sees it. The input must
