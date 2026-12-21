@@ -59,9 +59,9 @@ func TestV2InputSQSJobsOnEmulator(t *testing.T) {
 	}
 	slices.Sort(want)
 
-	// The first job's budget is spent at its first safe point, so it must
-	// find messages to receive: wait until every object's notification is
-	// in the queue.
+	// Wait until every object's notification is in the queue, plus the
+	// s3:TestEvent: the first job must find messages, and the second must not
+	// find the queue empty before the last notification arrives.
 	queueDepth := func(attrs ...sqstypes.QueueAttributeName) int {
 		out, err := emulator.SQS.GetQueueAttributes(t.Context(), &sqs.GetQueueAttributesInput{
 			QueueUrl:       &bq.QueueURL,
@@ -77,7 +77,7 @@ func TestV2InputSQSJobsOnEmulator(t *testing.T) {
 		return n
 	}
 	require.Eventually(t, func() bool {
-		return queueDepth(sqstypes.QueueAttributeNameApproximateNumberOfMessages) >= objects
+		return queueDepth(sqstypes.QueueAttributeNameApproximateNumberOfMessages) >= objects+1
 	}, 30*time.Second, 100*time.Millisecond, "the object-created notifications did not reach the queue")
 
 	enableV2(t)
