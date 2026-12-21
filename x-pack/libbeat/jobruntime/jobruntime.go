@@ -31,6 +31,7 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/management/status"
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/x-pack/libbeat/schedule"
 )
 
@@ -43,6 +44,9 @@ type Job struct {
 	// must report every acknowledged event through their
 	// ClientConfig.EventListener, as the libbeat publisher pipeline does.
 	Pipeline beat.PipelineConnector
+	// Logger is the job's logger. The job logs every change of the input's
+	// status to it, and gives it to the input as Env.Logger.
+	Logger *logp.Logger
 	// Budget is how long the input may work. At its end the input stops
 	// at its next safe point, and the cycle ends with schedule.More. Zero means no budget: the cycle ends when there is
 	// nothing more to do, and only ctx stops it from outside.
@@ -59,6 +63,9 @@ type Job struct {
 
 // Env is what a job gives its input.
 type Env struct {
+	// Logger is Job.Logger. The adapter builds the input with it, so that
+	// the input's logs and the job's carry the same fields.
+	Logger *logp.Logger
 	// Scheduler runs the input's cycles for this job, on the job's budget.
 	// The adapter hands it to the input in place of schedule.Periodic.
 	Scheduler schedule.Scheduler
@@ -127,6 +134,9 @@ func Run(ctx context.Context, job Job, input Input) Report {
 	if job.Pipeline == nil {
 		return Report{Err: errors.New("jobruntime: a job needs a pipeline")}
 	}
+	if job.Logger == nil {
+		return Report{Err: errors.New("jobruntime: a job needs a logger")}
+	}
 	shutdownTimeout := job.ShutdownTimeout
 	if shutdownTimeout <= 0 {
 		shutdownTimeout = defaultShutdownTimeout
@@ -150,11 +160,11 @@ func Run(ctx context.Context, job Job, input Input) Report {
 		budgetEnd = timer.C
 	}
 	sched := schedule.NewOnce(deadline)
-	health := &healthRecorder{}
+	health := &healthRecorder{log: job.Logger}
 
 	returned := make(chan error, 1)
 	go func() {
-		returned <- input(runCtx, Env{Scheduler: sched, Pipeline: pipeline, Status: health})
+		returned <- input(runCtx, Env{Logger: job.Logger, Scheduler: sched, Pipeline: pipeline, Status: health})
 	}()
 
 	var (

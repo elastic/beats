@@ -237,13 +237,13 @@ func testSQSConfig() config {
 	return cfg
 }
 
-// sqsJob runs the aws-s3 V2 SQS input as a job: built with the job's
-// scheduler, reporting its status to the job and publishing through the
+// sqsJob runs the aws-s3 V2 SQS input as a job: built with the job's logger
+// and scheduler, reporting its status to the job and publishing through the
 // job's pipeline. This is what a Filebeat adapter does for any input, short of
 // building the AWS clients from the input's config.
-func sqsJob(log *logp.Logger, queue sqsAPI, bucket s3API) jobruntime.Input {
+func sqsJob(queue sqsAPI, bucket s3API) jobruntime.Input {
 	return func(ctx context.Context, env jobruntime.Env) error {
-		return runSQSTestInput(ctx, log, env.Scheduler, env.Status, env.Pipeline, queue, bucket)
+		return runSQSTestInput(ctx, env.Logger, env.Scheduler, env.Status, env.Pipeline, queue, bucket)
 	}
 }
 
@@ -278,7 +278,7 @@ func TestInputV2SQSAsJob(t *testing.T) {
 		queue := newMemoryQueue(msgs...)
 		out := &recordingOutput{}
 
-		rep := jobruntime.Run(t.Context(), jobruntime.Job{Pipeline: newHostPipeline(t, out), Budget: time.Minute}, sqsJob(log, queue, bucket))
+		rep := jobruntime.Run(t.Context(), jobruntime.Job{Logger: log, Pipeline: newHostPipeline(t, out), Budget: time.Minute}, sqsJob(queue, bucket))
 
 		require.NoError(t, rep.Err)
 		assert.Equal(t, schedule.Exhausted, rep.Outcome)
@@ -299,7 +299,7 @@ func TestInputV2SQSAsJob(t *testing.T) {
 		queue.onDelete = func() { time.Sleep(100 * time.Millisecond) }
 		out := &recordingOutput{}
 
-		rep := jobruntime.Run(t.Context(), jobruntime.Job{Pipeline: newHostPipeline(t, out), Budget: time.Minute}, sqsJob(log, queue, bucket))
+		rep := jobruntime.Run(t.Context(), jobruntime.Job{Logger: log, Pipeline: newHostPipeline(t, out), Budget: time.Minute}, sqsJob(queue, bucket))
 
 		require.NoError(t, rep.Err)
 		assert.Equal(t, 3, queue.deletedCount())
@@ -312,7 +312,7 @@ func TestInputV2SQSAsJob(t *testing.T) {
 		queue.deleteErr = errors.New("access denied")
 		out := &recordingOutput{}
 
-		rep := jobruntime.Run(t.Context(), jobruntime.Job{Pipeline: newHostPipeline(t, out), Budget: time.Minute}, sqsJob(log, queue, bucket))
+		rep := jobruntime.Run(t.Context(), jobruntime.Job{Logger: log, Pipeline: newHostPipeline(t, out), Budget: time.Minute}, sqsJob(queue, bucket))
 
 		// Every event was published and acknowledged, so the job is
 		// complete; the input says through its health that its messages
@@ -329,7 +329,7 @@ func TestInputV2SQSAsJob(t *testing.T) {
 		const budget, shutdownTimeout = 200 * time.Millisecond, 200 * time.Millisecond
 		start := time.Now()
 
-		rep := jobruntime.Run(t.Context(), jobruntime.Job{Pipeline: newHostPipeline(t, unackedOutput{}), Budget: budget, ShutdownTimeout: shutdownTimeout}, sqsJob(log, queue, bucket))
+		rep := jobruntime.Run(t.Context(), jobruntime.Job{Logger: log, Pipeline: newHostPipeline(t, unackedOutput{}), Budget: budget, ShutdownTimeout: shutdownTimeout}, sqsJob(queue, bucket))
 
 		// Nothing is acknowledged, so nothing is deleted. The input waits
 		// for its deletes as long as its budget allows and is then
@@ -352,12 +352,12 @@ func TestInputV2SQSAsJob(t *testing.T) {
 		out := &recordingOutput{}
 		host := newHostPipeline(t, out)
 
-		first := jobruntime.Run(t.Context(), jobruntime.Job{Pipeline: host, Budget: budget}, sqsJob(log, queue, bucket))
+		first := jobruntime.Run(t.Context(), jobruntime.Job{Logger: log, Pipeline: host, Budget: budget}, sqsJob(queue, bucket))
 		require.NoError(t, first.Err)
 		assert.Equal(t, schedule.More, first.Outcome)
 		assert.EqualValues(t, 4, first.Published, "one receive of number_of_workers messages")
 
-		second := jobruntime.Run(t.Context(), jobruntime.Job{Pipeline: host, Budget: time.Minute}, sqsJob(log, queue, bucket))
+		second := jobruntime.Run(t.Context(), jobruntime.Job{Logger: log, Pipeline: host, Budget: time.Minute}, sqsJob(queue, bucket))
 		require.NoError(t, second.Err)
 		assert.Equal(t, schedule.Exhausted, second.Outcome)
 		assert.EqualValues(t, 8, second.Published)
@@ -371,7 +371,7 @@ func TestInputV2SQSAsJob(t *testing.T) {
 		queue.receiveErr = errors.New("connection reset")
 		out := &recordingOutput{}
 
-		rep := jobruntime.Run(t.Context(), jobruntime.Job{Pipeline: newHostPipeline(t, out), Budget: time.Minute}, sqsJob(log, queue, memoryBucket{}))
+		rep := jobruntime.Run(t.Context(), jobruntime.Job{Logger: log, Pipeline: newHostPipeline(t, out), Budget: time.Minute}, sqsJob(queue, memoryBucket{}))
 
 		require.ErrorContains(t, rep.Err, "connection reset")
 		assert.Zero(t, rep.Outcome)
@@ -389,7 +389,7 @@ func TestInputV2SQSAsJob(t *testing.T) {
 
 		jobOut := &recordingOutput{}
 		jobQueue := newMemoryQueue(msgs...)
-		rep := jobruntime.Run(t.Context(), jobruntime.Job{Pipeline: newHostPipeline(t, jobOut), Budget: time.Minute}, sqsJob(log, jobQueue, bucket))
+		rep := jobruntime.Run(t.Context(), jobruntime.Job{Logger: log, Pipeline: newHostPipeline(t, jobOut), Budget: time.Minute}, sqsJob(jobQueue, bucket))
 		require.NoError(t, rep.Err)
 
 		loopOut := &recordingOutput{}

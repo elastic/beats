@@ -18,6 +18,8 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common/acker"
 	"github.com/elastic/beats/v7/libbeat/management/status"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/x-pack/libbeat/schedule"
 )
@@ -63,6 +65,10 @@ func (c testInput) run() Input {
 	}
 }
 
+func testLogger(t *testing.T) *logp.Logger {
+	return logptest.NewTestingLogger(t, "")
+}
+
 func event(i int) beat.Event {
 	return beat.Event{Timestamp: time.Now(), Fields: mapstr.M{"i": i}}
 }
@@ -86,7 +92,7 @@ func TestRun(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			p := newFakePipeline()
 			p.autoAck = true
-			rep := Run(t.Context(), Job{Pipeline: p, Budget: budget}, testInput{cycle: publishN(3)}.run())
+			rep := Run(t.Context(), Job{Logger: testLogger(t), Pipeline: p, Budget: budget}, testInput{cycle: publishN(3)}.run())
 
 			require.NoError(t, rep.Err)
 			assert.Equal(t, schedule.Exhausted, rep.Outcome)
@@ -106,7 +112,7 @@ func TestRun(t *testing.T) {
 			const step = 3 * time.Second
 			start := time.Now()
 			var published int
-			rep := Run(t.Context(), Job{Pipeline: p, Budget: budget}, testInput{
+			rep := Run(t.Context(), Job{Logger: testLogger(t), Pipeline: p, Budget: budget}, testInput{
 				cycle: func(_ context.Context, budget schedule.Budget, publish func(beat.Event)) (schedule.Outcome, error) {
 					for !budget.Spent() {
 						time.Sleep(step)
@@ -128,7 +134,7 @@ func TestRun(t *testing.T) {
 	t.Run("without a budget the budget is never spent", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			p := newFakePipeline()
-			rep := Run(t.Context(), Job{Pipeline: p}, testInput{
+			rep := Run(t.Context(), Job{Logger: testLogger(t), Pipeline: p}, testInput{
 				cycle: func(_ context.Context, budget schedule.Budget, _ func(beat.Event)) (schedule.Outcome, error) {
 					time.Sleep(time.Hour)
 					assert.False(t, budget.Spent())
@@ -161,7 +167,7 @@ func TestRun(t *testing.T) {
 					p.ack(1)
 				}
 			}()
-			rep := Run(t.Context(), Job{Pipeline: p, Budget: budget}, testInput{
+			rep := Run(t.Context(), Job{Logger: testLogger(t), Pipeline: p, Budget: budget}, testInput{
 				listener: listener,
 				cycle: func(_ context.Context, _ schedule.Budget, publish func(beat.Event)) (schedule.Outcome, error) {
 					for i := range 3 {
@@ -183,7 +189,7 @@ func TestRun(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			p := newFakePipeline()
 			p.autoAck = true
-			rep := Run(t.Context(), Job{Pipeline: p, Budget: budget}, testInput{
+			rep := Run(t.Context(), Job{Logger: testLogger(t), Pipeline: p, Budget: budget}, testInput{
 				cycle: func(_ context.Context, _ schedule.Budget, publish func(beat.Event)) (schedule.Outcome, error) {
 					publish(event(0))
 					publish(dropped())
@@ -203,7 +209,7 @@ func TestRun(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			p := newFakePipeline()
 			start := time.Now()
-			rep := Run(t.Context(), Job{Pipeline: p, Budget: budget, ShutdownTimeout: shutdownTimeout}, testInput{cycle: publishN(3)}.run())
+			rep := Run(t.Context(), Job{Logger: testLogger(t), Pipeline: p, Budget: budget, ShutdownTimeout: shutdownTimeout}, testInput{cycle: publishN(3)}.run())
 
 			require.ErrorContains(t, rep.Err, "drain timed out with 3 of 3 published events not acknowledged")
 			assert.False(t, rep.Drained)
@@ -219,7 +225,7 @@ func TestRun(t *testing.T) {
 			p := newFakePipeline() // nothing is ever acknowledged
 			const overrun = 3 * time.Second
 			start := time.Now()
-			rep := Run(t.Context(), Job{Pipeline: p, Budget: budget, ShutdownTimeout: shutdownTimeout}, testInput{
+			rep := Run(t.Context(), Job{Logger: testLogger(t), Pipeline: p, Budget: budget, ShutdownTimeout: shutdownTimeout}, testInput{
 				cycle: func(_ context.Context, _ schedule.Budget, publish func(beat.Event)) (schedule.Outcome, error) {
 					// The batch in progress when the budget is spent
 					// still finishes and publishes.
@@ -242,7 +248,7 @@ func TestRun(t *testing.T) {
 			p := newFakePipeline()
 			p.autoAck = true
 			start := time.Now()
-			rep := Run(t.Context(), Job{Pipeline: p, Budget: budget, ShutdownTimeout: shutdownTimeout}, testInput{
+			rep := Run(t.Context(), Job{Logger: testLogger(t), Pipeline: p, Budget: budget, ShutdownTimeout: shutdownTimeout}, testInput{
 				cycle: func(ctx context.Context, _ schedule.Budget, publish func(beat.Event)) (schedule.Outcome, error) {
 					publish(event(0))
 					<-ctx.Done()
@@ -265,7 +271,7 @@ func TestRun(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			p := newFakePipeline()
 			ctx, cancel := context.WithCancel(t.Context())
-			rep := Run(ctx, Job{Pipeline: p, Budget: budget, ShutdownTimeout: shutdownTimeout}, testInput{
+			rep := Run(ctx, Job{Logger: testLogger(t), Pipeline: p, Budget: budget, ShutdownTimeout: shutdownTimeout}, testInput{
 				cycle: func(ctx context.Context, _ schedule.Budget, publish func(beat.Event)) (schedule.Outcome, error) {
 					publish(event(0))
 					publish(event(1))
@@ -295,7 +301,7 @@ func TestRun(t *testing.T) {
 			p := newFakePipeline()
 			p.queueSize = 2 // and nothing is ever acknowledged
 			start := time.Now()
-			rep := Run(t.Context(), Job{Pipeline: p, Budget: budget, ShutdownTimeout: shutdownTimeout}, testInput{
+			rep := Run(t.Context(), Job{Logger: testLogger(t), Pipeline: p, Budget: budget, ShutdownTimeout: shutdownTimeout}, testInput{
 				cycle: func(ctx context.Context, _ schedule.Budget, publish func(beat.Event)) (schedule.Outcome, error) {
 					for i := 0; ctx.Err() == nil; i++ {
 						publish(event(i))
@@ -322,7 +328,7 @@ func TestRun(t *testing.T) {
 			release := make(chan struct{})
 			defer close(release)
 			start := time.Now()
-			rep := Run(t.Context(), Job{Pipeline: p, Budget: budget, ShutdownTimeout: shutdownTimeout}, testInput{
+			rep := Run(t.Context(), Job{Logger: testLogger(t), Pipeline: p, Budget: budget, ShutdownTimeout: shutdownTimeout}, testInput{
 				cycle: func(context.Context, schedule.Budget, func(beat.Event)) (schedule.Outcome, error) {
 					<-release // ignores its context
 					return schedule.Exhausted, nil
@@ -341,7 +347,7 @@ func TestRun(t *testing.T) {
 			p.autoAck = true
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
-			rep := Run(ctx, Job{Pipeline: p}, func(_ context.Context, env Env) error {
+			rep := Run(ctx, Job{Logger: testLogger(t), Pipeline: p}, func(_ context.Context, env Env) error {
 				synctest.Wait() // until the cancellation closed the clients
 				client, err := env.Pipeline.Connect()
 				require.NoError(t, err)
@@ -358,7 +364,7 @@ func TestRun(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			p := newFakePipeline()
 			p.autoAck = true
-			rep := Run(t.Context(), Job{Pipeline: p, Budget: budget}, testInput{
+			rep := Run(t.Context(), Job{Logger: testLogger(t), Pipeline: p, Budget: budget}, testInput{
 				cycle: func(_ context.Context, _ schedule.Budget, publish func(beat.Event)) (schedule.Outcome, error) {
 					publish(event(0))
 					return 0, errors.New("receive failed")
@@ -373,7 +379,7 @@ func TestRun(t *testing.T) {
 
 	t.Run("a cycle with no outcome and no error fails the job", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			rep := Run(t.Context(), Job{Pipeline: newFakePipeline()}, testInput{
+			rep := Run(t.Context(), Job{Logger: testLogger(t), Pipeline: newFakePipeline()}, testInput{
 				cycle: func(context.Context, schedule.Budget, func(beat.Event)) (schedule.Outcome, error) {
 					return 0, nil
 				},
@@ -384,7 +390,7 @@ func TestRun(t *testing.T) {
 
 	t.Run("an input that fails to start fails the job", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			rep := Run(t.Context(), Job{Pipeline: newFakePipeline()}, func(context.Context, Env) error {
+			rep := Run(t.Context(), Job{Logger: testLogger(t), Pipeline: newFakePipeline()}, func(context.Context, Env) error {
 				return errors.New("bad config")
 			})
 			require.EqualError(t, rep.Err, "bad config")
@@ -394,7 +400,7 @@ func TestRun(t *testing.T) {
 
 	t.Run("an input that returns without running a cycle fails the job", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			rep := Run(t.Context(), Job{Pipeline: newFakePipeline()}, func(context.Context, Env) error {
+			rep := Run(t.Context(), Job{Logger: testLogger(t), Pipeline: newFakePipeline()}, func(context.Context, Env) error {
 				return nil
 			})
 			require.EqualError(t, rep.Err, "the input returned without finishing a cycle")
@@ -409,7 +415,7 @@ func TestRun(t *testing.T) {
 				return schedule.Exhausted, nil
 			}
 			var second error
-			rep := Run(t.Context(), Job{Pipeline: newFakePipeline()}, func(ctx context.Context, env Env) error {
+			rep := Run(t.Context(), Job{Logger: testLogger(t), Pipeline: newFakePipeline()}, func(ctx context.Context, env Env) error {
 				if err := env.Scheduler.Run(ctx, interval, cycle); err != nil {
 					return err
 				}
@@ -424,7 +430,7 @@ func TestRun(t *testing.T) {
 
 	t.Run("the report carries the input's last status", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			rep := Run(t.Context(), Job{Pipeline: newFakePipeline()}, func(ctx context.Context, env Env) error {
+			rep := Run(t.Context(), Job{Logger: testLogger(t), Pipeline: newFakePipeline()}, func(ctx context.Context, env Env) error {
 				env.Status.UpdateStatus(status.Starting, "starting")
 				return env.Scheduler.Run(ctx, interval, func(context.Context, schedule.Budget) (schedule.Outcome, error) {
 					env.Status.UpdateStatus(status.Degraded, "401 Unauthorized")
@@ -437,6 +443,44 @@ func TestRun(t *testing.T) {
 			require.NoError(t, rep.Err, "a job succeeds with its input degraded")
 			assert.Equal(t, Health{Status: status.Degraded, Message: "401 Unauthorized"}, rep.Health)
 		})
+	})
+
+	t.Run("a job logs every change of its input's status", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			log, logs := logptest.NewTestingLoggerWithObserver(t, "")
+			rep := Run(t.Context(), Job{Logger: log, Pipeline: newFakePipeline()}, func(ctx context.Context, env Env) error {
+				env.Logger.Info("built with the job's logger")
+				env.Status.UpdateStatus(status.Running, "running")
+				return env.Scheduler.Run(ctx, interval, func(context.Context, schedule.Budget) (schedule.Outcome, error) {
+					env.Status.UpdateStatus(status.Running, "running") // no change
+					env.Status.UpdateStatus(status.Degraded, "throttled")
+					env.Status.UpdateStatus(status.Running, "running")
+					env.Status.UpdateStatus(status.Stopped, "stopped")
+					return schedule.Exhausted, nil
+				})
+			})
+			require.NoError(t, rep.Err)
+			var got []string
+			for _, entry := range logs.All() {
+				got = append(got, entry.Message)
+			}
+			assert.Equal(t, []string{
+				"built with the job's logger",
+				"Status change to Running: running",
+				"Status change to Degraded: throttled",
+				"Status change to Running: running",
+				"Status change to Stopped: stopped",
+			}, got)
+			assert.Equal(t, Health{Status: status.Running, Message: "running"}, rep.Health)
+		})
+	})
+
+	t.Run("a job needs a logger", func(t *testing.T) {
+		rep := Run(t.Context(), Job{Pipeline: newFakePipeline()}, func(context.Context, Env) error {
+			t.Fatal("the input is not run")
+			return nil
+		})
+		require.EqualError(t, rep.Err, "jobruntime: a job needs a logger")
 	})
 
 	t.Run("a job needs a pipeline", func(t *testing.T) {
