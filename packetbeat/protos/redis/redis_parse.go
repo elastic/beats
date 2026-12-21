@@ -375,7 +375,7 @@ func (p *parser) parseArray(depth int, buf *streambuf.Buffer) (common.NetString,
 	line, err := buf.UntilCRLF()
 	if err != nil {
 		p.logger.Debugf("End of line not found, waiting for more data")
-		return empty, false, false, false
+		return empty, false, true, false
 	}
 	p.logger.Debugf("line %s: %d", line, buf.BufferConsumed())
 
