@@ -39,13 +39,23 @@ const defaultShutdownTimeout = 30 * time.Second
 
 // Job is one bounded run of an input.
 type Job struct {
+	// ID identifies the job, and is the ID of the input it runs: the same
+	// for every run of the job, as an input's id is for every start in a
+	// Beat. Under managed integrations it is the coordinator's job ID, the
+	// stream ID Fleet compiles, which Elastic Agent gives the same input
+	// as its id.
+	ID string
+	// InputType is the type of the input the job runs, such as aws-s3.
+	InputType string
 	// Pipeline is where the input publishes. The host owns it: Run
 	// connects clients through it but never disconnects it. Its clients
 	// must report every acknowledged event through their
 	// ClientConfig.EventListener, as the libbeat publisher pipeline does.
 	Pipeline beat.PipelineConnector
-	// Logger is the job's logger. The job logs every change of the input's
-	// status to it, and gives it to the input as Env.Logger.
+	// Logger is the host's logger. The job names it after InputType and
+	// adds the field id, as Filebeat does for an input's logger, logs every
+	// change of the input's status to it, and gives it to the input as
+	// Env.Logger.
 	Logger *logp.Logger
 	// Budget is how long the input may work. At its end the input stops
 	// at its next safe point, and the cycle ends with schedule.More. Zero means no budget: the cycle ends when there is
@@ -63,8 +73,12 @@ type Job struct {
 
 // Env is what a job gives its input.
 type Env struct {
-	// Logger is Job.Logger. The adapter builds the input with it, so that
-	// the input's logs and the job's carry the same fields.
+	// ID and InputType are the job's. The adapter builds the input with
+	// them, as a Beat builds an input with its id and type.
+	ID, InputType string
+	// Logger is the job's logger, named after the input type and with the
+	// field id. The adapter builds the input with it, so that the input's
+	// logs and the job's carry the same fields.
 	Logger *logp.Logger
 	// Scheduler runs the input's cycles for this job, on the job's budget.
 	// The adapter hands it to the input in place of schedule.Periodic.
@@ -137,6 +151,10 @@ func Run(ctx context.Context, job Job, input Input) Report {
 	if job.Logger == nil {
 		return Report{Err: errors.New("jobruntime: a job needs a logger")}
 	}
+	if job.ID == "" || job.InputType == "" {
+		return Report{Err: errors.New("jobruntime: a job needs an ID and an input type")}
+	}
+	log := job.Logger.Named(job.InputType).With("id", job.ID)
 	shutdownTimeout := job.ShutdownTimeout
 	if shutdownTimeout <= 0 {
 		shutdownTimeout = defaultShutdownTimeout
@@ -160,11 +178,11 @@ func Run(ctx context.Context, job Job, input Input) Report {
 		budgetEnd = timer.C
 	}
 	sched := schedule.NewOnce(deadline)
-	health := &healthRecorder{log: job.Logger}
+	health := &healthRecorder{log: log}
 
 	returned := make(chan error, 1)
 	go func() {
-		returned <- input(runCtx, Env{Logger: job.Logger, Scheduler: sched, Pipeline: pipeline, Status: health})
+		returned <- input(runCtx, Env{ID: job.ID, InputType: job.InputType, Logger: log, Scheduler: sched, Pipeline: pipeline, Status: health})
 	}()
 
 	var (

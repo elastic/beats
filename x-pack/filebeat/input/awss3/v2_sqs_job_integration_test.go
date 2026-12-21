@@ -102,7 +102,7 @@ func TestV2InputSQSJobsOnEmulator(t *testing.T) {
 		}
 		inputCtx := v2.Context{
 			Logger:          env.Logger,
-			ID:              "aws-s3-job",
+			ID:              env.ID,
 			Cancelation:     ctx,
 			MetricsRegistry: monitoring.NewRegistry(),
 		}.WithStatusReporter(env.Status)
@@ -112,7 +112,7 @@ func TestV2InputSQSJobsOnEmulator(t *testing.T) {
 	out := &recordingOutput{}
 	host := newHostPipeline(t, out)
 
-	first := jobruntime.Run(t.Context(), jobruntime.Job{Logger: log, Pipeline: host, Budget: time.Millisecond}, job)
+	first := jobruntime.Run(t.Context(), jobruntime.Job{ID: sqsJobID, InputType: inputName, Logger: log, Pipeline: host, Budget: time.Millisecond}, job)
 	require.NoError(t, first.Err)
 	assert.Equal(t, schedule.More, first.Outcome, "the budget was spent with messages left")
 	assert.Less(t, first.Published, int64(len(want)), "one receive of number_of_workers messages")
@@ -122,7 +122,7 @@ func TestV2InputSQSJobsOnEmulator(t *testing.T) {
 	// visibility timeout, one it left undeleted would still be in flight.
 	assert.Zero(t, queueDepth(sqstypes.QueueAttributeNameApproximateNumberOfMessagesNotVisible), "the first job's messages were deleted")
 
-	second := jobruntime.Run(t.Context(), jobruntime.Job{Logger: log, Pipeline: host, Budget: time.Minute}, job)
+	second := jobruntime.Run(t.Context(), jobruntime.Job{ID: sqsJobID, InputType: inputName, Logger: log, Pipeline: host, Budget: time.Minute}, job)
 	require.NoError(t, second.Err)
 	assert.Equal(t, schedule.Exhausted, second.Outcome, "the job drained the queue")
 	assert.Equal(t, second.Published, second.Acked)

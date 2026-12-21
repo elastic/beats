@@ -123,7 +123,7 @@ func TestRunWithLibbeatPipeline(t *testing.T) {
 			time.Sleep(200 * time.Millisecond)
 			out.release()
 		}()
-		rep := Run(t.Context(), Job{Logger: testLogger(t), Pipeline: p, Budget: time.Minute}, testInput{
+		rep := Run(t.Context(), Job{ID: testID, InputType: testType, Logger: testLogger(t), Pipeline: p, Budget: time.Minute}, testInput{
 			listener: listener,
 			cycle: func(_ context.Context, _ schedule.Budget, publish func(beat.Event)) (schedule.Outcome, error) {
 				for i := range 25 {
@@ -153,7 +153,7 @@ func TestRunWithLibbeatPipeline(t *testing.T) {
 			shutdownTimeout = 100 * time.Millisecond
 		)
 		start := time.Now()
-		rep := Run(t.Context(), Job{Logger: testLogger(t), Pipeline: p, Budget: budget, ShutdownTimeout: shutdownTimeout}, testInput{
+		rep := Run(t.Context(), Job{ID: testID, InputType: testType, Logger: testLogger(t), Pipeline: p, Budget: budget, ShutdownTimeout: shutdownTimeout}, testInput{
 			listener: acker.Counting(func(int) {}),
 			cycle: func(ctx context.Context, _ schedule.Budget, publish func(beat.Event)) (schedule.Outcome, error) {
 				for i := 0; ctx.Err() == nil; i++ {
@@ -192,7 +192,7 @@ func TestRunWithLibbeatPipeline(t *testing.T) {
 			EventMetadata: mapstr.EventMetadata{Tags: []string{"from-job"}},
 		}
 
-		rep := Run(t.Context(), Job{Logger: testLogger(t), Pipeline: p, Budget: time.Minute}, func(ctx context.Context, env Env) error {
+		rep := Run(t.Context(), Job{ID: testID, InputType: testType, Logger: testLogger(t), Pipeline: p, Budget: time.Minute}, func(ctx context.Context, env Env) error {
 			client, err := env.Pipeline.ConnectWith(beat.ClientConfig{
 				Processing:    clientProcessing,
 				EventListener: acker.Counting(func(int) {}),
