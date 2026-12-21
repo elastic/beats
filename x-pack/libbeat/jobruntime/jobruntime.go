@@ -190,10 +190,6 @@ func Run(ctx context.Context, job Job, input Input) Report {
 	case !finished && inputErr == nil:
 		errs = append(errs, errors.New("the input returned without finishing a cycle"))
 	}
-	if cycle.Err != nil && errors.Is(inputErr, cycle.Err) {
-		// The input returned the error that ended its cycle.
-		cycle.Err = nil
-	}
 	errs = append(errs, drainErr, inputErr, cycle.Err)
 	rep.Err = errors.Join(errs...)
 	return rep

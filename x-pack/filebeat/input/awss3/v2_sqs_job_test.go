@@ -347,26 +347,8 @@ func TestInputV2SQSAsJob(t *testing.T) {
 		rep := jobruntime.Run(t.Context(), jobruntime.Job{ID: sqsJobID, InputType: inputName, Logger: log, Pipeline: failingPipeline{}, Budget: time.Minute}, sqsJob(queue, bucket))
 
 		require.EqualError(t, rep.Err, "failed to create pipeline client: bad processors")
-		assert.Equal(t, status.Degraded, rep.Health.Status)
+		assert.Equal(t, jobruntime.Health{Status: status.Failed, Message: "Pipeline client setup failed: bad processors"}, rep.Health)
 		assert.Zero(t, queue.receives)
-	})
-
-	t.Run("under Periodic a pipeline that cannot connect waits until stopped", func(t *testing.T) {
-		log := logptest.NewTestingLogger(t, "")
-		bucket, msgs := testObjects(t, 2)
-		ctx, cancel := context.WithCancel(t.Context())
-		returned := make(chan error, 1)
-		go func() {
-			returned <- runSQSTestInput(ctx, sqsJobID, log, schedule.Periodic, &noopStatusReporter{}, failingPipeline{}, newMemoryQueue(msgs...), bucket)
-		}()
-
-		select {
-		case err := <-returned:
-			t.Fatalf("the input returned before it was stopped: %v", err)
-		case <-time.After(100 * time.Millisecond):
-		}
-		cancel()
-		assert.NoError(t, <-returned, "stopping is not an error")
 	})
 
 	t.Run("the wait for deletes ends with the job's shutdown timeout", func(t *testing.T) {

@@ -7,7 +7,6 @@ package jobruntime
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -539,21 +538,6 @@ func TestRun(t *testing.T) {
 			return nil
 		})
 		require.EqualError(t, rep.Err, "jobruntime: a job needs a budget")
-	})
-
-	t.Run("an input that returns its cycle's error fails the job with it once", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			rep := Run(t.Context(), Job{ID: testID, InputType: testType, Logger: testLogger(t), Pipeline: newFakePipeline(), Budget: budget}, func(ctx context.Context, env Env) error {
-				cycleErr := errors.New("pipeline setup failed")
-				if err := env.Scheduler.Run(ctx, interval, func(context.Context, schedule.Budget) (schedule.Outcome, error) {
-					return 0, cycleErr
-				}); err != nil {
-					return err
-				}
-				return fmt.Errorf("input failed: %w", cycleErr)
-			})
-			require.EqualError(t, rep.Err, "input failed: pipeline setup failed")
-		})
 	})
 
 	t.Run("a client forwards PublishContext to the host's client", func(t *testing.T) {
