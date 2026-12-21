@@ -154,9 +154,8 @@ func (in *inputV2) runSQSWithClients(ctx context.Context, log *logp.Logger, heal
 		Registry:       inputCtx.MetricsRegistry,
 	})
 
-	// Start queue depth monitor. It lives as long as this call, not ctx: a
-	// scheduler can end the schedule while ctx is still live, and the
-	// monitor must stop before the metrics it writes are closed.
+	// Start queue depth monitor. It stops when this call returns: the schedule
+	// can end while ctx is live, and its metrics are then closed.
 	monitorCtx, stopMonitor := context.WithCancel(ctx)
 	monitorDone := make(chan struct{})
 	go func() {
@@ -176,13 +175,9 @@ func (in *inputV2) runSQSWithClients(ctx context.Context, log *logp.Logger, heal
 	sem := make(chan struct{}, in.config.NumberOfWorkers)
 	var wg sync.WaitGroup
 
-	// The scheduler decides when the input receives. Each cycle receives
-	// until the queue looks idle, its budget is spent or a receive fails;
-	// sqsRetryDelay is the input's wait between the end of one cycle and the
-	// start of the next. Messages being processed carry on after their cycle
-	// ended; only receiving stops. The cycle's context bounds receiving;
-	// waiting for a worker and processing use the input's ctx, so only
-	// stopping the input abandons a message already received.
+	// Each cycle receives until the queue looks idle, its budget is spent or
+	// a receive fails; sqsRetryDelay is the wait between cycles. Received
+	// messages are processed on ctx, so only stopping the input abandons them.
 	err = in.scheduler.Run(ctx, sqsRetryDelay, func(cycleCtx context.Context, budget schedule.Budget) (schedule.Outcome, error) {
 		return disc.ReceiveUntilIdle(cycleCtx, budget, in.config.NumberOfWorkers, func(msg types.Message) {
 			select {
@@ -199,11 +194,8 @@ func (in *inputV2) runSQSWithClients(ctx context.Context, log *logp.Logger, heal
 	})
 
 	wg.Wait()
-	// A schedule that ends while ctx is live ended the input's work: wait
-	// until every message is done, deleted or returned with its events
-	// acknowledged, so that the input returns with its work finished and its
-	// failures reported. A stop does not wait: ctx bounds the wait, and
-	// schedule.Periodic ends only when ctx does.
+	// The schedule ended with ctx live: finish in-flight messages so their
+	// failures are reported before the input returns.
 	if ctx.Err() == nil && disc.WaitDone(ctx) == nil {
 		health.Ended()
 	}

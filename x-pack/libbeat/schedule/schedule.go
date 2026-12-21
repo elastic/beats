@@ -10,12 +10,10 @@
 // it runs under. Periodic is the plain loop: a cycle now, then another an
 // interval after each one ends.
 //
-// A cycle runs on a Budget and says how it ended: Exhausted when there is
-// nothing more to do now, More when it stopped at a safe point because its
-// budget was spent. Under Periodic the budget is never spent, so a
-// component's budget checks change nothing there. Once runs a single cycle
-// on a budget that is spent at a deadline, and records how it ended, for a
-// host that decides itself when the component works.
+// A cycle runs on a Budget and returns Exhausted when there is nothing more to
+// do now, or More when it stopped at a safe point because its budget was spent.
+// Periodic's budget is never spent. Once runs a single cycle on a budget spent
+// at a deadline, for a host that decides itself when the component works.
 package schedule
 
 import (
@@ -29,10 +27,8 @@ import (
 // more to do now or its budget is spent, then returns how it ended. It must
 // not wait for its next interval: that is the scheduler's job.
 //
-// The component handles and reports its own errors, as it would in its own
-// loop. It returns an error only to say that the cycle ended because of it,
-// for a scheduler that reports on its cycles; Periodic carries on with the
-// next cycle.
+// The component handles and reports its own errors. It returns one only when
+// the cycle ended because of it; Periodic ignores it.
 //
 // ctx is the schedule's context: when it ends, the component is stopping, and
 // work the cycle started may be abandoned. A scheduler must not cancel it to
@@ -51,9 +47,8 @@ const (
 	More
 )
 
-// Budget bounds a cycle. A component checks it at its safe points: points
-// where all the work it handed on so far can be resumed from if it stops
-// there. When the budget is spent the cycle returns More.
+// Budget bounds a cycle. A component checks it at safe points, where it can
+// stop and later resume, and returns More once it is spent.
 type Budget interface {
 	// Spent reports whether the cycle should stop at its next safe point.
 	Spent() bool
@@ -72,7 +67,7 @@ type Scheduler interface {
 
 // Periodic is the plain loop: a cycle now, then another interval after each
 // one ends, until ctx is cancelled. Its budget is never spent, and it ignores
-// how a cycle ended: the component has reported its own errors.
+// cycle results.
 var Periodic Scheduler = periodic{}
 
 type periodic struct{}
@@ -110,15 +105,10 @@ type unlimited struct{}
 
 func (unlimited) Spent() bool { return false }
 
-// Once runs a single cycle, on a budget that is spent at a deadline, and
-// records how it ended. It is the scheduler of a host that decides itself
-// when a component works, one bounded cycle at a time: it does not wait for
-// the component's interval, and the schedule ends after the cycle. The host
-// reads the cycle's result with Result.
-//
-// A cycle that returns after ctx ended did not finish, whatever it returned,
-// and Once does not record it: a component that is stopping may reach the end
-// of its cycle with its work cut short.
+// Once runs a single cycle on a budget spent at a deadline, and records how it
+// ended for Result. It is for a host that decides itself when a component
+// works. A cycle that returns after ctx ended was cut short and is not
+// recorded.
 type Once struct {
 	budget deadline
 
@@ -137,20 +127,15 @@ type Result struct {
 	Err error
 }
 
-// NewOnce returns a Once that runs its cycle on a budget spent at the given
-// time. The zero time means no budget: the cycle ends when there is nothing
-// more to do.
+// NewOnce returns a Once whose budget is spent at the given time. The zero
+// time means no budget.
 func NewOnce(at time.Time) *Once {
 	return &Once{budget: deadline(at)}
 }
 
-// Run runs cycle a single time, on the budget given to NewOnce, and records
-// how it ended for Result. It ignores interval: the host decides when the
-// next cycle runs.
-//
-// Run returns nil once the cycle has finished, whether it succeeded or not,
-// and ctx.Err() if ctx ends before or while the cycle runs. A second call
-// returns an error and runs nothing.
+// Run runs cycle once and ignores interval. It returns nil when the cycle
+// finished, successfully or not, ctx.Err() if ctx ends first, and an error if
+// called again.
 func (o *Once) Run(ctx context.Context, _ time.Duration, cycle Cycle) error {
 	o.mu.Lock()
 	if o.started {

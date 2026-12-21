@@ -44,8 +44,6 @@ type sqsDiscoveryV2 struct {
 	warnOnce          sync.Once
 	stopReturnTimeout time.Duration
 
-	// inFlight counts the messages ProcessMessage handed out whose Done has
-	// not finished.
 	inFlight inFlightMessages
 }
 
@@ -210,15 +208,13 @@ func (r sqsResultV2) Done() {
 	d.log.Warnf("SQS message will return after visibility timeout: %v", procErr)
 }
 
-// WaitDone waits until every message ProcessMessage handed out is done: its
-// events acknowledged, the message deleted or returned to the queue, and its
-// S3 finalizers run. It returns ctx.Err() if ctx ends first.
+// WaitDone waits until Done has finished for every message ProcessMessage
+// handed out, or returns ctx.Err() if ctx ends first.
 func (d *sqsDiscoveryV2) WaitDone(ctx context.Context) error {
 	return d.inFlight.wait(ctx)
 }
 
-// inFlightMessages counts the messages handed out for processing whose Done
-// has not finished.
+// inFlightMessages counts messages whose Done has not finished.
 type inFlightMessages struct {
 	mu sync.Mutex
 	n  int
@@ -383,17 +379,12 @@ func (d *sqsDiscoveryV2) filterRecords(records []s3EventV2) ([]s3EventV2, error)
 	return out, nil
 }
 
-// ReceiveUntilIdle is one cycle of the SQS receive loop. It receives messages
-// and hands each to handle until a receive comes back empty, when the queue
-// looks idle, and returns Exhausted. After handing on the messages of a
-// non-empty receive it checks budget, and returns More once it is spent: every
-// message received so far is then with handle, so this is a safe point. A
-// failed receive is reported through the input's status and logged, and ends
-// the cycle with the error; the scheduler decides when to retry. When ctx
-// ends it returns ctx.Err() and no outcome. ctx bounds receiving only: handle
-// is not given it, so work handle starts outlives the cycle. handle runs on
-// the caller's goroutine and may still be processing messages when the cycle
-// returns.
+// ReceiveUntilIdle is one cycle of the SQS receive loop. It hands each message
+// it receives to handle, and returns Exhausted when a receive comes back empty.
+// After each non-empty receive, a safe point, it returns More if budget is
+// spent. A failed receive is reported through the input's status and returned.
+// When ctx ends it returns ctx.Err(). ctx bounds receiving only: work handle
+// starts may outlive the cycle.
 func (d *sqsDiscoveryV2) ReceiveUntilIdle(ctx context.Context, budget schedule.Budget, maxMessages int, handle func(types.Message)) (schedule.Outcome, error) {
 	if maxMessages <= 0 {
 		return 0, fmt.Errorf("invalid SQS receive size %d", maxMessages)

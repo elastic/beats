@@ -17,11 +17,9 @@ type Health struct {
 	Message string
 }
 
-// healthRecorder is the status reporter of a job's input. It logs every
-// change of status, as a Beat does for its inputs, and keeps the last status
-// for the job's Report. Stopping and Stopped are logged but not kept: an input
-// that ends after its one cycle reports them at the end of every job, and
-// they say nothing about its health.
+// healthRecorder is a job's status reporter. It logs every status change and
+// keeps the last status for the Report. Stopping and Stopped are logged but not
+// kept: the input reports them at the end of every job.
 type healthRecorder struct {
 	log *logp.Logger
 

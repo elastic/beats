@@ -12,22 +12,14 @@ import (
 	"github.com/elastic/beats/v7/pkg/logp"
 )
 
-// jobPipeline is the pipeline a job's input connects its clients to and
-// publishes through. It wraps the host's pipeline to count, across every
-// client the input connects, the events published, dropped by processors
-// and acknowledged, so that the job can wait until everything it published
-// was acknowledged. It also closes the input's clients when the job is
-// cancelled.
+// jobPipeline wraps the host's pipeline to count the events a job's input
+// publishes, has dropped and has acknowledged, and closes the input's clients
+// when the job is cancelled. An acknowledgement counts only after the input's
+// own listener handled it, so for input-cursor "all acknowledged" also means
+// "cursor written".
 //
-// Counts come from each client's EventListener, which the pipeline wraps
-// around the input's own. An acknowledgement is counted only once the
-// input's listener has handled it: input-cursor writes the cursor of the
-// acknowledged events there, so "every event acknowledged" also means "the
-// cursor written".
-//
-// A client connected with publish mode DropIfFull is not supported: the
-// pipeline reports an event it drops for a full queue as published, and
-// never acknowledges it.
+// Publish mode DropIfFull is not supported: the pipeline reports an event it
+// drops for a full queue as published, and never acknowledges it.
 type jobPipeline struct {
 	host beat.PipelineConnector
 	log  *logp.Logger
@@ -73,8 +65,7 @@ func (p *jobPipeline) ConnectWith(cfg beat.ClientConfig) (beat.Client, error) {
 	}
 	p.mu.Unlock()
 	if closed {
-		// Connected after the job was cancelled: the client accepts
-		// nothing, as it would had it connected before.
+		// Connected after the job was cancelled: accept nothing.
 		_ = c.stop()
 	}
 	return c, nil
@@ -99,8 +90,7 @@ func (p *jobPipeline) closeClients() {
 	}
 }
 
-// waitAcked waits until every published event was acknowledged, or until ctx
-// ends. It is the checkpoint barrier.
+// waitAcked waits until every published event is acknowledged, or ctx ends.
 func (p *jobPipeline) waitAcked(ctx context.Context) {
 	for {
 		p.mu.Lock()
@@ -117,9 +107,8 @@ func (p *jobPipeline) waitAcked(ctx context.Context) {
 	}
 }
 
-// end marks the job ended and returns its final counts. An event acknowledged
-// from now on is counted in neither: it is logged as acknowledged after the
-// job ended.
+// end marks the job ended and returns its final counts. Later
+// acknowledgements are logged, not counted.
 func (p *jobPipeline) end() eventCounts {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -133,16 +122,10 @@ func (p *jobPipeline) forget(c *jobClient) {
 	delete(p.clients, c)
 }
 
-// jobClient is a client of the host's pipeline that stops publishing when
-// its job is cancelled.
-//
-// A libbeat pipeline client's Close waits for a Publish in progress, and does
-// not release one blocked on a full queue. So jobClient never closes the
-// host's client while a Publish is in progress: stop stops it accepting
-// events and closes the host's client at once if nothing is publishing, or
-// else the last Publish in progress closes it as it returns. A Publish that
-// never returns leaves only its own goroutine behind, and the host's client
-// open.
+// jobClient stops publishing when its job is cancelled. A libbeat client's
+// Close blocks while a Publish is in progress, so the host's client is closed
+// only when no Publish is in progress: by stop, or else by the last Publish as
+// it returns.
 type jobClient struct {
 	p     *jobPipeline
 	inner beat.Client
@@ -170,8 +153,7 @@ func (c *jobClient) PublishAll(events []beat.Event) {
 }
 
 // Close closes the client. Events published before Close are still
-// acknowledged. It returns the error of closing the host's client, or nil if
-// a Publish in progress on another goroutine closes it.
+// acknowledged.
 func (c *jobClient) Close() error {
 	return c.stop()
 }
@@ -241,8 +223,7 @@ func (l *countingListener) AddEvent(e beat.Event, published bool) {
 }
 
 func (l *countingListener) ACKEvents(n int) {
-	// The input's listener first: an acknowledgement counts once the
-	// input has handled it.
+	// The input's listener first, so a counted ACK has been handled.
 	if l.next != nil {
 		l.next.ACKEvents(n)
 	}
@@ -253,8 +234,6 @@ func (l *countingListener) ACKEvents(n int) {
 	}
 	l.p.mu.Unlock()
 	if late {
-		// The job reported its events as not acknowledged: they were
-		// delivered after all.
 		l.p.log.Infof("Events acknowledged after the job ended: %d", n)
 		return
 	}
