@@ -267,6 +267,7 @@ func TestRun(t *testing.T) {
 			assert.True(t, rep.Drained, "what was acknowledged before the end is drained")
 			assert.EqualValues(t, 1, rep.Acked)
 			assert.Equal(t, budget+shutdownTimeout, time.Since(start))
+			synctest.Wait() // the abandoned input returns, as it was cancelled
 		})
 	})
 
@@ -299,10 +300,10 @@ func TestRun(t *testing.T) {
 		})
 	})
 
-	t.Run("the end of the shutdown timeout closes the clients so a blocked publish returns", func(t *testing.T) {
+	t.Run("a client blocked in a publish is closed when the publish returns", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			p := newFakePipeline()
-			p.queueSize = 2 // and nothing is ever acknowledged
+			p.queueSize = 2 // and nothing is acknowledged until the test does
 			start := time.Now()
 			rep := Run(t.Context(), Job{ID: testID, InputType: testType, Logger: testLogger(t), Pipeline: p, Budget: budget, ShutdownTimeout: shutdownTimeout}, testInput{
 				cycle: func(ctx context.Context, _ schedule.Budget, publish func(beat.Event)) (schedule.Outcome, error) {
@@ -318,10 +319,18 @@ func TestRun(t *testing.T) {
 			require.ErrorContains(t, rep.Err, "the input did not stop within the 5s shutdown timeout")
 			require.ErrorContains(t, rep.Err, "drain timed out with 2 of 2 published events not acknowledged")
 			assert.Equal(t, budget+shutdownTimeout, time.Since(start))
-			synctest.Wait() // the job pipeline closes clients on goroutines of their own
+
+			// A pipeline client's Close would wait for the blocked
+			// publish, so the job leaves the client open and starts
+			// nothing to close it.
+			synctest.Wait()
+			assert.False(t, p.allClosed())
+
+			// Once the queue has room, the publish returns and closes
+			// the client, and the cancelled input returns.
+			p.ack(2)
+			synctest.Wait()
 			assert.True(t, p.allClosed())
-			// The bubble ends only once the input returned: its
-			// blocked publish was released.
 		})
 	})
 
@@ -329,7 +338,6 @@ func TestRun(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			p := newFakePipeline()
 			release := make(chan struct{})
-			defer close(release)
 			start := time.Now()
 			rep := Run(t.Context(), Job{ID: testID, InputType: testType, Logger: testLogger(t), Pipeline: p, Budget: budget, ShutdownTimeout: shutdownTimeout}, testInput{
 				cycle: func(context.Context, schedule.Budget, func(beat.Event)) (schedule.Outcome, error) {
@@ -341,6 +349,8 @@ func TestRun(t *testing.T) {
 			require.ErrorContains(t, rep.Err, "the input did not stop within the 5s shutdown timeout")
 			assert.True(t, rep.Cancelled)
 			assert.Equal(t, budget+shutdownTimeout, time.Since(start))
+			close(release)
+			synctest.Wait() // the abandoned input returns before the test ends
 		})
 	})
 

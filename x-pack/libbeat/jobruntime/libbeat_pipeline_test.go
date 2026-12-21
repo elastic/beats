@@ -146,14 +146,12 @@ func TestRunWithLibbeatPipeline(t *testing.T) {
 	t.Run("an input blocked on a full queue does not hold the job past its shutdown timeout", func(t *testing.T) {
 		out := &heldOutput{held: true}
 		p := newLibbeatPipeline(t, out, 32)
-		defer out.release() // lets the abandoned input return
 
 		const (
 			budget          = 100 * time.Millisecond
 			shutdownTimeout = 100 * time.Millisecond
 		)
-		start := time.Now()
-		rep := Run(t.Context(), Job{ID: testID, InputType: testType, Logger: testLogger(t), Pipeline: p, Budget: budget, ShutdownTimeout: shutdownTimeout}, testInput{
+		input := testInput{
 			listener: acker.Counting(func(int) {}),
 			cycle: func(ctx context.Context, _ schedule.Budget, publish func(beat.Event)) (schedule.Outcome, error) {
 				for i := 0; ctx.Err() == nil; i++ {
@@ -161,7 +159,13 @@ func TestRunWithLibbeatPipeline(t *testing.T) {
 				}
 				return schedule.Exhausted, nil
 			},
-		}.run())
+		}.run()
+		returned := make(chan struct{})
+		start := time.Now()
+		rep := Run(t.Context(), Job{ID: testID, InputType: testType, Logger: testLogger(t), Pipeline: p, Budget: budget, ShutdownTimeout: shutdownTimeout}, func(ctx context.Context, env Env) error {
+			defer close(returned)
+			return input(ctx, env)
+		})
 
 		// A libbeat pipeline client with an EventListener cannot release a
 		// Publish blocked on a full queue, so the input is abandoned
@@ -170,6 +174,15 @@ func TestRunWithLibbeatPipeline(t *testing.T) {
 		assert.True(t, rep.Cancelled)
 		assert.False(t, rep.Drained)
 		assert.Less(t, time.Since(start), budget+shutdownTimeout+time.Second)
+
+		// Once the output takes events again, the publish returns, closes
+		// its client, and the cancelled input returns.
+		out.release()
+		select {
+		case <-returned:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the abandoned input did not return once its publish could")
+		}
 	})
 
 	t.Run("the client's processors run behind the job pipeline", func(t *testing.T) {

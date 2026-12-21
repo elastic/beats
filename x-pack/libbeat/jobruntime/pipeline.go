@@ -8,7 +8,6 @@ import (
 	"context"
 	"fmt"
 	"sync"
-	"sync/atomic"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 )
@@ -73,7 +72,7 @@ func (p *jobPipeline) ConnectWith(cfg beat.ClientConfig) (beat.Client, error) {
 	if closed {
 		// Connected after the job was cancelled: the client accepts
 		// nothing, as it would had it connected before.
-		c.closeAsync()
+		_ = c.stop()
 	}
 	return c, nil
 }
@@ -93,7 +92,7 @@ func (p *jobPipeline) closeClients() {
 	}
 	p.mu.Unlock()
 	for _, c := range clients {
-		c.closeAsync()
+		_ = c.stop()
 	}
 }
 
@@ -129,48 +128,91 @@ func (p *jobPipeline) forget(c *jobClient) {
 	delete(p.clients, c)
 }
 
-// jobClient is a client of the host's pipeline that stops publishing
-// when its job is cancelled.
+// jobClient is a client of the host's pipeline that stops publishing when
+// its job is cancelled.
+//
+// A libbeat pipeline client's Close waits for a Publish in progress, and does
+// not release one blocked on a full queue. So jobClient never closes the
+// host's client while a Publish is in progress: stop stops it accepting
+// events and closes the host's client at once if nothing is publishing, or
+// else the last Publish in progress closes it as it returns. A Publish that
+// never returns leaves only its own goroutine behind, and the host's client
+// open.
 type jobClient struct {
-	p      *jobPipeline
-	inner  beat.Client
-	closed atomic.Bool
+	p     *jobPipeline
+	inner beat.Client
 
-	closeOnce sync.Once
-	closeErr  error
+	mu         sync.Mutex
+	publishing int  // Publish and PublishAll calls in progress
+	stopped    bool // accepts no more events
+	closed     bool // the host's client is closed, or being closed
 }
 
 func (c *jobClient) Publish(e beat.Event) {
-	if c.closed.Load() {
+	if !c.begin() {
 		return
 	}
+	defer c.end()
 	c.inner.Publish(e)
 }
 
 func (c *jobClient) PublishAll(events []beat.Event) {
-	if c.closed.Load() {
+	if !c.begin() {
 		return
 	}
+	defer c.end()
 	c.inner.PublishAll(events)
 }
 
 // Close closes the client. Events published before Close are still
-// acknowledged.
+// acknowledged. It returns the error of closing the host's client, or nil if
+// a Publish in progress on another goroutine closes it.
 func (c *jobClient) Close() error {
-	c.closed.Store(true)
-	c.closeOnce.Do(func() {
-		c.p.forget(c)
-		c.closeErr = c.inner.Close()
-	})
-	return c.closeErr
+	return c.stop()
 }
 
-// closeAsync stops the client accepting events at once, and closes the
-// pipeline's client without waiting: a libbeat pipeline client's Close waits
-// for a Publish blocked on a full queue to return.
-func (c *jobClient) closeAsync() {
-	c.closed.Store(true)
-	go func() { _ = c.Close() }()
+// begin reports whether the client accepts an event, and if so counts a
+// Publish in progress.
+func (c *jobClient) begin() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stopped {
+		return false
+	}
+	c.publishing++
+	return true
+}
+
+// end ends a Publish, and closes the host's client if the client was stopped
+// meanwhile and this was the last Publish in progress.
+func (c *jobClient) end() {
+	c.mu.Lock()
+	c.publishing--
+	closeNow := c.stopped && c.publishing == 0 && !c.closed
+	c.closed = c.closed || closeNow
+	c.mu.Unlock()
+	if closeNow {
+		_ = c.closeInner()
+	}
+}
+
+// stop stops the client accepting events, and closes the host's client if
+// nothing is publishing. Otherwise the last Publish in progress closes it.
+func (c *jobClient) stop() error {
+	c.mu.Lock()
+	c.stopped = true
+	closeNow := c.publishing == 0 && !c.closed
+	c.closed = c.closed || closeNow
+	c.mu.Unlock()
+	if !closeNow {
+		return nil
+	}
+	return c.closeInner()
+}
+
+func (c *jobClient) closeInner() error {
+	c.p.forget(c)
+	return c.inner.Close()
 }
 
 // countingListener counts a client's events for its job pipeline and passes

@@ -16,7 +16,8 @@ import (
 // with published false for an event whose "drop" field is set, as if a
 // processor dropped it. Published events wait in an output queue until the
 // test acknowledges them with ack, in order. Publish blocks while the client
-// has queueSize events waiting, until the client is closed. With autoAck,
+// has queueSize events waiting. As with a libbeat pipeline client, Close waits
+// for a Publish in progress to return and does not release it. With autoAck,
 // every event is acknowledged as soon as it is queued.
 type fakePipeline struct {
 	queueSize int // zero: unbounded
@@ -79,23 +80,27 @@ func (p *fakePipeline) allClosed() bool {
 type fakeClient struct {
 	p        *fakePipeline
 	listener beat.EventListener
-	queued   int  // guarded by p.mu
-	closed   bool // guarded by p.mu
+	// publishing is held by a Publish in progress, and taken by Close.
+	publishing sync.Mutex
+	queued     int  // guarded by p.mu
+	closed     bool // guarded by p.mu
 }
 
 func (c *fakeClient) Publish(e beat.Event) {
+	c.publishing.Lock()
+	defer c.publishing.Unlock()
 	if drop, _ := e.Fields["drop"].(bool); drop {
 		c.listener.AddEvent(e, false)
 		return
 	}
 	p := c.p
 	p.mu.Lock()
-	for p.queueSize > 0 && c.queued >= p.queueSize && !c.closed {
-		p.cond.Wait()
-	}
 	if c.closed {
 		p.mu.Unlock()
 		return
+	}
+	for p.queueSize > 0 && c.queued >= p.queueSize {
+		p.cond.Wait()
 	}
 	c.listener.AddEvent(e, true)
 	c.queued++
@@ -113,9 +118,10 @@ func (c *fakeClient) PublishAll(events []beat.Event) {
 }
 
 func (c *fakeClient) Close() error {
+	c.publishing.Lock()
+	defer c.publishing.Unlock()
 	c.p.mu.Lock()
 	c.closed = true
-	c.p.cond.Broadcast()
 	c.p.mu.Unlock()
 	c.listener.ClientClosed()
 	return nil
