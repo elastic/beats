@@ -159,9 +159,9 @@ func (t *actionTarget) serves(action string) bool {
 	return ok
 }
 
-// registerActions makes the input's declared actions available to Elastic
-// Agent until remove is called.
-func registerActions(ctx context.Context, cfg config, log *logp.Logger, env v2.Context, tp *sdktrace.TracerProvider) (remove func(), err error) {
+// serve makes the input's declared actions available to Elastic Agent until
+// remove is called.
+func (r *actionRegistry) serve(ctx context.Context, cfg config, log *logp.Logger, env v2.Context, tp *sdktrace.TracerProvider) (remove func(), err error) {
 	// Actions can have side effects, so a failed request is never retried,
 	// and request tracing is left to the polling client.
 	res := *cfg.Resource
@@ -180,24 +180,61 @@ func registerActions(ctx context.Context, cfg config, log *logp.Logger, env v2.C
 		otelMetrics.Shutdown(ctx)
 		return nil, err
 	}
-	removeTarget := celActions.add(env.IDWithoutName, target)
+	removeTarget := r.add(env.IDWithoutName, target)
 	return func() {
 		removeTarget()
 		otelMetrics.Shutdown(ctx)
 	}, nil
 }
 
-// actionRegistry dispatches the Beat-wide "cel" action to the input that
-// serves it. Inputs are keyed by their ID, which under Elastic Agent is the
-// ID of the stream they run.
+// actionRegistry dispatches the "cel" action of one Filebeat instance to the
+// input that serves it. Inputs are keyed by their ID, which under Elastic
+// Agent is the ID of the stream they run.
 type actionRegistry struct {
 	mu      sync.Mutex
 	targets map[string]*actionTarget
+
+	// registrarMu is separate from mu, so that registering, which takes the
+	// manager's locks, can't block a running action.
+	registrarMu sync.Mutex
+	registrar   v2.ActionRegistrar
+	registered  bool
 }
 
-var celActions = &actionRegistry{targets: make(map[string]*actionTarget)}
+func newActionRegistry() *actionRegistry {
+	return &actionRegistry{targets: make(map[string]*actionTarget)}
+}
+
+// start sets where the action is registered once an input serves it.
+func (r *actionRegistry) start(registrar v2.ActionRegistrar) (stop func()) {
+	r.registrarMu.Lock()
+	defer r.registrarMu.Unlock()
+	r.registrar = registrar
+	return func() {
+		r.registrarMu.Lock()
+		defer r.registrarMu.Unlock()
+		if r.registered {
+			r.registrar.UnregisterAction(r)
+		}
+		r.registrar, r.registered = nil, false
+	}
+}
+
+// register registers the action on first use. Filebeat instances without an
+// input that serves actions never register it: under the OTel runtime each
+// receiver registers on its own, and a component with several registered
+// receivers is reported as ambiguous.
+func (r *actionRegistry) register() {
+	r.registrarMu.Lock()
+	defer r.registrarMu.Unlock()
+	if r.registrar != nil && !r.registered {
+		r.registrar.RegisterAction(r)
+		r.registered = true
+	}
+}
 
 func (r *actionRegistry) add(id string, t *actionTarget) (remove func()) {
+	defer r.register()
 	r.mu.Lock()
 	r.targets[id] = t
 	r.mu.Unlock()
@@ -237,10 +274,6 @@ func (r *actionRegistry) Execute(ctx context.Context, req map[string]any) (map[s
 }
 
 func (r *actionRegistry) execute(ctx context.Context, req map[string]any) (map[string]any, error) {
-	unit, ok := management.ActionTargetFromContext(ctx)
-	if !ok {
-		return nil, errors.New("action target unit is unknown")
-	}
 	var data actionData
 	raw, err := json.Marshal(req["data"])
 	if err != nil {
@@ -252,17 +285,33 @@ func (r *actionRegistry) execute(ctx context.Context, req map[string]any) (map[s
 	if data.Action == "" {
 		return nil, errors.New("action data has no action name")
 	}
-	if data.InputID != "" && !strings.HasSuffix(unit.UnitID, "-"+data.InputID) {
-		return nil, fmt.Errorf("action for input %q was delivered to unit %q", data.InputID, unit.UnitID)
+
+	// A Filebeat process runs the inputs of many units, and the manager says
+	// which of them the action is for. A Filebeat receiver isn't told: Elastic
+	// Agent picks the receiver, and only that receiver's inputs are in r.
+	var streamIDs []string
+	if unit, ok := management.ActionTargetFromContext(ctx); ok {
+		if data.InputID != "" && !strings.HasSuffix(unit.UnitID, "-"+data.InputID) {
+			return nil, fmt.Errorf("action for input %q was delivered to unit %q", data.InputID, unit.UnitID)
+		}
+		streamIDs = unit.StreamIDs
+	} else {
+		streamIDs = r.inputIDs()
 	}
 
-	target, err := r.find(unit.StreamIDs, data.Action)
+	target, err := r.find(streamIDs, data.Action)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, actionTimeout)
 	defer cancel()
 	return target.run(ctx, data.Action, data.Params)
+}
+
+func (r *actionRegistry) inputIDs() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Collect(maps.Keys(r.targets))
 }
 
 func (r *actionRegistry) find(streamIDs []string, action string) (*actionTarget, error) {
@@ -330,9 +379,7 @@ func (t *actionTarget) newTemplateRequest(ctx context.Context, a actionTemplates
 	if err != nil {
 		return nil, err
 	}
-	for k, v := range t.headers {
-		req.Header[k] = v
-	}
+	maps.Copy(req.Header, t.headers)
 	for k, tmpl := range a.headers {
 		v, err := execActionTemplate(tmpl, data)
 		if err != nil {
@@ -383,9 +430,7 @@ func (t *actionTarget) newRequest(ctx context.Context, params map[string]any) (*
 	if err != nil {
 		return nil, err
 	}
-	for k, v := range t.headers {
-		req.Header[k] = v
-	}
+	maps.Copy(req.Header, t.headers)
 	for k, v := range p.Headers {
 		if strings.EqualFold(k, "Host") {
 			continue
@@ -421,8 +466,7 @@ func (t *actionTarget) do(req *http.Request, name string) (map[string]any, error
 
 	resp, err := t.client.Do(req)
 	if err != nil {
-		var uerr *url.Error
-		if errors.As(err, &uerr) {
+		if uerr, ok := errors.AsType[*url.Error](err); ok {
 			// The URL can carry credentials or parameters in its query.
 			return nil, fmt.Errorf("%s request failed: %w", req.Method, uerr.Err)
 		}

@@ -23,6 +23,7 @@ import (
 	"context"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
+	"github.com/elastic/beats/v7/libbeat/management"
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/libbeat/monitoring/inputmon"
 	"github.com/elastic/beats/v7/libbeat/publisher/pipetool"
@@ -54,6 +55,22 @@ type InputManager interface {
 	// Close releases any resources held by the InputManager. Call after all
 	// inputs managed by this InputManager have stopped.
 	Close()
+}
+
+// ActionRegistrar registers on-demand actions with the manager of the Beat.
+type ActionRegistrar interface {
+	RegisterAction(action management.Action)
+	UnregisterAction(action management.Action)
+}
+
+// ActionProvider is implemented by an InputManager whose inputs can serve
+// on-demand actions when Filebeat runs under Elastic Agent.
+type ActionProvider interface {
+	// ServeActions passes the registrar to the InputManager before any input
+	// is started. The InputManager should only register an action once an
+	// input that serves it runs. The returned function unregisters the
+	// actions; it is called after all inputs have stopped.
+	ServeActions(registrar ActionRegistrar) (stop func())
 }
 
 // Input is a configured input object that can be used to test or start

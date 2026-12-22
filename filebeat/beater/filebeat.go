@@ -413,13 +413,11 @@ func (fb *Filebeat) Run(b *beat.Beat) error {
 
 	defer v2InputLoader.Close()
 
-	for _, p := range v2Inputs {
-		if b.Manager == nil {
-			break
-		}
-		for _, action := range p.Actions {
-			b.Manager.RegisterAction(action)
-			defer b.Manager.UnregisterAction(action)
+	if b.Manager != nil {
+		for _, p := range v2Inputs {
+			if provider, ok := p.Manager.(v2.ActionProvider); ok {
+				defer provider.ServeActions(b.Manager)()
+			}
 		}
 	}
 

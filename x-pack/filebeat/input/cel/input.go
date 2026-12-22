@@ -49,7 +49,6 @@ import (
 	inputcursor "github.com/elastic/beats/v7/filebeat/input/v2/input-cursor"
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/feature"
-	"github.com/elastic/beats/v7/libbeat/management"
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/libbeat/statestore"
 	"github.com/elastic/beats/v7/pkg/logp"
@@ -81,13 +80,13 @@ func Plugin(log *logp.Logger, store statestore.States) v2.Plugin {
 		Name:      inputName,
 		Stability: feature.Stable,
 		Manager:   NewInputManager(log, store),
-		Actions:   []management.Action{celActions},
 	}
 }
 
 type input struct {
 	time           func() time.Time
 	tracerProvider *sdktrace.TracerProvider // if nil, created from env vars
+	actions        *actionRegistry          // if nil, actions are not served
 }
 
 // now is time.Now with a modifiable time source.
@@ -110,7 +109,7 @@ func (input) Test(src inputcursor.Source, _ v2.TestContext) error {
 
 // Run starts the input and blocks until it ends completes. It will return on
 // context cancellation or type invalidity errors, any other error will be retried.
-func (input) Run(env v2.Context, src inputcursor.Source, crsr inputcursor.Cursor, pub inputcursor.Publisher) error {
+func (i input) Run(env v2.Context, src inputcursor.Source, crsr inputcursor.Cursor, pub inputcursor.Publisher) error {
 	dataStreamName := src.(*source).cfg.DataStream //nolint:errcheck // If this assertion fails, the program is incorrect and should panic. datastreamName may be empty
 
 	var cursor map[string]any
@@ -129,7 +128,7 @@ func (input) Run(env v2.Context, src inputcursor.Source, crsr inputcursor.Cursor
 			parent: &env,
 		}
 	}
-	err := input{}.run(env, src.(*source), cursor, pub, health) //nolint:errcheck // If this assertion fails, the program is incorrect and should panic.
+	err := input{actions: i.actions}.run(env, src.(*source), cursor, pub, health) //nolint:errcheck // If this assertion fails, the program is incorrect and should panic.
 	if err != nil {
 		msg := "failed to run: " + err.Error()
 		if dataStreamName != "" {
@@ -202,8 +201,8 @@ func (i input) run(env v2.Context, src *source, cursor map[string]any, pub input
 		return err
 	}
 	defer otelMetrics.Shutdown(ctx)
-	if len(cfg.Actions) != 0 || cfg.ActionRequests {
-		remove, err := registerActions(ctx, cfg, log, env, otelTracerProvider)
+	if i.actions != nil && (len(cfg.Actions) != 0 || cfg.ActionRequests) {
+		remove, err := i.actions.serve(ctx, cfg, log, env, otelTracerProvider)
 		if err != nil {
 			return err
 		}

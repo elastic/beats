@@ -66,7 +66,7 @@ var createIssue = actionConfig{
 
 func newTestRegistry(t *testing.T, targets map[string]config) *actionRegistry {
 	t.Helper()
-	r := &actionRegistry{targets: make(map[string]*actionTarget)}
+	r := newActionRegistry()
 	for id, cfg := range targets {
 		target, err := newActionTarget(cfg, http.DefaultClient, logp.NewNopLogger())
 		require.NoError(t, err)
@@ -142,7 +142,7 @@ func TestActionExecuteErrors(t *testing.T) {
 		req  map[string]any
 		want string
 	}{
-		{"no target unit", context.Background(), actionRequest("leak", nil), "action target unit is unknown"},
+		{"ambiguous without target unit", context.Background(), actionRequest("create_issue", nil), "more than one stream"},
 		{"no action name", unitContext("stream-a"), actionRequest("", nil), "no action name"},
 		{"input of another unit", unitContext("stream-a"), map[string]any{"data": map[string]any{"input_id": "cel-other", "action": "leak"}}, "was delivered to unit"},
 		{"undeclared action", unitContext("stream-a"), actionRequest("unknown", nil), `no running stream declares action "unknown"`},
@@ -185,7 +185,7 @@ func TestActionRequest(t *testing.T) {
 	result, ok := res["result"].(map[string]any)
 	require.True(t, ok, "result missing: %v", res)
 	assert.Equal(t, http.StatusOK, result["status_code"])
-	assert.Equal(t, `{"items": []}`, result["body"])
+	assert.Equal(t, `{"items": []}`, result["body"]) //nolint:testifylint // The body must be passed on byte for byte.
 	assert.Equal(t, recordedRequest{
 		method: http.MethodPost,
 		path:   "/api/v1/applications/demo/sync",
@@ -303,8 +303,46 @@ func TestCompileActionsErrors(t *testing.T) {
 	}
 }
 
+// A Filebeat receiver gets no target unit, and serves only its own inputs.
+func TestActionExecuteWithoutTargetUnit(t *testing.T) {
+	srv, got := newActionServer(t, http.StatusOK, `{}`)
+	r := newTestRegistry(t, map[string]config{"stream": requestConfig(t, srv.URL)})
+
+	res, err := r.Execute(context.Background(), actionRequest(requestAction, map[string]any{"method": "GET", "url": srv.URL + "/x"}))
+	require.NoError(t, err)
+	assert.NotContains(t, res, "error")
+	assert.Equal(t, "/x", got.path)
+}
+
+type fakeRegistrar struct{ registered, unregistered []string }
+
+func (f *fakeRegistrar) RegisterAction(a management.Action) {
+	f.registered = append(f.registered, a.Name())
+}
+
+func (f *fakeRegistrar) UnregisterAction(a management.Action) {
+	f.unregistered = append(f.unregistered, a.Name())
+}
+
+func TestActionRegisteredOnFirstUse(t *testing.T) {
+	unused := &fakeRegistrar{}
+	newActionRegistry().start(unused)()
+	assert.Empty(t, unused.registered)
+	assert.Empty(t, unused.unregistered)
+
+	used := &fakeRegistrar{}
+	r := newActionRegistry()
+	stop := r.start(used)
+	assert.Empty(t, used.registered)
+	r.add("stream-a", &actionTarget{})
+	r.add("stream-b", &actionTarget{})
+	assert.Equal(t, []string{"cel"}, used.registered)
+	stop()
+	assert.Equal(t, []string{"cel"}, used.unregistered)
+}
+
 func TestActionRegistryRemove(t *testing.T) {
-	r := &actionRegistry{targets: make(map[string]*actionTarget)}
+	r := newActionRegistry()
 	first := &actionTarget{}
 	removeFirst := r.add("stream", first)
 	second := &actionTarget{}
