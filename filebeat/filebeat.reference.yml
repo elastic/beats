@@ -592,8 +592,8 @@ filebeat.inputs:
   # overwrites the pipeline option from the Elasticsearch output.
   #pipeline:
 
-  # If symlinks is enabled, symlinks are opened and harvested. The harvester is opening the
-  # original for harvesting but will report the symlink name as the source.
+  # If symlinks is enabled, symlinked directories are followed and symlinks are opened and harvested.
+  # The harvester opens the original file for harvesting but reports the symlink name as the source.
   #symlinks: false
 
   # Backoff values define how aggressively filebeat crawls new files for updates
@@ -715,8 +715,8 @@ filebeat.inputs:
   # Expand "**" patterns into regular glob patterns.
   #prospector.scanner.recursive_glob: true
 
-  # If symlinks is enabled, symlinks are opened and harvested. The harvester is opening the
-  # original for harvesting but will report the symlink name as the source.
+  # If symlinks is enabled, symlinked directories are followed and symlinks are opened and harvested.
+  # The harvester opens the original file for harvesting but reports the symlink name as the source.
   #prospector.scanner.symlinks: false
 
   # Deprecated and ignored. Scanner fingerprinting identifies files by hashing
