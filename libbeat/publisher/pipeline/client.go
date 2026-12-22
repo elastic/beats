@@ -53,6 +53,13 @@ type client struct {
 	// ctxProducer is producer when PublishContext may cancel a publish to it,
 	// else nil (see cancellableProducer).
 	ctxProducer queue.Producer[publisher.Event]
+	// acceptingProducer is set when the client has an event listener and
+	// ctxProducer can say when it takes an event: the listener then sees an
+	// event only once the queue took it.
+	acceptingProducer queue.AcceptingProducer[publisher.Event]
+	// accepted reports an event the queue took to the listener. Kept as a
+	// field so a publish does not allocate a closure.
+	accepted func(publisher.Event)
 	// closeCtx is cancelled by Close to release a PublishContext waiting for
 	// room in the queue. Set only when ctxProducer is non-nil.
 	closeCtx    context.Context
@@ -105,7 +112,7 @@ func (c *client) Publish(e beat.Event) {
 // publish publishes e and reports whether it was queued or filtered out; false
 // means the event was dropped.
 func (c *client) publish(e beat.Event) bool {
-	if !c.prepare(&e) {
+	if !c.prepare(&e, false) {
 		return c.isOpen.Load()
 	}
 
@@ -151,7 +158,9 @@ func (c *client) PublishContext(ctx context.Context, e beat.Event) error {
 		}
 	}
 
-	if !c.prepare(&e) {
+	// With an accepting producer the listener sees the event once the queue
+	// takes it, so a cancelled publish leaves it nothing to wait for.
+	if !c.prepare(&e, c.acceptingProducer != nil) {
 		if !c.isOpen.Load() {
 			return beat.ErrClientClosed
 		}
@@ -165,10 +174,12 @@ func (c *client) PublishContext(ctx context.Context, e beat.Event) error {
 	// producer then reports the client closed.
 	err := pctx.Err()
 	if err == nil {
-		_, err = c.ctxProducer.PublishContext(pctx, publisher.Event{
-			Content: e,
-			Flags:   c.eventFlags,
-		})
+		event := publisher.Event{Content: e, Flags: c.eventFlags}
+		if c.acceptingProducer != nil {
+			_, err = c.acceptingProducer.PublishContextAccepted(pctx, event, c.accepted)
+		} else {
+			_, err = c.ctxProducer.PublishContext(pctx, event)
+		}
 	}
 	if err != nil {
 		c.onDroppedOnPublish(e)
@@ -212,21 +223,50 @@ func (c *client) publishCtx(ctx context.Context) context.Context {
 }
 
 // cancellableProducer returns p if a publish to it may be cancelled, else nil.
-// A client with an event listener cannot cancel: the listener has already seen
-// the event in AddEvent, and listeners that count events in order
-// (acker.TrackingCounter, EventPrivateReporter) would then wait for an ACK
-// that never comes.
+// A client with an event listener can cancel only through a
+// queue.AcceptingProducer, which says when the queue takes an event, so the
+// listener sees only events the queue took. Otherwise the listener would
+// already have seen the event in AddEvent, and listeners that count events in
+// order (acker.TrackingCounter, EventPrivateReporter) would then wait for an
+// ACK that never comes.
 func cancellableProducer(p queue.Producer[publisher.Event], l beat.EventListener) queue.Producer[publisher.Event] {
-	if l != nil {
-		return nil
+	if l == nil {
+		return p
 	}
-	return p
+	if _, ok := p.(queue.AcceptingProducer[publisher.Event]); ok {
+		return p
+	}
+	return nil
+}
+
+// setCancellation sets up how PublishContext may cancel a publish to
+// c.producer, for a client whose ClientConfig.EventListener is el (nil for
+// none).
+func (c *client) setCancellation(el beat.EventListener) {
+	c.ctxProducer = cancellableProducer(c.producer, el)
+	if c.ctxProducer == nil {
+		return
+	}
+	c.closeCtx, c.closeCancel = context.WithCancel(context.Background())
+	if el != nil {
+		// cancellableProducer returned the producer for a client with a
+		// listener only because it is an AcceptingProducer.
+		c.acceptingProducer, _ = c.ctxProducer.(queue.AcceptingProducer[publisher.Event])
+		c.accepted = c.onAccepted
+	}
+}
+
+// onAccepted reports an event the queue took to the listener.
+func (c *client) onAccepted(e publisher.Event) {
+	c.eventListener.AddEvent(e.Content, true)
 }
 
 // prepare does the bookkeeping and processing shared by every publish path,
 // leaving the processed event in e. It returns false, having reported the
 // event, if the client is closed or the processors filtered the event out.
-func (c *client) prepare(e *beat.Event) bool {
+// With deferAdd it does not report an event to publish to the listener: the
+// caller does once the queue takes it.
+func (c *client) prepare(e *beat.Event, deferAdd bool) bool {
 	var (
 		event   = e
 		publish = true
@@ -256,10 +296,13 @@ func (c *client) prepare(e *beat.Event) bool {
 		*e = *event
 	}
 
-	c.eventListener.AddEvent(*e, publish)
 	if !publish {
+		c.eventListener.AddEvent(*e, false)
 		c.onFilteredOut()
 		return false
+	}
+	if !deferAdd {
+		c.eventListener.AddEvent(*e, true)
 	}
 	return true
 }
