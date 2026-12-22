@@ -57,7 +57,7 @@ func TestPerfChannelNoSamplesBeforeRun(t *testing.T) {
 		t.Skipf("syscall tracepoints are not available: %v", err)
 	}
 
-	channel, err := NewPerfChannel(WithTID(unix.Gettid()), WithPollTimeout(10*time.Millisecond))
+	channel, err := NewPerfChannel(WithTID(unix.Gettid()), WithTimestamp(), WithPollTimeout(10*time.Millisecond))
 	require.NoError(t, err, "failed to create perf channel")
 	defer channel.Close()
 	for _, format := range []ProbeFormat{beforeRun, afterRun} {
