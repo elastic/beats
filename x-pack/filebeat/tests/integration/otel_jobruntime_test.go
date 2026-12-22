@@ -38,14 +38,13 @@ import (
 )
 
 // TestFilebeatJobsInOTelCollector runs the aws-s3 input as job runtime jobs
-// inside an OpenTelemetry collector, as the managed integrations worker
-// (streams-managed-integrations-services) runs them: a receiver hosts the jobs
-// over its next consumer, and the collector's Elasticsearch exporter, set up
-// as the worker sets it up, sends each job's events to the destination in its
-// client metadata through a routing middleware. The sources are SQS queues of
-// the AWS Emulator; the destination is the test's Elasticsearch.
+// inside an OpenTelemetry collector: a receiver hosts the jobs over its next
+// consumer, and the collector's Elasticsearch exporter, batching jobs' events
+// together, sends each job's events to the destination in its client
+// metadata through a routing middleware. The sources are SQS queues of the
+// AWS Emulator; the destination is the test's Elasticsearch.
 //
-// It checks the contract the worker relies on: the events reach the
+// It checks what a collector hosting jobs relies on: the events reach the
 // destination exactly once with Filebeat's processing, each job's requests
 // carry its own destination through the exporter's batching, and stopping the
 // collector during a job loses nothing.
@@ -169,7 +168,7 @@ func TestFilebeatJobsInOTelCollector(t *testing.T) {
 const (
 	// jobShutdownTimeout is every job's shutdown timeout.
 	jobShutdownTimeout = 10 * time.Second
-	// exporterTimeout is the worker exporter's request timeout.
+	// exporterTimeout is the exporter's request timeout.
 	exporterTimeout = 20 * time.Second
 )
 
@@ -256,7 +255,7 @@ func newCollectorJob(t *testing.T, emulator *awsemulator.Emulator, admin *elasti
 }
 
 // startJobCollector starts a collector whose receiver runs jobs, and whose
-// exporter is the worker's: its config.yaml, with its defaults.
+// exporter routes each request to its job's destination.
 func startJobCollector(t *testing.T, jobs []*collectorJob, routes *jobtestcol.Routes, runs *jobtestcol.Runs, budget time.Duration, visibilityTimeout string) *oteltestcol.Collector {
 	t.Helper()
 	var jobConfigs []map[string]any
@@ -274,7 +273,7 @@ func startJobCollector(t *testing.T, jobs []*collectorJob, routes *jobtestcol.Ro
 		"receivers": map[string]any{
 			jobtestcol.ReceiverType.String(): map[string]any{"jobs": jobConfigs, "idle": "500ms"},
 		},
-		"exporters": map[string]any{"elasticsearch": workerExporterConfig()},
+		"exporters": map[string]any{"elasticsearch": routedExporterConfig()},
 		"service": map[string]any{
 			"extensions": []string{jobtestcol.RoutingType.String()},
 			"pipelines": map[string]any{
@@ -328,12 +327,12 @@ func (j *collectorJob) input(visibilityTimeout string) map[string]any {
 	}
 }
 
-// workerExporterConfig is the Elasticsearch exporter of the worker's
-// cmd/worker/config/config.yaml, with its defaults: a placeholder endpoint,
-// replaced per request by the routing middleware from the client metadata
-// the exporter's batches are partitioned on, and a sending queue that
-// returns only once the destination answered.
-func workerExporterConfig() map[string]any {
+// routedExporterConfig is an Elasticsearch exporter shared by jobs with
+// different destinations: a placeholder endpoint, replaced per request by the
+// routing middleware from the client metadata the exporter's batches are
+// partitioned on, and a sending queue that returns only once the destination
+// answered.
+func routedExporterConfig() map[string]any {
 	return map[string]any{
 		"endpoint":          "https://endpoint.invalid",
 		"version_detection": map[string]any{"enabled": false},

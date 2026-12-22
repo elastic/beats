@@ -77,8 +77,8 @@ func (r *Routes) add(route Route) {
 }
 
 // NewRoutingFactory returns the factory of a client middleware that sends
-// each exporter request to the destination in its client metadata, as the
-// worker's managed_inputs_routing extension does, and records it in routes.
+// each exporter request to the destination in its client metadata, and
+// records it in routes.
 func NewRoutingFactory(routes *Routes) extension.Factory {
 	return extension.NewFactory(
 		RoutingType,
@@ -111,7 +111,7 @@ type roundTripper struct {
 }
 
 // RoundTrip refuses a request without its destination in its client
-// metadata, as the worker does, so a job whose metadata was lost fails.
+// metadata, so a job whose metadata was lost fails.
 func (rt *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	md := client.FromContext(req.Context()).Metadata
 	endpoint := first(md.Get(MetadataKeyDestinationEndpoint))
@@ -152,7 +152,7 @@ func (rt *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 // timeoutNotRetried marks a request that timed out so that the exporter does
-// not retry it, as the worker does: the exporter retries every error but
+// not retry it: the exporter retries every error but
 // context.Canceled, and a destination that never answers would otherwise hold
 // a stopping collector for every attempt.
 type timeoutNotRetried struct{ err error }

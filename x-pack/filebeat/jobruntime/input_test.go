@@ -120,7 +120,7 @@ func runJob(t *testing.T, plugin PluginFactory, settings map[string]any) (jobrun
 	require.NoError(t, err, "build the consumer")
 
 	log := logptest.NewTestingLogger(t, "")
-	info := beat.Info{Beat: "filebeat", Version: "9.9.9", Name: "worker-1", Hostname: "worker-1", Logger: log}
+	info := beat.Info{Beat: "filebeat", Version: "9.9.9", Name: "host-1", Hostname: "host-1", Logger: log}
 	p, err := jobruntime.NewOTelPipeline(jobruntime.OTelSettings{Info: info, Consumer: next})
 	require.NoError(t, err, "build the pipeline")
 	t.Cleanup(func() { _ = p.Disconnect(context.Background()) })
@@ -179,7 +179,7 @@ func TestNewInput(t *testing.T) {
 		rep, records := runJob(t, testPlugin(nil), map[string]any{"events": 1})
 		require.NoError(t, rep.Err, "the job succeeds")
 		require.Len(t, records, 1, "the consumer receives the event")
-		assert.Equal(t, map[string]any{"name": "worker-1"}, records[0].body["host"], "host.name is the Beat's")
+		assert.Equal(t, map[string]any{"name": "host-1"}, records[0].body["host"], "host.name is the Beat's")
 		assert.NotContains(t, records[0].body, "empty", "null fields are dropped without keep_null")
 	})
 
