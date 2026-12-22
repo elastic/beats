@@ -108,7 +108,7 @@ func (out *otelConsumer) logsPublish(ctx context.Context, batch publisher.Batch)
 	events := batch.Events()
 	st.NewBatch(len(events))
 
-	pLogs := out.eventsToLogs(events, &out.beatInfo)
+	pLogs := out.eventsToLogs(events)
 
 	err := out.logsConsumer.ConsumeLogs(otelctx.NewConsumerContext(ctx, out.beatInfo), pLogs)
 	if err != nil {
@@ -148,17 +148,9 @@ func (out *otelConsumer) logsPublish(ctx context.Context, batch publisher.Batch)
 	return nil
 }
 
-// eventsToLogs converts a group of Beat events to a single plog.Logs, using the
-// given beat.Info for metadata.
-func (out *otelConsumer) eventsToLogs(events []publisher.Event, beatInfo *beat.Info) plog.Logs {
-	pLogs, logRecords := newLogs(len(events))
-	for _, event := range events {
-		logRecord := logRecords.AppendEmpty()
-		if err := fillLogRecordFromEvent(logRecord, event.Content, out.beatInfo, out.log, out.isReceiverTest); err != nil {
-			out.log.Errorf("received an error while converting map to plog.Log, some fields might be missing: %v", err)
-		}
-	}
-	return pLogs
+// eventsToLogs converts a batch's events to a single plog.Logs.
+func (out *otelConsumer) eventsToLogs(events []publisher.Event) plog.Logs {
+	return toLogs(events, func(e *publisher.Event) *beat.Event { return &e.Content }, out.beatInfo, out.log, out.isReceiverTest)
 }
 
 // EventsToLogs converts events to plog.Logs as the Beats receivers do, for a
@@ -166,18 +158,12 @@ func (out *otelConsumer) eventsToLogs(events []publisher.Event, beatInfo *beat.I
 // pipeline. Conversion errors are logged to log; the affected records may miss
 // fields.
 func EventsToLogs(events []beat.Event, beatInfo beat.Info, log *logp.Logger) plog.Logs {
-	pLogs, logRecords := newLogs(len(events))
-	for _, event := range events {
-		logRecord := logRecords.AppendEmpty()
-		if err := fillLogRecordFromEvent(logRecord, event, beatInfo, log, false); err != nil {
-			log.Errorf("received an error while converting map to plog.Log, some fields might be missing: %v", err)
-		}
-	}
-	return pLogs
+	return toLogs(events, func(e *beat.Event) *beat.Event { return e }, beatInfo, log, false)
 }
 
-// newLogs returns an empty plog.Logs with room for n records, and the record
-// slice to append them to.
+// toLogs converts events to a single plog.Logs, reading each one's Beat event
+// through event, so that publisher and Beat events share it without a copy of
+// their slice.
 //
 // The encoding we choose is to set all fields in a Map in the Body of the log
 // record. Each log record encodes a single beats event. This way we have full
@@ -185,7 +171,7 @@ func EventsToLogs(events []beat.Event, beatInfo beat.Info, log *logp.Logger) plo
 // the exporter allows it. For example, the elasticsearchexporter has an
 // encoding specifically for this.
 // See https://github.com/open-telemetry/opentelemetry-collector-contrib/issues/35444.
-func newLogs(n int) (plog.Logs, plog.LogRecordSlice) {
+func toLogs[E any](events []E, event func(*E) *beat.Event, beatInfo beat.Info, log *logp.Logger, isReceiverTest bool) plog.Logs {
 	pLogs := plog.NewLogs()
 	resourceLogs := pLogs.ResourceLogs().AppendEmpty()
 	sourceLogs := resourceLogs.ScopeLogs().AppendEmpty()
@@ -196,8 +182,13 @@ func newLogs(n int) (plog.Logs, plog.LogRecordSlice) {
 	logRecords := sourceLogs.LogRecords()
 	// Pre-size the record slice so it isn't repeatedly grown as we append one
 	// record per event.
-	logRecords.EnsureCapacity(n)
-	return pLogs, logRecords
+	logRecords.EnsureCapacity(len(events))
+	for i := range events {
+		if err := fillLogRecordFromEvent(logRecords.AppendEmpty(), *event(&events[i]), beatInfo, log, isReceiverTest); err != nil {
+			log.Errorf("received an error while converting map to plog.Log, some fields might be missing: %v", err)
+		}
+	}
+	return pLogs
 }
 
 func (out *otelConsumer) String() string {
