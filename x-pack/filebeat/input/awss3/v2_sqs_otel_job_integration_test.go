@@ -88,7 +88,7 @@ func TestV2InputSQSJobsThroughOTelOnEmulator(t *testing.T) {
 		failed, err := runOTelJob(t, down, job, budget)
 		assert.Less(t, time.Since(start), budget+shutdownTimeout+10*time.Second, "the job does not wait for the destination")
 		require.Error(t, failed.Err, "a job whose events were never accepted fails")
-		assert.False(t, failed.Drained, "nothing was accepted")
+		assert.Equal(t, jobruntime.TimedOut, failed.Result, "the job timed out waiting for its events to be accepted")
 		assert.Zero(t, failed.Acked, "nothing is acknowledged")
 		assert.Positive(t, failed.Published, "the job published before it gave up")
 		assert.ErrorContains(t, err, "abandoned", "disconnecting abandons what was not accepted")
@@ -221,7 +221,7 @@ func runOTelJob(t *testing.T, sink *otelSink, job jobruntime.Input, budget time.
 		Budget:          budget,
 		ShutdownTimeout: 2 * time.Second,
 	}, job)
-	t.Logf("job: outcome %v, published %d, acked %d, drained %v, err %v", rep.Outcome, rep.Published, rep.Acked, rep.Drained, rep.Err)
+	t.Logf("job: result %v, outcome %v, published %d, acked %d, err %v", rep.Result, rep.Outcome, rep.Published, rep.Acked, rep.Err)
 	for _, f := range inspect {
 		f(p)
 	}

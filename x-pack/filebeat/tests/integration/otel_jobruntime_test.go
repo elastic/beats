@@ -122,12 +122,12 @@ func TestFilebeatJobsInOTelCollector(t *testing.T) {
 		assert.Less(t, took, delay+jobShutdownTimeout, "the collector stops once the request in flight is answered")
 
 		// The stop reaches the run during its cycle or while it waits for its
-		// events to be accepted, depending on timing; either way the run
-		// drains within its shutdown timeout.
+		// events to be accepted, depending on timing; either way the run is
+		// cancelled, and drains within its shutdown timeout.
 		rep := onlyRun(t, runs, j.id)
 		assert.Positive(t, rep.Published, "the run had published events")
 		assert.Equal(t, rep.Published, rep.Acked, "the run's events were accepted within its shutdown timeout")
-		assert.True(t, rep.Drained, "the run drained")
+		assert.Equal(t, jobruntime.Cancelled, rep.Result, "the stop cancelled the run")
 
 		deliverRest(t, emulator, esURL, admin, j)
 	})
@@ -151,7 +151,7 @@ func TestFilebeatJobsInOTelCollector(t *testing.T) {
 		require.Error(t, rep.Err, "the run fails")
 		assert.Positive(t, rep.Published, "the run had published events")
 		assert.Zero(t, rep.Acked, "nothing was accepted")
-		assert.False(t, rep.Drained, "the run could not drain")
+		assert.Equal(t, jobruntime.Cancelled, rep.Result, "the stop cancelled the run, which also could not drain")
 		assert.Zero(t, countDocs(t, admin, j.index), "nothing reached Elasticsearch")
 
 		// The messages were not deleted: they come back after their
@@ -173,7 +173,7 @@ func onlyRun(t *testing.T, runs *jobtestcol.Runs, id string) jobruntime.Report {
 	got := runs.Of(id)
 	require.Len(t, got, 1, "one run was in progress")
 	rep := got[0].Report
-	t.Logf("the run: cancelled %v, published %d, acked %d, drained %v, err %v", rep.Cancelled, rep.Published, rep.Acked, rep.Drained, rep.Err)
+	t.Logf("the run: result %v, published %d, acked %d, err %v", rep.Result, rep.Published, rep.Acked, rep.Err)
 	return rep
 }
 

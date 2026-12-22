@@ -192,7 +192,7 @@ func (r *jobReceiver) Start(_ context.Context, _ component.Host) error {
 func (r *jobReceiver) runOnce(ctx context.Context, info beat.Info, jc JobConfig, typ string, input jobruntime.Input) Run {
 	p, err := jobruntime.NewOTelPipeline(jobruntime.OTelSettings{Info: info, Consumer: r.next})
 	if err != nil {
-		return Run{Report: jobruntime.Report{Err: err}}
+		return Run{Report: jobruntime.Report{Result: jobruntime.Failed, Err: err}}
 	}
 	rep := jobruntime.Run(ctx, jobruntime.Job{
 		ID:              jc.ID,
