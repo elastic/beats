@@ -71,24 +71,40 @@ type Env struct {
 // ends. The error is the input's own, such as a failed setup.
 type Input func(ctx context.Context, env Env) error
 
-// Report is the result of a job. Err is nil when the job succeeded: its cycle
-// finished and everything it published was acknowledged.
+// Result is how a job ended. When several apply, the first in this list wins.
+type Result int
+
+const (
+	// Cancelled means ctx was cancelled before the input returned.
+	Cancelled Result = iota + 1
+	// TimedOut means the shutdown timeout ended with the input still running
+	// or published events not acknowledged.
+	TimedOut
+	// Failed means the input or its cycle returned an error, or the input
+	// returned without finishing its cycle.
+	Failed
+	// Succeeded means the cycle finished, the input returned on its own, and
+	// everything it published was acknowledged.
+	Succeeded
+)
+
+// Report is the result of a job.
 type Report struct {
-	// Err is why the job did not succeed.
+	// Result is how the job ended.
+	Result Result
+	// Err is why the job did not succeed. It is nil exactly when Result is
+	// Succeeded.
 	Err error
 
 	// Outcome is how the cycle ended, or zero if it did not finish.
 	Outcome schedule.Outcome
-	// Cancelled is true when the job was stopped before its cycle finished.
-	Cancelled bool
 
 	// Published, Dropped (by processors) and Acked count the input's events.
 	Published, Dropped, Acked int64
-	// Drained is true when every published event was acknowledged in time.
-	Drained bool
 
-	// Health is the input's last status. A job can succeed with its input
-	// Degraded, for example when every request to its source fails.
+	// Health is the input's last status. It is not part of Result: a
+	// Degraded input may have done its work and left failed items to be
+	// retried, and only the host knows what that means for the run.
 	Health Health
 }
 
@@ -98,16 +114,16 @@ type Report struct {
 // closes its pipeline clients.
 func Run(ctx context.Context, job Job, input Input) Report {
 	if job.Pipeline == nil {
-		return Report{Err: errors.New("jobruntime: a job needs a pipeline")}
+		return Report{Result: Failed, Err: errors.New("jobruntime: a job needs a pipeline")}
 	}
 	if job.Logger == nil {
-		return Report{Err: errors.New("jobruntime: a job needs a logger")}
+		return Report{Result: Failed, Err: errors.New("jobruntime: a job needs a logger")}
 	}
 	if job.ID == "" || job.InputType == "" {
-		return Report{Err: errors.New("jobruntime: a job needs an ID and an input type")}
+		return Report{Result: Failed, Err: errors.New("jobruntime: a job needs an ID and an input type")}
 	}
 	if job.Budget <= 0 {
-		return Report{Err: errors.New("jobruntime: a job needs a budget")}
+		return Report{Result: Failed, Err: errors.New("jobruntime: a job needs a budget")}
 	}
 	log := job.Logger.Named(job.InputType).With("id", job.ID)
 	shutdownTimeout := job.ShutdownTimeout
@@ -155,7 +171,9 @@ func Run(ctx context.Context, job Job, input Input) Report {
 		}
 	}
 	cycle, finished := sched.Result()
-	cancelled := !finished && runCtx.Err() != nil
+	// A cancellation that reached the input, before or after its cycle,
+	// cut its work short.
+	cancelled := ctx.Err() != nil
 
 	// The checkpoint barrier.
 	pipeline.waitAcked(shutdownCtx)
@@ -169,11 +187,9 @@ func Run(ctx context.Context, job Job, input Input) Report {
 	pipeline.closeClients()
 
 	rep := Report{
-		Cancelled: cancelled,
 		Published: counts.published,
 		Dropped:   counts.dropped,
 		Acked:     counts.acked,
-		Drained:   drainErr == nil,
 		Health:    health.get(),
 	}
 	if finished {
@@ -181,16 +197,27 @@ func Run(ctx context.Context, job Job, input Input) Report {
 	}
 
 	var errs []error
-	switch {
-	case !inputReturned:
+	if cancelled {
+		errs = append(errs, fmt.Errorf("the job was cancelled: %w", context.Cause(ctx)))
+	}
+	if !inputReturned {
 		errs = append(errs, fmt.Errorf("the input did not stop within the %v shutdown timeout", shutdownTimeout))
-	case cancelled:
-		// Only ctx cancels a job whose input returned.
-		errs = append(errs, fmt.Errorf("the job was cancelled before its cycle finished: %w", context.Cause(ctx)))
-	case !finished && inputErr == nil:
+	}
+	if inputReturned && !finished && inputErr == nil && !cancelled {
 		errs = append(errs, errors.New("the input returned without finishing a cycle"))
 	}
 	errs = append(errs, drainErr, inputErr, cycle.Err)
 	rep.Err = errors.Join(errs...)
+
+	switch {
+	case cancelled:
+		rep.Result = Cancelled
+	case !inputReturned || drainErr != nil:
+		rep.Result = TimedOut
+	case rep.Err != nil:
+		rep.Result = Failed
+	default:
+		rep.Result = Succeeded
+	}
 	return rep
 }

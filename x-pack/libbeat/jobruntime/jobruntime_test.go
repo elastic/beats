@@ -115,8 +115,7 @@ func TestRun(t *testing.T) {
 
 			require.NoError(t, rep.Err)
 			assert.Equal(t, schedule.Exhausted, rep.Outcome)
-			assert.False(t, rep.Cancelled)
-			assert.True(t, rep.Drained)
+			assert.Equal(t, Succeeded, rep.Result)
 			assert.EqualValues(t, 3, rep.Published)
 			assert.EqualValues(t, 3, rep.Acked)
 			assert.Zero(t, rep.Dropped)
@@ -217,7 +216,7 @@ func TestRun(t *testing.T) {
 			rep := Run(t.Context(), Job{ID: testID, InputType: testType, Logger: testLogger(t), Pipeline: p, Budget: budget, ShutdownTimeout: shutdownTimeout}, testInput{cycle: publishN(3)}.run())
 
 			require.ErrorContains(t, rep.Err, "drain timed out with 3 of 3 published events not acknowledged")
-			assert.False(t, rep.Drained)
+			assert.Equal(t, TimedOut, rep.Result)
 			assert.Equal(t, schedule.Exhausted, rep.Outcome, "the cycle finished")
 			assert.EqualValues(t, 3, rep.Published)
 			assert.Zero(t, rep.Acked)
@@ -256,7 +255,7 @@ func TestRun(t *testing.T) {
 			}.run())
 
 			require.ErrorContains(t, rep.Err, "drain timed out with 1 of 1 published events not acknowledged")
-			assert.False(t, rep.Cancelled)
+			assert.Equal(t, TimedOut, rep.Result)
 			assert.Equal(t, schedule.More, rep.Outcome)
 			assert.EqualValues(t, 1, rep.Published)
 			assert.Equal(t, budget+shutdownTimeout, time.Since(start), "the drain has what is left of the shutdown timeout")
@@ -279,9 +278,8 @@ func TestRun(t *testing.T) {
 			}.run())
 
 			require.EqualError(t, rep.Err, "the input did not stop within the 5s shutdown timeout")
-			assert.True(t, rep.Cancelled)
+			assert.Equal(t, TimedOut, rep.Result)
 			assert.Zero(t, rep.Outcome)
-			assert.True(t, rep.Drained, "what was acknowledged before the end is drained")
 			assert.EqualValues(t, 1, rep.Acked)
 			assert.Equal(t, budget+shutdownTimeout, time.Since(start))
 			synctest.Wait() // the abandoned input returns, as it was cancelled
@@ -309,9 +307,8 @@ func TestRun(t *testing.T) {
 			}.run())
 
 			require.ErrorIs(t, rep.Err, context.Canceled)
-			require.ErrorContains(t, rep.Err, "the job was cancelled before its cycle finished")
-			assert.True(t, rep.Cancelled)
-			assert.True(t, rep.Drained)
+			require.ErrorContains(t, rep.Err, "the job was cancelled")
+			assert.Equal(t, Cancelled, rep.Result)
 			assert.EqualValues(t, 2, rep.Published)
 			assert.EqualValues(t, 2, rep.Acked)
 		})
@@ -331,8 +328,7 @@ func TestRun(t *testing.T) {
 				},
 			}.run())
 
-			assert.True(t, rep.Cancelled)
-			assert.False(t, rep.Drained)
+			assert.Equal(t, TimedOut, rep.Result)
 			require.ErrorContains(t, rep.Err, "the input did not stop within the 5s shutdown timeout")
 			require.ErrorContains(t, rep.Err, "drain timed out with 2 of 2 published events not acknowledged")
 			assert.Equal(t, budget+shutdownTimeout, time.Since(start))
@@ -364,7 +360,7 @@ func TestRun(t *testing.T) {
 			}.run())
 
 			require.ErrorContains(t, rep.Err, "the input did not stop within the 5s shutdown timeout")
-			assert.True(t, rep.Cancelled)
+			assert.Equal(t, TimedOut, rep.Result)
 			assert.Equal(t, budget+shutdownTimeout, time.Since(start))
 			close(release)
 			synctest.Wait() // the abandoned input returns before the test ends
@@ -385,8 +381,31 @@ func TestRun(t *testing.T) {
 				return client.Close()
 			})
 			require.ErrorIs(t, rep.Err, context.Canceled)
-			assert.True(t, rep.Cancelled)
+			assert.Equal(t, Cancelled, rep.Result)
 			assert.Zero(t, rep.Published)
+		})
+	})
+
+	t.Run("a cancellation after the cycle finished cancels the job", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := newFakePipeline()
+			p.autoAck = true
+			ctx, cancel := context.WithCancel(t.Context())
+			rep := Run(ctx, Job{ID: testID, InputType: testType, Logger: testLogger(t), Pipeline: p, Budget: budget}, func(ctx context.Context, env Env) error {
+				if err := env.Scheduler.Run(ctx, interval, func(context.Context, schedule.Budget) (schedule.Outcome, error) {
+					return schedule.Exhausted, nil
+				}); err != nil {
+					return err
+				}
+				// Work after the cycle, such as deleting what it
+				// received, is cut short; the input stops quietly.
+				cancel()
+				<-ctx.Done()
+				return nil
+			})
+			require.ErrorIs(t, rep.Err, context.Canceled)
+			assert.Equal(t, Cancelled, rep.Result)
+			assert.Equal(t, schedule.Exhausted, rep.Outcome, "the cycle itself finished")
 		})
 	})
 
@@ -401,9 +420,9 @@ func TestRun(t *testing.T) {
 				},
 			}.run())
 			require.EqualError(t, rep.Err, "receive failed")
-			assert.False(t, rep.Cancelled)
+			assert.Equal(t, Failed, rep.Result)
 			assert.Zero(t, rep.Outcome)
-			assert.True(t, rep.Drained, "what the cycle published is still drained")
+			assert.EqualValues(t, 1, rep.Acked, "what the cycle published is still drained")
 		})
 	})
 
@@ -424,7 +443,7 @@ func TestRun(t *testing.T) {
 				return errors.New("bad config")
 			})
 			require.EqualError(t, rep.Err, "bad config")
-			assert.False(t, rep.Cancelled)
+			assert.Equal(t, Failed, rep.Result)
 		})
 	})
 
@@ -538,6 +557,7 @@ func TestRun(t *testing.T) {
 			return nil
 		})
 		require.EqualError(t, rep.Err, "jobruntime: a job needs a budget")
+		assert.Equal(t, Failed, rep.Result)
 	})
 
 	t.Run("a client forwards PublishContext to the host's client", func(t *testing.T) {

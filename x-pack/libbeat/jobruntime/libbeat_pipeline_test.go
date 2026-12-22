@@ -177,8 +177,7 @@ func TestRunWithLibbeatPipeline(t *testing.T) {
 		// Publish blocked on a full queue, so the input is abandoned
 		// still blocked.
 		require.ErrorContains(t, rep.Err, "the input did not stop")
-		assert.True(t, rep.Cancelled)
-		assert.False(t, rep.Drained)
+		assert.Equal(t, TimedOut, rep.Result)
 		assert.Less(t, time.Since(start), budget+shutdownTimeout+time.Second)
 
 		// Once the output takes events again, the publish returns, closes

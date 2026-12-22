@@ -316,6 +316,7 @@ func TestInputV2SQSAsJob(t *testing.T) {
 		rep := jobruntime.Run(t.Context(), jobruntime.Job{ID: sqsJobID, InputType: inputName, Logger: log, Pipeline: newHostPipeline(t, out), Budget: time.Minute}, sqsJob(queue, bucket))
 
 		require.NoError(t, rep.Err)
+		assert.Equal(t, jobruntime.Succeeded, rep.Result)
 		assert.Equal(t, schedule.Exhausted, rep.Outcome)
 		assert.EqualValues(t, 10, rep.Published)
 		assert.EqualValues(t, 10, rep.Acked)
@@ -337,6 +338,7 @@ func TestInputV2SQSAsJob(t *testing.T) {
 		rep := jobruntime.Run(t.Context(), jobruntime.Job{ID: sqsJobID, InputType: inputName, Logger: log, Pipeline: newHostPipeline(t, out), Budget: time.Minute}, sqsJob(queue, bucket))
 
 		require.NoError(t, rep.Err)
+		assert.Equal(t, jobruntime.Succeeded, rep.Result)
 		assert.Equal(t, 3, queue.deletedCount())
 	})
 
@@ -353,8 +355,23 @@ func TestInputV2SQSAsJob(t *testing.T) {
 		// complete; the input says through its health that its messages
 		// will be delivered again.
 		require.NoError(t, rep.Err)
+		assert.Equal(t, jobruntime.Succeeded, rep.Result)
 		assert.Equal(t, status.Degraded, rep.Health.Status)
 		assert.Contains(t, rep.Health.Message, "could not delete it from the queue")
+	})
+
+	t.Run("a cancellation while the job deletes its messages cancels it", func(t *testing.T) {
+		log := logptest.NewTestingLogger(t, "")
+		bucket, msgs := testObjects(t, 2)
+		queue := newMemoryQueue(msgs...)
+		ctx, cancel := context.WithCancel(t.Context())
+		queue.onDelete = cancel
+		out := &recordingOutput{}
+
+		rep := jobruntime.Run(ctx, jobruntime.Job{ID: sqsJobID, InputType: inputName, Logger: log, Pipeline: newHostPipeline(t, out), Budget: time.Minute}, sqsJob(queue, bucket))
+
+		require.ErrorIs(t, rep.Err, context.Canceled)
+		assert.Equal(t, jobruntime.Cancelled, rep.Result)
 	})
 
 	t.Run("a pipeline that cannot connect fails the job at once", func(t *testing.T) {
@@ -365,6 +382,7 @@ func TestInputV2SQSAsJob(t *testing.T) {
 		rep := jobruntime.Run(t.Context(), jobruntime.Job{ID: sqsJobID, InputType: inputName, Logger: log, Pipeline: failingPipeline{}, Budget: time.Minute}, sqsJob(queue, bucket))
 
 		require.EqualError(t, rep.Err, "failed to create pipeline client: bad processors")
+		assert.Equal(t, jobruntime.Failed, rep.Result)
 		assert.Equal(t, status.Degraded, rep.Health.Status)
 		assert.Contains(t, rep.Health.Message, "bad processors")
 		assert.Zero(t, queue.receives)
@@ -403,6 +421,7 @@ func TestInputV2SQSAsJob(t *testing.T) {
 		// for its deletes as long as its budget allows and is then
 		// cancelled, so the job ends at budget plus shutdown timeout.
 		require.ErrorContains(t, rep.Err, "drain timed out with 4 of 4 published events not acknowledged")
+		assert.Equal(t, jobruntime.TimedOut, rep.Result)
 		assert.Equal(t, schedule.Exhausted, rep.Outcome, "the cycle finished")
 		assert.Zero(t, queue.deletedCount())
 		assert.Less(t, time.Since(start), budget+shutdownTimeout+time.Second)
@@ -422,11 +441,13 @@ func TestInputV2SQSAsJob(t *testing.T) {
 
 		first := jobruntime.Run(t.Context(), jobruntime.Job{ID: sqsJobID, InputType: inputName, Logger: log, Pipeline: host, Budget: budget}, sqsJob(queue, bucket))
 		require.NoError(t, first.Err)
+		assert.Equal(t, jobruntime.Succeeded, first.Result)
 		assert.Equal(t, schedule.More, first.Outcome)
 		assert.EqualValues(t, 4, first.Published, "one receive of number_of_workers messages")
 
 		second := jobruntime.Run(t.Context(), jobruntime.Job{ID: sqsJobID, InputType: inputName, Logger: log, Pipeline: host, Budget: time.Minute}, sqsJob(queue, bucket))
 		require.NoError(t, second.Err)
+		assert.Equal(t, jobruntime.Succeeded, second.Result)
 		assert.Equal(t, schedule.Exhausted, second.Outcome)
 		assert.EqualValues(t, 8, second.Published)
 
@@ -442,6 +463,7 @@ func TestInputV2SQSAsJob(t *testing.T) {
 		rep := jobruntime.Run(t.Context(), jobruntime.Job{ID: sqsJobID, InputType: inputName, Logger: log, Pipeline: newHostPipeline(t, out), Budget: time.Minute}, sqsJob(queue, memoryBucket{}))
 
 		require.ErrorContains(t, rep.Err, "connection reset")
+		assert.Equal(t, jobruntime.Failed, rep.Result)
 		assert.Zero(t, rep.Outcome)
 		assert.Equal(t, 1, queue.receives, "the job does not retry: the host schedules the next job")
 		// A Beat's input degrades after three consecutive failed receives,
@@ -459,6 +481,7 @@ func TestInputV2SQSAsJob(t *testing.T) {
 		jobQueue := newMemoryQueue(msgs...)
 		rep := jobruntime.Run(t.Context(), jobruntime.Job{ID: sqsJobID, InputType: inputName, Logger: log, Pipeline: newHostPipeline(t, jobOut), Budget: time.Minute}, sqsJob(jobQueue, bucket))
 		require.NoError(t, rep.Err)
+		assert.Equal(t, jobruntime.Succeeded, rep.Result)
 
 		loopOut := &recordingOutput{}
 		loopQueue := newMemoryQueue(msgs...)
