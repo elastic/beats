@@ -105,6 +105,14 @@ func wrapRunnerCreate(f cfgfile.RunnerFactory, edit onCreateWrapper) cfgfile.Run
 	return &onCreateFactory{factory: f, create: edit}
 }
 
+// WithCommonInputSettings wraps pipeline so that every client an input
+// connects gets the common input settings in cfg, as
+// RunnerFactoryWithCommonInputSettings applies them. It is for hosts that run
+// an input without a runner factory.
+func WithCommonInputSettings(info beat.Info, pipeline beat.PipelineConnector, cfg *conf.C) (beat.PipelineConnector, error) {
+	return withClientConfig(info, pipeline, cfg)
+}
+
 // withClientConfig reads common Beat input instance configurations from the
 // configuration object and ensure that the settings are applied to each client.
 func withClientConfig(

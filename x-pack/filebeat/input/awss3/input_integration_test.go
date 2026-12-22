@@ -182,7 +182,7 @@ func TestInputRunSQSOnEmulator(t *testing.T) {
 	// The test creates its own S3 bucket and SQS queue on the emulator, so the
 	// queue starts empty.
 	emulator := emulatorForTest(t)
-	bucketAndQueue := emulator.newBucketAndQueue(t, "v1-sqs")
+	bucketAndQueue := emulator.NewBucketAndQueue(t, "v1-sqs")
 
 	region := emulatorRegion
 	bucketName := bucketAndQueue.Bucket

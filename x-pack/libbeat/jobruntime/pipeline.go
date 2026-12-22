@@ -21,12 +21,20 @@ import (
 // Publish mode DropIfFull is not supported: the pipeline reports an event it
 // drops for a full queue as published, and never acknowledges it.
 //
-// Every client gets an EventListener, so a host pipeline that cancels a
-// PublishContext only for clients without one, as libbeat's does, never
-// cancels a job's publishes.
+// Every client gets an EventListener. A host client that can cancel a
+// publish anyway, as a Beat receiver pipeline's can (and so the
+// OTelPipeline's), is published to through PublishContext with a context
+// that ends when the job closes its clients, so a cancelled job releases an
+// input blocked publishing. On a host pipeline that cancels a
+// PublishContext only for clients without a listener, as a Beat's own
+// pipeline (memqueue) does, a job's publishes are never cancelled.
 type jobPipeline struct {
 	host beat.PipelineConnector
 	log  *logp.Logger
+
+	// closing ends when closeClients is called.
+	closing       context.Context
+	cancelClosing context.CancelFunc
 
 	mu      sync.Mutex
 	closed  bool // the job was cancelled: clients are closed as they connect
@@ -47,12 +55,14 @@ var (
 )
 
 func newJobPipeline(host beat.PipelineConnector, log *logp.Logger) *jobPipeline {
-	return &jobPipeline{
+	p := &jobPipeline{
 		host:    host,
 		log:     log,
 		clients: map[*jobClient]struct{}{},
 		changed: make(chan struct{}, 1),
 	}
+	p.closing, p.cancelClosing = context.WithCancel(context.Background())
+	return p
 }
 
 func (p *jobPipeline) Connect() (beat.Client, error) {
@@ -86,7 +96,13 @@ func (p *jobPipeline) Disconnect(context.Context) error { return nil }
 
 // closeClients closes every client the input has open, and every client
 // it connects from now on. A closed client drops what is published to it.
+// A publish in progress is released first, if the host's client can be.
 func (p *jobPipeline) closeClients() {
+	p.cancelClosing()
+	p.stopClients()
+}
+
+func (p *jobPipeline) stopClients() {
 	p.mu.Lock()
 	p.closed = true
 	clients := make([]*jobClient, 0, len(p.clients))
@@ -150,7 +166,8 @@ func (c *jobClient) Publish(e beat.Event) {
 		return
 	}
 	defer c.end()
-	c.inner.Publish(e)
+	// Publish has no error to return: a publish the job released is dropped.
+	_ = c.publish(c.p.closing, e)
 }
 
 func (c *jobClient) PublishAll(events []beat.Event) {
@@ -158,7 +175,15 @@ func (c *jobClient) PublishAll(events []beat.Event) {
 		return
 	}
 	defer c.end()
-	c.inner.PublishAll(events)
+	if _, ok := c.inner.(beat.ContextPublisher); !ok {
+		c.inner.PublishAll(events)
+		return
+	}
+	for _, e := range events {
+		if c.publish(c.p.closing, e) != nil {
+			return
+		}
+	}
 }
 
 // PublishContext implements beat.ContextPublisher. It publishes like Publish
@@ -168,6 +193,20 @@ func (c *jobClient) PublishContext(ctx context.Context, e beat.Event) error {
 		return beat.ErrClientClosed
 	}
 	defer c.end()
+	if _, ok := c.inner.(beat.ContextPublisher); !ok {
+		c.inner.Publish(e)
+		return nil
+	}
+	// Give up when ctx ends or the job closes its clients.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(c.p.closing, cancel)()
+	return c.publish(ctx, e)
+}
+
+// publish publishes e through the host client's PublishContext, if it has
+// one, so that ctx can release it.
+func (c *jobClient) publish(ctx context.Context, e beat.Event) error {
 	if cp, ok := c.inner.(beat.ContextPublisher); ok {
 		return cp.PublishContext(ctx, e)
 	}
