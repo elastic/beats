@@ -3,16 +3,14 @@
 // you may not use this file except in compliance with the Elastic License.
 
 // Package jobtestcol provides OpenTelemetry collector components that run
-// Filebeat inputs as job runtime jobs the way the managed integrations worker
-// (streams-managed-integrations-services) does, so that tests can run the job
-// runtime inside a real collector pipeline. It is for tests only.
+// Filebeat inputs as job runtime jobs, so that tests can run the job runtime
+// inside a real collector pipeline. It is for tests only.
 //
-// The receiver hosts jobs as the worker's receiver hosts its executors: each
-// job runs again as soon as its last run ended, with one
-// jobruntime.OTelPipeline per run over the receiver's next consumer, and the
-// job's destination in the client metadata of every ConsumeLogs call. The
-// routing middleware sends each request to that destination, as the worker's
-// managed_inputs_routing extension does.
+// The receiver runs its jobs concurrently: each job runs again as soon as its
+// last run ended, with one jobruntime.OTelPipeline per run over the
+// receiver's next consumer, and the job's destination in the client metadata
+// of every ConsumeLogs call. The routing middleware sends each exporter
+// request to the destination in its client metadata.
 package jobtestcol
 
 import (
@@ -37,9 +35,9 @@ import (
 	"github.com/elastic/beats/v7/x-pack/libbeat/schedule"
 )
 
-// The metadata keys the worker routes on. They must match the worker's
-// handler.MetadataKeyDestination* and its exporter's
-// sending_queue.batch.partition.metadata_keys.
+// The client metadata keys of a job's destination. The routing middleware
+// routes on them, and an exporter batching jobs' events together must
+// partition its batches on them.
 const (
 	MetadataKeyDestinationEndpoint = "destination-endpoint"
 	MetadataKeyDestinationAPIKey   = "destination-api-key"
@@ -71,8 +69,7 @@ type JobConfig struct {
 	Input map[string]any `mapstructure:"input"`
 }
 
-// Destination is a job's destination, as the worker gets it from the
-// coordinator.
+// Destination is the Elasticsearch a job's events go to.
 type Destination struct {
 	Endpoint string `mapstructure:"endpoint"`
 	APIKey   string `mapstructure:"api_key"`
@@ -210,8 +207,8 @@ func (r *jobReceiver) Start(_ context.Context, _ component.Host) error {
 	return nil
 }
 
-// runOnce runs one job with a pipeline of its own, as the worker's executor
-// does, and disconnects the pipeline after it.
+// runOnce runs one job with a pipeline of its own, and disconnects the
+// pipeline after it.
 func (r *jobReceiver) runOnce(ctx context.Context, info beat.Info, jc JobConfig, typ string, input jobruntime.Input) Run {
 	dest := jc.Destination
 	p, err := jobruntime.NewOTelPipeline(jobruntime.OTelSettings{
@@ -257,8 +254,7 @@ func (r *jobReceiver) Shutdown(ctx context.Context) error {
 	}
 }
 
-// withDestination puts the destination in the client metadata of ctx, as the
-// worker's handler.WithDestinationMetadata does: it replaces the metadata.
+// withDestination replaces the client metadata of ctx with the destination.
 func withDestination(ctx context.Context, d Destination) context.Context {
 	if d.Endpoint == "" {
 		return ctx

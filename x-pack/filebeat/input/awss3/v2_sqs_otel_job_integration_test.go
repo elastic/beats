@@ -162,8 +162,7 @@ func newOTelJobQueue(t *testing.T, emulator *awsEmulator, name string) (*emulato
 }
 
 // otelJobInput is the job input for an aws-s3 SQS stream as Fleet compiles
-// it for managed integrations: the input's settings, plus processors, tags and
-// an ingest pipeline.
+// it: the input's settings, plus processors, tags and an ingest pipeline.
 func otelJobInput(t *testing.T, emulator *awsEmulator, bq *emulatorBucketAndQueue, visibilityTimeout time.Duration) jobruntime.Input {
 	t.Helper()
 	cfg := conf.MustNewConfigFrom(map[string]any{
