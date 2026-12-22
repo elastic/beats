@@ -7,6 +7,7 @@ package awss3
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/elastic/beats/v7/libbeat/management/status"
@@ -304,6 +305,69 @@ func TestSQSHealth_LatchAfterFailed(t *testing.T) {
 	if len(r.updates) != n {
 		t.Fatalf("want no updates after Failed, got %d (was %d): %+v", len(r.updates), n, r.updates[n:])
 	}
+}
+
+func TestSQSHealth_Ended(t *testing.T) {
+	last := func(r *testReporter) mgmtStatusUpdate { return r.updates[len(r.updates)-1] }
+
+	t.Run("a failed last receive degrades the input", func(t *testing.T) {
+		r := &testReporter{}
+		h := newSQSHealth(r, logp.NewNopLogger())
+		h.UpdateStatus(status.Running, "Input is running")
+		h.UpdateStatus(status.Degraded, "SQS error")
+		h.Ended()
+		if got := last(r); got.status != status.Degraded || !strings.Contains(got.msg, "cannot reach SQS") {
+			t.Fatalf("want Degraded for the receive, got %+v", got)
+		}
+	})
+
+	t.Run("a receive failure followed by a successful receive does not", func(t *testing.T) {
+		r := &testReporter{}
+		h := newSQSHealth(r, logp.NewNopLogger())
+		h.UpdateStatus(status.Running, "Input is running")
+		h.UpdateStatus(status.Degraded, "SQS error")
+		h.UpdateStatus(status.Running, "Input is running")
+		h.Ended()
+		if got := last(r); got.status != status.Running {
+			t.Fatalf("want Running, got %+v", got)
+		}
+	})
+
+	t.Run("a processing failure not followed by a success degrades the input", func(t *testing.T) {
+		r := &testReporter{}
+		h := newSQSHealth(r, logp.NewNopLogger())
+		h.UpdateStatus(status.Running, "Input is running")
+		h.SetProcessingError(errors.New("access denied"))
+		h.Ended()
+		got := last(r)
+		if got.status != status.Degraded || !strings.Contains(got.msg, "(1 consecutive failures): access denied") {
+			t.Fatalf("want Degraded for the processing failure, got %+v", got)
+		}
+	})
+
+	t.Run("a processing failure followed by a success does not", func(t *testing.T) {
+		r := &testReporter{}
+		h := newSQSHealth(r, logp.NewNopLogger())
+		h.UpdateStatus(status.Running, "Input is running")
+		h.SetProcessingError(errors.New("access denied"))
+		h.ClearDisposition()
+		h.Ended()
+		if got := last(r); got.status != status.Running {
+			t.Fatalf("want Running, got %+v", got)
+		}
+	})
+
+	t.Run("it changes nothing after the input stopped", func(t *testing.T) {
+		r := &testReporter{}
+		h := newSQSHealth(r, logp.NewNopLogger())
+		h.UpdateStatus(status.Degraded, "SQS error")
+		h.UpdateStatus(status.Stopped, "Done")
+		n := len(r.updates)
+		h.Ended()
+		if len(r.updates) != n {
+			t.Fatalf("want no updates after Stopped, got %+v", r.updates[n:])
+		}
+	})
 }
 
 // testReporter records all status updates without dedup.
