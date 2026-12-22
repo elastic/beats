@@ -196,3 +196,61 @@ func TestPublishContextClosed(t *testing.T) {
 	_, err := p.PublishContext(t.Context(), 1)
 	assert.ErrorIs(t, err, queue.ErrClosed, "PublishContext on a closed queue must return ErrClosed")
 }
+
+// TestPublishContextAccepted checks that accepted runs once for an entry the
+// queue takes, before a consumer can see the entry, and never for a publish
+// that is cancelled while it waits for room.
+func TestPublishContextAccepted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pool := NewPool[int](Settings{Events: 1}, nil)
+		q := pool.Connect()
+		defer q.Close(true)
+		p, ok := q.Producer(queue.ProducerConfig{ACK: func(int) {}}).(queue.AcceptingProducer[int])
+		require.True(t, ok, "a slabqueue producer must be a queue.AcceptingProducer")
+
+		var accepted []int
+		onAccepted := func(e int) {
+			// The entry is not on the FIFO yet, so a consumer cannot see it.
+			q.mu.Lock()
+			count := q.count
+			q.mu.Unlock()
+			assert.Equal(t, 0, count, "accepted must run before the entry is queued")
+			accepted = append(accepted, e)
+		}
+		_, err := p.PublishContextAccepted(t.Context(), 1, onAccepted)
+		require.NoError(t, err, "the first publish must fill the queue")
+		assert.Equal(t, []int{1}, accepted, "accepted must run for the entry the queue took")
+
+		ctx, cancel := context.WithCancel(t.Context())
+		res := make(chan error, 1)
+		go func() {
+			_, err := p.PublishContextAccepted(ctx, 2, onAccepted)
+			res <- err
+		}()
+		synctest.Wait()
+		cancel()
+		assert.ErrorIs(t, <-res, context.Canceled, "a publish cancelled while waiting for room must return the ctx error")
+		assert.Equal(t, []int{1}, accepted, "accepted must not run for a cancelled publish")
+
+		b, err := q.Get(0)
+		require.NoError(t, err, "Get must return the first entry")
+		assert.Equal(t, 1, b.Count(), "only the accepted entry must be queued")
+		assert.Equal(t, 1, b.Entry(0), "the queued entry must be the accepted one")
+		b.Done()
+	})
+}
+
+// TestPublishContextAcceptedClosed checks that a closed producer refuses the
+// entry without calling accepted.
+func TestPublishContextAcceptedClosed(t *testing.T) {
+	pool := NewPool[int](Settings{Events: 1}, nil)
+	q := pool.Connect()
+	defer q.Close(true)
+	p, ok := q.Producer(queue.ProducerConfig{}).(queue.AcceptingProducer[int])
+	require.True(t, ok, "a slabqueue producer must be a queue.AcceptingProducer")
+	p.Close()
+	called := false
+	_, err := p.PublishContextAccepted(t.Context(), 1, func(int) { called = true })
+	assert.ErrorIs(t, err, queue.ErrClosed, "a closed producer must refuse the entry")
+	assert.False(t, called, "accepted must not run for a refused entry")
+}

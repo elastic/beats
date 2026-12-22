@@ -21,6 +21,7 @@ package pipeline
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -552,41 +553,68 @@ func TestNewForReceiverConnects(t *testing.T) {
 }
 
 // TestReceiverClientPublishContextCancel checks that a Beat receiver client can
-// cancel a publish blocked on a full queue. The receiver pipeline wraps its
-// producers in trackedProducer, which must forward PublishContext.
+// cancel a publish blocked on a full queue, with an event listener or without.
+// The receiver pipeline wraps its producers in trackedProducer, which must
+// forward PublishContext, and PublishContextAccepted for a client with a
+// listener. The listener must never count the cancelled event.
 func TestReceiverClientPublishContextCancel(t *testing.T) {
 	const events = 32 // the smallest queue.mem.events allowed
-	var queueCfg conf.Namespace
-	err := conf.MustNewConfigFrom(map[string]any{
-		"mem": map[string]any{"events": events, "flush.min_events": 1},
-	}).Unpack(&queueCfg)
-	require.NoError(t, err, "the queue config must unpack")
-	p, err := NewForReceiver(beatInfoNoDrain(t), monitorsForTest(), queueCfg, Settings{})
-	require.NoError(t, err, "NewForReceiver must succeed")
-	bc, err := p.ConnectWith(beat.ClientConfig{})
-	require.NoError(t, err, "ConnectWith must succeed")
-	defer bc.Close()
-	// Runs first: force-closes the queue, so a publish that ignored its ctx
-	// cannot block bc.Close.
-	defer func() { _ = p.Disconnect(cancelledContext()) }()
+	for _, withListener := range []bool{false, true} {
+		t.Run(fmt.Sprintf("event listener %v", withListener), func(t *testing.T) {
+			var queueCfg conf.Namespace
+			err := conf.MustNewConfigFrom(map[string]any{
+				"mem": map[string]any{"events": events, "flush.min_events": 1},
+			}).Unpack(&queueCfg)
+			require.NoError(t, err, "the queue config must unpack")
+			p, err := NewForReceiver(beatInfoNoDrain(t), monitorsForTest(), queueCfg, Settings{})
+			require.NoError(t, err, "NewForReceiver must succeed")
+			var added atomic.Int64
+			cfg := beat.ClientConfig{}
+			if withListener {
+				cfg.EventListener = countingAddListener{added: &added}
+			}
+			bc, err := p.ConnectWith(cfg)
+			require.NoError(t, err, "ConnectWith must succeed")
+			defer bc.Close()
+			// Runs first: force-closes the queue, so a publish that ignored its ctx
+			// cannot block bc.Close.
+			defer func() { _ = p.Disconnect(cancelledContext()) }()
 
-	cp, ok := bc.(beat.ContextPublisher)
-	require.True(t, ok, "the receiver client must implement beat.ContextPublisher")
-	for i := range events {
-		require.NoError(t, cp.PublishContext(t.Context(), beat.Event{}), "publish %d must fit in the queue", i)
-	}
+			cp, ok := bc.(beat.ContextPublisher)
+			require.True(t, ok, "the receiver client must implement beat.ContextPublisher")
+			for i := range events {
+				require.NoError(t, cp.PublishContext(t.Context(), beat.Event{}), "publish %d must fit in the queue", i)
+			}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
-	defer cancel()
-	errc := make(chan error, 1)
-	go func() { errc <- cp.PublishContext(ctx, beat.Event{}) }()
-	select {
-	case err := <-errc:
-		assert.ErrorIs(t, err, context.DeadlineExceeded, "a publish on a full receiver queue must stop at its ctx deadline")
-	case <-time.After(10 * time.Second):
-		t.Fatal("PublishContext on a full receiver queue ignored its ctx deadline")
+			ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+			defer cancel()
+			errc := make(chan error, 1)
+			go func() { errc <- cp.PublishContext(ctx, beat.Event{}) }()
+			select {
+			case err := <-errc:
+				assert.ErrorIs(t, err, context.DeadlineExceeded, "a publish on a full receiver queue must stop at its ctx deadline")
+			case <-time.After(10 * time.Second):
+				t.Fatal("PublishContext on a full receiver queue ignored its ctx deadline")
+			}
+			if withListener {
+				assert.EqualValues(t, events, added.Load(), "the listener must be told of the queued events only")
+			}
+		})
 	}
 }
+
+// countingAddListener counts the events it is told were published.
+type countingAddListener struct {
+	added *atomic.Int64
+}
+
+func (l countingAddListener) AddEvent(_ beat.Event, published bool) {
+	if published {
+		l.added.Add(1)
+	}
+}
+func (countingAddListener) ACKEvents(int) {}
+func (countingAddListener) ClientClosed() {}
 
 // TestClientPublishContextReceiverClosed checks that a Beat receiver's client,
 // whose trackedProducer wraps a slabqueue producer, reports beat.ErrClientClosed

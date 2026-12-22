@@ -152,6 +152,24 @@ type Producer[T any] interface {
 	ACKWaitChan() <-chan struct{}
 }
 
+// AcceptingProducer is a Producer that can tell its caller that an entry will
+// be added before the entry can be consumed or acknowledged. The pipeline
+// client uses it to report an event to its EventListener only once the queue
+// takes it, so a publish that waits for room can be cancelled without leaving
+// the listener waiting for an ACK that never comes.
+type AcceptingProducer[T any] interface {
+	Producer[T]
+
+	// PublishContextAccepted is PublishContext, but calls accepted with the
+	// entry once the queue has room for it and before the entry can be
+	// consumed, so before its ACK. accepted is not called when
+	// PublishContextAccepted returns ctx.Err() or ErrRejected. It may be called
+	// and the entry still not be added, with ErrClosed, if the queue closes
+	// between the two; a closing queue acknowledges nothing more. accepted
+	// must not block or call into the queue.
+	PublishContextAccepted(ctx context.Context, entry T, accepted func(T)) (EntryID, error)
+}
+
 // Batch of entries (usually publisher.Event) to be returned to Consumers.
 // The `Done` method will tell the queue that the batch has been consumed and
 // its entries can be acknowledged and discarded.

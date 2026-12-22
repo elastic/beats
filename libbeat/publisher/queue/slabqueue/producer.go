@@ -53,7 +53,7 @@ type producer[T any] struct {
 	ackOnce   sync.Once
 }
 
-var _ queue.Producer[int] = (*producer[int])(nil)
+var _ queue.AcceptingProducer[int] = (*producer[int])(nil)
 
 // Publish adds an entry, blocking until both this queue is under its per-queue
 // cap and the shared pool has a free slot, or the queue/pool is closed.
@@ -69,6 +69,14 @@ func (p *producer[T]) Publish(entry T) (queue.EntryID, bool) {
 // PublishContext is Publish, but stops waiting when ctx is done and returns
 // ctx.Err(); the event is then not enqueued. See queue.Producer.
 func (p *producer[T]) PublishContext(ctx context.Context, entry T) (queue.EntryID, error) {
+	return p.PublishContextAccepted(ctx, entry, nil)
+}
+
+// PublishContextAccepted is PublishContext, calling accepted, if not nil,
+// once the entry has its room in the queue and a pool slot, and before it is
+// linked onto the FIFO, so before a consumer can see it. See
+// queue.AcceptingProducer.
+func (p *producer[T]) PublishContextAccepted(ctx context.Context, entry T, accepted func(T)) (queue.EntryID, error) {
 	if p.closed.Load() {
 		return 0, queue.ErrClosed
 	}
@@ -86,6 +94,9 @@ func (p *producer[T]) PublishContext(ctx context.Context, entry T) (queue.EntryI
 		p.queue.releaseLive(1)
 		p.unpublish()
 		return 0, err
+	}
+	if accepted != nil {
+		accepted(entry)
 	}
 	id, ok := p.fill(entry, slotIdx)
 	if !ok {
