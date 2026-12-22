@@ -8,9 +8,7 @@
 //
 // The receiver runs its jobs concurrently: each job runs again as soon as its
 // last run ended, with one jobruntime.OTelPipeline per run over the
-// receiver's next consumer, and the job's destination in the client metadata
-// of every ConsumeLogs call. The routing middleware sends each exporter
-// request to the destination in its client metadata.
+// receiver's next consumer.
 package jobtestcol
 
 import (
@@ -21,7 +19,6 @@ import (
 	"sync"
 	"time"
 
-	"go.opentelemetry.io/collector/client"
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/consumer"
 	"go.opentelemetry.io/collector/receiver"
@@ -33,14 +30,6 @@ import (
 	fbjobruntime "github.com/elastic/beats/v7/x-pack/filebeat/jobruntime"
 	"github.com/elastic/beats/v7/x-pack/libbeat/jobruntime"
 	"github.com/elastic/beats/v7/x-pack/libbeat/schedule"
-)
-
-// The client metadata keys of a job's destination. The routing middleware
-// routes on them, and an exporter batching jobs' events together must
-// partition its batches on them.
-const (
-	MetadataKeyDestinationEndpoint = "destination-endpoint"
-	MetadataKeyDestinationAPIKey   = "destination-api-key"
 )
 
 // ReceiverType is the receiver's type in a collector configuration.
@@ -62,17 +51,8 @@ type JobConfig struct {
 	// Budget and ShutdownTimeout bound every run, as in jobruntime.Job.
 	Budget          time.Duration `mapstructure:"budget"`
 	ShutdownTimeout time.Duration `mapstructure:"shutdown_timeout"`
-	// Destination is where the job's events go: it is put in the client
-	// metadata of the job's ConsumeLogs calls.
-	Destination Destination `mapstructure:"destination"`
 	// Input is the input's stream configuration, its type included.
 	Input map[string]any `mapstructure:"input"`
-}
-
-// Destination is the Elasticsearch a job's events go to.
-type Destination struct {
-	Endpoint string `mapstructure:"endpoint"`
-	APIKey   string `mapstructure:"api_key"`
 }
 
 // Validate implements component.ConfigValidator.
@@ -210,12 +190,7 @@ func (r *jobReceiver) Start(_ context.Context, _ component.Host) error {
 // runOnce runs one job with a pipeline of its own, and disconnects the
 // pipeline after it.
 func (r *jobReceiver) runOnce(ctx context.Context, info beat.Info, jc JobConfig, typ string, input jobruntime.Input) Run {
-	dest := jc.Destination
-	p, err := jobruntime.NewOTelPipeline(jobruntime.OTelSettings{
-		Info:     info,
-		Consumer: r.next,
-		Decorate: func(ctx context.Context) context.Context { return withDestination(ctx, dest) },
-	})
+	p, err := jobruntime.NewOTelPipeline(jobruntime.OTelSettings{Info: info, Consumer: r.next})
 	if err != nil {
 		return Run{Report: jobruntime.Report{Err: err}}
 	}
@@ -252,18 +227,4 @@ func (r *jobReceiver) Shutdown(ctx context.Context) error {
 	case <-ctx.Done():
 		return fmt.Errorf("job runs did not stop: %w", ctx.Err())
 	}
-}
-
-// withDestination replaces the client metadata of ctx with the destination.
-func withDestination(ctx context.Context, d Destination) context.Context {
-	if d.Endpoint == "" {
-		return ctx
-	}
-	md := map[string][]string{MetadataKeyDestinationEndpoint: {d.Endpoint}}
-	if d.APIKey != "" {
-		md[MetadataKeyDestinationAPIKey] = []string{d.APIKey}
-	}
-	info := client.FromContext(ctx)
-	info.Metadata = client.NewMetadata(md)
-	return client.NewContext(ctx, info)
 }

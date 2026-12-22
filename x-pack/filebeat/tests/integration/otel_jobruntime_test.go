@@ -7,10 +7,17 @@
 package integration
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,30 +46,28 @@ import (
 
 // TestFilebeatJobsInOTelCollector runs the aws-s3 input as job runtime jobs
 // inside an OpenTelemetry collector: a receiver hosts the jobs over its next
-// consumer, and the collector's Elasticsearch exporter, batching jobs' events
-// together, sends each job's events to the destination in its client
-// metadata through a routing middleware. The sources are SQS queues of the
-// AWS Emulator; the destination is the test's Elasticsearch.
+// consumer, and the collector's Elasticsearch exporter, batching the jobs'
+// events together, sends them to the test's Elasticsearch through a proxy
+// that can slow it down. The sources are SQS queues of the AWS Emulator.
 //
-// It checks what a collector hosting jobs relies on: the events reach the
-// destination exactly once with Filebeat's processing, each job's requests
-// carry its own destination through the exporter's batching, and stopping the
+// It checks that the job runtime works with a real exporter: the events reach
+// Elasticsearch exactly once with Filebeat's processing, a job's events are
+// acknowledged only once Elasticsearch accepted them, and stopping the
 // collector during a job loses nothing.
 func TestFilebeatJobsInOTelCollector(t *testing.T) {
 	emulator := awsemulator.NewForTest(t)
 	enableAWSS3V2(t)
 	esURL := integration.GetESURL(t, "http")
-	destination := fmt.Sprintf("%s://%s", esURL.Scheme, esURL.Host)
 	admin := integration.GetESAdminClient(t, "http")
 	suffix := strings.ToLower(strings.ReplaceAll(t.Name(), "/", "-"))[:20] + fmt.Sprint(time.Now().UnixNano())
 
-	t.Run("jobs run at once deliver every line once to their own destination", func(t *testing.T) {
+	t.Run("jobs run at once deliver every line once", func(t *testing.T) {
 		jobs := []*collectorJob{
-			newCollectorJob(t, emulator, admin, destination, "a"+suffix, 6),
-			newCollectorJob(t, emulator, admin, destination, "b"+suffix, 6),
+			newCollectorJob(t, emulator, "a"+suffix, 6),
+			newCollectorJob(t, emulator, "b"+suffix, 6),
 		}
-		routes, runs := &jobtestcol.Routes{}, &jobtestcol.Runs{}
-		col := startJobCollector(t, jobs, routes, runs, 2*time.Second, "5m")
+		runs := &jobtestcol.Runs{}
+		col := startJobCollector(t, jobs, newSlowES(t, esURL), runs, 2*time.Second, "5m")
 
 		for _, j := range jobs {
 			require.Eventually(t, func() bool {
@@ -96,27 +101,17 @@ func TestFilebeatJobsInOTelCollector(t *testing.T) {
 			}
 			assert.True(t, exhausted, "job %s drained its queue", j.id)
 		}
-
-		routed := routes.All()
-		require.NotEmpty(t, routed, "requests went through the routing middleware")
-		keys := map[string]bool{}
-		for _, r := range routed {
-			assert.Equal(t, destination, r.Endpoint, "every request goes to its job's destination")
-			assert.True(t, strings.HasSuffix(r.Path, "/_bulk"), "the exporter's bulk path is kept: %s", r.Path)
-			keys[r.APIKey] = true
-		}
-		assert.Equal(t, map[string]bool{jobs[0].apiKey: true, jobs[1].apiKey: true}, keys, "each job's requests carry its own API key")
 	})
 
 	t.Run("a collector stopped during a job drains it", func(t *testing.T) {
-		j := newCollectorJob(t, emulator, admin, destination, "c"+suffix, 30)
-		// A slow destination, so that the collector stops while the job
+		j := newCollectorJob(t, emulator, "c"+suffix, 30)
+		// A slow Elasticsearch, so that the collector stops while the job
 		// waits for a bulk request.
 		const delay = 3 * time.Second
-		routes, runs := &jobtestcol.Routes{}, &jobtestcol.Runs{}
-		routes.Delay(delay)
-		col := startJobCollector(t, []*collectorJob{j}, routes, runs, time.Minute, "5s")
-		require.Eventually(t, func() bool { return routes.Delayed() > 0 }, time.Minute, 10*time.Millisecond, "the job did not send anything")
+		es, runs := newSlowES(t, esURL), &jobtestcol.Runs{}
+		es.delay.Store(int64(delay))
+		col := startJobCollector(t, []*collectorJob{j}, es, runs, time.Minute, "5s")
+		require.Eventually(t, func() bool { return es.delayed.Load() > 0 }, time.Minute, 10*time.Millisecond, "the job did not send anything")
 
 		indexed := countDocs(t, admin, j.index)
 		stopped := time.Now()
@@ -134,17 +129,17 @@ func TestFilebeatJobsInOTelCollector(t *testing.T) {
 		assert.Equal(t, rep.Published, rep.Acked, "the run's events were accepted within its shutdown timeout")
 		assert.True(t, rep.Drained, "the run drained")
 
-		deliverRest(t, emulator, admin, j)
+		deliverRest(t, emulator, esURL, admin, j)
 	})
 
-	t.Run("a collector stopped while the destination hangs loses nothing", func(t *testing.T) {
-		j := newCollectorJob(t, emulator, admin, destination, "d"+suffix, 30)
-		// The destination never answers: the run cannot drain within its
+	t.Run("a collector stopped while Elasticsearch hangs loses nothing", func(t *testing.T) {
+		j := newCollectorJob(t, emulator, "d"+suffix, 30)
+		// Elasticsearch never answers: the run cannot drain within its
 		// shutdown timeout, and the exporter's request ends at its timeout.
-		routes, runs := &jobtestcol.Routes{}, &jobtestcol.Runs{}
-		routes.Delay(time.Hour)
-		col := startJobCollector(t, []*collectorJob{j}, routes, runs, time.Minute, "5s")
-		require.Eventually(t, func() bool { return routes.Delayed() > 0 }, time.Minute, 10*time.Millisecond, "the job did not send anything")
+		es, runs := newSlowES(t, esURL), &jobtestcol.Runs{}
+		es.delay.Store(int64(time.Hour))
+		col := startJobCollector(t, []*collectorJob{j}, es, runs, time.Minute, "5s")
+		require.Eventually(t, func() bool { return es.delayed.Load() > 0 }, time.Minute, 10*time.Millisecond, "the job did not send anything")
 
 		stopped := time.Now()
 		col.Shutdown()
@@ -157,11 +152,11 @@ func TestFilebeatJobsInOTelCollector(t *testing.T) {
 		assert.Positive(t, rep.Published, "the run had published events")
 		assert.Zero(t, rep.Acked, "nothing was accepted")
 		assert.False(t, rep.Drained, "the run could not drain")
-		assert.Zero(t, countDocs(t, admin, j.index), "nothing reached the destination")
+		assert.Zero(t, countDocs(t, admin, j.index), "nothing reached Elasticsearch")
 
 		// The messages were not deleted: they come back after their
 		// visibility timeout, and the next collector delivers them.
-		deliverRest(t, emulator, admin, j)
+		deliverRest(t, emulator, esURL, admin, j)
 	})
 }
 
@@ -169,7 +164,7 @@ const (
 	// jobShutdownTimeout is every job's shutdown timeout.
 	jobShutdownTimeout = 10 * time.Second
 	// exporterTimeout is the exporter's request timeout.
-	exporterTimeout = 20 * time.Second
+	exporterTimeout = 5 * time.Second
 )
 
 // onlyRun returns the report of the one run job id had.
@@ -182,12 +177,13 @@ func onlyRun(t *testing.T, runs *jobtestcol.Runs, id string) jobruntime.Report {
 	return rep
 }
 
-// deliverRest starts a collector for job j with a destination that answers,
-// and checks that it delivers every line of j's objects that is missing. A
-// line in flight when an earlier collector stopped may arrive twice.
-func deliverRest(t *testing.T, emulator *awsemulator.Emulator, admin *elasticsearch.Client, j *collectorJob) {
+// deliverRest starts a collector for job j with an Elasticsearch that
+// answers, and checks that it delivers every line of j's objects that is
+// missing. A line in flight when an earlier collector stopped may arrive
+// twice.
+func deliverRest(t *testing.T, emulator *awsemulator.Emulator, esURL url.URL, admin *elasticsearch.Client, j *collectorJob) {
 	t.Helper()
-	startJobCollector(t, []*collectorJob{j}, &jobtestcol.Routes{}, &jobtestcol.Runs{}, 2*time.Second, "5s")
+	startJobCollector(t, []*collectorJob{j}, newSlowES(t, esURL), &jobtestcol.Runs{}, 2*time.Second, "5s")
 	require.Eventually(t, func() bool {
 		return emulator.QueueDepth(t, j.bq.QueueURL, true) == 0 && countDocs(t, admin, j.index) >= len(j.want)
 	}, 2*time.Minute, 500*time.Millisecond, "the next collector did not deliver every line")
@@ -196,28 +192,25 @@ func deliverRest(t *testing.T, emulator *awsemulator.Emulator, admin *elasticsea
 	assert.Equal(t, j.want, slices.Compact(slices.Clone(got)), "every line arrives")
 }
 
-// collectorJob is one aws-s3 SQS job, its queue of objects and its
-// destination.
+// collectorJob is one aws-s3 SQS job, its queue of objects and its data
+// stream.
 type collectorJob struct {
 	emulator *awsemulator.Emulator
 	id       string
 	bq       *awsemulator.BucketAndQueue
 	want     []string // the lines of the objects, sorted
-	apiKey   string
 	index    string
-	dest     string
 }
 
 // newCollectorJob creates a bucket and queue holding objects objects of 5
-// lines, and an API key that may write to the job's data stream.
-func newCollectorJob(t *testing.T, emulator *awsemulator.Emulator, admin *elasticsearch.Client, destination, id string, objects int) *collectorJob {
+// lines.
+func newCollectorJob(t *testing.T, emulator *awsemulator.Emulator, id string, objects int) *collectorJob {
 	t.Helper()
 	j := &collectorJob{
 		emulator: emulator,
 		id:       id,
 		bq:       emulator.NewBucketAndQueue(t, "job-"+id[:1]),
 		index:    "logs-jobtest." + id + "-default",
-		dest:     destination,
 	}
 	for i := range objects {
 		var body strings.Builder
@@ -238,25 +231,55 @@ func newCollectorJob(t *testing.T, emulator *awsemulator.Emulator, admin *elasti
 	require.Eventually(t, func() bool {
 		return emulator.QueueDepth(t, j.bq.QueueURL, false) >= objects+1 // and the s3:TestEvent
 	}, 30*time.Second, 100*time.Millisecond, "the object-created notifications did not reach the queue")
-
-	resp, err := admin.Security.CreateAPIKey(strings.NewReader(fmt.Sprintf(`{
-		"name": "jobtest-%s",
-		"role_descriptors": {"job": {"index": [{"names": [%q], "privileges": ["auto_configure", "create_doc"]}]}}
-	}`, id, j.index)))
-	require.NoError(t, err, "create the API key of job %s", id)
-	defer resp.Body.Close()
-	require.False(t, resp.IsError(), "create the API key of job %s: %s", id, resp.String())
-	var key struct {
-		Encoded string `json:"encoded"`
-	}
-	require.NoError(t, json.NewDecoder(resp.Body).Decode(&key), "decode the API key")
-	j.apiKey = key.Encoded
 	return j
 }
 
+// slowES is a proxy in front of Elasticsearch that holds every request for
+// delay, or until its client gives up, so that a test can stop a collector
+// while a bulk request is in flight.
+type slowES struct {
+	url     string
+	user    *url.Userinfo
+	delay   atomic.Int64 // a time.Duration
+	delayed atomic.Int64 // the requests held so far
+}
+
+func newSlowES(t *testing.T, esURL url.URL) *slowES {
+	t.Helper()
+	es := &slowES{user: esURL.User}
+	proxy := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: esURL.Scheme, Host: esURL.Host})
+	closed := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if d := time.Duration(es.delay.Load()); d > 0 {
+			// The request's context ends with its connection only once its
+			// body was read.
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			es.delayed.Add(1)
+			select {
+			case <-time.After(d):
+			case <-r.Context().Done():
+				return
+			case <-closed:
+				return
+			}
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(func() {
+		close(closed)
+		srv.Close()
+	})
+	es.url = srv.URL
+	return es
+}
+
 // startJobCollector starts a collector whose receiver runs jobs, and whose
-// exporter routes each request to its job's destination.
-func startJobCollector(t *testing.T, jobs []*collectorJob, routes *jobtestcol.Routes, runs *jobtestcol.Runs, budget time.Duration, visibilityTimeout string) *oteltestcol.Collector {
+// exporter sends their events to Elasticsearch through es.
+func startJobCollector(t *testing.T, jobs []*collectorJob, es *slowES, runs *jobtestcol.Runs, budget time.Duration, visibilityTimeout string) *oteltestcol.Collector {
 	t.Helper()
 	var jobConfigs []map[string]any
 	for _, j := range jobs {
@@ -264,18 +287,15 @@ func startJobCollector(t *testing.T, jobs []*collectorJob, routes *jobtestcol.Ro
 			"id":               j.id,
 			"budget":           budget.String(),
 			"shutdown_timeout": jobShutdownTimeout.String(),
-			"destination":      map[string]any{"endpoint": j.dest, "api_key": j.apiKey},
 			"input":            j.input(visibilityTimeout),
 		})
 	}
 	cfg := map[string]any{
-		"extensions": map[string]any{jobtestcol.RoutingType.String(): map[string]any{}},
 		"receivers": map[string]any{
 			jobtestcol.ReceiverType.String(): map[string]any{"jobs": jobConfigs, "idle": "500ms"},
 		},
-		"exporters": map[string]any{"elasticsearch": routedExporterConfig()},
+		"exporters": map[string]any{"elasticsearch": exporterConfig(es)},
 		"service": map[string]any{
-			"extensions": []string{jobtestcol.RoutingType.String()},
 			"pipelines": map[string]any{
 				"logs": map[string]any{
 					"receivers": []string{jobtestcol.ReceiverType.String()},
@@ -293,7 +313,6 @@ func startJobCollector(t *testing.T, jobs []*collectorJob, routes *jobtestcol.Ro
 				return awss3.Plugin(log, newMemoryStates(), nil, scheduler)
 			},
 		}, runs)),
-		oteltestcol.WithExtensions(jobtestcol.NewRoutingFactory(routes)),
 	)
 }
 
@@ -327,14 +346,16 @@ func (j *collectorJob) input(visibilityTimeout string) map[string]any {
 	}
 }
 
-// routedExporterConfig is an Elasticsearch exporter shared by jobs with
-// different destinations: a placeholder endpoint, replaced per request by the
-// routing middleware from the client metadata the exporter's batches are
-// partitioned on, and a sending queue that returns only once the destination
-// answered.
-func routedExporterConfig() map[string]any {
+// exporterConfig is an Elasticsearch exporter whose sending queue batches
+// the jobs' events together and returns only once Elasticsearch answered, so
+// that a job's events are acknowledged only once they were accepted. The
+// exporter does not retry: the job's pipeline retries what it refuses.
+func exporterConfig(es *slowES) map[string]any {
+	pass, _ := es.user.Password()
 	return map[string]any{
-		"endpoint":          "https://endpoint.invalid",
+		"endpoint":          es.url,
+		"user":              es.user.Username(),
+		"password":          pass,
 		"version_detection": map[string]any{"enabled": false},
 		"timeout":           exporterTimeout.String(),
 		"sending_queue": map[string]any{
@@ -346,19 +367,9 @@ func routedExporterConfig() map[string]any {
 				"min_size":      1000000,
 				"max_size":      4000000,
 				"flush_timeout": "1s",
-				"partition": map[string]any{
-					"metadata_keys": []string{jobtestcol.MetadataKeyDestinationEndpoint, jobtestcol.MetadataKeyDestinationAPIKey},
-				},
 			},
 		},
-		"retry": map[string]any{
-			"enabled":          true,
-			"initial_interval": "5s",
-			"max_interval":     "40s",
-			"max_retries":      3,
-			"retry_on_status":  []int{429, 502, 503, 504},
-		},
-		"middlewares": []map[string]any{{"id": jobtestcol.RoutingType.String()}},
+		"retry": map[string]any{"enabled": false},
 	}
 }
 
