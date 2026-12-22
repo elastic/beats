@@ -965,7 +965,7 @@ func TestEventsToLogsMatchesTheOutput(t *testing.T) {
 		pubEvents[i] = publisher.Event{Content: e}
 	}
 
-	want := (&otelConsumer{beatInfo: beatInfo, log: logger}).eventsToLogs(pubEvents, &beatInfo)
+	want := (&otelConsumer{beatInfo: beatInfo, log: logger}).eventsToLogs(pubEvents)
 	got := EventsToLogs(events, beatInfo, logger)
 
 	require.Equal(t, want.LogRecordCount(), got.LogRecordCount(), "one record per event")
