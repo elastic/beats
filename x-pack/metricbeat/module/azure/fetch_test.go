@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/monitor/armmonitor"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resources/armresources"
@@ -165,6 +166,39 @@ func TestFetchStatus(t *testing.T) {
 
 		assert.NoError(t, fetch(t.Context(), m, newFetchReporter()))
 	})
+}
+
+func TestFetchKeepsCachedResourcesWhenRefreshFails(t *testing.T) {
+	resources := []*armresources.GenericResourceExpanded{{
+		ID: new("res-1"), Name: new("res-1"), Location: new("westeurope"), Type: new("Microsoft.Test/things"),
+	}}
+	service := &MockService{}
+	service.On("GetResourceDefinitions", mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+		Return(resources, nil).Once()
+	service.On("GetResourceDefinitions", mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+		Return([]*armresources.GenericResourceExpanded(nil), errors.New("503 Service Unavailable")).Once()
+	service.On("GetMetricValues", "res-1", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+		Return([]armmonitor.Metric{}, "PT5M", nil).Twice()
+
+	m := fetchTestMetricSet(t, &MockService{}, "res-1")
+	m.Client.AzureMonitorService = service
+	m.Client.ResourceConfigurations.RefreshInterval = time.Hour
+
+	// First fetch: discovery succeeds and the metric values are collected.
+	require.NoError(t, fetch(t.Context(), m, newFetchReporter()), "the first fetch must succeed")
+
+	// Second fetch: the refresh interval has expired and listing the resources fails.
+	m.Client.ResourceConfigurations.lastUpdate.Time = time.Time{}
+	err := fetch(t.Context(), m, newFetchReporter())
+	assert.ErrorContains(t, err, "503 Service Unavailable", "a failed refresh must be reported")
+
+	// Third fetch: before the refresh interval expires again, with the metrics due,
+	// the cached resources and metric definitions must still be queried.
+	m.Client.MetricRegistry = NewMetricRegistry(m.Client.Log)
+	assert.NoError(t, fetch(t.Context(), m, newFetchReporter()), "a failed refresh must not drop the cached resources")
+	assert.Len(t, m.Client.Resources, 1, "the cached resources must be kept after a failed refresh")
+
+	service.AssertExpectations(t)
 }
 
 func TestNewServiceSetsTryTimeout(t *testing.T) {

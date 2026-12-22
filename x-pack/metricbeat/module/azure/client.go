@@ -84,9 +84,12 @@ func (client *Client) InitResources(ctx context.Context, fn mapResourceMetrics) 
 		return nil
 	}
 
+	// Build the new resources and metric definitions aside and replace the
+	// cached ones together only when the refresh succeeds: a failed refresh
+	// must keep the metricset collecting from the previous discovery until
+	// the next refresh.
 	var metrics []Metric
-	//reset client resources
-	client.Resources = []Resource{}
+	var resources []Resource
 	for _, resource := range client.Config.Resources {
 		// retrieve azure resources information
 		resourceList, err := client.AzureMonitorService.GetResourceDefinitions(ctx, resource.Id, resource.Group, resource.Type, resource.Query)
@@ -104,8 +107,8 @@ func (client *Client) InitResources(ctx context.Context, fn mapResourceMetrics) 
 
 		// Map resources to the client
 		for _, resource := range resourceList {
-			if !containsResource(*resource.ID, client.Resources) {
-				client.Resources = append(client.Resources, Resource{
+			if !containsResource(*resource.ID, resources) {
+				resources = append(resources, Resource{
 					Id:           *resource.ID,
 					Name:         *resource.Name,
 					Location:     *resource.Location,
@@ -137,6 +140,7 @@ func (client *Client) InitResources(ctx context.Context, fn mapResourceMetrics) 
 		client.Log.Debugf("unique metric definition count: %v", metricCount)
 	}
 
+	client.Resources = resources
 	client.ResourceConfigurations.Metrics = metrics
 
 	return nil
