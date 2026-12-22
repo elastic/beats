@@ -11,29 +11,17 @@ package jobruntime
 import (
 	"context"
 	"fmt"
-	"sync"
 
 	"github.com/elastic/beats/v7/filebeat/channel"
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/processors"
-	_ "github.com/elastic/beats/v7/libbeat/processors/include" // the processors a Beat offers
 	conf "github.com/elastic/beats/v7/pkg/config"
 	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/monitoring"
-	"github.com/elastic/beats/v7/x-pack/filebeat/processors/aws_vpcflow"
-	"github.com/elastic/beats/v7/x-pack/filebeat/processors/decode_cef"
 	"github.com/elastic/beats/v7/x-pack/libbeat/jobruntime"
 	"github.com/elastic/beats/v7/x-pack/libbeat/schedule"
 )
-
-// registerProcessors registers the processors only Filebeat offers. Like
-// Filebeat, which calls them through include.InitializeModule, they register
-// when called, not on import. Registering one again is harmless.
-var registerProcessors = sync.OnceFunc(func() {
-	aws_vpcflow.InitializeModule()
-	decode_cef.InitializeModule()
-})
 
 // PluginFactory returns the plugin of the input a job runs, with its
 // collection cycles run by scheduler, such as awss3.Plugin over the job's
@@ -56,6 +44,12 @@ type PluginFactory func(log *logp.Logger, scheduler schedule.Scheduler) v2.Plugi
 // resources, such as its cursor store, belong to the caller, which must keep
 // them open until jobruntime.Run returns: the job's acknowledgements write to
 // them.
+//
+// NewInput registers no processors. The program registers the ones its
+// configurations may use, by importing their packages, such as
+// libbeat/processors/actions, or calling their InitializeModule, such as
+// decode_cef's, so that it links only those; a configuration naming any
+// other is refused.
 func NewInput(info beat.Info, plugin PluginFactory, cfg *conf.C) (jobruntime.Input, error) {
 	if plugin == nil {
 		return nil, fmt.Errorf("a Filebeat job needs an input plugin")
@@ -63,7 +57,6 @@ func NewInput(info beat.Info, plugin PluginFactory, cfg *conf.C) (jobruntime.Inp
 	if cfg == nil {
 		return nil, fmt.Errorf("a Filebeat job needs an input configuration")
 	}
-	registerProcessors()
 	if err := check(info, plugin, cfg); err != nil {
 		return nil, err
 	}

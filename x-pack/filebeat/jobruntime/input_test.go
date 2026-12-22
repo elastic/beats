@@ -20,10 +20,12 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common/acker"
 	"github.com/elastic/beats/v7/libbeat/management/status"
+	_ "github.com/elastic/beats/v7/libbeat/processors/actions" // add_fields, as a program running jobs registers it
 	conf "github.com/elastic/beats/v7/pkg/config"
 	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/logp/logptest"
 	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/x-pack/filebeat/processors/decode_cef"
 	"github.com/elastic/beats/v7/x-pack/libbeat/jobruntime"
 	"github.com/elastic/beats/v7/x-pack/libbeat/schedule"
 )
@@ -201,16 +203,23 @@ func TestNewInput(t *testing.T) {
 		require.ErrorContains(t, err, "the processor action no_such_processor does not exist", "NewInput fails, before any run")
 	})
 
-	t.Run("Filebeat's own processors are available", func(t *testing.T) {
+	t.Run("the processors the program registers are available", func(t *testing.T) {
+		decode_cef.InitializeModule()
 		rep, records := runJob(t, testPlugin(nil), map[string]any{
 			"events": 1,
 			"processors": []any{
 				map[string]any{"decode_cef": map[string]any{"field": "message", "ignore_missing": true, "ignore_failure": true}},
-				map[string]any{"parse_aws_vpc_flow_log": map[string]any{"field": "message", "format": "version account-id interface-id", "ignore_missing": true}},
 			},
 		})
-		require.NoError(t, rep.Err, "decode_cef and parse_aws_vpc_flow_log are registered")
+		require.NoError(t, rep.Err, "decode_cef, which the program registered, runs")
 		assert.Len(t, records, 1, "the event is delivered")
+	})
+
+	t.Run("a processor the program did not register is refused", func(t *testing.T) {
+		_, err := NewInput(beat.Info{}, testPlugin(nil), conf.MustNewConfigFrom(map[string]any{
+			"processors": []any{map[string]any{"add_cloud_metadata": map[string]any{}}},
+		}))
+		require.ErrorContains(t, err, "the processor action add_cloud_metadata does not exist", "NewInput registers no processors of its own")
 	})
 
 	t.Run("NewInput needs a plugin and a configuration", func(t *testing.T) {
