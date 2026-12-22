@@ -42,9 +42,6 @@ type OTelSettings struct {
 	// accepted, such as an Elasticsearch exporter with
 	// sending_queue.wait_for_result: true: a nil return is the ACK.
 	Consumer consumer.Logs
-	// Decorate, if set, adds to the context of every ConsumeLogs call, after
-	// the Beat metadata, for example the job's destination for routing.
-	Decorate func(context.Context) context.Context
 	// MaxBatch is the most events one ConsumeLogs call carries. Zero means
 	// 1600, the Elasticsearch output's default bulk_max_size.
 	MaxBatch int
@@ -73,7 +70,6 @@ type OTelPipeline struct {
 	info      beat.Info
 	log       *logp.Logger
 	consumer  consumer.Logs
-	decorate  func(context.Context) context.Context
 	support   processing.Supporter
 	maxBatch  int
 	maxQueued int
@@ -115,7 +111,6 @@ func NewOTelPipeline(s OTelSettings) (*OTelPipeline, error) {
 		info:      s.Info,
 		log:       log,
 		consumer:  s.Consumer,
-		decorate:  s.Decorate,
 		support:   support,
 		maxBatch:  s.MaxBatch,
 		maxQueued: s.MaxQueued,
@@ -412,9 +407,6 @@ func (c *otelClient) deliver(batch []beat.Event, bo backoff.Backoff) bool {
 			return false
 		}
 		sendCtx := otelctx.NewConsumerContext(ctx, c.p.info)
-		if c.p.decorate != nil {
-			sendCtx = c.p.decorate(sendCtx)
-		}
 		// Convert for every attempt: a consumer may modify what it is given.
 		err := c.p.consumer.ConsumeLogs(sendCtx, otelconsumer.EventsToLogs(batch, c.p.info, c.p.log))
 		switch {

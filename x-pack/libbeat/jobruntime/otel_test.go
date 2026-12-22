@@ -166,12 +166,7 @@ func TestOTelPipeline(t *testing.T) {
 			gotCtx.Store(&ctx)
 			return nil
 		}}
-		type destKey struct{}
-		p := newOTelPipeline(t, rc.consumer(t), func(s *OTelSettings) {
-			s.Decorate = func(ctx context.Context) context.Context {
-				return context.WithValue(ctx, destKey{}, "tenant-a")
-			}
-		})
+		p := newOTelPipeline(t, rc.consumer(t), nil)
 
 		procs, err := processors.New(processors.PluginConfig{
 			conf.MustNewConfigFrom(map[string]any{
@@ -221,7 +216,6 @@ func TestOTelPipeline(t *testing.T) {
 
 		ctxPtr := gotCtx.Load()
 		require.NotNil(t, ctxPtr, "the consumer was called")
-		assert.Equal(t, "tenant-a", (*ctxPtr).Value(destKey{}), "Decorate adds to the consumer's context")
 		assert.Equal(t, "9.9.9", otelctx.GetBeatVersion(*ctxPtr), "the Beat metadata is on the consumer's context")
 	})
 
