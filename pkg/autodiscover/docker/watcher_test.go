@@ -22,6 +22,7 @@ package docker
 import (
 	"context"
 	"errors"
+	"net"
 	"sync"
 	"testing"
 	"time"
@@ -499,6 +500,30 @@ func TestWatcherNoError(t *testing.T) {
 	require.NoError(t, err)
 	watcher.Stop()
 	require.Len(t, obs.FilterMessageSnippet("Failed to call listContainers").All(), 1)
+}
+
+func TestNewWatcherDockerTimeout(t *testing.T) {
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err, "failed to start the unresponsive listener")
+
+	t.Cleanup(func() { listener.Close() })
+
+	originalTimeout := dockerRequestTimeout
+	dockerRequestTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { dockerRequestTimeout = originalTimeout })
+
+	result := make(chan error, 1)
+	go func() {
+		_, err := NewWatcher(logptest.NewTestingLogger(t, ""), "tcp://"+listener.Addr().String(), nil, false)
+		result <- err
+	}()
+
+	select {
+	case err := <-result:
+		assert.ErrorIs(t, err, context.DeadlineExceeded, "docker watcher creation should fail with a timeout on an unresponsive socket")
+	case <-time.After(5 * time.Second):
+		t.Fatal("docker watcher creation did not timeout on an unresponsive socket")
+	}
 }
 
 func testWatcher(t *testing.T, containers [][]container.Summary, events []any) (*watcher, chan any) {
