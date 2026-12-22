@@ -1,0 +1,6 @@
+- module: autoops_kibana
+  metricsets:
+    - kibana_stats
+  period: 10s
+  enabled: true
+  hosts: ["http://localhost:5601"]
