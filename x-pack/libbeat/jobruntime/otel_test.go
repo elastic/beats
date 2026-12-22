@@ -143,7 +143,7 @@ func TestOTelPipeline(t *testing.T) {
 		require.NoError(t, rep.Err, "the job succeeds")
 		assert.EqualValues(t, 25, rep.Published, "every event is published")
 		assert.EqualValues(t, 25, rep.Acked, "every event is acknowledged")
-		assert.True(t, rep.Drained, "the job drained")
+		assert.Equal(t, Succeeded, rep.Result, "the job succeeded, its events all acknowledged")
 		mu.Lock()
 		assert.Equal(t, 25, cursor, "the last event's cursor is written before the job returns")
 		assert.Len(t, private, 25, "every event is acknowledged once")
@@ -319,7 +319,7 @@ func TestOTelPipeline(t *testing.T) {
 				case <-time.After(5 * time.Second):
 					t.Fatal("the cancelled input is still blocked publishing")
 				}
-				assert.False(t, rep.Drained, "nothing was accepted")
+				assert.Equal(t, TimedOut, rep.Result, "the job timed out")
 				assert.Zero(t, rep.Acked, "nothing is acknowledged")
 				assert.Less(t, time.Since(start), budget+shutdownTimeout+time.Second, "the job ends within its budget and shutdown timeout")
 
