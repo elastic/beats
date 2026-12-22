@@ -40,7 +40,7 @@ import (
 func TestV2InputSQSJobsOnEmulator(t *testing.T) {
 	log := logptest.NewTestingLogger(t, "")
 	emulator := emulatorForTest(t)
-	bq := emulator.newBucketAndQueue(t, "v2-job")
+	bq := emulator.NewBucketAndQueue(t, "v2-job")
 
 	const objects, linesPerObject = 6, 5
 	var want []string

@@ -39,7 +39,9 @@ import (
 	"go.opentelemetry.io/collector/confmap"
 	"go.opentelemetry.io/collector/confmap/provider/fileprovider"
 	"go.opentelemetry.io/collector/exporter/debugexporter"
+	"go.opentelemetry.io/collector/extension"
 	"go.opentelemetry.io/collector/otelcol"
+	"go.opentelemetry.io/collector/receiver"
 	"go.opentelemetry.io/collector/service/telemetry/otelconftelemetry"
 	"go.yaml.in/yaml/v3"
 )
@@ -56,8 +58,12 @@ type Collector struct {
 // The collector's own telemetry metrics are disabled (see metricsOffConfig) so
 // multiple collectors can run in parallel, e.g. under script/stresstest.sh,
 // without colliding on the fixed Prometheus port.
-func New(tb testing.TB, configYAML string) *Collector {
+func New(tb testing.TB, configYAML string, opts ...Option) *Collector {
 	tb.Helper()
+	var extra factories
+	for _, opt := range opts {
+		opt(&extra)
+	}
 
 	configDir := tb.TempDir()
 	configFile := filepath.Join(configDir, "otel.yaml")
@@ -81,6 +87,7 @@ func New(tb testing.TB, configYAML string) *Collector {
 	core := zapcore.NewTee(zapCore, observed)
 
 	settings := newCollectorSettings([]string{"file:" + configFile, "file:" + metricsOffFile}, core)
+	settings.Factories = func() (otelcol.Factories, error) { return getComponent(extra) }
 	col, err := otelcol.NewCollector(settings)
 	require.NoError(tb, err)
 
@@ -222,24 +229,42 @@ func (c *Collector) SocketListeningPort(tb testing.TB) int {
 	return port
 }
 
-func getComponent() (otelcol.Factories, error) {
-	receivers, err := otelcol.MakeFactoryMap(
+// Option adds to the components of a collector New starts.
+type Option func(*factories)
+
+type factories struct {
+	receivers  []receiver.Factory
+	extensions []extension.Factory
+}
+
+// WithReceivers adds receiver factories, such as a test's own receiver.
+func WithReceivers(f ...receiver.Factory) Option {
+	return func(fs *factories) { fs.receivers = append(fs.receivers, f...) }
+}
+
+// WithExtensions adds extension factories.
+func WithExtensions(f ...extension.Factory) Option {
+	return func(fs *factories) { fs.extensions = append(fs.extensions, f...) }
+}
+
+func getComponent(extra factories) (otelcol.Factories, error) {
+	receivers, err := otelcol.MakeFactoryMap(append([]receiver.Factory{
 		abreceiver.NewFactory(),
 		fbreceiver.NewFactory(),
 		hbreceiver.NewFactory(),
 		mbreceiver.NewFactory(),
 		osqreceiver.NewFactory(),
 		pbreceiver.NewFactory(),
-	)
+	}, extra.receivers...)...)
 	if err != nil {
-		return otelcol.Factories{}, nil //nolint:nilerr //ignoring this error
+		return otelcol.Factories{}, err
 	}
 
-	extensions, err := otelcol.MakeFactoryMap(
+	extensions, err := otelcol.MakeFactoryMap(append([]extension.Factory{
 		beatsauthextension.NewFactory(),
 		elasticsearchauth.NewFactory(),
 		elasticsearchstorage.NewFactory(),
-	)
+	}, extra.extensions...)...)
 	if err != nil {
 		return otelcol.Factories{}, nil //nolint:nilerr //ignoring this error
 	}
@@ -279,7 +304,7 @@ func newCollectorSettings(uris []string, core zapcore.Core) otelcol.CollectorSet
 			Description: "Test OTel Collector",
 			Version:     version.GetDefaultVersion(),
 		},
-		Factories: getComponent,
+		Factories: func() (otelcol.Factories, error) { return getComponent(factories{}) },
 		LoggingOptions: []zap.Option{
 			zap.WrapCore(func(c zapcore.Core) zapcore.Core {
 				return core

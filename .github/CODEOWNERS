@@ -210,6 +210,7 @@ changelog/fragments/
 /x-pack/filebeat/module/zscaler @elastic/security-service-integrations
 /x-pack/filebeat/modules.d/zoom.yml.disabled @elastic/security-service-integrations
 /x-pack/filebeat/processors/decode_cef/ @elastic/security-service-integrations
+/x-pack/filebeat/tests/integration/otel_jobruntime_test.go @elastic/ingest-managed-jobs
 /x-pack/heartbeat/ @elastic/obs-signals-logs-team
 /x-pack/heartbeat/hbreceiver/ @elastic/elastic-agent-data-plane
 /x-pack/libbeat/common/identityfederation/ @elastic/cloud-services

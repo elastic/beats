@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -19,8 +18,6 @@ import (
 
 	awssdk "github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/aws/aws-sdk-go-v2/service/sqs"
-	sqstypes "github.com/aws/aws-sdk-go-v2/service/sqs/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/consumer"
@@ -62,7 +59,7 @@ func TestV2InputSQSJobsThroughOTelOnEmulator(t *testing.T) {
 		assert.Equal(t, second.Published, second.Acked, "the second job's events are all accepted")
 
 		assert.Equal(t, want, sink.messages(), "every line of every object, once, across the two jobs")
-		assert.Zero(t, queueDepth(t, emulator, bq.QueueURL), "every message, the s3:TestEvent included, was deleted")
+		assert.Zero(t, emulator.QueueDepth(t, bq.QueueURL, true), "every message, the s3:TestEvent included, was deleted")
 
 		for _, r := range sink.received() {
 			assert.Equal(t, "aws-s3", dig(r.body, "input", "type"), "input.type comes from the input's type")
@@ -100,7 +97,7 @@ func TestV2InputSQSJobsThroughOTelOnEmulator(t *testing.T) {
 		// are visible again, the next job, with the destination back,
 		// delivers every line.
 		require.Eventually(t, func() bool {
-			return visibleMessages(t, emulator, bq.QueueURL) == otelJobObjects
+			return emulator.QueueDepth(t, bq.QueueURL, false) == otelJobObjects
 		}, visibilityTimeout+30*time.Second, 100*time.Millisecond, "the failed job's messages did not come back to the queue")
 		up := &otelSink{}
 		recovered, err := runOTelJob(t, up, job, time.Minute)
@@ -108,7 +105,7 @@ func TestV2InputSQSJobsThroughOTelOnEmulator(t *testing.T) {
 		require.NoError(t, recovered.Err, "the job succeeds once the destination is back")
 		assert.Equal(t, schedule.Exhausted, recovered.Outcome, "the job drained the queue")
 		assert.Equal(t, want, up.messages(), "every line of every object, once")
-		assert.Zero(t, queueDepth(t, emulator, bq.QueueURL), "every message was deleted")
+		assert.Zero(t, emulator.QueueDepth(t, bq.QueueURL, true), "every message was deleted")
 	})
 
 	t.Run("events the destination refuses for good are not sent again", func(t *testing.T) {
@@ -125,7 +122,7 @@ func TestV2InputSQSJobsThroughOTelOnEmulator(t *testing.T) {
 		assert.Equal(t, schedule.Exhausted, rep.Outcome, "the job drained the queue")
 		assert.Equal(t, rep.Published, rep.Acked, "refused events are acknowledged")
 		assert.Equal(t, rep.Published, dropped, "every event was dropped")
-		assert.Zero(t, queueDepth(t, emulator, bq.QueueURL), "the messages were deleted, so they are not sent again")
+		assert.Zero(t, emulator.QueueDepth(t, bq.QueueURL, true), "the messages were deleted, so they are not sent again")
 	})
 }
 
@@ -139,7 +136,7 @@ const (
 // lines, sorted.
 func newOTelJobQueue(t *testing.T, emulator *awsEmulator, name string) (*emulatorBucketAndQueue, []string) {
 	t.Helper()
-	bq := emulator.newBucketAndQueue(t, name)
+	bq := emulator.NewBucketAndQueue(t, name)
 	var want []string
 	for i := range otelJobObjects {
 		var body strings.Builder
@@ -159,44 +156,9 @@ func newOTelJobQueue(t *testing.T, emulator *awsEmulator, name string) (*emulato
 	slices.Sort(want)
 	// Every object's notification, plus the s3:TestEvent.
 	require.Eventually(t, func() bool {
-		return queueDepth(t, emulator, bq.QueueURL) >= otelJobObjects+1
+		return emulator.QueueDepth(t, bq.QueueURL, true) >= otelJobObjects+1
 	}, 30*time.Second, 100*time.Millisecond, "the object-created notifications did not reach the queue")
 	return bq, want
-}
-
-// queueDepth is the number of messages in the queue, in flight or not.
-func queueDepth(t *testing.T, emulator *awsEmulator, queueURL string) int {
-	t.Helper()
-	attrs := []sqstypes.QueueAttributeName{
-		sqstypes.QueueAttributeNameApproximateNumberOfMessages,
-		sqstypes.QueueAttributeNameApproximateNumberOfMessagesNotVisible,
-	}
-	out, err := emulator.SQS.GetQueueAttributes(t.Context(), &sqs.GetQueueAttributesInput{
-		QueueUrl:       &queueURL,
-		AttributeNames: attrs,
-	})
-	require.NoError(t, err, "get the attributes of %s", queueURL)
-	var n int
-	for _, attr := range attrs {
-		v, err := strconv.Atoi(out.Attributes[string(attr)])
-		require.NoError(t, err, "attribute %s", attr)
-		n += v
-	}
-	return n
-}
-
-// visibleMessages is the number of messages in the queue that a receive can
-// get now.
-func visibleMessages(t *testing.T, emulator *awsEmulator, queueURL string) int {
-	t.Helper()
-	out, err := emulator.SQS.GetQueueAttributes(t.Context(), &sqs.GetQueueAttributesInput{
-		QueueUrl:       &queueURL,
-		AttributeNames: []sqstypes.QueueAttributeName{sqstypes.QueueAttributeNameApproximateNumberOfMessages},
-	})
-	require.NoError(t, err, "get the attributes of %s", queueURL)
-	n, err := strconv.Atoi(out.Attributes[string(sqstypes.QueueAttributeNameApproximateNumberOfMessages)])
-	require.NoError(t, err, "parse the number of messages")
-	return n
 }
 
 // otelJobInput is the job input for an aws-s3 SQS stream as Fleet compiles
