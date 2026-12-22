@@ -173,9 +173,9 @@ func TestRunWithLibbeatPipeline(t *testing.T) {
 			return input(ctx, env)
 		})
 
-		// A libbeat pipeline client with an EventListener cannot release a
-		// Publish blocked on a full queue, so the input is abandoned
-		// still blocked.
+		// On a Beat's own pipeline (memqueue) a client with an EventListener
+		// cannot release a Publish blocked on a full queue, so the input is
+		// abandoned still blocked.
 		require.ErrorContains(t, rep.Err, "the input did not stop")
 		assert.Equal(t, TimedOut, rep.Result)
 		assert.Less(t, time.Since(start), budget+shutdownTimeout+time.Second)

@@ -85,16 +85,15 @@ func (c *recordingConsumer) batchSizes() []int {
 	return append([]int(nil), c.batches...)
 }
 
-// newOTelPipeline returns an OTelPipeline that retries fast, disconnected when
-// the test ends.
+// smallestQueue is the smallest queue.mem.events a Beat allows.
+const smallestQueue = 32
+
+// newOTelPipeline returns an OTelPipeline, disconnected when the test ends.
 func newOTelPipeline(t *testing.T, next consumer.Logs, edit func(*OTelSettings)) *OTelPipeline {
 	t.Helper()
 	s := OTelSettings{
-		Info:      beat.Info{Beat: "testbeat", Version: "9.9.9", Logger: testLogger(t)},
-		Consumer:  next,
-		MaxBatch:  10,
-		RetryInit: time.Millisecond,
-		RetryMax:  5 * time.Millisecond,
+		Info:     beat.Info{Beat: "testbeat", Version: "9.9.9", Logger: testLogger(t)},
+		Consumer: next,
 	}
 	if edit != nil {
 		edit(&s)
@@ -149,15 +148,11 @@ func TestOTelPipeline(t *testing.T) {
 		assert.Len(t, private, 25, "every event is acknowledged once")
 		mu.Unlock()
 
-		received := rc.received()
-		require.Len(t, received, 25, "the consumer receives every event")
-		for i, body := range received {
-			assert.EqualValues(t, i, body["i"], "events are sent in the order they were published")
-		}
-		for _, n := range rc.batchSizes() {
-			assert.LessOrEqual(t, n, 10, "a batch carries at most MaxBatch events")
-		}
-		require.NoError(t, p.Disconnect(t.Context()), "nothing was abandoned")
+		// Batches may be sent concurrently, so they may arrive in any
+		// order; they are acknowledged in order, so the cursor is the last
+		// event's.
+		assertEachOnce(t, rc.received(), 25)
+		require.NoError(t, p.Disconnect(t.Context()), "the pipeline disconnects")
 	})
 
 	t.Run("events carry the client's processing and the Beat's builtin fields", func(t *testing.T) {
@@ -241,8 +236,9 @@ func TestOTelPipeline(t *testing.T) {
 	})
 
 	t.Run("a batch that fails with a retryable error is sent again", func(t *testing.T) {
+		// The receivers' back-off starts at 1s, so fail once.
 		rc := &recordingConsumer{answer: func(_ context.Context, call int) error {
-			if call <= 3 {
+			if call == 1 {
 				return errors.New("connection refused")
 			}
 			return nil
@@ -256,12 +252,8 @@ func TestOTelPipeline(t *testing.T) {
 
 		require.NoError(t, rep.Err, "the job succeeds once the batch is accepted")
 		assert.EqualValues(t, 5, rep.Acked, "every event is acknowledged")
-		received := rc.received()
-		require.Len(t, received, 5, "every event is delivered once")
-		for i, body := range received {
-			assert.EqualValues(t, i, body["i"], "a retried batch keeps its place")
-		}
-		assert.GreaterOrEqual(t, rc.callCount(), 4, "three failed attempts, then the batches that succeeded")
+		assertEachOnce(t, rc.received(), 5)
+		assert.GreaterOrEqual(t, rc.callCount(), 2, "a failed attempt, then the batches that succeeded")
 		assert.Zero(t, p.PermanentlyDropped(), "nothing is dropped")
 	})
 
@@ -273,7 +265,7 @@ func TestOTelPipeline(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				rc := &recordingConsumer{answer: answer}
 				// A small queue, so the input ends up blocked publishing.
-				p := newOTelPipeline(t, rc.consumer(t), func(s *OTelSettings) { s.MaxQueued = 20 })
+				p := newOTelPipeline(t, rc.consumer(t), func(s *OTelSettings) { s.QueueEvents = smallestQueue })
 
 				var acked atomic.Int64
 				const (
@@ -305,9 +297,9 @@ func TestOTelPipeline(t *testing.T) {
 				// so it reaches no safe point: the job cancels it at the end
 				// of its shutdown timeout.
 				require.ErrorContains(t, rep.Err, "the input did not stop", "the job fails")
-				// Unlike on a libbeat pipeline, cancelling the job releases
-				// the input's publish, so the input returns without waiting
-				// for the consumer.
+				// Unlike on a Beat's own pipeline (memqueue), cancelling the
+				// job releases the input's publish, so the input returns
+				// without waiting for the consumer.
 				select {
 				case <-returned:
 				case <-time.After(5 * time.Second):
@@ -340,8 +332,8 @@ func TestOTelPipeline(t *testing.T) {
 				return ctx.Err()
 			}
 		}}
-		// The batch being sent counts in the queue until it is accepted.
-		p := newOTelPipeline(t, rc.consumer(t), func(s *OTelSettings) { s.MaxBatch, s.MaxQueued = 1, 2 })
+		// Events being sent count in the queue until they are accepted.
+		p := newOTelPipeline(t, rc.consumer(t), func(s *OTelSettings) { s.QueueEvents = smallestQueue })
 
 		var added atomic.Int64
 		client, err := p.ConnectWith(beat.ClientConfig{EventListener: &addCounter{added: &added}})
@@ -349,21 +341,23 @@ func TestOTelPipeline(t *testing.T) {
 		cp, ok := client.(beat.ContextPublisher)
 		require.True(t, ok, "clients implement beat.ContextPublisher")
 
-		require.NoError(t, cp.PublishContext(t.Context(), event(0)), "the first event is being sent")
-		require.NoError(t, cp.PublishContext(t.Context(), event(1)), "the second event fills the queue")
+		for i := range smallestQueue {
+			require.NoError(t, cp.PublishContext(t.Context(), event(i)), "event %d fits in the queue", i)
+		}
 		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 		defer cancel()
-		assert.ErrorIs(t, cp.PublishContext(ctx, event(2)), context.DeadlineExceeded, "the third event finds no room")
-		assert.EqualValues(t, 2, added.Load(), "the listener only sees queued events")
+		assert.ErrorIs(t, cp.PublishContext(ctx, event(smallestQueue)), context.DeadlineExceeded, "the next event finds no room")
+		assert.EqualValues(t, smallestQueue, added.Load(), "the listener only sees queued events")
 
 		require.NoError(t, client.Close())
-		assert.ErrorIs(t, cp.PublishContext(t.Context(), event(3)), beat.ErrClientClosed, "a closed client accepts nothing")
+		assert.ErrorIs(t, cp.PublishContext(t.Context(), event(smallestQueue+1)), beat.ErrClientClosed, "a closed client accepts nothing")
 		close(release)
 		require.NoError(t, p.Disconnect(t.Context()), "the queued events are sent")
-		assert.Len(t, rc.received(), 2, "both queued events are delivered")
+		assertEachOnce(t, rc.received(), smallestQueue)
 	})
 
-	t.Run("closed clients are forgotten", func(t *testing.T) {
+	t.Run("clients that close after publishing deliver their events", func(t *testing.T) {
+		// As aws-s3 opens a client per message.
 		rc := &recordingConsumer{}
 		p := newOTelPipeline(t, rc.consumer(t), nil)
 		for i := range 50 {
@@ -372,17 +366,23 @@ func TestOTelPipeline(t *testing.T) {
 			c.Publish(event(i))
 			require.NoError(t, c.Close())
 		}
-		assert.Eventually(t, func() bool {
-			p.mu.Lock()
-			defer p.mu.Unlock()
-			return len(p.clients) == 0
-		}, 5*time.Second, 5*time.Millisecond, "each client is dropped once it sent its events")
-		assert.Len(t, rc.received(), 50, "every event is delivered")
-
-		require.NoError(t, p.Disconnect(t.Context()))
-		_, err := p.Connect()
-		assert.Error(t, err, "a disconnected pipeline accepts no clients")
+		require.NoError(t, p.Disconnect(t.Context()), "the pipeline disconnects once the events are sent")
+		assertEachOnce(t, rc.received(), 50)
 	})
+}
+
+// assertEachOnce checks that received holds events 0 to n-1, each once.
+func assertEachOnce(t *testing.T, received []map[string]any, n int) {
+	t.Helper()
+	seen := make(map[int]int, n)
+	for _, body := range received {
+		i, _ := body["i"].(int64)
+		seen[int(i)]++
+	}
+	assert.Len(t, received, n, "the consumer receives every event once")
+	for i := range n {
+		assert.Equal(t, 1, seen[i], "event %d is received once", i)
+	}
 }
 
 // addCounter is an EventListener that counts the events added to it.

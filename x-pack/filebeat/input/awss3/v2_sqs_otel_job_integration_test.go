@@ -207,10 +207,8 @@ func runOTelJob(t *testing.T, sink *otelSink, job jobruntime.Input, budget time.
 	t.Helper()
 	log := logptest.NewTestingLogger(t, "")
 	p, err := jobruntime.NewOTelPipeline(jobruntime.OTelSettings{
-		Info:      beat.Info{Beat: "filebeat", Version: version.GetDefaultVersion(), Logger: log},
-		Consumer:  sink.consumer(t),
-		RetryInit: 10 * time.Millisecond,
-		RetryMax:  100 * time.Millisecond,
+		Info:     beat.Info{Beat: "filebeat", Version: version.GetDefaultVersion(), Logger: log},
+		Consumer: sink.consumer(t),
 	})
 	require.NoError(t, err, "build the OTel pipeline")
 	rep := jobruntime.Run(t.Context(), jobruntime.Job{
