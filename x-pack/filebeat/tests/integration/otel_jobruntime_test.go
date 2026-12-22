@@ -359,10 +359,11 @@ func exporterConfig(es *slowES) map[string]any {
 		"version_detection": map[string]any{"enabled": false},
 		"timeout":           exporterTimeout.String(),
 		"sending_queue": map[string]any{
-			"enabled":         true,
-			"wait_for_result": true,
-			"sizer":           "bytes",
-			"queue_size":      40000000,
+			"enabled":           true,
+			"wait_for_result":   true,
+			"block_on_overflow": true,
+			"sizer":             "bytes",
+			"queue_size":        40000000,
 			"batch": map[string]any{
 				"min_size":      1000000,
 				"max_size":      4000000,
