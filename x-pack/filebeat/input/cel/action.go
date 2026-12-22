@@ -5,7 +5,6 @@
 package cel
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,7 +16,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"text/template"
 	"time"
 
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -31,136 +29,35 @@ const (
 	actionTimeout          = 30 * time.Second
 	maxActionResponseBytes = 256 << 10
 
-	// requestAction is served when action_requests is enabled: the request is
-	// sent with the action instead of being declared in the input's config.
+	// requestAction is the action served when action_requests is enabled.
 	requestAction = "request"
 )
 
-// actionConfig declares a request Elastic Agent can ask the input to make on
-// demand, using the input's HTTP client, auth and state.
-type actionConfig struct {
-	Name    string              `config:"name" validate:"required"`
-	Request actionRequestConfig `config:"request"`
-}
-
-// actionRequestConfig fields are text/templates with [[ ]] delimiters. The
-// template data has .url (resource.url), .state (state, with secret_state at
-// .state.secret) and .params (the parameters sent with the action).
-type actionRequestConfig struct {
-	Method  string            `config:"method"`
-	URL     string            `config:"url" validate:"required"`
-	Headers map[string]string `config:"headers"`
-	Body    string            `config:"body"`
-}
-
-type actionTemplates struct {
-	method  string
-	url     *template.Template
-	headers map[string]*template.Template
-	body    *template.Template
-}
-
-var actionFuncs = template.FuncMap{
-	"json": func(v any) (string, error) {
-		b, err := json.Marshal(v)
-		return string(b), err
-	},
-	"pathEscape":  url.PathEscape,
-	"queryEscape": url.QueryEscape,
-}
-
-func parseActionTemplate(name, text string) (*template.Template, error) {
-	return template.New(name).Delims("[[", "]]").Option("missingkey=error").Funcs(actionFuncs).Parse(text)
-}
-
-func compileActions(cfgs []actionConfig, requests bool) (map[string]actionTemplates, error) {
-	compiled := make(map[string]actionTemplates, len(cfgs))
-	for _, c := range cfgs {
-		if _, dup := compiled[c.Name]; dup {
-			return nil, fmt.Errorf("duplicate action %q", c.Name)
-		}
-		if requests && c.Name == requestAction {
-			return nil, fmt.Errorf("action %q is reserved when action_requests is enabled", requestAction)
-		}
-		t := actionTemplates{method: strings.ToUpper(c.Request.Method)}
-		if t.method == "" {
-			t.method = http.MethodGet
-		}
-		switch t.method {
-		case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
-		default:
-			return nil, fmt.Errorf("action %q: unsupported method %q", c.Name, c.Request.Method)
-		}
-		var err error
-		if t.url, err = parseActionTemplate("url", c.Request.URL); err != nil {
-			return nil, fmt.Errorf("action %q: url: %w", c.Name, err)
-		}
-		if c.Request.Body != "" {
-			if t.body, err = parseActionTemplate("body", c.Request.Body); err != nil {
-				return nil, fmt.Errorf("action %q: body: %w", c.Name, err)
-			}
-		}
-		t.headers = make(map[string]*template.Template, len(c.Request.Headers))
-		for k, v := range c.Request.Headers {
-			if t.headers[k], err = parseActionTemplate(k, v); err != nil {
-				return nil, fmt.Errorf("action %q: header %s: %w", c.Name, k, err)
-			}
-		}
-		compiled[c.Name] = t
-	}
-	return compiled, nil
-}
-
-// actionTarget is a running cel input that declares actions.
+// actionTarget is a running cel input with action_requests enabled.
 type actionTarget struct {
-	log      *logp.Logger
-	client   *http.Client
-	base     *url.URL
-	state    map[string]any
-	headers  http.Header
-	auth     authConfig
-	actions  map[string]actionTemplates
-	requests bool
+	log     *logp.Logger
+	client  *http.Client
+	base    *url.URL
+	headers http.Header
+	auth    authConfig
 }
 
-func newActionTarget(cfg config, client *http.Client, log *logp.Logger) (*actionTarget, error) {
-	actions, err := compileActions(cfg.Actions, cfg.ActionRequests)
-	if err != nil {
-		return nil, err
-	}
-	state := maps.Clone(cfg.State)
-	if state == nil {
-		state = make(map[string]any)
-	}
-	if len(cfg.SecretState.m) > 0 {
-		state["secret"] = cfg.SecretState.m
-	}
+func newActionTarget(cfg config, client *http.Client, log *logp.Logger) *actionTarget {
 	// Redirects are returned to the caller rather than followed, so the caller
 	// can apply its own host checks to the next request.
 	noRedirects := *client
 	noRedirects.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &actionTarget{
-		log:      log,
-		client:   &noRedirects,
-		base:     cfg.Resource.URL.URL,
-		state:    state,
-		headers:  cfg.Resource.Headers,
-		auth:     cfg.Auth,
-		actions:  actions,
-		requests: cfg.ActionRequests,
-	}, nil
-}
-
-func (t *actionTarget) serves(action string) bool {
-	if action == requestAction && t.requests {
-		return true
+		log:     log,
+		client:  &noRedirects,
+		base:    cfg.Resource.URL.URL,
+		headers: cfg.Resource.Headers,
+		auth:    cfg.Auth,
 	}
-	_, ok := t.actions[action]
-	return ok
 }
 
-// serve makes the input's declared actions available to Elastic Agent until
-// remove is called.
+// serve lets Elastic Agent send requests through the input until remove is
+// called.
 func (r *actionRegistry) serve(ctx context.Context, cfg config, log *logp.Logger, env v2.Context, tp *sdktrace.TracerProvider) (remove func(), err error) {
 	// Actions can have side effects, so a failed request is never retried,
 	// and request tracing is left to the polling client.
@@ -175,12 +72,7 @@ func (r *actionRegistry) serve(ctx context.Context, cfg config, log *logp.Logger
 	if err != nil {
 		return nil, fmt.Errorf("creating action client: %w", err)
 	}
-	target, err := newActionTarget(cfg, client, log)
-	if err != nil {
-		otelMetrics.Shutdown(ctx)
-		return nil, err
-	}
-	removeTarget := r.add(env.IDWithoutName, target)
+	removeTarget := r.add(env.IDWithoutName, newActionTarget(cfg, client, log))
 	return func() {
 		removeTarget()
 		otelMetrics.Shutdown(ctx)
@@ -256,7 +148,7 @@ type actionData struct {
 	Params  map[string]any `json:"params"`
 }
 
-// Execute runs a declared action. Errors are reported in the result so that
+// Execute sends the request of an action. Errors are reported in the result so that
 // Elastic Agent records them on the action.
 func (r *actionRegistry) Execute(ctx context.Context, req map[string]any) (map[string]any, error) {
 	start := time.Now().UTC()
@@ -282,8 +174,8 @@ func (r *actionRegistry) execute(ctx context.Context, req map[string]any) (map[s
 	if err := json.Unmarshal(raw, &data); err != nil {
 		return nil, fmt.Errorf("invalid action data: %w", err)
 	}
-	if data.Action == "" {
-		return nil, errors.New("action data has no action name")
+	if data.Action != requestAction {
+		return nil, fmt.Errorf("unsupported action %q", data.Action)
 	}
 
 	// A Filebeat process runs the inputs of many units, and the manager says
@@ -299,13 +191,13 @@ func (r *actionRegistry) execute(ctx context.Context, req map[string]any) (map[s
 		streamIDs = r.inputIDs()
 	}
 
-	target, err := r.find(streamIDs, data.Action)
+	target, err := r.find(streamIDs)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, actionTimeout)
 	defer cancel()
-	return target.run(ctx, data.Action, data.Params)
+	return target.run(ctx, data.Params)
 }
 
 func (r *actionRegistry) inputIDs() []string {
@@ -314,7 +206,7 @@ func (r *actionRegistry) inputIDs() []string {
 	return slices.Collect(maps.Keys(r.targets))
 }
 
-func (r *actionRegistry) find(streamIDs []string, action string) (*actionTarget, error) {
+func (r *actionRegistry) find(streamIDs []string) (*actionTarget, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var found *actionTarget
@@ -323,71 +215,23 @@ func (r *actionRegistry) find(streamIDs []string, action string) (*actionTarget,
 		if !ok {
 			continue
 		}
-		if !t.serves(action) {
-			continue
-		}
 		if found != nil {
-			return nil, fmt.Errorf("more than one stream declares action %q", action)
+			return nil, errors.New("more than one stream has action_requests enabled")
 		}
 		found = t
 	}
 	if found == nil {
-		return nil, fmt.Errorf("no running stream declares action %q", action)
+		return nil, errors.New("no running stream has action_requests enabled")
 	}
 	return found, nil
 }
 
-func (t *actionTarget) run(ctx context.Context, name string, params map[string]any) (map[string]any, error) {
-	if params == nil {
-		params = make(map[string]any)
-	}
-	var (
-		req *http.Request
-		err error
-	)
-	if name == requestAction && t.requests {
-		req, err = t.newRequest(ctx, params)
-	} else {
-		req, err = t.newTemplateRequest(ctx, t.actions[name], params)
-	}
+func (t *actionTarget) run(ctx context.Context, params map[string]any) (map[string]any, error) {
+	req, err := t.newRequest(ctx, params)
 	if err != nil {
 		return nil, err
 	}
-	return t.do(req, name)
-}
-
-func (t *actionTarget) newTemplateRequest(ctx context.Context, a actionTemplates, params map[string]any) (*http.Request, error) {
-	data := map[string]any{"url": t.base.String(), "state": t.state, "params": params}
-
-	rawURL, err := execActionTemplate(a.url, data)
-	if err != nil {
-		return nil, fmt.Errorf("rendering url: %w", err)
-	}
-	target, err := t.checkURL(rawURL)
-	if err != nil {
-		return nil, err
-	}
-	var body io.Reader
-	if a.body != nil {
-		b, err := execActionTemplate(a.body, data)
-		if err != nil {
-			return nil, fmt.Errorf("rendering body: %w", err)
-		}
-		body = strings.NewReader(b)
-	}
-	req, err := http.NewRequestWithContext(ctx, a.method, target.String(), body)
-	if err != nil {
-		return nil, err
-	}
-	maps.Copy(req.Header, t.headers)
-	for k, tmpl := range a.headers {
-		v, err := execActionTemplate(tmpl, data)
-		if err != nil {
-			return nil, fmt.Errorf("rendering header %s: %w", k, err)
-		}
-		req.Header.Set(k, v)
-	}
-	return req, nil
+	return t.do(req)
 }
 
 // requestParams is a request sent with the action, already built by the caller
@@ -456,7 +300,7 @@ func (t *actionTarget) checkURL(rawURL string) (*url.URL, error) {
 	return target, nil
 }
 
-func (t *actionTarget) do(req *http.Request, name string) (map[string]any, error) {
+func (t *actionTarget) do(req *http.Request) (map[string]any, error) {
 	if t.auth.Basic.isEnabled() {
 		req.SetBasicAuth(t.auth.Basic.User, t.auth.Basic.Password)
 	}
@@ -494,14 +338,6 @@ func (t *actionTarget) do(req *http.Request, name string) (map[string]any, error
 	// header names and JSON bodies would otherwise become fields, and their
 	// mappings would conflict across actions.
 	result := map[string]any{"status_code": resp.StatusCode, "headers": headers, "truncated": truncated, "body": string(b)}
-	t.log.Debugw("cel action completed", "action", name, "status_code", resp.StatusCode)
+	t.log.Debugw("cel action request completed", "method", req.Method, "status_code", resp.StatusCode)
 	return result, nil
-}
-
-func execActionTemplate(t *template.Template, data any) (string, error) {
-	var buf bytes.Buffer
-	if err := t.Execute(&buf, data); err != nil {
-		return "", err
-	}
-	return buf.String(), nil
 }

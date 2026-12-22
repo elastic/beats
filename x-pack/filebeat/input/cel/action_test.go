@@ -42,35 +42,22 @@ func newActionServer(t *testing.T, status int, response string) (*httptest.Serve
 	return srv, got
 }
 
-func testActionConfig(t *testing.T, base string, actions ...actionConfig) config {
+func requestConfig(t *testing.T, base string) config {
 	t.Helper()
 	u, err := url.Parse(base)
 	require.NoError(t, err)
 	return config{
-		Resource:    &ResourceConfig{URL: &urlConfig{URL: u}},
-		State:       map[string]any{"owner": "elastic"},
-		SecretState: secretState{m: map[string]any{"api_key": "s3cret"}},
-		Actions:     actions,
+		Resource:       &ResourceConfig{URL: &urlConfig{URL: u}},
+		ActionRequests: true,
+		Auth:           authConfig{Token: &tokenAuthConfig{Type: "Bearer", Value: "policy-token"}},
 	}
-}
-
-var createIssue = actionConfig{
-	Name: "create_issue",
-	Request: actionRequestConfig{
-		Method:  "post",
-		URL:     "[[ .url ]]/repos/[[ .state.owner ]]/[[ pathEscape .params.repo ]]/issues",
-		Headers: map[string]string{"Authorization": "Bearer [[ .state.secret.api_key ]]"},
-		Body:    `{"title": [[ json .params.title ]]}`,
-	},
 }
 
 func newTestRegistry(t *testing.T, targets map[string]config) *actionRegistry {
 	t.Helper()
 	r := newActionRegistry()
 	for id, cfg := range targets {
-		target, err := newActionTarget(cfg, http.DefaultClient, logp.NewNopLogger())
-		require.NoError(t, err)
-		r.add(id, target)
+		r.add(id, newActionTarget(cfg, http.DefaultClient, logp.NewNopLogger()))
 	}
 	return r
 }
@@ -90,36 +77,11 @@ func unitContext(streamIDs ...string) context.Context {
 	return management.WithActionTarget(context.Background(), management.ActionTarget{UnitID: testUnitID, StreamIDs: streamIDs})
 }
 
-func TestActionExecute(t *testing.T) {
-	srv, got := newActionServer(t, http.StatusCreated, `{"number": 42}`)
-	r := newTestRegistry(t, map[string]config{"stream-issues": testActionConfig(t, srv.URL, createIssue)})
-
-	res, err := r.Execute(unitContext("stream-other", "stream-issues"), actionRequest("create_issue", map[string]any{"repo": "beats", "title": `say "hi"`}))
-	require.NoError(t, err)
-
-	require.NotContains(t, res, "error")
-	result, ok := res["result"].(map[string]any)
-	require.True(t, ok, "result missing: %v", res)
-	assert.Equal(t, http.StatusCreated, result["status_code"])
-	assert.Equal(t, false, result["truncated"])
-	assert.Equal(t, `{"number": 42}`, result["body"])
-	assert.Equal(t, "14", resultHeader(t, result, "content-length"))
-	assert.Contains(t, res, "started_at")
-	assert.Contains(t, res, "completed_at")
-	assert.Equal(t, recordedRequest{
-		method: http.MethodPost,
-		path:   "/repos/elastic/beats/issues",
-		auth:   "Bearer s3cret",
-		body:   `{"title": "say \"hi\""}`,
-	}, *got)
-}
-
-func TestActionExecuteNonJSONAndTruncatedResponse(t *testing.T) {
+func TestActionExecuteTruncatedResponse(t *testing.T) {
 	srv, _ := newActionServer(t, http.StatusOK, strings.Repeat("x", maxActionResponseBytes+10))
-	get := actionConfig{Name: "get", Request: actionRequestConfig{URL: "[[ .url ]]/x"}}
-	r := newTestRegistry(t, map[string]config{"stream": testActionConfig(t, srv.URL, get)})
+	r := newTestRegistry(t, map[string]config{"stream": requestConfig(t, srv.URL)})
 
-	res, err := r.Execute(unitContext("stream"), actionRequest("get", nil))
+	res, err := r.Execute(unitContext("stream"), actionRequest(requestAction, map[string]any{"method": "GET", "url": srv.URL + "/x"}))
 	require.NoError(t, err)
 	result, ok := res["result"].(map[string]any)
 	require.True(t, ok, "result missing: %v", res)
@@ -129,12 +91,11 @@ func TestActionExecuteNonJSONAndTruncatedResponse(t *testing.T) {
 
 func TestActionExecuteErrors(t *testing.T) {
 	srv, _ := newActionServer(t, http.StatusOK, `{}`)
-	otherHost := actionConfig{Name: "leak", Request: actionRequestConfig{URL: "http://example.com/[[ .state.secret.api_key ]]"}}
-	missingParam := actionConfig{Name: "missing", Request: actionRequestConfig{URL: "[[ .url ]]/[[ .params.nope ]]"}}
 	r := newTestRegistry(t, map[string]config{
-		"stream-a": testActionConfig(t, srv.URL, createIssue, otherHost, missingParam),
-		"stream-b": testActionConfig(t, srv.URL, createIssue),
+		"stream-a": requestConfig(t, srv.URL),
+		"stream-b": requestConfig(t, srv.URL),
 	})
+	valid := actionRequest(requestAction, map[string]any{"method": "GET", "url": srv.URL + "/x"})
 
 	tests := []struct {
 		name string
@@ -142,14 +103,12 @@ func TestActionExecuteErrors(t *testing.T) {
 		req  map[string]any
 		want string
 	}{
-		{"ambiguous without target unit", context.Background(), actionRequest("create_issue", nil), "more than one stream"},
-		{"no action name", unitContext("stream-a"), actionRequest("", nil), "no action name"},
-		{"input of another unit", unitContext("stream-a"), map[string]any{"data": map[string]any{"input_id": "cel-other", "action": "leak"}}, "was delivered to unit"},
-		{"undeclared action", unitContext("stream-a"), actionRequest("unknown", nil), `no running stream declares action "unknown"`},
-		{"stream of another unit", unitContext("stream-c"), actionRequest("create_issue", nil), "no running stream declares action"},
-		{"ambiguous", unitContext("stream-a", "stream-b"), actionRequest("create_issue", nil), "more than one stream"},
-		{"other host", unitContext("stream-a"), actionRequest("leak", nil), "scheme and host of resource.url"},
-		{"missing param", unitContext("stream-a"), actionRequest("missing", map[string]any{}), "rendering url"},
+		{"ambiguous without target unit", context.Background(), valid, "more than one stream"},
+		{"ambiguous", unitContext("stream-a", "stream-b"), valid, "more than one stream"},
+		{"no action name", unitContext("stream-a"), actionRequest("", nil), `unsupported action ""`},
+		{"unknown action", unitContext("stream-a"), actionRequest("unknown", nil), `unsupported action "unknown"`},
+		{"input of another unit", unitContext("stream-a"), map[string]any{"data": map[string]any{"input_id": "cel-other", "action": requestAction}}, "was delivered to unit"},
+		{"stream of another unit", unitContext("stream-c"), valid, "no running stream"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -157,17 +116,8 @@ func TestActionExecuteErrors(t *testing.T) {
 			require.NoError(t, err)
 			assert.NotContains(t, res, "result")
 			assert.Contains(t, res["error"], tc.want)
-			assert.NotContains(t, res["error"], "s3cret")
 		})
 	}
-}
-
-func requestConfig(t *testing.T, base string) config {
-	cfg := testActionConfig(t, base)
-	cfg.SecretState = secretState{}
-	cfg.ActionRequests = true
-	cfg.Auth = authConfig{Token: &tokenAuthConfig{Type: "Bearer", Value: "policy-token"}}
-	return cfg
 }
 
 func TestActionRequest(t *testing.T) {
@@ -240,26 +190,21 @@ func resultHeader(t *testing.T, result map[string]any, name string) string {
 
 func TestActionRequestErrors(t *testing.T) {
 	srv, _ := newActionServer(t, http.StatusOK, `{}`)
-	r := newTestRegistry(t, map[string]config{
-		"requests":  requestConfig(t, srv.URL),
-		"templates": testActionConfig(t, srv.URL, createIssue),
-	})
+	r := newTestRegistry(t, map[string]config{"stream": requestConfig(t, srv.URL)})
 
 	tests := []struct {
 		name   string
-		stream string
 		params map[string]any
 		want   string
 	}{
-		{"not enabled", "templates", map[string]any{"method": "GET", "url": srv.URL}, `no running stream declares action "request"`},
-		{"other host", "requests", map[string]any{"method": "GET", "url": "http://example.com/x"}, "scheme and host of resource.url"},
-		{"userinfo", "requests", map[string]any{"method": "GET", "url": strings.Replace(srv.URL, "http://", "http://u:p@", 1)}, "scheme and host of resource.url"},
-		{"bad method", "requests", map[string]any{"method": "CONNECT", "url": srv.URL}, "unsupported request method"},
-		{"bad params", "requests", map[string]any{"method": "GET", "url": srv.URL, "headers": "nope"}, "invalid request"},
+		{"other host", map[string]any{"method": "GET", "url": "http://example.com/x"}, "scheme and host of resource.url"},
+		{"userinfo", map[string]any{"method": "GET", "url": strings.Replace(srv.URL, "http://", "http://u:p@", 1)}, "scheme and host of resource.url"},
+		{"bad method", map[string]any{"method": "CONNECT", "url": srv.URL}, "unsupported request method"},
+		{"bad params", map[string]any{"method": "GET", "url": srv.URL, "headers": "nope"}, "invalid request"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			res, err := r.Execute(unitContext(tc.stream), actionRequest(requestAction, tc.params))
+			res, err := r.Execute(unitContext("stream"), actionRequest(requestAction, tc.params))
 			require.NoError(t, err)
 			assert.NotContains(t, res, "result")
 			assert.Contains(t, res["error"], tc.want)
@@ -267,40 +212,16 @@ func TestActionRequestErrors(t *testing.T) {
 	}
 }
 
-func TestCompileActionsReservedRequest(t *testing.T) {
-	_, err := compileActions([]actionConfig{{Name: requestAction, Request: actionRequestConfig{URL: "[[ .url ]]"}}}, true)
-	assert.ErrorContains(t, err, "reserved")
-}
-
 func TestActionRequestErrorOmitsURL(t *testing.T) {
 	srv, _ := newActionServer(t, http.StatusOK, `{}`)
 	base := srv.URL
 	srv.Close()
-	get := actionConfig{Name: "get", Request: actionRequestConfig{URL: "[[ .url ]]/x?token=[[ .state.secret.api_key ]]"}}
-	r := newTestRegistry(t, map[string]config{"stream": testActionConfig(t, base, get)})
+	r := newTestRegistry(t, map[string]config{"stream": requestConfig(t, base)})
 
-	res, err := r.Execute(unitContext("stream"), actionRequest("get", nil))
+	res, err := r.Execute(unitContext("stream"), actionRequest(requestAction, map[string]any{"method": "GET", "url": base + "/x?token=s3cret"}))
 	require.NoError(t, err)
 	assert.Contains(t, res["error"], "GET request failed")
 	assert.NotContains(t, res["error"], "s3cret")
-}
-
-func TestCompileActionsErrors(t *testing.T) {
-	tests := []struct {
-		name    string
-		actions []actionConfig
-		want    string
-	}{
-		{"duplicate", []actionConfig{{Name: "a", Request: actionRequestConfig{URL: "x"}}, {Name: "a", Request: actionRequestConfig{URL: "y"}}}, "duplicate action"},
-		{"method", []actionConfig{{Name: "a", Request: actionRequestConfig{Method: "TRACE", URL: "x"}}}, "unsupported method"},
-		{"template", []actionConfig{{Name: "a", Request: actionRequestConfig{URL: "[[ .url "}}}, "url"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := compileActions(tc.actions, false)
-			assert.ErrorContains(t, err, tc.want)
-		})
-	}
 }
 
 // A Filebeat receiver gets no target unit, and serves only its own inputs.

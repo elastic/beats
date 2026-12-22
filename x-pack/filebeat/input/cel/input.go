@@ -201,7 +201,7 @@ func (i input) run(env v2.Context, src *source, cursor map[string]any, pub input
 		return err
 	}
 	defer otelMetrics.Shutdown(ctx)
-	if i.actions != nil && (len(cfg.Actions) != 0 || cfg.ActionRequests) {
+	if i.actions != nil && cfg.ActionRequests {
 		remove, err := i.actions.serve(ctx, cfg, log, env, otelTracerProvider)
 		if err != nil {
 			return err
