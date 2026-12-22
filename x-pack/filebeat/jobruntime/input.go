@@ -16,6 +16,7 @@ import (
 	"github.com/elastic/beats/v7/filebeat/channel"
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/beat"
+	"github.com/elastic/beats/v7/libbeat/processors"
 	_ "github.com/elastic/beats/v7/libbeat/processors/include" // the processors a Beat offers
 	conf "github.com/elastic/beats/v7/pkg/config"
 	"github.com/elastic/beats/v7/pkg/logp"
@@ -47,7 +48,11 @@ type PluginFactory func(log *logp.Logger, scheduler schedule.Scheduler) v2.Plugi
 // cfg is the input's configuration as Filebeat reads it, with its
 // processors, fields, tags, index, pipeline, keep_null and
 // publisher_pipeline.disable_host settings. Its type, if set, must be the
-// job's input type. The input is created again for every run. The plugin's
+// job's input type. The input is created again for every run.
+//
+// NewInput creates the input once and builds its processors, and returns
+// the error if either fails, so that a host can refuse a configuration that
+// could never run rather than fail every run of it. The plugin's
 // resources, such as its cursor store, belong to the caller, which must keep
 // them open until jobruntime.Run returns: the job's acknowledgements write to
 // them.
@@ -59,6 +64,9 @@ func NewInput(info beat.Info, plugin PluginFactory, cfg *conf.C) (jobruntime.Inp
 		return nil, fmt.Errorf("a Filebeat job needs an input configuration")
 	}
 	registerProcessors()
+	if err := check(info, plugin, cfg); err != nil {
+		return nil, err
+	}
 	return func(ctx context.Context, env jobruntime.Env) error {
 		cfg, err := withType(cfg, env.InputType)
 		if err != nil {
@@ -92,6 +100,31 @@ func NewInput(info beat.Info, plugin PluginFactory, cfg *conf.C) (jobruntime.Inp
 
 // withType returns cfg with its type set to inputType, as Filebeat reads an
 // input's type from its configuration and sets input.type from it.
+// check creates the input configured by cfg and builds its processors,
+// then drops both. Creating an input only reads its configuration; it does
+// not start the input.
+func check(info beat.Info, plugin PluginFactory, cfg *conf.C) error {
+	log := info.Logger
+	if log == nil {
+		log = logp.NewNopLogger()
+	}
+	if _, err := plugin(log, nil).Manager.Create(cfg); err != nil {
+		return fmt.Errorf("configure input: %w", err)
+	}
+	var settings struct {
+		Processors processors.PluginConfig `config:"processors"`
+	}
+	if err := cfg.Unpack(&settings); err != nil {
+		return fmt.Errorf("input processors: %w", err)
+	}
+	procs, err := processors.New(settings.Processors, log)
+	if err != nil {
+		return fmt.Errorf("input processors: %w", err)
+	}
+	_ = processors.Close(procs)
+	return nil
+}
+
 func withType(cfg *conf.C, inputType string) (*conf.C, error) {
 	if cfg.HasField("type") {
 		have, err := cfg.String("type", -1)

@@ -189,17 +189,16 @@ func TestNewInput(t *testing.T) {
 		assert.Empty(t, records, "nothing is published")
 	})
 
-	t.Run("an input that cannot be created fails the job", func(t *testing.T) {
-		rep, _ := runJob(t, testPlugin(errors.New("no queue_url")), map[string]any{})
-		require.ErrorContains(t, rep.Err, "configure test-input input: no queue_url", "the job fails with the input's error")
+	t.Run("an input that cannot be created is refused", func(t *testing.T) {
+		_, err := NewInput(beat.Info{}, testPlugin(errors.New("no queue_url")), conf.NewConfig())
+		require.ErrorContains(t, err, "configure input: no queue_url", "NewInput fails with the input's error, before any run")
 	})
 
-	t.Run("invalid common settings fail the job", func(t *testing.T) {
-		rep, _ := runJob(t, testPlugin(nil), map[string]any{
+	t.Run("invalid processors are refused", func(t *testing.T) {
+		_, err := NewInput(beat.Info{}, testPlugin(nil), conf.MustNewConfigFrom(map[string]any{
 			"processors": []any{map[string]any{"no_such_processor": map[string]any{}}},
-		})
-		// Filebeat builds an input's processors when the input connects.
-		require.ErrorContains(t, rep.Err, "the processor action no_such_processor does not exist", "the job fails")
+		}))
+		require.ErrorContains(t, err, "the processor action no_such_processor does not exist", "NewInput fails, before any run")
 	})
 
 	t.Run("Filebeat's own processors are available", func(t *testing.T) {
