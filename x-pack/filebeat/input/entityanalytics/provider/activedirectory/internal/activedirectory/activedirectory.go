@@ -6,10 +6,12 @@
 package activedirectory
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -103,10 +105,13 @@ func parseBaseDN(base *ldap.DN) parsedBaseDN {
 
 // validateGroupDNs queries LDAP to verify which of the potential group DNs
 // are actually groups (objectClass=group) vs containers or other object types.
-// Returns only the DNs that are confirmed to be groups.
-func validateGroupDNs(conn *ldap.Conn, potentialGroupDNs []string) []string {
+// Returns only the DNs that are confirmed to be groups. A DN that does not
+// exist is not a group. Any other search error is returned: treating it as
+// "not a group" would search the wrong scope, and a full sync would then
+// report the entities it missed as deleted.
+func validateGroupDNs(conn *ldap.Conn, potentialGroupDNs []string) ([]string, error) {
 	if len(potentialGroupDNs) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	var confirmedGroups []string
@@ -125,9 +130,11 @@ func validateGroupDNs(conn *ldap.Conn, potentialGroupDNs []string) []string {
 		}
 
 		result, err := conn.Search(srch)
-		if err != nil {
-			// If the search fails (e.g., object doesn't exist), skip this DN.
+		if ldap.IsErrorWithCode(err, ldap.LDAPResultNoSuchObject) {
 			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("check whether %s is a group: %w", dn, err)
 		}
 
 		// If we got a result, this DN is a group.
@@ -136,7 +143,26 @@ func validateGroupDNs(conn *ldap.Conn, potentialGroupDNs []string) []string {
 		}
 	}
 
-	return confirmedGroups
+	return confirmedGroups, nil
+}
+
+// searchScope returns the base DN to search under base, and a filter that
+// limits the search to members of the groups named in base, if there are
+// any. When base names a group, the search is of the container holding
+// the group, filtered to the group's members. Groups are leaf objects in
+// LDAP, so they don't contain their members as children in the directory
+// tree. Otherwise the search is of base itself, which handles containers
+// like CN=Users, and the filter is empty.
+func searchScope(conn *ldap.Conn, base *ldap.DN) (baseDN, memberOfFilter string, err error) {
+	parsed := parseBaseDN(base)
+	confirmedGroups, err := validateGroupDNs(conn, parsed.potentialGroupDNs)
+	if err != nil {
+		return "", "", err
+	}
+	if len(confirmedGroups) == 0 {
+		return parsed.originalBaseDN, "", nil
+	}
+	return parsed.containerBaseDN, buildMemberOfFilter(confirmedGroups), nil
 }
 
 // buildMemberOfFilter creates an LDAP memberOf filter from a list of group DNs.
@@ -181,7 +207,7 @@ type Entry struct {
 }
 
 // GetDetails returns all the users in the Active directory with the provided base
-// on the host with the given ldap url (ldap://, ldaps://, ldapi:// or cldap://).
+// on the host at the LDAP URL addr (ldap://, ldaps://, ldapi:// or cldap://).
 // Group membership details are collected and added to the returned documents. If
 // the group query fails, the user details query will still be attempted, but
 // a non-nil error indicating the failure will be returned. If since is non-zero
@@ -203,7 +229,12 @@ type Entry struct {
 //
 // entTyp controls which Entry field receives the entity attributes:
 // "user" populates Entry.User, "device" populates Entry.Device.
-func GetDetails(query, url, user, pass string, base *ldap.DN, since time.Time, userAttrs, grpAttrs []string, pagingSize uint32, dialer *net.Dialer, tlsconfig *tls.Config, entTyp string) ([]Entry, error) {
+//
+// The connection is closed when ctx is done, and the returned error then
+// wraps ctx.Err().
+func GetDetails(ctx context.Context, query, addr, user, pass string, base *ldap.DN, since time.Time, userAttrs, grpAttrs []string, pagingSize uint32, dialer *net.Dialer, tlsconfig *tls.Config, entTyp string) (_ []Entry, err error) {
+	defer func() { err = withContextErr(ctx, err) }()
+
 	switch entTyp {
 	case "user", "device":
 	default:
@@ -213,23 +244,11 @@ func GetDetails(query, url, user, pass string, base *ldap.DN, since time.Time, u
 		return nil, fmt.Errorf("%w: no path", ErrInvalidDistinguishedName)
 	}
 
-	var opts []ldap.DialOpt
-	if dialer != nil {
-		opts = append(opts, ldap.DialWithDialer(dialer))
-	}
-	if tlsconfig != nil {
-		opts = append(opts, ldap.DialWithTLSConfig(tlsconfig))
-	}
-	conn, err := ldap.DialURL(url, opts...)
+	conn, release, err := connect(ctx, addr, user, pass, dialer, tlsconfig)
 	if err != nil {
 		return nil, err
 	}
-
-	err = conn.Bind(user, pass)
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Unbind()
+	defer release()
 
 	var errs []error
 
@@ -240,24 +259,9 @@ func GetDetails(query, url, user, pass string, base *ldap.DN, since time.Time, u
 		sinceFmtd = since.Format(denseTimeLayout)
 	}
 
-	// Parse the base DN to extract any CN components that might be groups.
-	// Groups are leaf objects in LDAP, so we need to search from the
-	// container base and filter by group membership.
-	parsed := parseBaseDN(base)
-
-	// Validate which CN components are actually groups (vs containers like CN=Users).
-	confirmedGroups := validateGroupDNs(conn, parsed.potentialGroupDNs)
-
-	// Determine the effective base DN and membership filter.
-	var baseDN, memberOfFilter string
-	if len(confirmedGroups) > 0 {
-		// We have confirmed groups - search from container and filter by membership.
-		baseDN = parsed.containerBaseDN
-		memberOfFilter = buildMemberOfFilter(confirmedGroups)
-	} else {
-		// No groups found - use the original base DN as-is.
-		// This handles containers like CN=Users which should use subtree search.
-		baseDN = parsed.originalBaseDN
+	baseDN, memberOfFilter, err := searchScope(conn, base)
+	if err != nil {
+		return nil, err
 	}
 
 	// Get groups in the directory. Get all groups independent of the
@@ -297,11 +301,11 @@ func GetDetails(query, url, user, pass string, base *ldap.DN, since time.Time, u
 			// Allow continuation if groups query fails, but warn.
 			errs = append(errs, fmt.Errorf("failed to collect changed groups: %w: %w", ErrGroups, err))
 		} else {
-			groups := collate(grps, nil, "")
+			changedGroups := collate(grps, nil, "")
 
 			// Get users of the changed groups
 			var modGrps []string
-			for _, e := range groups.Entries {
+			for _, e := range changedGroups.Entries {
 				dn, ok := e["distinguishedName"].(string)
 				if !ok {
 					continue
@@ -325,7 +329,8 @@ func GetDetails(query, url, user, pass string, base *ldap.DN, since time.Time, u
 					errs = append(errs, fmt.Errorf("failed to collect users of changed groups%w: %w", ErrUsers, err))
 				} else {
 					// ...and apply group membership, inserting into users
-					// if not present.
+					// if not present. Members of changed groups are listed
+					// with all their groups, not only the changed ones.
 					for dn, u := range collate(usrs, groups.Entries, entTyp).Entries {
 						_, ok := users.Entries[dn]
 						if ok {
@@ -363,44 +368,39 @@ func GetDetails(query, url, user, pass string, base *ldap.DN, since time.Time, u
 	return docs, errors.Join(errs...)
 }
 
-// GetEmptyGroups returns groups that have no direct members from the Active
-// Directory at the given URL. If since is non-zero, only groups with
-// whenChanged since that time are returned. Each returned Entry has Group
-// set to the group's attributes and User set to nil.
-func GetEmptyGroups(url, user, pass string, base *ldap.DN, since time.Time, grpAttrs []string, pagingSize uint32, dialer *net.Dialer, tlsconfig *tls.Config) ([]Entry, error) {
+// GetEmptyGroups returns groups that have no direct members from the
+// Active Directory at the LDAP URL addr. The search is scoped as in
+// GetDetails: if base names a group, only groups that are nested members of
+// it are returned. If since is non-zero, only groups with whenChanged since
+// that time are returned. Each returned Entry has Group set to the group's
+// attributes and User set to nil.
+//
+// The connection is closed when ctx is done, and the returned error then
+// wraps ctx.Err().
+func GetEmptyGroups(ctx context.Context, addr, user, pass string, base *ldap.DN, since time.Time, grpAttrs []string, pagingSize uint32, dialer *net.Dialer, tlsconfig *tls.Config) (_ []Entry, err error) {
+	defer func() { err = withContextErr(ctx, err) }()
+
 	if base == nil || len(base.RDNs) == 0 {
 		return nil, fmt.Errorf("%w: no path", ErrInvalidDistinguishedName)
 	}
 
-	var opts []ldap.DialOpt
-	if dialer != nil {
-		opts = append(opts, ldap.DialWithDialer(dialer))
+	conn, release, err := connect(ctx, addr, user, pass, dialer, tlsconfig)
+	if err != nil {
+		return nil, err
 	}
-	if tlsconfig != nil {
-		opts = append(opts, ldap.DialWithTLSConfig(tlsconfig))
-	}
-	conn, err := ldap.DialURL(url, opts...)
+	defer release()
+
+	baseDN, memberOfFilter, err := searchScope(conn, base)
 	if err != nil {
 		return nil, err
 	}
 
-	err = conn.Bind(user, pass)
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Unbind()
-
-	parsed := parseBaseDN(base)
-	baseDN := parsed.originalBaseDN
-	if len(parsed.potentialGroupDNs) > 0 {
-		baseDN = parsed.containerBaseDN
-	}
-
-	filter := "(&(objectClass=group)(!(member=*)))"
+	filter := "(objectClass=group)(!(member=*))" + memberOfFilter
 	if !since.IsZero() {
 		const denseTimeLayout = "20060102150405.0Z"
-		filter = "(&(objectClass=group)(!(member=*))(whenChanged>=" + since.Format(denseTimeLayout) + "))"
+		filter += "(whenChanged>=" + since.Format(denseTimeLayout) + ")"
 	}
+	filter = "(&" + filter + ")"
 
 	result, err := search(conn, baseDN, filter, grpAttrs, pagingSize)
 	if err != nil {
@@ -416,6 +416,101 @@ func GetEmptyGroups(url, user, pass string, base *ldap.DN, since time.Time, grpA
 	}
 	return docs, nil
 }
+
+// withContextErr returns err wrapped with ctx.Err() if ctx is done, so
+// callers can tell that a failure was caused by cancellation.
+func withContextErr(ctx context.Context, err error) error {
+	if err == nil || ctx.Err() == nil || errors.Is(err, ctx.Err()) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ctx.Err(), err)
+}
+
+// connect dials addr and binds as user. Each request on the returned
+// connection times out after requestTimeout, and the connection is closed
+// when ctx is done. The caller must call release when it has finished with
+// the connection. The connection is closed if the bind fails, and no
+// connection is made if ctx is already done.
+func connect(ctx context.Context, addr, user, pass string, dialer *net.Dialer, tlsconfig *tls.Config) (conn *ldap.Conn, release func(), err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	conn, err = dial(ctx, addr, dialer, tlsconfig)
+	if err != nil {
+		return nil, nil, err
+	}
+	conn.SetTimeout(requestTimeout)
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+
+	err = conn.Bind(user, pass)
+	if err != nil {
+		stop()
+		_ = conn.Close()
+		return nil, nil, err
+	}
+	// Close without an unbind request. go-ldap never completes an
+	// unbind request, so with a request timeout set it would leave a
+	// goroutine waiting for the timeout after every connection.
+	return conn, func() {
+		stop()
+		_ = conn.Close()
+	}, nil
+}
+
+// dial connects to the LDAP server at rawURL and starts the connection.
+// It does what ldap.DialURL does, but the dial, and for ldaps the TLS
+// handshake, is cancelled when ctx is done. The dial is also bounded by the
+// dialer's timeout, which defaults to ldap.DefaultTimeout.
+func dial(ctx context.Context, rawURL string, dialer *net.Dialer, tlsconfig *tls.Config) (*ldap.Conn, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, ldap.NewError(ldap.ErrorNetwork, err)
+	}
+	if dialer == nil {
+		dialer = &net.Dialer{Timeout: ldap.DefaultTimeout}
+	}
+
+	var c net.Conn
+	switch u.Scheme {
+	case "ldapi":
+		path := u.Path
+		if path == "" || path == "/" {
+			path = "/var/run/slapd/ldapi"
+		}
+		c, err = dialer.DialContext(ctx, "unix", path)
+	case "cldap":
+		c, err = dialer.DialContext(ctx, "udp", hostPort(u, ldap.DefaultLdapPort))
+	case "ldap":
+		c, err = dialer.DialContext(ctx, "tcp", hostPort(u, ldap.DefaultLdapPort))
+	case "ldaps":
+		d := tls.Dialer{NetDialer: dialer, Config: tlsconfig}
+		c, err = d.DialContext(ctx, "tcp", hostPort(u, ldap.DefaultLdapsPort))
+	default:
+		err = fmt.Errorf("unknown scheme %q", u.Scheme)
+	}
+	if err != nil {
+		return nil, ldap.NewError(ldap.ErrorNetwork, err)
+	}
+
+	conn := ldap.NewConn(c, u.Scheme == "ldaps")
+	conn.Start()
+	return conn, nil
+}
+
+// hostPort returns the host and port of u, using port if u has none.
+func hostPort(u *url.URL, port string) string {
+	if p := u.Port(); p != "" {
+		port = p
+	}
+	return net.JoinHostPort(u.Hostname(), port)
+}
+
+// requestTimeout bounds each LDAP request, including each page of a paged
+// search. It is longer than Active Directory's default MaxQueryDuration of
+// 120s, so with the default policy a query the server gives up on returns
+// the server's timeLimitExceeded error and not this timeout. It is a
+// variable so tests can shorten it.
+var requestTimeout = 3 * time.Minute
 
 func whenChanged(user map[string]any, groups []any) time.Time {
 	l, _ := user["whenChanged"].(time.Time)
@@ -435,9 +530,11 @@ func whenChanged(user map[string]any, groups []any) time.Time {
 	return l
 }
 
-// search performs an LDAP filter search on conn at the LDAP base. If paging
-// is non-zero, page sizing will be used. See [ldap.Conn.SearchWithPaging] for
-// details.
+// search performs a paged LDAP filter search on conn at the LDAP base,
+// with pagingSize entries in each page, or defaultPagingSize if pagingSize
+// is zero. Active Directory rejects an unpaged search that matches more
+// entries than its MaxPageSize, 1000 by default. See
+// [ldap.Conn.SearchWithPaging] for details.
 func search(conn *ldap.Conn, base, filter string, attrs []string, pagingSize uint32) (*ldap.SearchResult, error) {
 	srch := &ldap.SearchRequest{
 		BaseDN:       base,
@@ -450,11 +547,14 @@ func search(conn *ldap.Conn, base, filter string, attrs []string, pagingSize uin
 		Attributes:   attrs,
 		Controls:     nil,
 	}
-	if pagingSize != 0 {
-		return conn.SearchWithPaging(srch, pagingSize)
+	if pagingSize == 0 {
+		pagingSize = defaultPagingSize
 	}
-	return conn.Search(srch)
+	return conn.SearchWithPaging(srch, pagingSize)
 }
+
+// defaultPagingSize is the page size used when none is configured.
+const defaultPagingSize = 500
 
 // entries is a set of LDAP entries keyed on the entities distinguished name
 // and then the name of the attribute.

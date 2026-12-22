@@ -1,0 +1,1 @@
+{"cluster_actions":{"overdue":{"count":0,"delay":{"p50":0,"p99":0}}},"cluster_uuid":"sBqqNEAQQ4quB7ZgemYFcA","kibana":{"uuid":"8004b963-35d9-4f92-8d08-4d9e8944591b","name":"04093365a97d","index":".kibana","host":"0.0.0.0","locale":"en","transport_address":"0.0.0.0:5601","version":"9.6.0","snapshot":false,"status":"green"}}

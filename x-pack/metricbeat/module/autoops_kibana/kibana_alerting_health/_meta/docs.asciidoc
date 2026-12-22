@@ -1,0 +1,3 @@
+The `kibana_alerting_health` metricset reports whether alerting is sufficiently secure and has a
+permanent encryption key, and the health of the decryption, execution and read of the alerting
+framework. It reads `GET /api/alerting/_health`.

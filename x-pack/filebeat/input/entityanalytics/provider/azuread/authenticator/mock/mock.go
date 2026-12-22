@@ -25,6 +25,9 @@ func (a *mock) Token(ctx context.Context) (string, error) {
 	return a.tokenValue, nil
 }
 
+// Expire is not used for this implementation.
+func (a *mock) Expire() {}
+
 // SetLogger is not used for this implementation.
 func (a *mock) SetLogger(_ *logp.Logger) {}
 

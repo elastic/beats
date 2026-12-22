@@ -177,10 +177,25 @@ func CreateInputsFromStreamsForReceiver(raw *proto.UnitExpectedConfig, defaultDa
 }
 
 func createStreamRulesForReceiver(raw *proto.UnitExpectedConfig, streamSource map[string]any, stream *proto.Stream, defaultDataStreamType string, agentInfo *client.AgentInfo) (map[string]any, error) {
+	dsType, dataset, namespace := metadataFromDatastreamValues(defaultDataStreamType, raw, stream)
 	if _, exists := streamSource["index"]; exists {
 		delete(streamSource, "data_stream")
 	} else {
 		streamSource = injectIndexStream(defaultDataStreamType, raw, stream, streamSource)
+	}
+	// The data stream that add_agent_metadata sets on every event.
+	metadataDataStream := mapstr.M{"dataset": dataset, "namespace": namespace, "type": dsType}
+	switch raw.GetType() {
+	case "synthetics/browser", "synthetics/api":
+		// Heartbeat routes Synthetics events per event: screenshot and network
+		// events get their own dataset (for example browser.network) from its
+		// own add_data_stream processor. As in process mode, Heartbeat owns
+		// data_stream.* and event.dataset for these inputs: it gets the policy
+		// data stream here, and add_agent_metadata must not overwrite them.
+		streamSource["data_stream"] = map[string]any{
+			"type": dsType, "dataset": dataset, "namespace": namespace,
+		}
+		metadataDataStream = nil
 	}
 
 	// Global processors from the input config are still injected individually.
@@ -196,14 +211,11 @@ func createStreamRulesForReceiver(raw *proto.UnitExpectedConfig, streamSource ma
 		return streamSource, nil
 	}
 
-	dsType, dataset, namespace := metadataFromDatastreamValues(defaultDataStreamType, raw, stream)
 	proc := generateAgentMetadataProcessor(
 		agentInfo,
 		raw.GetId(),
 		stream.GetId(),
-		dsType,
-		dataset,
-		namespace,
+		metadataDataStream,
 	)
 
 	streamSource["processors"] = prependProcessors(streamSource, []any{proc})
@@ -405,18 +417,18 @@ func generateAddTagsProcessor(tags []string) mapstr.M {
 	}
 }
 
-func generateAgentMetadataProcessor(agentInfo *client.AgentInfo, inputID, streamID, dataStreamType, dataset, namespace string) mapstr.M {
+// generateAgentMetadataProcessor returns an add_agent_metadata processor config.
+// A nil dataStream leaves data_stream.* and event.dataset to the input.
+func generateAgentMetadataProcessor(agentInfo *client.AgentInfo, inputID, streamID string, dataStream mapstr.M) mapstr.M {
 	cfg := mapstr.M{
-		"data_stream": mapstr.M{
-			"dataset":   dataset,
-			"namespace": namespace,
-			"type":      dataStreamType,
-		},
 		"elastic_agent": mapstr.M{
 			"id":       agentInfo.ID,
 			"snapshot": agentInfo.Snapshot,
 			"version":  agentInfo.Version,
 		},
+	}
+	if dataStream != nil {
+		cfg["data_stream"] = dataStream
 	}
 	if inputID != "" {
 		cfg["input_id"] = inputID

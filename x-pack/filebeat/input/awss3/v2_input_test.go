@@ -17,6 +17,7 @@ import (
 	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/logp/logptest"
 	awscommon "github.com/elastic/beats/v7/x-pack/libbeat/common/aws"
+	"github.com/elastic/beats/v7/x-pack/libbeat/schedule"
 )
 
 func TestNewInputV2_validates_config(t *testing.T) {
@@ -25,7 +26,7 @@ func TestNewInputV2_validates_config(t *testing.T) {
 	t.Run("empty_config_rejected", func(t *testing.T) {
 		cfg := defaultConfig()
 		// No queue_url, no bucket_arn — Validate() should reject this.
-		_, err := newInputV2(cfg, nil, nil, log)
+		_, err := newInputV2(cfg, nil, nil, schedule.Periodic, log)
 		require.Error(t, err, "empty config should fail validation")
 		assert.Contains(t, err.Error(), "invalid aws-s3 v2 config", "error should mention v2 config")
 	})
@@ -33,7 +34,7 @@ func TestNewInputV2_validates_config(t *testing.T) {
 	t.Run("sqs_mode", func(t *testing.T) {
 		cfg := defaultConfig()
 		cfg.QueueURL = "https://sqs.us-east-1.amazonaws.com/123456789012/test-queue"
-		in, err := newInputV2(cfg, nil, nil, log)
+		in, err := newInputV2(cfg, nil, nil, schedule.Periodic, log)
 		require.NoError(t, err, "valid SQS config should create input")
 		assert.Equal(t, inputName, in.Name())
 		assert.Equal(t, "https://sqs.us-east-1.amazonaws.com/123456789012/test-queue", in.config.QueueURL)
@@ -42,7 +43,7 @@ func TestNewInputV2_validates_config(t *testing.T) {
 	t.Run("polling_mode", func(t *testing.T) {
 		cfg := defaultConfig()
 		cfg.BucketARN = "arn:aws:s3:::my-test-bucket"
-		in, err := newInputV2(cfg, nil, nil, log)
+		in, err := newInputV2(cfg, nil, nil, schedule.Periodic, log)
 		require.NoError(t, err, "valid polling config should create input")
 		assert.Equal(t, inputName, in.Name())
 		assert.Equal(t, "arn:aws:s3:::my-test-bucket", in.config.BucketARN)
@@ -83,7 +84,7 @@ func TestNewInputV2_non_aws_bucket_region(t *testing.T) {
 			cfg := defaultConfig()
 			err := conf.MustNewConfigFrom(tt.cfg).Unpack(&cfg)
 			if err == nil {
-				_, err = newInputV2(cfg, nil, nil, logp.NewNopLogger())
+				_, err = newInputV2(cfg, nil, nil, schedule.Periodic, logp.NewNopLogger())
 			}
 			if tt.wantErr != "" {
 				require.Error(t, err, "config should be rejected")
@@ -183,7 +184,7 @@ func TestFeatureFlag_routes_to_V2(t *testing.T) {
 	inputCfg := conf.MustNewConfigFrom(map[string]any{
 		"queue_url": "https://sqs.us-east-1.amazonaws.com/123456789012/test-queue",
 	})
-	in, err := Plugin(logptest.NewTestingLogger(t, inputName), openTestStatestore(), nil).Manager.Create(inputCfg)
+	in, err := Plugin(logptest.NewTestingLogger(t, inputName), openTestStatestore(), nil, schedule.Periodic).Manager.Create(inputCfg)
 	require.NoError(t, err, "Plugin.Create should succeed")
 	_, ok := in.(*inputV2)
 	assert.True(t, ok, "expected *inputV2 when flag is enabled, got %T", in)

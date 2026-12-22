@@ -63,7 +63,6 @@ Only the checked-in pipeline YAML and referenced local scripts are described her
 ## Sources
 
 - Pipeline: [`.buildkite/x-pack/pipeline.xpack.metricbeat.yml`](../x-pack/pipeline.xpack.metricbeat.yml)
-- Referenced local file: [`.buildkite/deploy/docker/docker-compose.yml`](../deploy/docker/docker-compose.yml)
 - Referenced local file: [`.buildkite/scripts/custom_fips_ech_test.sh`](../scripts/custom_fips_ech_test.sh)
 - Referenced local file: [`.buildkite/scripts/docker.sh`](../scripts/docker.sh)
 - Referenced local file: [`.buildkite/scripts/ech.sh`](../scripts/ech.sh)
