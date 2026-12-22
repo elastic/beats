@@ -551,7 +551,7 @@ func TestFillLogRecordFromEventDoesNotError(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pubEvent := publisher.Event{Content: tc.event}
 			logRecord := plog.NewLogRecord()
-			if err := fillLogRecordFromEvent(logRecord, pubEvent.Content, beatInfo, logger, false); err != nil {
+			if err := fillLogRecordFromEvent(logRecord, pubEvent, beatInfo, logger, false); err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
 		})
@@ -568,7 +568,7 @@ func TestFillLogRecordFromEventCreated(t *testing.T) {
 			Fields: mapstr.M{"event": mapstr.M{"created": want}},
 		}}
 		logRecord := plog.NewLogRecord()
-		require.NoError(t, fillLogRecordFromEvent(logRecord, event.Content, beatInfo, logger, false))
+		require.NoError(t, fillLogRecordFromEvent(logRecord, event, beatInfo, logger, false))
 		assert.Equal(t, want.UTC(), logRecord.ObservedTimestamp().AsTime().UTC())
 	})
 
@@ -577,7 +577,7 @@ func TestFillLogRecordFromEventCreated(t *testing.T) {
 			Fields: mapstr.M{"event": mapstr.M{"created": common.Time(want)}},
 		}}
 		logRecord := plog.NewLogRecord()
-		require.NoError(t, fillLogRecordFromEvent(logRecord, event.Content, beatInfo, logger, false))
+		require.NoError(t, fillLogRecordFromEvent(logRecord, event, beatInfo, logger, false))
 		assert.Equal(t, want.UTC(), logRecord.ObservedTimestamp().AsTime().UTC())
 	})
 
@@ -589,7 +589,7 @@ func TestFillLogRecordFromEventCreated(t *testing.T) {
 			Fields: mapstr.M{"event": mapstr.M{"created": "2022-11-22T19:16:32.440Z"}},
 		}}
 		logRecord := plog.NewLogRecord()
-		require.NoError(t, fillLogRecordFromEvent(logRecord, event.Content, beatInfo, logger, false))
+		require.NoError(t, fillLogRecordFromEvent(logRecord, event, beatInfo, logger, false))
 		assert.Equal(t, want.UTC(), logRecord.ObservedTimestamp().AsTime().UTC())
 	})
 
@@ -601,7 +601,7 @@ func TestFillLogRecordFromEventCreated(t *testing.T) {
 			Fields: mapstr.M{"event": mapstr.M{"created": "2022-11-22T19:16:32.440123456Z"}},
 		}}
 		logRecord := plog.NewLogRecord()
-		require.NoError(t, fillLogRecordFromEvent(logRecord, event.Content, beatInfo, logger, false))
+		require.NoError(t, fillLogRecordFromEvent(logRecord, event, beatInfo, logger, false))
 		assert.Equal(t, want.UTC(), logRecord.ObservedTimestamp().AsTime().UTC())
 	})
 
@@ -611,7 +611,7 @@ func TestFillLogRecordFromEventCreated(t *testing.T) {
 			Fields: mapstr.M{"event": mapstr.M{"created": "not-a-timestamp"}},
 		}}
 		logRecord := plog.NewLogRecord()
-		require.NoError(t, fillLogRecordFromEvent(logRecord, event.Content, beatInfo, logger, false))
+		require.NoError(t, fillLogRecordFromEvent(logRecord, event, beatInfo, logger, false))
 		after := time.Now()
 
 		observed := logRecord.ObservedTimestamp().AsTime()
@@ -910,7 +910,7 @@ func TestFillLogRecordSetsElasticsearchIndex(t *testing.T) {
 				},
 			}
 			logRecord := plog.NewLogRecord()
-			err := fillLogRecordFromEvent(logRecord, event.Content, beatInfo, logger, false)
+			err := fillLogRecordFromEvent(logRecord, event, beatInfo, logger, false)
 			require.NoError(t, err)
 
 			indexAttr, hasIndex := logRecord.Attributes().Get("elasticsearch.index")
@@ -944,38 +944,4 @@ func dataStreamFromProcessor(t *testing.T, ds add_data_stream.DataStream) any {
 	event, err := add_data_stream.New(ds).Run(&beat.Event{})
 	require.NoError(t, err)
 	return event.Fields["data_stream"]
-}
-
-func TestEventsToLogsMatchesTheOutput(t *testing.T) {
-	logger := logp.NewNopLogger()
-	beatInfo := beat.Info{Beat: "filebeat", Version: "9.9.9", IncludeMetadata: true}
-	events := []beat.Event{
-		{
-			Timestamp: time.Now(),
-			Meta:      mapstr.M{"_id": "abc", "pipeline": "my-pipeline", "raw_index": "my-index"},
-			Fields: mapstr.M{
-				"message":     "first",
-				"data_stream": mapstr.M{"type": "logs", "dataset": "test.events", "namespace": "default"},
-			},
-		},
-		{Timestamp: time.Now(), Fields: mapstr.M{"message": "second"}},
-	}
-	pubEvents := make([]publisher.Event, len(events))
-	for i, e := range events {
-		pubEvents[i] = publisher.Event{Content: e}
-	}
-
-	want := (&otelConsumer{beatInfo: beatInfo, log: logger}).eventsToLogs(pubEvents)
-	got := EventsToLogs(events, beatInfo, logger)
-
-	require.Equal(t, want.LogRecordCount(), got.LogRecordCount(), "one record per event")
-	wantScope := want.ResourceLogs().At(0).ScopeLogs().At(0)
-	gotScope := got.ResourceLogs().At(0).ScopeLogs().At(0)
-	assert.Equal(t, wantScope.Scope().Attributes().AsRaw(), gotScope.Scope().Attributes().AsRaw(), "the scope carries the bodymap mapping mode")
-	for i := range events {
-		w, g := wantScope.LogRecords().At(i), gotScope.LogRecords().At(i)
-		assert.Equal(t, w.Body().AsRaw(), g.Body().AsRaw(), "record %d: the body is the output's", i)
-		assert.Equal(t, w.Attributes().AsRaw(), g.Attributes().AsRaw(), "record %d: the attributes are the output's", i)
-		assert.Equal(t, w.Timestamp(), g.Timestamp(), "record %d: the timestamp is the output's", i)
-	}
 }
