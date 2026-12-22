@@ -7,8 +7,11 @@ package vault
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -17,6 +20,7 @@ import (
 	ucfg "github.com/elastic/go-ucfg"
 
 	"github.com/elastic/beats/v7/heartbeat/monitors/secretstores"
+	"github.com/elastic/beats/v7/heartbeat/monitors/stdfields"
 )
 
 // referencePattern matches vault://<content>, also inside a longer value, as
@@ -58,15 +62,24 @@ func (s *store) Replace(ctx context.Context, cfg *conf.C, scope secretstores.Sco
 	}
 
 	var replaced bool
-	err = walkSettings(m, func(v string) (string, error) {
+	fn := func(v string) (string, error) {
 		return replaceReferences(v, scope, func(content string) (string, error) {
 			replaced = true
-			return s.resolve(ctx, content)
+			if _, _, err := parseReference(content); err != nil {
+				return "", fmt.Errorf("vault: invalid reference: %w", err)
+			}
+			value, err := s.resolve(ctx, content)
+			if err != nil {
+				return "", &resolveError{err: err}
+			}
+			return value, nil
 		})
-	})
+	}
+	dropped, err := s.replaceSettings(ctx, m, scope, fn)
 	if err != nil {
 		return nil, err
 	}
+	replaced = replaced || dropped
 	if !replaced {
 		return cfg, nil
 	}
@@ -78,6 +91,53 @@ func (s *store) Replace(ctx context.Context, cfg *conf.C, scope secretstores.Sco
 		return nil, fmt.Errorf("could not build resolved config: %w", err)
 	}
 	return (*conf.C)(resolved), nil
+}
+
+// resolveError is an error reading a secret from Vault, as opposed to an
+// invalid reference or monitor config.
+type resolveError struct{ err error }
+
+func (e *resolveError) Error() string { return e.err.Error() }
+func (e *resolveError) Unwrap() error { return e.err }
+
+// replaceSettings applies fn to the strings of the monitor settings m.
+//
+// A browser monitor's params are the exception. Kibana passes every global
+// param of the space and the journey reads the ones it needs at runtime, so
+// a secret that can't be read must not fail a journey that never uses it.
+// Such a param is left out of m and logged, and the journey sees it as
+// undefined. It reports whether it removed a param.
+func (s *store) replaceSettings(ctx context.Context, m map[string]any, scope secretstores.Scope, fn func(string) (string, error)) (dropped bool, err error) {
+	var params map[string]any
+	typ, _ := m["type"].(string)
+	if stdfields.IsSyntheticsType(typ) {
+		params, _ = m["params"].(map[string]any)
+	}
+	if params == nil {
+		return false, walkSettings(m, fn)
+	}
+
+	delete(m, "params")
+	defer func() { m["params"] = params }()
+	if err := walkSettings(m, fn); err != nil {
+		return false, err
+	}
+	for _, name := range slices.Sorted(maps.Keys(params)) {
+		res, err := walkStrings(params[name], fn)
+		if err == nil {
+			params[name] = res
+			continue
+		}
+		// A canceled context means the monitor stopped, not a bad secret.
+		var rerr *resolveError
+		if ctx.Err() != nil || !errors.As(err, &rerr) {
+			return false, err
+		}
+		delete(params, name)
+		dropped = true
+		s.logger.Warnf("Leaving param %q out of the %s monitor, it could not be resolved from connection %q: %v", name, typ, scope.Name, err)
+	}
+	return dropped, nil
 }
 
 // referenceSettings returns the settings of cfg to look for references in,
