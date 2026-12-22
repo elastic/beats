@@ -31,6 +31,7 @@ import (
 	_ "github.com/elastic/beats/v7/x-pack/libbeat/include"
 
 	"github.com/elastic/beats/v7/x-pack/heartbeat/cmd/agentconfig"
+	_ "github.com/elastic/beats/v7/x-pack/heartbeat/secretstores/cyberark"
 	_ "github.com/elastic/beats/v7/x-pack/heartbeat/secretstores/vault"
 	xpInstance "github.com/elastic/beats/v7/x-pack/libbeat/cmd/instance"
 )
