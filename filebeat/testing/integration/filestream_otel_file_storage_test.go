@@ -66,6 +66,7 @@ filebeat.registry:
 output.console:
   enabled: true
   bulk_max_size: 0 # required for the output counters
+queue.mem.flush.timeout: 0s
 
 path.data: %s # reusing the same registry
 

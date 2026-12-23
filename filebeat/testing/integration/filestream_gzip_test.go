@@ -95,7 +95,9 @@ output.file:
   enabled: true
   path: %s
   filename: "%s"
-`, logPath, tempDir, outputFilename)
+# the ackloop expectation below needs all lines in one batch
+queue.mem.flush.min_events: %d
+`, logPath, tempDir, outputFilename, len(lines))
 
 				fbt := NewTest(t, TestOptions{
 					Config: config,
