@@ -85,6 +85,8 @@ func (e *testEnv) start(name string, inputPaths ...[]string) *testReceiver {
 			"allow_deprecated_use": true,
 			"paths":                p,
 			"scan_frequency":       "100ms",
+			"backoff":              "10ms",
+			"max_backoff":          "100ms",
 			"fields":               map[string]any{"input": i},
 		}
 	}
