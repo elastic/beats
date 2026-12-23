@@ -18,7 +18,8 @@ summary: Fix Filestream delaying, and sometimes losing, the last lines of a file
 # REQUIRED for breaking-change, deprecation, known-issue
 # Long description; in case the summary is not enough to describe the change
 # this field accommodate a description without length limits.
-# description:
+description: Filestream now rejects a negative `close.on_state_change.check_interval` at startup.
+  A negative interval made Filestream re-check parked files in a busy loop.
 
 # REQUIRED for breaking-change, deprecation, known-issue
 # impact:
