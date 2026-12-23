@@ -20,6 +20,7 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/x-pack/libbeat/schedule"
 )
 
 // sqsStopReturnTimeout bounds the call that makes a stopped message visible
@@ -42,6 +43,8 @@ type sqsDiscoveryV2 struct {
 	health            *sqsHealth
 	warnOnce          sync.Once
 	stopReturnTimeout time.Duration
+
+	inFlight inFlightMessages
 }
 
 // sqsDiscoveryV2Config holds the parameters for creating V2 SQS discovery.
@@ -95,6 +98,7 @@ type sqsResultV2 struct {
 // and returns a result that must be finalized via Done() after all events are
 // ACKed.
 func (d *sqsDiscoveryV2) ProcessMessage(ctx context.Context, msg *types.Message, pub func(beat.Event)) sqsResultV2 {
+	d.inFlight.add()
 	log := d.log.With("message_id", *msg.MessageId, "message_receipt_time", time.Now().UTC())
 
 	keepCtx, keepCancel := context.WithCancel(ctx)
@@ -137,6 +141,7 @@ func (d *sqsDiscoveryV2) ProcessMessage(ctx context.Context, msg *types.Message,
 // (delete or return), and runs S3 finalizers on success.
 func (r sqsResultV2) Done() {
 	d := r.disc
+	defer d.inFlight.done()
 	r.cancelKeep()
 	r.waitKeep()
 
@@ -201,6 +206,55 @@ func (r sqsResultV2) Done() {
 
 	d.metrics.sqsMessagesReturnedTotal.Inc()
 	d.log.Warnf("SQS message will return after visibility timeout: %v", procErr)
+}
+
+// WaitDone waits until Done has finished for every message ProcessMessage
+// handed out, or returns ctx.Err() if ctx ends first.
+func (d *sqsDiscoveryV2) WaitDone(ctx context.Context) error {
+	return d.inFlight.wait(ctx)
+}
+
+// inFlightMessages counts messages whose Done has not finished.
+type inFlightMessages struct {
+	mu sync.Mutex
+	n  int
+	// none is closed when n drops to zero. It is nil while nobody waits.
+	none chan struct{}
+}
+
+func (m *inFlightMessages) add() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.n++
+}
+
+func (m *inFlightMessages) done() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.n--
+	if m.n == 0 && m.none != nil {
+		close(m.none)
+		m.none = nil
+	}
+}
+
+func (m *inFlightMessages) wait(ctx context.Context) error {
+	m.mu.Lock()
+	if m.n == 0 {
+		m.mu.Unlock()
+		return nil
+	}
+	if m.none == nil {
+		m.none = make(chan struct{})
+	}
+	none := m.none
+	m.mu.Unlock()
+	select {
+	case <-none:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // keepalive extends the SQS message visibility timeout periodically.
@@ -325,38 +379,41 @@ func (d *sqsDiscoveryV2) filterRecords(records []s3EventV2) ([]s3EventV2, error)
 	return out, nil
 }
 
-// ReceiveUntilIdle is one cycle of the SQS receive loop. It receives messages
-// and hands each to handle until a receive comes back empty, when the queue
-// looks idle. A failed receive is reported through the input's status and
-// logged, and ends the cycle; the scheduler decides when to retry. It also
-// returns when ctx ends. ctx bounds receiving only: handle is not given it, so
-// work handle starts outlives the cycle. handle runs on the caller's goroutine
-// and may still be processing messages when the cycle returns.
-func (d *sqsDiscoveryV2) ReceiveUntilIdle(ctx context.Context, maxMessages int, handle func(types.Message)) {
+// ReceiveUntilIdle is one cycle of the SQS receive loop. It hands each message
+// it receives to handle, and returns Exhausted when a receive comes back empty.
+// After each non-empty receive, a safe point, it returns More if budget is
+// spent. A failed receive is reported through the input's status and returned.
+// When ctx ends it returns ctx.Err(). ctx bounds receiving only: work handle
+// starts may outlive the cycle.
+func (d *sqsDiscoveryV2) ReceiveUntilIdle(ctx context.Context, budget schedule.Budget, maxMessages int, handle func(types.Message)) (schedule.Outcome, error) {
 	if maxMessages <= 0 {
-		return
+		return 0, fmt.Errorf("invalid SQS receive size %d", maxMessages)
 	}
 	for ctx.Err() == nil {
 		msgs, err := d.sqs.ReceiveMessage(ctx, maxMessages)
-		if ctx.Err() != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
 			// Stopped during the receive: not a failed receive.
-			return
+			return 0, ctxErr
 		}
 		if err != nil {
 			reportSQSReceiveError(d.log, d.health, d.queueURL, err)
-			return
+			return 0, fmt.Errorf("SQS receive from queue '%s' failed: %w", d.queueURL, err)
 		}
 		if len(msgs) == 0 {
 			// The queue looks idle; the input is running.
 			d.health.UpdateStatus(status.Running, "Input is running")
-			return
+			return schedule.Exhausted, nil
 		}
 		reportSQSReceived(d.log, d.health, d.metrics, msgs)
 		for _, msg := range msgs {
-			if ctx.Err() != nil {
-				return
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return 0, ctxErr
 			}
 			handle(msg)
 		}
+		if budget.Spent() {
+			return schedule.More, nil
+		}
 	}
+	return 0, ctx.Err()
 }

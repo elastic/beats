@@ -188,7 +188,7 @@ func processSQSMessageV2Bench(ctx context.Context, disc *sqsDiscoveryV2, co *con
 // receiveLoop runs ReceiveUntilIdle cycles on schedule.Periodic until ctx is
 // cancelled, as Filebeat runs the V2 SQS input.
 func receiveLoop(ctx context.Context, disc *sqsDiscoveryV2, maxMessages int, handle func(sqsTypes.Message)) {
-	_ = schedule.Periodic.Run(ctx, sqsRetryDelay, func(cycleCtx context.Context) {
-		disc.ReceiveUntilIdle(cycleCtx, maxMessages, handle)
+	_ = schedule.Periodic.Run(ctx, sqsRetryDelay, func(cycleCtx context.Context, budget schedule.Budget) (schedule.Outcome, error) {
+		return disc.ReceiveUntilIdle(cycleCtx, budget, maxMessages, handle)
 	})
 }
