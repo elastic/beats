@@ -40,6 +40,7 @@ import (
 	"github.com/elastic/beats/v7/libbeat/common/match"
 	"github.com/elastic/beats/v7/libbeat/reader/readfile"
 	"github.com/elastic/beats/v7/libbeat/reader/readfile/encoding"
+	conf "github.com/elastic/beats/v7/pkg/config"
 	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/monitoring"
 )
@@ -111,6 +112,24 @@ func TestHarvestSession_Poll(t *testing.T) {
 		s.lastData = time.Now().Add(-time.Hour)
 		require.Equal(t, loginp.PollResume, s.Poll())
 		require.True(t, s.pendingDelete, "the session should be flagged for deletion")
+	})
+
+	t.Run("a slice cut by its budget resumes even if inactive", func(t *testing.T) {
+		for name, deleteEnabled := range map[string]bool{"delete disabled": false, "delete enabled": true} {
+			t.Run(name, func(t *testing.T) {
+				closer := closerConfig{OnStateChange: stateChangeCloserConfig{Inactive: time.Minute}}
+				s := newPollSession(t, closer, "hello\n")
+				s.inp.deleterConfig.Enabled = deleteEnabled
+				// The read-ahead reached EOF, but a publish blocked past both the
+				// budget and the inactive timeout before the line was published.
+				s.state.Offset = 0
+				s.budgetCut = true
+				s.lastData = time.Now().Add(-time.Hour)
+
+				assert.Equal(t, loginp.PollResume, s.Poll(), "the lines already read must be published before the session closes")
+				assert.False(t, s.pendingDelete, "the file must not be deleted before its lines are published")
+			})
+		}
 	})
 
 	t.Run("stat reporting not-exist closes when close.removed", func(t *testing.T) {
@@ -260,6 +279,81 @@ func TestHarvestSession_ReadSlice(t *testing.T) {
 		require.Equal(t, loginp.SliceBudget, verdict,
 			"a time-boxed slice with data remaining must report SliceBudget, not SliceYield or done")
 		require.Empty(t, pub.events, "an already-past budget must cut the slice short before any line is read")
+	})
+
+	t.Run("a slice cut by its budget resumes on the next poll", func(t *testing.T) {
+		onEOF := closerConfig{Reader: readerCloserConfig{OnEOF: true}}
+		// Each event is complete only once the next one starts, so the parser
+		// buffers an event when the budget cuts the slice.
+		multiline := `
+parsers:
+  - multiline:
+      type: pattern
+      pattern: '^[[:space:]]'
+      match: after`
+		tests := []struct {
+			name         string
+			closer       closerConfig
+			parsers      string
+			content      string
+			events       int
+			wantRetained bool
+			nextVerdict  loginp.SliceVerdict
+		}{
+			{
+				name:        "tailing with lines left",
+				content:     strings.Repeat("line\n", 100),
+				events:      100,
+				nextVerdict: loginp.SliceYield,
+			},
+			{
+				name:        "close on EOF with lines left",
+				closer:      onEOF,
+				content:     strings.Repeat("line\n", 100),
+				events:      100,
+				nextVerdict: loginp.SliceDone,
+			},
+			{
+				name:        "close on EOF after the last line",
+				closer:      onEOF,
+				content:     "line\n",
+				events:      1,
+				nextVerdict: loginp.SliceDone,
+			},
+			{
+				name:         "close on EOF with a multiline event buffered",
+				closer:       onEOF,
+				parsers:      multiline,
+				content:      strings.Repeat("event\n  continued\n", 50),
+				events:       50,
+				wantRetained: true,
+				nextVerdict:  loginp.SliceDone,
+			},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				s := newReadSession(t, tc.closer, tc.content, 0)
+				require.NoError(t, conf.MustNewConfigFrom(tc.parsers).Unpack(&s.inp.parsers), "parsers config must unpack")
+				s.inp.sliceBudget = 200 * time.Millisecond
+				// Each file fits in the 1 KiB read buffer, so the first read reaches
+				// EOF; the first publish then outlasts the budget.
+				pub := &countingPublisher{firstDelay: 300 * time.Millisecond}
+
+				verdict, err := s.ReadSlice(backgroundCtx(), pub)
+				require.NoError(t, err, "first ReadSlice")
+				require.Equal(t, loginp.SliceBudget, verdict, "the budget must cut the first slice")
+				assert.Len(t, pub.events, 1, "only the event published before the budget elapsed")
+				assert.Equal(t, tc.wantRetained, s.pipeline != nil, "pipeline retained across the cut")
+				assert.GreaterOrEqual(t, s.ReadOffset(), s.Offset(), "ReadOffset must not fall below Offset")
+				assert.Equal(t, loginp.PollResume, s.Poll(), "a slice cut by its budget has not seen the end of the data")
+
+				s.inp.sliceBudget = 0
+				verdict, err = s.ReadSlice(backgroundCtx(), pub)
+				require.NoError(t, err, "second ReadSlice")
+				assert.Equal(t, tc.nextVerdict, verdict, "verdict of the slice after the cut")
+				assert.Len(t, pub.events, tc.events, "the next slice must publish the remaining events")
+			})
+		}
 	})
 
 	t.Run("no slice budget reads to EOF regardless of content size", func(t *testing.T) {
@@ -533,10 +627,12 @@ func newReadSession(t *testing.T, closer closerConfig, content string, offset in
 }
 
 // countingPublisher records published events; err, when set, fails Publish.
+// firstDelay, when set, blocks the first Publish like output backpressure.
 type countingPublisher struct {
-	mu     sync.Mutex
-	events []beat.Event
-	err    error
+	mu         sync.Mutex
+	events     []beat.Event
+	err        error
+	firstDelay time.Duration
 }
 
 func (p *countingPublisher) Publish(e beat.Event, _ any) error {
@@ -544,6 +640,9 @@ func (p *countingPublisher) Publish(e beat.Event, _ any) error {
 	defer p.mu.Unlock()
 	if p.err != nil {
 		return p.err
+	}
+	if len(p.events) == 0 {
+		time.Sleep(p.firstDelay)
 	}
 	p.events = append(p.events, e)
 	return nil
