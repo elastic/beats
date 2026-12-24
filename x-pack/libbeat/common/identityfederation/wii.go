@@ -96,7 +96,16 @@ func resolveWIITokenEndpoint(issuerURL string) (string, error) {
 	return strings.TrimRight(issuerURL, "/") + "/token", nil
 }
 
+// GetIdentityToken returns a cached identity token, fetching a new one when
+// needed. It implements the AWS SDK's stscreds.IdentityTokenProvider and cannot
+// be cancelled; use GetIdentityTokenContext when a context is available.
 func (w *WIITokenSource) GetIdentityToken() ([]byte, error) {
+	return w.GetIdentityTokenContext(context.Background())
+}
+
+// GetIdentityTokenContext is like GetIdentityToken, but ctx bounds the call:
+// cancelling it aborts an in-flight request and any retry back-off wait.
+func (w *WIITokenSource) GetIdentityTokenContext(ctx context.Context) ([]byte, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
@@ -104,7 +113,7 @@ func (w *WIITokenSource) GetIdentityToken() ([]byte, error) {
 		return w.cachedToken, nil
 	}
 
-	token, expiresAt, err := w.fetchTokenWithRetry()
+	token, expiresAt, err := w.fetchTokenWithRetry(ctx)
 	if err != nil {
 		// Fall back to the cached token if it has not yet hard-expired. The refresh
 		// will be retried on the next call.
@@ -137,26 +146,35 @@ func isRetryableWIIError(err error) bool {
 	return errors.As(err, &urlErr)
 }
 
-func (w *WIITokenSource) fetchTokenWithRetry() ([]byte, time.Time, error) {
+func (w *WIITokenSource) fetchTokenWithRetry(ctx context.Context) ([]byte, time.Time, error) {
 	var errs []error
 	delayBound := wiiRetryInitialDelay
 	for attempt := 1; ; attempt++ {
-		token, expiresAt, err := w.fetchToken()
+		token, expiresAt, err := w.fetchToken(ctx)
 		if err == nil {
 			return token, expiresAt, nil
 		}
 		errs = append(errs, err)
-		if attempt >= wiiRetryMaxAttempts || !isRetryableWIIError(err) {
+		if attempt >= wiiRetryMaxAttempts || ctx.Err() != nil || !isRetryableWIIError(err) {
 			return nil, time.Time{}, fmt.Errorf(
 				"fetching workload-identity token from %s (%d attempts): %w",
 				w.tokenEndpoint, attempt, errors.Join(errs...))
 		}
-		time.Sleep(rand.N(delayBound) + 1)
+		timer := time.NewTimer(rand.N(delayBound) + 1)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			errs = append(errs, ctx.Err())
+			return nil, time.Time{}, fmt.Errorf(
+				"fetching workload-identity token from %s (%d attempts): %w",
+				w.tokenEndpoint, attempt, errors.Join(errs...))
+		}
 		delayBound = min(delayBound*2, wiiRetryMaxDelay)
 	}
 }
 
-func (w *WIITokenSource) fetchToken() ([]byte, time.Time, error) {
+func (w *WIITokenSource) fetchToken(ctx context.Context) ([]byte, time.Time, error) {
 	tlsCfg := &tls.Config{
 		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
 			cert, err := tls.LoadX509KeyPair(w.certFile, w.keyFile)
@@ -194,7 +212,7 @@ func (w *WIITokenSource) fetchToken() ([]byte, time.Time, error) {
 	if err != nil {
 		return nil, time.Time{}, fmt.Errorf("encoding WII token request: %w", err)
 	}
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, w.tokenEndpoint, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.tokenEndpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, time.Time{}, fmt.Errorf("creating WII token request: %w", err)
 	}
