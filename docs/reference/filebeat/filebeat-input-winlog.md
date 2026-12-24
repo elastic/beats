@@ -350,3 +350,34 @@ Once a bookmark exists this option has no effect: the input resumes from the boo
   ignore_older: 72h
 ```
 
+
+### `read_archives` [_read_archives]
+
+```{applies_to}
+stack: ga 9.7.0
+```
+
+Boolean option that controls whether the input reads archive files when events were archived before they were read. The default is `true`.
+
+A Windows event log can have the retention setting "Archive the log when full, do not overwrite events". When the log is full, Windows renames the log file to `Archive-<log file name>-<UTC time>.evtx` in the same folder and starts a new, empty log. Events that were not read yet are then only in the archive file, not in the channel.
+
+When the saved position (bookmark) is no longer in the channel, the input looks for archive files of that channel in the folder of the channel's log file. If one of them has the next event after the saved position, the input reads the remaining events from the archive files, in order, and then continues with the channel. When set to `false`, the input continues at the oldest event that is still in the channel. The events in between are not read, and a warning is logged.
+
+Limits:
+
+* Archive files are read only when the saved position is missing from the channel, never at a normal start.
+* Only files named `Archive-<log file name>-<time>.evtx` in the folder of the channel's log file are read. They are opened through the Windows Event Log API with the rights of the Filebeat process. One line is logged when an archive file is opened and one when it is finished.
+* The option has no effect when `xml_query` is used, for forwarded events (`forwarded: true` or the `ForwardedEvents` channel), or when `name` is the path of an `.evtx` file.
+
+The Filebeat process needs read access to the archive files. `LocalSystem` and members of `Administrators` have it by default. An account that is only a member of `Event Log Readers` does not have it by default, and neither does an Elastic Agent installed with `--unprivileged`. In that case a warning is logged and the input continues at the oldest event in the channel.
+
+Archive files that are deleted or moved before they are read cannot be read, so those events are lost. After a restart in the middle of an archive file, a few events can be sent again.
+
+Example:
+
+```yaml
+- type: winlog
+  name: Security
+  read_archives: false
+```
+
