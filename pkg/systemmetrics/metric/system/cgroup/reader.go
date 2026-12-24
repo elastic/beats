@@ -76,9 +76,30 @@ type pathListWithTime struct {
 	pathList PathList
 }
 
+// v2ControllerPathCacheTTL is how long an entry of Reader.v2ControllerPathCache stays valid.
+const v2ControllerPathCacheTTL = 5 * time.Minute
+
 type pathCache struct {
 	sync.RWMutex
 	cache map[string]pathListWithTime
+	// lastEviction is when evictExpiredLocked last swept the cache.
+	lastEviction time.Time
+}
+
+// evictExpiredLocked removes expired entries, at most once per TTL. Expired
+// entries are otherwise only dropped when the same path is looked up again,
+// which never happens for cgroups that are gone, e.g. those of exited
+// containers. The caller must hold the write lock.
+func (c *pathCache) evictExpiredLocked(now time.Time) {
+	if now.Sub(c.lastEviction) < v2ControllerPathCacheTTL {
+		return
+	}
+	for path, entry := range c.cache {
+		if now.Sub(entry.added) >= v2ControllerPathCacheTTL {
+			delete(c.cache, path)
+		}
+	}
+	c.lastEviction = now
 }
 
 // Reader reads cgroup metrics and limits.
