@@ -119,8 +119,9 @@ type azureInputConfig struct {
 	// ProcessorUpdateInterval controls how often attempt to claim
 	// partitions (processor v2 only). The default value is 10 seconds.
 	ProcessorUpdateInterval time.Duration `config:"processor_update_interval"`
-	// ProcessorStartPosition Controls the start position for all partitions
-	// (processor v2 only). Default is "earliest".
+	// ProcessorStartPosition sets the starting point for partitions without a
+	// checkpoint (processor v2 only). It accepts "earliest" (default), "latest",
+	// or an RFC 3339 enqueue timestamp.
 	ProcessorStartPosition string `config:"processor_start_position"`
 	// PartitionReceiveTimeout controls the batching of incoming messages together
 	// with `PartitionReceiveCount` (processor v2 only). Default is 5s.
@@ -445,15 +446,8 @@ func (conf *azureInputConfig) validateProcessorSettings() error {
 	if conf.PartitionReceiveCount < 1 {
 		return errors.New("partition_receive_count must be at least 1")
 	}
-	if conf.ProcessorStartPosition != startPositionEarliest && conf.ProcessorStartPosition != startPositionLatest {
-		return fmt.Errorf(
-			"invalid processor_start_position: %s (available positions: %s, %s)",
-			conf.ProcessorStartPosition,
-			startPositionEarliest,
-			startPositionLatest,
-		)
-	}
-	return nil
+	_, err := parseProcessorStartPosition(conf.ProcessorStartPosition, conf.ProcessorVersion)
+	return err
 }
 
 // validateStorageAccountConfig validates storage account configuration based on processor version.
