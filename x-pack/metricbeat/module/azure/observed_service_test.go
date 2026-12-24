@@ -7,6 +7,7 @@
 package azure
 
 import (
+	"context"
 	"errors"
 	"net/url"
 	"testing"
@@ -33,6 +34,7 @@ func TestObservedServiceRecordsGetMetricValues_Success(t *testing.T) {
 	service := newObservedService(next, apiMetrics)
 
 	resp, timegrain, err := service.GetMetricValues(
+		t.Context(),
 		"resource",
 		"namespace",
 		"PT1M",
@@ -59,6 +61,7 @@ func TestObservedServiceRecordsQueryResources_Failure(t *testing.T) {
 	service := newObservedService(next, apiMetrics)
 
 	resp, err := service.QueryResources(
+		t.Context(),
 		[]string{"resource"},
 		"subscription",
 		"namespace",
@@ -86,7 +89,7 @@ func TestObservedServiceClassifiesThrottleFailures_Throttle(t *testing.T) {
 	}
 	service := newObservedService(next, apiMetrics)
 
-	_, err := service.GetMetricDefinitionsWithRetry("resource", "namespace")
+	_, err := service.GetMetricDefinitionsWithRetry(t.Context(), "resource", "namespace")
 
 	require.Error(t, err, "GetMetricDefinitionsWithRetry should return the wrapped service error")
 	assert.Equal(t, uint64(1), metricCount(t, reg, operationGetMetricDefinitions, apiResultFailure, apiErrorKindThrottle), "throttle failure count should increment")
@@ -105,7 +108,7 @@ func TestObservedServiceClassifiesTransportFailures_Transport(t *testing.T) {
 	}
 	service := newObservedService(next, apiMetrics)
 
-	_, err := service.GetMetricDefinitionsWithRetry("resource", "namespace")
+	_, err := service.GetMetricDefinitionsWithRetry(t.Context(), "resource", "namespace")
 
 	require.Error(t, err, "GetMetricDefinitionsWithRetry should return the wrapped service error")
 	assert.Equal(t, uint64(1), metricCount(t, reg, operationGetMetricDefinitions, apiResultFailure, apiErrorKindTransport), "transport failure count should increment")
@@ -120,7 +123,7 @@ func TestObservedServiceClassifiesAzureResponseErrors_Non429(t *testing.T) {
 	}
 	service := newObservedService(next, apiMetrics)
 
-	_, err := service.GetMetricDefinitionsWithRetry("resource", "namespace")
+	_, err := service.GetMetricDefinitionsWithRetry(t.Context(), "resource", "namespace")
 
 	require.Error(t, err, "GetMetricDefinitionsWithRetry should return the wrapped service error")
 	assert.Equal(t, uint64(1), metricCount(t, reg, operationGetMetricDefinitions, apiResultFailure, apiErrorKindAzureResponse), "non-429 Azure response failure count should increment")
@@ -211,32 +214,32 @@ type recordingService struct {
 	queryResourcesErr      error
 }
 
-func (s *recordingService) GetResourceDefinitionById(id string) (armresources.GenericResource, error) {
+func (s *recordingService) GetResourceDefinitionById(_ context.Context, id string) (armresources.GenericResource, error) {
 	s.getResourceDefinitionByIDCalls++
 	return s.getResourceDefinitionByIDResponse, s.getResourceDefinitionByIDErr
 }
 
-func (s *recordingService) GetResourceDefinitions(id []string, group []string, rType string, query string) ([]*armresources.GenericResourceExpanded, error) {
+func (s *recordingService) GetResourceDefinitions(_ context.Context, id []string, group []string, rType string, query string) ([]*armresources.GenericResourceExpanded, error) {
 	s.getResourceDefinitionsCalls++
 	return s.getResourceDefinitionsResponse, s.getResourceDefinitionsErr
 }
 
-func (s *recordingService) GetMetricDefinitionsWithRetry(resourceId string, namespace string) (armmonitor.MetricDefinitionCollection, error) {
+func (s *recordingService) GetMetricDefinitionsWithRetry(_ context.Context, resourceId string, namespace string) (armmonitor.MetricDefinitionCollection, error) {
 	s.getMetricDefinitionsCalls++
 	return s.getMetricDefinitionsResponse, s.getMetricDefinitionsErr
 }
 
-func (s *recordingService) GetMetricNamespaces(resourceId string) (armmonitor.MetricNamespaceCollection, error) {
+func (s *recordingService) GetMetricNamespaces(_ context.Context, resourceId string) (armmonitor.MetricNamespaceCollection, error) {
 	s.getMetricNamespacesCalls++
 	return s.getMetricNamespacesResponse, s.getMetricNamespacesErr
 }
 
-func (s *recordingService) GetMetricValues(resourceId string, namespace string, timegrain string, timespan string, metricNames []string, aggregations string, filter string) ([]armmonitor.Metric, string, error) {
+func (s *recordingService) GetMetricValues(_ context.Context, resourceId string, namespace string, timegrain string, timespan string, metricNames []string, aggregations string, filter string) ([]armmonitor.Metric, string, error) {
 	s.getMetricValuesCalls++
 	return s.getMetricValuesResponse, s.getMetricValuesTimegrain, s.getMetricValuesErr
 }
 
-func (s *recordingService) QueryResources(resourceIDs []string, subscriptionID string, namespace string, timegrain string, startTime string, endTime string, metricNames []string, aggregations string, filter string, location string) ([]azmetrics.MetricData, error) {
+func (s *recordingService) QueryResources(_ context.Context, resourceIDs []string, subscriptionID string, namespace string, timegrain string, startTime string, endTime string, metricNames []string, aggregations string, filter string, location string) ([]azmetrics.MetricData, error) {
 	s.queryResourcesCalls++
 	return s.queryResourcesResponse, s.queryResourcesErr
 }

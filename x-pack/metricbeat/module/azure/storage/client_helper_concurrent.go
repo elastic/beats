@@ -7,6 +7,7 @@
 package storage
 
 import (
+	"context"
 	"fmt"
 	"sync"
 
@@ -17,7 +18,7 @@ import (
 )
 
 // concurrentMapMetrics fetches concurrently metric definitions and writes them in MetricDefinitionsChan channel
-func concurrentMapMetrics(client *azure.BatchClient, resources []*armresources.GenericResourceExpanded, resourceConfig azure.ResourceConfig, wg *sync.WaitGroup) {
+func concurrentMapMetrics(ctx context.Context, client *azure.BatchClient, resources []*armresources.GenericResourceExpanded, resourceConfig azure.ResourceConfig, wg *sync.WaitGroup) {
 	// list all storage account namespaces for this metricset
 	namespaces := []string{defaultStorageAccountNamespace}
 	// if serviceType is configured, add only the selected serviceType namespaces
@@ -33,7 +34,7 @@ func concurrentMapMetrics(client *azure.BatchClient, resources []*armresources.G
 	go func() {
 		defer wg.Done()
 		for _, resource := range resources {
-			res, err := getStorageMappedResourceDefinitions(client, *resource.ID, *resource.Location, client.Config.SubscriptionId, namespaces)
+			res, err := getStorageMappedResourceDefinitions(ctx, client, *resource.ID, *resource.Location, client.Config.SubscriptionId, namespaces)
 			if err != nil {
 				client.ResourceConfigurations.ErrorChan <- err // Send error and stop processing
 				return
@@ -44,7 +45,7 @@ func concurrentMapMetrics(client *azure.BatchClient, resources []*armresources.G
 }
 
 // getStorageMappedResourceDefinitions fetches metric definitions and maps the metric related configuration to relevant azure monitor api parameters
-func getStorageMappedResourceDefinitions(client *azure.BatchClient, resourceId string, location string, subscriptionId string, namespaces []string) ([]azure.Metric, error) {
+func getStorageMappedResourceDefinitions(ctx context.Context, client *azure.BatchClient, resourceId string, location string, subscriptionId string, namespaces []string) ([]azure.Metric, error) {
 
 	var metrics []azure.Metric
 
@@ -55,7 +56,7 @@ func getStorageMappedResourceDefinitions(client *azure.BatchClient, resourceId s
 			resourceID += i + resourceIDExtension
 		}
 		// get all metric definitions supported by the namespace provided
-		metricDefinitions, err := client.AzureMonitorService.GetMetricDefinitionsWithRetry(resourceID, namespace)
+		metricDefinitions, err := client.AzureMonitorService.GetMetricDefinitionsWithRetry(ctx, resourceID, namespace)
 		if err != nil {
 			return nil, err
 		}

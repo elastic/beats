@@ -40,7 +40,7 @@ func TestConcurrentMapMetricsWithConfiguredTimegrain(t *testing.T) {
 		client.ResourceConfigurations.ErrorChan = make(chan error, 1)
 		var wg sync.WaitGroup
 		wg.Add(1)
-		concurrentMapMetrics(client, []*armresources.GenericResourceExpanded{resource}, resourceConfig, &wg)
+		concurrentMapMetrics(t.Context(), client, []*armresources.GenericResourceExpanded{resource}, resourceConfig, &wg)
 		go func() {
 			wg.Wait() // Wait for all the resource collection goroutines to finish
 			// Once all the goroutines are done, close the channels
@@ -88,7 +88,7 @@ func TestConcurrentMapMetricsWithConfiguredTimegrain(t *testing.T) {
 		client.ResourceConfigurations.ErrorChan = make(chan error, 1)
 		var wg sync.WaitGroup
 		wg.Add(1)
-		concurrentMapMetrics(client, []*armresources.GenericResourceExpanded{resource}, resourceConfig, &wg)
+		concurrentMapMetrics(t.Context(), client, []*armresources.GenericResourceExpanded{resource}, resourceConfig, &wg)
 		go func() {
 			wg.Wait() // Wait for all the resource collection goroutines to finish
 			// Once all the goroutines are done, close the channels
@@ -141,7 +141,7 @@ func TestConcurrentMapMetricsWithConfiguredTimegrain(t *testing.T) {
 		client.ResourceConfigurations.ErrorChan = make(chan error, 1)
 		var wg sync.WaitGroup
 		wg.Add(1)
-		concurrentMapMetrics(client, []*armresources.GenericResourceExpanded{resource}, resourceConfig, &wg)
+		concurrentMapMetrics(t.Context(), client, []*armresources.GenericResourceExpanded{resource}, resourceConfig, &wg)
 		go func() {
 			wg.Wait() // Wait for all the resource collection goroutines to finish
 			// Once all the goroutines are done, close the channels
@@ -203,7 +203,7 @@ func TestConcurrentMapMetricsNoConfiguredTimegrain(t *testing.T) {
 		client.ResourceConfigurations.ErrorChan = make(chan error, 1)
 		var wg sync.WaitGroup
 		wg.Add(1)
-		concurrentMapMetrics(client, []*armresources.GenericResourceExpanded{resource}, resourceConfig, &wg)
+		concurrentMapMetrics(t.Context(), client, []*armresources.GenericResourceExpanded{resource}, resourceConfig, &wg)
 		go func() {
 			wg.Wait() // Wait for all the resource collection goroutines to finish
 			// Once all the goroutines are done, close the channels
@@ -251,7 +251,7 @@ func TestConcurrentMapMetricsNoConfiguredTimegrain(t *testing.T) {
 		client.ResourceConfigurations.ErrorChan = make(chan error, 1)
 		var wg sync.WaitGroup
 		wg.Add(1)
-		concurrentMapMetrics(client, []*armresources.GenericResourceExpanded{resource}, resourceConfig, &wg)
+		concurrentMapMetrics(t.Context(), client, []*armresources.GenericResourceExpanded{resource}, resourceConfig, &wg)
 		go func() {
 			wg.Wait() // Wait for all the resource collection goroutines to finish
 			// Once all the goroutines are done, close the channels
@@ -319,7 +319,7 @@ func TestConcurrentMapMetricsNoConfiguredTimegrain(t *testing.T) {
 		client.ResourceConfigurations.ErrorChan = make(chan error, 1)
 		var wg sync.WaitGroup
 		wg.Add(1)
-		concurrentMapMetrics(client, []*armresources.GenericResourceExpanded{resource}, resourceConfig, &wg)
+		concurrentMapMetrics(t.Context(), client, []*armresources.GenericResourceExpanded{resource}, resourceConfig, &wg)
 		go func() {
 			wg.Wait() // Wait for all the resource collection goroutines to finish
 			// Once all the goroutines are done, close the channels
@@ -405,7 +405,7 @@ func TestConcurrentMapMetricsSkipsUnsupportedPlatformMetricNamespace(t *testing.
 
 	var wg sync.WaitGroup
 	wg.Add(1)
-	concurrentMapMetrics(client, []*armresources.GenericResourceExpanded{unsupported, supported}, resourceConfig, &wg)
+	concurrentMapMetrics(t.Context(), client, []*armresources.GenericResourceExpanded{unsupported, supported}, resourceConfig, &wg)
 	go func() {
 		wg.Wait()
 		close(definitions)
