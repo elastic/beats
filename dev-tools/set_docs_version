@@ -2,6 +2,7 @@
 import argparse
 from subprocess import check_call
 
+
 def main():
     parser = argparse.ArgumentParser(
         description="Used to set the current docs version. Doesn't commit changes.")
@@ -23,6 +24,7 @@ def main():
         f.writelines(lines)
 
     check_call("make update", shell=True)
+
 
 if __name__ == "__main__":
     main()
