@@ -17,6 +17,8 @@
 
 package slabqueue
 
+import "sync/atomic"
+
 // batch is a queue.Batch[T] over a (possibly non-contiguous) slice of slot
 // indices into the pool's backing array.
 //
@@ -31,7 +33,14 @@ package slabqueue
 type batch[T any] struct {
 	queue   *Queue[T]
 	indices []int
-	freed   bool // true after FreeEntries has cleared the events; read/written by a single goroutine, ordering provided by the consumer→worker channel hand-off
+	// freed is true after FreeEntries has cleared the events. It is atomic
+	// because the early-release path (reclaim.go) reads it from another goroutine.
+	freed atomic.Bool
+
+	// state arbitrates between Done/Release and an early release of this
+	// batch's pool slots; see reclaim.go. getAt is when Get handed the batch out.
+	state atomic.Int32
+	getAt int64
 
 	// next links this batch into Queue.pendingHead/pendingTail, an intrusive
 	// FIFO of in-flight batches in publish order. Set under Queue.mu in Get
@@ -63,14 +72,14 @@ func (b *batch[T]) Entry(i int) T {
 // stale reference is a contract violation, but we silently no-op rather
 // than corrupt the slots a fresh consumer may now hold.
 func (b *batch[T]) FreeEntries() {
-	if b.freed || b.queue == nil {
+	if b.freed.Load() || b.queue == nil {
 		return
 	}
 	var zero T
 	for _, i := range b.indices {
 		b.queue.pool.slot(i).event = zero
 	}
-	b.freed = true
+	b.freed.Store(true)
 }
 
 // Done acknowledges the batch. Slots are returned to the pool immediately so
@@ -88,6 +97,16 @@ func (b *batch[T]) Done() {
 		return
 	}
 	pool := b.queue.pool
+	if b.getAt != 0 {
+		// Learn this queue's normal ack latency; an early-released batch that
+		// finishes late teaches it a longer one. See reclaim.go.
+		now := monoNow()
+		b.queue.lat.observe(now - b.getAt)
+		b.queue.lastAck.Store(now)
+	}
+	// If the slots were already handed back early, only the acknowledgement
+	// bookkeeping is left; the per-producer counts were captured then.
+	claimed := b.state.CompareAndSwap(batchActive, batchCompleting)
 
 	// Walk slots: collect per-producer counts, clear slot state. Most
 	// batches come from a single producer so the linear search stays
@@ -96,10 +115,15 @@ func (b *batch[T]) Done() {
 	// grows under growMu and always covers an index this batch holds, so
 	// load it once instead of per slot.
 	var zero T
-	b.ackProducers = b.ackProducers[:0]
-	b.ackCounts = b.ackCounts[:0]
+	if claimed {
+		b.ackProducers = b.ackProducers[:0]
+		b.ackCounts = b.ackCounts[:0]
+	}
 	d := pool.dir.Load()
 	for _, i := range b.indices {
+		if !claimed {
+			break
+		}
 		s := d.slot(i)
 		if s.producer != nil {
 			found := false
@@ -115,7 +139,7 @@ func (b *batch[T]) Done() {
 				b.ackCounts = append(b.ackCounts, 1)
 			}
 		}
-		if !b.freed {
+		if !b.freed.Load() {
 			s.event = zero
 		}
 		s.producer = nil
@@ -127,7 +151,14 @@ func (b *batch[T]) Done() {
 	// the pending list.
 	pool.observer.RemoveEvents(len(b.indices), 0)
 	n := len(b.indices)
-	pool.releaseSlots(b.indices)
+	if claimed {
+		pool.releaseSlots(b.indices)
+	} else {
+		pool.overflow.Add(-int64(n))
+		pool.observer.Overflow(-n)
+		b.queue.releasedLive.Add(-int64(n))
+		b.queue.clearBlocked()
+	}
 	// These events left circulation; return their per-queue budget so producers
 	// blocked on this queue's cap can proceed.
 	b.queue.releaseLive(n)
@@ -206,6 +237,7 @@ func (b *batch[T]) Release() {
 		return
 	}
 	pool := b.queue.pool
+	claimed := b.state.CompareAndSwap(batchActive, batchCompleting)
 
 	// Clear slot state and gather per-producer counts. Unlike Done we do not fire
 	// producer ACK callbacks for these abandoned events, but we still collect
@@ -214,9 +246,14 @@ func (b *batch[T]) Release() {
 	// Released does not strand its ACKWaitChan.
 	var zero T
 	d := pool.dir.Load()
-	b.ackProducers = b.ackProducers[:0]
-	b.ackCounts = b.ackCounts[:0]
+	if claimed {
+		b.ackProducers = b.ackProducers[:0]
+		b.ackCounts = b.ackCounts[:0]
+	}
 	for _, i := range b.indices {
+		if !claimed {
+			break
+		}
 		s := d.slot(i)
 		if s.producer != nil {
 			found := false
@@ -232,7 +269,7 @@ func (b *batch[T]) Release() {
 				b.ackCounts = append(b.ackCounts, 1)
 			}
 		}
-		if !b.freed {
+		if !b.freed.Load() {
 			s.event = zero
 		}
 		s.producer = nil
@@ -242,7 +279,14 @@ func (b *batch[T]) Release() {
 	// Return slots to the pool.
 	pool.observer.RemoveEvents(len(b.indices), 0)
 	n := len(b.indices)
-	pool.releaseSlots(b.indices)
+	if claimed {
+		pool.releaseSlots(b.indices)
+	} else {
+		pool.overflow.Add(-int64(n))
+		pool.observer.Overflow(-n)
+		b.queue.releasedLive.Add(-int64(n))
+		b.queue.clearBlocked()
+	}
 	// Return the per-queue budget for the abandoned events.
 	b.queue.releaseLive(n)
 

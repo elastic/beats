@@ -102,6 +102,17 @@ type Queue[T any] struct {
 	forced    atomic.Bool
 
 	debounce time.Duration // coalescing window for Get
+
+	// lat learns how long this queue's batches normally take to be
+	// acknowledged; see reclaim.go.
+	lat latencyEstimator
+	// releasedLive counts this queue's events whose slots were handed back early
+	// and are not yet acknowledged; lastAck is when its output last acknowledged
+	// a batch. Together they tell tryReserve that the output is stuck. See
+	// reclaim.go.
+	releasedLive atomic.Int64
+	blocked      atomic.Bool // counted in the blocked-queues metric
+	lastAck      atomic.Int64
 }
 
 func newQueue[T any](pool *Pool[T]) *Queue[T] {
@@ -146,6 +157,19 @@ func (q *Queue[T]) SetTarget(n int) {
 // cap, without blocking. It is the lock-free fast path: a CAS on the live
 // counter, with limit==0 meaning unlimited.
 func (q *Queue[T]) tryReserve() bool {
+	// A queue whose output has stopped acknowledging while its slots were handed
+	// to others must not take new slots: it would refill them and starve the
+	// queues they were released for. A slow output that still acknowledges is
+	// never blocked.
+	if q.releasedLive.Load() > 0 {
+		if q.outputStuck() {
+			if q.blocked.CompareAndSwap(false, true) {
+				q.pool.observer.BlockedQueues(1)
+			}
+			return false
+		}
+		q.clearBlocked()
+	}
 	for {
 		lim := q.limit.Load()
 		if lim <= 0 {
@@ -215,6 +239,16 @@ func (q *Queue[T]) reserveSlow(ctx context.Context) error {
 		}
 		if q.tryReserve() {
 			return nil
+		}
+	}
+}
+
+// clearBlocked ends this queue's contribution to the blocked-queues metric once
+// its output is acknowledging again or its released slots are all back.
+func (q *Queue[T]) clearBlocked() {
+	if q.releasedLive.Load() == 0 || !q.outputStuck() {
+		if q.blocked.CompareAndSwap(true, false) {
+			q.pool.observer.BlockedQueues(-1)
 		}
 	}
 }
@@ -374,6 +408,7 @@ func (q *Queue[T]) GetDebounce() time.Duration {
 func (q *Queue[T]) buildBatchLocked(n int) *batch[T] {
 	b := q.pool.getBatch()
 	b.queue = q
+	b.getAt = monoNow()
 	d := q.pool.dir.Load()
 	cur := q.head
 	for range n {
