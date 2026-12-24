@@ -22,6 +22,7 @@ package logstash
 import (
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -124,53 +125,58 @@ func testSimpleEvent(t *testing.T, factory clientFactory) {
 
 func testSimpleEventWithTTL(t *testing.T, factory clientFactory) {
 	mock := transptest.NewMockServerTCP(t, 1*time.Second, "", nil)
+	// Outside the synctest bubble: goroutines blocked on the network stop its fake clock.
 	server, _ := v2.NewWithListener(mock.Listener)
 	defer server.Close()
 
-	transp, err := mock.Connect()
-	if err != nil {
-		t.Fatalf("Failed to connect: %v", err)
-	}
-	client := factory(transp)
-	defer transp.Close()
-	defer client.Stop()
+	synctest.Test(t, func(t *testing.T) {
+		transp, err := mock.Connect()
+		if err != nil {
+			t.Fatalf("Failed to connect: %v", err)
+		}
+		client := factory(transp)
+		defer transp.Close()
+		defer client.Stop()
 
-	event := beat.Event{
-		Timestamp: time.Now(),
-		Fields:    mapstr.M{"type": "test", "name": "me", "line": 10},
-	}
-	go client.Publish(outest.NewBatch(event))
+		event := beat.Event{
+			Timestamp: time.Now(),
+			Fields:    mapstr.M{"type": "test", "name": "me", "line": 10},
+		}
+		go client.Publish(outest.NewBatch(event))
 
-	// try to receive event from server
-	batch := server.Receive()
-	batch.ACK()
+		// try to receive event from server
+		batch := server.Receive()
+		batch.ACK()
+		firstConn := batch.RemoteAddr
 
-	// validate
-	events := batch.Events
-	assert.Equal(t, 1, len(events))
-	msg := events[0].(map[string]any)
-	assert.Equal(t, "me", msg["name"])
-	assert.Equal(t, 10.0, msg["line"])
+		// validate
+		events := batch.Events
+		assert.Equal(t, 1, len(events))
+		msg := events[0].(map[string]any)
+		assert.Equal(t, "me", msg["name"])
+		assert.Equal(t, 10.0, msg["line"])
 
-	//wait 10 seconds (ttl: 5 seconds) then send the event again
-	time.Sleep(10 * time.Second)
+		//wait 10 seconds (ttl: 5 seconds) then send the event again
+		time.Sleep(10 * time.Second)
 
-	event = beat.Event{
-		Timestamp: time.Now(),
-		Fields:    mapstr.M{"type": "test", "name": "me", "line": 11},
-	}
-	go client.Publish(outest.NewBatch(event))
+		event = beat.Event{
+			Timestamp: time.Now(),
+			Fields:    mapstr.M{"type": "test", "name": "me", "line": 11},
+		}
+		go client.Publish(outest.NewBatch(event))
 
-	// try to receive event from server
-	batch = server.Receive()
-	batch.ACK()
+		// try to receive event from server
+		batch = server.Receive()
+		batch.ACK()
 
-	// validate
-	events = batch.Events
-	assert.Equal(t, 1, len(events))
-	msg = events[0].(map[string]any)
-	assert.Equal(t, "me", msg["name"])
-	assert.Equal(t, 11.0, msg["line"])
+		// validate
+		assert.NotEqual(t, firstConn, batch.RemoteAddr, "the client must reconnect once the TTL has expired")
+		events = batch.Events
+		assert.Equal(t, 1, len(events))
+		msg = events[0].(map[string]any)
+		assert.Equal(t, "me", msg["name"])
+		assert.Equal(t, 11.0, msg["line"])
+	})
 }
 
 func testStructuredEvent(t *testing.T, factory clientFactory) {
