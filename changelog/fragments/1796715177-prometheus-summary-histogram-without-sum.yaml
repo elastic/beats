@@ -1,0 +1,17 @@
+kind: bug-fix
+
+summary: Collect Prometheus summaries and histograms that do not expose a `_sum` sample
+
+description: |
+  Since 8.7.0 the Prometheus and OpenMetrics parser silently dropped every
+  summary and histogram series that did not expose a `_sum` sample, even
+  though `_sum` is optional in both exposition formats. Such series are now
+  collected with the `_count`, quantiles and buckets they expose.
+
+  The `prometheus/collector` metricset no longer reports a missing `_sum` or
+  `_count` as `0`, both with and without `use_types`. The series labels no
+  longer include the `quantile` or `le` label of a single sample.
+
+component: metricbeat
+
+issue: https://github.com/elastic/beats/issues/52865
