@@ -21,9 +21,11 @@ import (
 	"bytes"
 	"compress/gzip"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -332,6 +334,59 @@ func TestGzipSeekerReader(t *testing.T) {
 				}
 				assert.Equal(t, tc.readAfterSeek, n, "Read count mismatch after seek")
 				assert.Equal(t, tc.wantReadData, string(readBuf), "Content mismatch after seek")
+			})
+		}
+	})
+
+	// gzip.Reader.Read can return fewer bytes than requested, e.g. at a
+	// 32 KiB window boundary or at the end of a gzip member. Seek must keep
+	// reading until it reaches the target offset.
+	t.Run("Seek handles short reads", func(t *testing.T) {
+		var plain bytes.Buffer
+		for i := range 20000 {
+			fmt.Fprintf(&plain, "line-%08d\n", i)
+		}
+		data := plain.Bytes()
+
+		gzipMember := func(b []byte) []byte {
+			var buf bytes.Buffer
+			gw := gzip.NewWriter(&buf)
+			_, err := gw.Write(b)
+			require.NoError(t, err)
+			require.NoError(t, gw.Close())
+			return buf.Bytes()
+		}
+		singleMember := gzipMember(data)
+		var multiMember []byte
+		for chunk := range slices.Chunk(data, 10000) {
+			multiMember = append(multiMember, gzipMember(chunk)...)
+		}
+
+		tests := []struct {
+			name     string
+			content  []byte
+			buffSize int
+		}{
+			{name: "single member, buffer size not a divisor of 32 KiB", content: singleMember, buffSize: 20000},
+			{name: "multiple members, default buffer size", content: multiMember, buffSize: 16 * 1024},
+			{name: "multiple members, small buffer size", content: multiMember, buffSize: 3000},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				for _, offset := range []int64{5, 9999, 10001, 65536, 100003, int64(len(data)) - 7} {
+					gsr, err := newGzipSeekerReader(createAndOpenFile(t, tc.content), tc.buffSize)
+					require.NoError(t, err)
+
+					got, err := gsr.Seek(offset, io.SeekStart)
+					require.NoError(t, err)
+					require.Equal(t, offset, got)
+
+					rest, err := io.ReadAll(gsr)
+					require.NoError(t, err)
+					require.Equal(t, string(data[offset:]), string(rest),
+						"wrong data after Seek(%d, io.SeekStart)", offset)
+				}
 			})
 		}
 	})
