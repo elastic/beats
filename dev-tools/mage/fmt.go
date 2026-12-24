@@ -38,15 +38,14 @@ var (
 	GoImportsLocalPrefix = "github.com/elastic"
 )
 
-// Format adds license headers, formats .go files with goimports, and formats
-// .py files with autopep8.
+// Format adds license headers and formats .go files with goimports.
 func Format() {
 	// Don't run AddLicenseHeaders and GoImports concurrently because they
 	// both can modify the same files.
 	if BeatProjectType != CommunityProject {
 		mg.Deps(AddLicenseHeaders)
 	}
-	mg.Deps(GoImports, PythonAutopep8)
+	mg.Deps(GoImports)
 }
 
 // GoImports executes goimports against all .go files in and below the CWD.
@@ -78,6 +77,9 @@ func GoImports() error {
 
 // PythonAutopep8 executes autopep8 on all .py files in and below the CWD. It
 // ignores build/ directories.
+//
+// Deprecated: Format no longer calls it. The autopep8 pre-commit hook formats
+// Python code.
 func PythonAutopep8() error {
 	pyFiles, err := FindFilesRecursive(func(path string, _ os.FileInfo) bool {
 		return filepath.Ext(path) == ".py" && !strings.Contains(path, "build/")
