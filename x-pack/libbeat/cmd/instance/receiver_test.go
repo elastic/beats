@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/component"
+	"go.opentelemetry.io/collector/component/componentstatus"
 	"go.opentelemetry.io/collector/component/componenttest"
 	"go.opentelemetry.io/collector/consumer/consumertest"
 	"go.opentelemetry.io/collector/receiver"
@@ -31,13 +32,17 @@ import (
 
 	"github.com/elastic/beats/v7/filebeat/cmd"
 	"github.com/elastic/beats/v7/libbeat/beat"
+	"github.com/elastic/beats/v7/libbeat/cfgfile"
 	"github.com/elastic/beats/v7/libbeat/common/acker"
 	"github.com/elastic/beats/v7/libbeat/management"
+	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/libbeat/statestore/backend"
 	conf "github.com/elastic/beats/v7/pkg/config"
 	"github.com/elastic/beats/v7/pkg/logp/logptest"
 	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/x-pack/otel/otelmanager"
+	"github.com/elastic/beats/v7/x-pack/otel/oteltest"
+	otelstatus "github.com/elastic/beats/v7/x-pack/otel/status"
 	oteltelemetry "github.com/elastic/beats/v7/x-pack/otel/telemetry"
 )
 
@@ -795,4 +800,126 @@ func TestReceiverHTTPStatsIncludesSystemMetrics(t *testing.T) {
 	assert.Contains(t, stats, "system", "/stats should contain the system namespace")
 	info, _ := beatNS["info"].(map[string]any)
 	assert.NotEqual(t, "beat", info["name"], "beat.info must be the receiver's own")
+}
+
+// statusExtensionHost is a component.Host that exposes extensions and records
+// the status events reported to it, as the collector does.
+type statusExtensionHost struct {
+	oteltest.MockHost
+	extensions map[component.ID]component.Component
+}
+
+func (h *statusExtensionHost) GetExtensions() map[component.ID]component.Component {
+	return h.extensions
+}
+
+// mockFactoryWrapperBeater is a Beater that takes the status factory wrapper,
+// as the beaters that report the status of their inputs do.
+type mockFactoryWrapperBeater struct {
+	mockReceiverBeater
+}
+
+func (m *mockFactoryWrapperBeater) WithOtelFactoryWrapper(cfgfile.FactoryWrapper) {}
+
+// runnerReporterManager is a manager that reports the status of inputs itself,
+// as otelmanager.UnitsManager does for input units it can't turn into configs.
+type runnerReporterManager struct {
+	*otelmanager.OtelManager
+
+	mu       sync.Mutex
+	reporter otelmanager.RunnerReporter
+}
+
+func (m *runnerReporterManager) SetRunnerReporter(reporter otelmanager.RunnerReporter) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.reporter = reporter
+}
+
+func (m *runnerReporterManager) runnerReporter() otelmanager.RunnerReporter {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.reporter
+}
+
+// TestBeatReceiverStart_WiresRunnerReporter verifies that Start gives a manager
+// implementing otelmanager.WithRunnerReporter the same status reporter the
+// beat's inputs report through, so a manager that gets its inputs over the
+// control protocol can report an input it can't configure as failed.
+func TestBeatReceiverStart_WiresRunnerReporter(t *testing.T) {
+	mb := &mockFactoryWrapperBeater{mockReceiverBeater{
+		acked:    &atomic.Int64{},
+		initDone: make(chan struct{}),
+		done:     make(chan struct{}),
+	}}
+	creator := func(*beat.Beat, *conf.C) (beat.Beater, error) { return mb, nil }
+
+	cfg := map[string]any{
+		"path.home":               t.TempDir(),
+		"management.otel.enabled": true,
+	}
+	defer management.SetUnderAgent(false) // reset global state set by NewBeatForReceiver
+	b, err := NewBeatForReceiver(
+		cmd.FilebeatSettings("filebeat"),
+		cfg,
+		consumertest.NewNop(),
+		"test-receiver",
+		zapcore.NewNopCore(),
+	)
+	require.NoError(t, err, "building the receiver beat should succeed")
+	manager := &runnerReporterManager{OtelManager: &otelmanager.OtelManager{}}
+	b.Manager = manager
+
+	var rs receiver.Settings
+	rs.Logger = zap.NewNop()
+	rs.ID = component.NewIDWithName(component.MustNewType("mockbeatreceiver"), "r1")
+
+	br, err := NewBeatReceiver(t.Context(), b, creator, rs)
+	require.NoError(t, err, "creating the beat receiver should succeed")
+
+	host := &statusExtensionHost{}
+	startErr := make(chan error, 1)
+	go func() { startErr <- br.Start(t.Context(), host) }()
+
+	select {
+	case <-mb.initDone:
+	case <-time.After(30 * time.Second):
+		require.Fail(t, "beater did not start")
+	}
+
+	reporter := manager.runnerReporter()
+	require.NotNil(t, reporter, "Start should give the manager a status reporter")
+
+	// A status the manager reports for an input reaches the collector, with
+	// the input statuses the collector status is aggregated from.
+	reporter.SetRunners(manager, []string{"input-1"})
+	inputReporter := reporter.GetReporterForRunner("input-1")
+	require.NotNil(t, inputReporter, "the reporter should have an entry for a declared input")
+	inputReporter.UpdateStatus(status.Failed, "broken config")
+	evt := host.GetEvent()
+	require.NotNil(t, evt, "the reported status should reach the host")
+	assert.Equal(t, componentstatus.StatusPermanentError, evt.Status(), "a failed input should fail the component")
+	inputs, ok := evt.Attributes().Get(otelstatus.InputStatusAttributesKey)
+	require.True(t, ok, "the event should carry the input statuses, got %v", evt.Attributes().AsRaw())
+	input, ok := inputs.Map().Get("input-1")
+	require.True(t, ok, "the event should carry the status of input-1, got %v", inputs.Map().AsRaw())
+	assert.Equal(t, map[string]any{
+		"status": componentstatus.StatusPermanentError.String(),
+		"error":  "broken config",
+	}, input.Map().AsRaw(), "the input should be reported as failed with its error")
+
+	shutdownDone := make(chan error, 1)
+	go func() { shutdownDone <- br.Shutdown(t.Context()) }()
+	select {
+	case err := <-shutdownDone:
+		require.NoError(t, err, "Shutdown should not error")
+	case <-time.After(30 * time.Second):
+		require.Fail(t, "Shutdown hung")
+	}
+	select {
+	case err := <-startErr:
+		require.NoError(t, err, "beater.Run should return cleanly")
+	case <-time.After(10 * time.Second):
+		require.Fail(t, "beater.Run did not return after Stop")
+	}
 }

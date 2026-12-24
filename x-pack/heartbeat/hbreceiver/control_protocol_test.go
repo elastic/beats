@@ -13,6 +13,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -38,9 +39,10 @@ import (
 
 // TestReceiverWithControlProtocol checks that a receiver configured with
 // management.agent.connection_secret gets its monitors from Elastic Agent over the
-// control protocol, that changing one monitor leaves the others running, and
-// that the collector gets the status of the configured monitors, and of no
-// others.
+// control protocol, that changing one monitor leaves the others running, that
+// a unit whose config can't be turned into a monitor is reported as failed
+// without stopping the monitors that run, and that the collector gets the
+// status of the configured monitors, and of no others.
 func TestReceiverWithControlProtocol(t *testing.T) {
 	// Registered first so it runs after the receiver and the fake agent stop.
 	t.Cleanup(func() { oteltest.VerifyNoLeaks(t) })
@@ -48,7 +50,7 @@ func TestReceiverWithControlProtocol(t *testing.T) {
 	target := startTCPTarget(t)
 
 	// Version 1 runs monitors a and b, plus an invalid monitor. Version 2 keeps a,
-	// replaces b with c, and removes the invalid monitor. Versions 3 and 4 are
+	// replaces b with c, and removes the invalid monitor. Versions 3 to 5 are
 	// defined below.
 	unitsV1 := []*proto.UnitExpected{
 		outputUnit(1),
@@ -205,6 +207,7 @@ func TestReceiverWithControlProtocol(t *testing.T) {
 		monitorUnit(t, "monitor-c", target, "@every 1s", 2),
 		monitorUnit(t, "monitor-invalid", target, "@every 1s", 3),
 	}
+	monitorsV3 := []string{"synthetics/tcp-monitor-a", "synthetics/tcp-monitor-c", "synthetics/tcp-monitor-invalid"}
 	agent.setUnits(unitsV3)
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		evt := host.GetEvent()
@@ -212,9 +215,8 @@ func TestReceiverWithControlProtocol(t *testing.T) {
 			return
 		}
 		assert.Equal(c, componentstatus.StatusOK, evt.Status())
-		ids := []string{"synthetics/tcp-monitor-a", "synthetics/tcp-monitor-c", "synthetics/tcp-monitor-invalid"}
-		assert.ElementsMatch(c, ids, inputIDs(evt), "the configured monitors should be reported")
-		for _, id := range ids {
+		assert.ElementsMatch(c, monitorsV3, inputIDs(evt), "the configured monitors should be reported")
+		for _, id := range monitorsV3 {
 			status, msg := inputStatus(evt, id)
 			assert.Equal(c, componentstatus.StatusOK.String(), status, "status of %s: %s", id, msg)
 		}
@@ -222,7 +224,43 @@ func TestReceiverWithControlProtocol(t *testing.T) {
 	stopped = zapLogs.FilterMessageSnippet("Stopping runner: Monitor<").All()
 	assert.Len(t, stopped, 2, "editing monitor-a should restart it")
 
-	// Version 4 removes every monitor.
+	// Version 4 adds a unit whose config can't be turned into a monitor at
+	// all, so no runner of its own can report it.
+	agent.setUnits(append(slices.Clone(unitsV3), brokenMonitorUnit(t, "monitor-broken", 1)))
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		evt := host.GetEvent()
+		if !assert.NotNil(c, evt) {
+			return
+		}
+		assert.Equal(c, componentstatus.StatusRecoverableError, evt.Status())
+		status, msg := inputStatus(evt, "synthetics/tcp-monitor-broken")
+		assert.Equal(c, componentstatus.StatusPermanentError.String(), status)
+		assert.Contains(c, msg, `failed to generate configuration for unit "synthetics/tcp-monitor-broken"`)
+		assert.Contains(c, msg, "conversion to conf.C")
+	}, 30*time.Second, 100*time.Millisecond)
+
+	// The monitors that run keep running: the broken unit cancels the reload
+	// rather than taking them down with it.
+	stopped = zapLogs.FilterMessageSnippet("Stopping runner: Monitor<").All()
+	require.Len(t, stopped, 2, "no monitor should have been stopped by the broken unit")
+	for _, id := range monitorsV3 {
+		status, _ := inputStatus(host.GetEvent(), id)
+		assert.Equal(t, componentstatus.StatusOK.String(), status, "%s should still be running", id)
+	}
+
+	// Removing the broken unit clears its failure, even though the configs of
+	// the monitors that run didn't change.
+	agent.setUnits(unitsV3)
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		evt := host.GetEvent()
+		if !assert.NotNil(c, evt) {
+			return
+		}
+		assert.Equal(c, componentstatus.StatusOK, evt.Status())
+		assert.ElementsMatch(c, monitorsV3, inputIDs(evt), "the broken unit should no longer be reported")
+	}, 30*time.Second, 100*time.Millisecond)
+
+	// Version 5 removes every monitor.
 	agent.setUnits([]*proto.UnitExpected{outputUnit(1)})
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		evt := host.GetEvent()
@@ -251,6 +289,15 @@ func inputIDs(evt *componentstatus.Event) []string {
 		ids = append(ids, id)
 	}
 	return ids
+}
+
+// brokenMonitorUnit builds an input unit Heartbeat can't turn into a monitor
+// config: "name.x" expands to a key that collides with "name", which the
+// config parser rejects.
+func brokenMonitorUnit(t *testing.T, id string, idx uint64) *proto.UnitExpected {
+	unit := monitorUnit(t, id, "127.0.0.1:1", "@every 1s", idx)
+	unit.Config.Source.Fields["name.x"] = structpb.NewStringValue("x")
+	return unit
 }
 
 // fakeAgent serves the control protocol over mutual TLS on a unix socket, and
