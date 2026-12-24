@@ -46,15 +46,15 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
 	"github.com/elastic/beats/v7/dev-tools/testbin"
 	"github.com/elastic/beats/v7/libbeat/common/proc"
-	"github.com/elastic/elastic-agent-libs/config"
+	"github.com/elastic/beats/v7/pkg/config"
 	"github.com/elastic/go-elasticsearch/v8"
 	"github.com/elastic/mock-es/pkg/api"
 )
@@ -876,7 +876,18 @@ func EnsureESIsRunning(t *testing.T) {
 
 func GetESClient(t *testing.T, scheme string) *elasticsearch.Client {
 	t.Helper()
-	esURL := GetESURL(t, scheme)
+	return getESClient(t, GetESURL(t, scheme))
+}
+
+// GetESAdminClient returns an Elasticsearch client configured with the
+// administrator credentials used by the integration test environment.
+func GetESAdminClient(t *testing.T, scheme string) *elasticsearch.Client {
+	t.Helper()
+	return getESClient(t, GetESAdminURL(t, scheme))
+}
+
+func getESClient(t *testing.T, esURL url.URL) *elasticsearch.Client {
+	t.Helper()
 
 	u := esURL.User.Username()
 	p, _ := esURL.User.Password()
@@ -1266,7 +1277,7 @@ func StartMockES(
 	historyCap uint,
 ) (*http.Server, string, *api.APIHandler, *sdkmetric.ManualReader) {
 
-	uid := uuid.Must(uuid.NewV4())
+	uid := uuid.NewV4()
 
 	rdr := sdkmetric.NewManualReader()
 	provider := sdkmetric.NewMeterProvider(

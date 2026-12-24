@@ -1,0 +1,601 @@
+version: 9.5.8
+entries:
+    - kind: bug-fix
+      summary: Apply the dns processor success_cache and failure_cache settings, which were silently ignored.
+      description: |
+        Since 8.11.0 the success_cache and failure_cache settings, including their
+        enabled options, had no effect and the defaults were always used. They are
+        now applied and validated, so a configuration that sets capacity.max below
+        capacity.initial (default 1000), or a ttl or min_ttl of 0, now fails to load
+        instead of silently falling back to the defaults.
+      component: libbeat
+      pr:
+        - https://github.com/elastic/beats/pull/55153
+      issue:
+        - https://github.com/elastic/beats/issues/42570
+      impact: ""
+      action: ""
+      timestamp: 1792377753
+      file:
+        name: 1792377753-dns-processor-cache-settings-are-applied.yaml
+        checksum: 21c48122ab159a9c76314d34d671f5ac42dd9177
+    - kind: bug-fix
+      summary: Restore executable import file parser fields that do not use MD5 in FIPS builds of the file_integrity module.
+      description: |
+        The imports, imports_names_entropy, imports_names_var_entropy, go_imports,
+        go_imports_names_entropy and go_imports_names_var_entropy file_parsers fields
+        are now available in FIPS builds. The MD5-based import_hash, imphash, symhash
+        and go_import_hash fields remain unavailable in FIPS builds.
+      component: auditbeat
+      pr:
+        - https://github.com/elastic/beats/pull/54824
+      impact: ""
+      action: ""
+      timestamp: 1793577838
+      file:
+        name: 1793577838-auditbeat-fips-file-parsers-imports.yaml
+        checksum: 70e0db03f0ef3302c1b541f37677d1ad4c1f8533
+    - kind: bug-fix
+      summary: Fix go_imports_names_var_entropy not being populated when requested in file_integrity file_parsers.
+      description: ""
+      component: auditbeat
+      pr:
+        - https://github.com/elastic/beats/pull/54824
+      impact: ""
+      action: ""
+      timestamp: 1793577839
+      file:
+        name: 1793577839-auditbeat-fix-go-imports-var-entropy.yaml
+        checksum: e187646de40fad1cbfd491317199ce8bb61f64fc
+    - kind: bug-fix
+      summary: Fix go_stripped not being populated for non-Go executables when Go symbol fields are also requested.
+      description: ""
+      component: auditbeat
+      pr:
+        - https://github.com/elastic/beats/pull/54824
+      impact: ""
+      action: ""
+      timestamp: 1793578497
+      file:
+        name: 1793578497-auditbeat-fix-non-go-go-stripped.yaml
+        checksum: dc9e15c186185e8be0cfded6c7622c56b6d9c53e
+    - kind: other
+      summary: Bump Node.js to 24.22.3 and npm to 12.2.2 in the Heartbeat Docker images.
+      description: ""
+      component: heartbeat
+      pr:
+        - https://github.com/elastic/beats/pull/54838
+      impact: ""
+      action: ""
+      timestamp: 1794327145
+      file:
+        name: 1794327145-bump-heartbeat-npm-12.2.2.yaml
+        checksum: 6c9e022b5e1252429c10d726a4ff5c3a1c5d2e36
+    - kind: bug-fix
+      summary: Fix entity analytics minimal-state enrichment, retries, timeouts and config checks.
+      description: |
+        With use_minimal_state, Entra ID MFA and sign-in activity are published
+        under azure_ad.mfa and azure_ad.signInActivity, where the integration
+        reads them. Okta retries transient request failures, and a sync that
+        could not collect some enrichment is kept and reported as degraded.
+        Active Directory LDAP requests time out after three minutes, and
+        searches are paged with 500 records by default. Invalid Okta, Jamf and
+        Active Directory settings are rejected at startup, and okta_domain may
+        start with https://.
+      component: filebeat
+      pr:
+        - https://github.com/elastic/beats/pull/54939
+      issue:
+        - https://github.com/elastic/beats/issues/54443
+      impact: ""
+      action: ""
+      timestamp: 1794561990
+      file:
+        name: 1794561990-fix-entityanalytics-minimal-entcollect-bump.yaml
+        checksum: 26b109cc931215aae133ed89136d722a6bd82599
+    - kind: bug-fix
+      summary: Fix the file_integrity reference configuration and docs for FIPS builds.
+      description: |
+        The reference configuration and the module docs set hash_types to sha1,
+        which FIPS builds do not support, so using them in a FIPS build stopped
+        the module from starting. hash_types is now commented out in the
+        reference configuration and the docs example, and the docs state that
+        the default is sha1 in standard builds and sha256 in FIPS builds. The
+        default itself does not change.
+      component: auditbeat
+      pr:
+        - https://github.com/elastic/beats/pull/54821
+      impact: ""
+      action: ""
+      timestamp: 1794772295
+      file:
+        name: 1794772295-auditbeat-fips-hash-docs.yaml
+        checksum: ddbece6abad3a90c5c45bc7cfde67e61c5583d53
+    - kind: bug-fix
+      summary: Fix the executable file parsers for Windows executables built with Go 1.26 or later.
+      description: |
+        Analysing a Windows executable built with Go 1.26 or later when the
+        go_stripped field was requested caused a panic in the executable file
+        parser, which was reported as an error and left go_stripped unset. The
+        toutoumomoma library is updated to a version that handles these files.
+      component: auditbeat
+      pr:
+        - https://github.com/elastic/beats/pull/54824
+      impact: ""
+      action: ""
+      timestamp: 1794774013
+      file:
+        name: 1794774013-auditbeat-pe-go126-stripped.yaml
+        checksum: ed72e07d0cb1f505b6add5159eae2847b1a7199d
+    - kind: upgrade
+      summary: Update Go to 1.27.4. Beats now require macOS 13 Ventura or later.
+      description: |
+        Go 1.27 drops support for macOS 12. The encoding/json package now uses the
+        v2 backend, so the text of JSON parsing errors reported in error.message
+        (for example by the decode_json_fields processor) has changed.
+      component: all
+      pr:
+        - https://github.com/elastic/beats/pull/54943
+      impact: ""
+      action: ""
+      timestamp: 1794912885
+      file:
+        name: 1794912885-Update-Go-to-1.27.4.yaml
+        checksum: 5c608d717cc46d988f4ba5360db257864c8933c1
+    - kind: bug-fix
+      summary: Stop the system and linux modules from setting HOST_PROC, HOST_SYS and HOST_ETC process-wide when hostfs is set
+      description: ""
+      component: metricbeat
+      pr:
+        - https://github.com/elastic/beats/pull/54843
+      issue:
+        - https://github.com/elastic/elastic-agent/issues/17936
+      impact: ""
+      action: ""
+      timestamp: 1794952509
+      file:
+        name: 1794952509-metricbeat-hostfs-no-setenv.yaml
+        checksum: ac7eff27ac5abd8b638dac67a6ea197c6b71d629
+    - kind: bug-fix
+      summary: Metricbeat, fix Windows CPU counting when process affinity mask is set.
+      description: |
+        On Windows, system.cpu.cores, the per-core list, and the system.cpu totals only covered the CPUs in the process affinity mask or in a single processor group. gosigar is updated so CPU times are collected for every processor group, and the totals are summed from every CPU. The Idle process CPU time in the process metricset and host.cpu.count in the perfmon and IIS application_pool metricsets now use the system-wide CPU count. A warning is logged when the process can run on fewer CPUs than the system has.
+      component: metricbeat
+      pr:
+        - https://github.com/elastic/beats/pull/55126
+      impact: ""
+      action: ""
+      timestamp: 1795100000
+      file:
+        name: 1795100000-windows-cpu-cores-affinity.yaml
+        checksum: 693f72151cfb3408963d72f8a77cf52776b186df
+    - kind: security
+      summary: Redact list values under sensitive keys, such as `tokens`, in diagnostics.
+      description: |
+        `pkg/redact` replaced string values under keys like `token` or `password` with
+        `REDACTED`, but for list values it only removed credentials embedded in URLs.
+        A setting such as `bearertokenauth.tokens: [a, b]` was therefore written to
+        diagnostics in plain text. Every non-map item of a list under a sensitive key
+        is now redacted, and map items are still redacted recursively. `[]string`
+        values, which were previously skipped entirely, are handled the same way.
+      component: libbeat
+      pr:
+        - https://github.com/elastic/beats/pull/54904
+      impact: ""
+      action: ""
+      timestamp: 1795176000
+      file:
+        name: 1795176000-redact-lists-under-sensitive-keys.yaml
+        checksum: 1016ea910d5831151e12edd87203503c864e2c62
+    - kind: enhancement
+      summary: Add JWT authentication to the CEL input.
+      description: |
+        The new auth.jwt block signs a JWT with a configured private key, with an
+        optional passphrase for encrypted PKCS#8 keys. In direct mode the JWT is sent
+        as the bearer token, as Snowflake key-pair authentication requires. In grant
+        mode it is exchanged at a token URL with the OAuth2 JWT bearer grant, as
+        DocuSign requires. A client_assertion mode authenticates to the token
+        endpoint with the JWT. Tokens are refreshed when they expire.
+
+        The key parser is shared with the Okta provider, which is changed in these
+        ways. Unencrypted PKCS#1 RSA and SEC 1 EC keys are accepted in addition to
+        PKCS#8 keys. PEM blocks with a label other than PRIVATE KEY,
+        ENCRYPTED PRIVATE KEY, RSA PRIVATE KEY and EC PRIVATE KEY, and blocks that use
+        the legacy PEM encryption (a DEK-Info header), are rejected with an error
+        instead of being read as PKCS#8. Decrypting a key in FIPS 140-only mode
+        returns an error instead of panicking when the key was encrypted with a salt
+        that is too short.
+      component: filebeat
+      pr:
+        - https://github.com/elastic/beats/pull/55068
+      impact: ""
+      action: ""
+      timestamp: 1795378882
+      file:
+        name: 1795378882-cel-jwt-auth.yaml
+        checksum: 25cc586d25b6f0575063b52162252d6bc5c0218f
+    - kind: bug-fix
+      summary: fix iis application_pool metrics missing on non-english windows
+      description: |
+        On Windows with a non-English display language, the expanded performance counter paths are localized, so the worker process ID counter was not recognized and application_pool events contained only the pool name. The process ID counter is now identified by its registered field instead of its English counter path.
+      component: metricbeat
+      pr:
+        - https://github.com/elastic/beats/pull/55203
+      impact: ""
+      action: ""
+      timestamp: 1795454500
+      file:
+        name: 1795454500-fix-iis-application_pool-metrics-missing-on-non-english-windows.yaml
+        checksum: 5e6ef775e1b87027cf32e53177e2f67c31c56358
+    - kind: bug-fix
+      summary: Fix Filebeat Kafka input panic when expand_event_list_from_field yields no events.
+      description: |
+        When `expand_event_list_from_field` was configured and a Kafka message
+        expanded to zero events (for example, an empty list, a missing or non-array
+        field, or invalid JSON), Filebeat panicked and failed to advance past the
+        message, causing a crash loop on restart. Filebeat now skips these messages so
+        ingestion continues normally.
+      component: filebeat
+      pr:
+        - https://github.com/elastic/beats/pull/54918
+      issue:
+        - https://github.com/elastic/beats/issues/36684
+      impact: ""
+      action: ""
+      timestamp: 1795468624
+      file:
+        name: 1795468624-filebeat-kafka-zero-event-panic.yaml
+        checksum: 97284b11e09c67986d71b650c10eb8553dcb6329
+    - kind: bug-fix
+      summary: Prevent Okta entity analytics provider from holding connections longer than necessary during detail collection loop.
+      description: ""
+      component: filebeat
+      pr:
+        - https://github.com/elastic/beats/pull/55054
+      impact: ""
+      action: ""
+      timestamp: 1795554950
+      file:
+        name: 1795554950-okta_deferred_in_loop.yaml
+        checksum: 93572eb87fc1c4cf653436c3b7c7020c78958010
+    - kind: bug-fix
+      summary: Limit nesting depth in the Packetbeat Thrift parser.
+      description: |
+        The Thrift parser followed nested structs, lists, sets and maps without
+        limit. A stream with very deep nesting could overflow the stack,
+        which is a fatal error that terminated Packetbeat. Messages containing
+        values nested more than 64 levels deep are now dropped.
+      component: packetbeat
+      pr:
+        - https://github.com/elastic/beats/pull/54986
+      impact: ""
+      action: ""
+      timestamp: 1795555000
+      file:
+        name: 1795555000-packetbeat-thrift-nesting-depth.yaml
+        checksum: a2041816aaf46a995eef4ff2a3e0c0fffbb77b0e
+    - kind: bug-fix
+      summary: Log stale bookmark recovery and reduce recovery delays in the Windows event log reader.
+      description: |
+        The reader now logs a warning when the bookmarked event is not found and it
+        restarts at the oldest record. The read-error backoff starts again at the
+        initial delay after a read that returns events. The batch size that is reduced
+        after an RPC_S_INVALID_BOUND error is kept for later reads.
+      component: winlogbeat, filebeat
+      pr:
+        - https://github.com/elastic/beats/pull/55089
+      issue:
+        - https://github.com/elastic/beats/issues/53655
+      impact: ""
+      action: ""
+      timestamp: 1795561833
+      file:
+        name: 1795561833-winlog-recovery-delays-and-stale-bookmark-log.yaml
+        checksum: 7f397e2e5c1adc11dd29b2c20b2df8e8e9f93d61
+    - kind: bug-fix
+      summary: Fix a table in both disable_tables and enable_tables staying disabled in osquerybeat.
+      description: |
+        When osquerybeat combined the disable_tables and enable_tables flags with its
+        default disabled tables, a comparison typo let the raw disable_tables value
+        through. It was normally replaced afterwards, but it stayed when every disabled
+        table was also enabled, so a table named in both flags remained disabled.
+        enable_tables now takes precedence in that case, as it already did in the others.
+      component: osquerybeat
+      pr:
+        - https://github.com/elastic/beats/pull/54948
+      impact: ""
+      action: ""
+      timestamp: 1795636670
+      file:
+        name: 1795636670-osquerybeat-disable-tables-flag.yaml
+        checksum: 815ec5ba8408d4bfff39903e52235169a067ed83
+    - kind: bug-fix
+      summary: Retry failed full syncs and recover sync panics in legacy entity analytics providers.
+      description: ""
+      component: filebeat
+      pr:
+        - https://github.com/elastic/beats/pull/55019
+      issue:
+        - https://github.com/elastic/beats/issues/54495
+      impact: ""
+      action: ""
+      timestamp: 1795642620
+      file:
+        name: 1795642620-fix-entityanalytics-legacy-full-sync-retry.yaml
+        checksum: edcf788ed4d426a3a412c57fa698a8acf8f21fdc
+    - kind: bug-fix
+      summary: Limit array nesting depth in the Packetbeat Redis parser.
+      description: |
+        The Redis parser recurred once for each level of array nesting with no limit.
+        A stream of deeply nested arrays could overflow the stack, which is a fatal
+        error that stops the whole Packetbeat process. The parser now rejects
+        messages that nest arrays more than 32 levels deep.
+      component: packetbeat
+      pr:
+        - https://github.com/elastic/beats/pull/54959
+      impact: ""
+      action: ""
+      timestamp: 1795661169
+      file:
+        name: 1795661169-packetbeat-redis-array-depth.yaml
+        checksum: 70e10ac556ff24c1434d103c9c3063b902787376
+    - kind: bug-fix
+      summary: Fix the value of Sysmon registry QWORD data in the winlogbeat sysmon module.
+      description: |
+        The sysmon ingest pipeline built registry.data.strings for a QWORD value
+        (QWORD (0xHHHHHHHH-0xLLLLLLLL)) by shifting the high 32 bits by 8 instead
+        of 32. Every value with a nonzero high half was wrong and different values
+        could give the same number. The value is now computed correctly and printed
+        as an unsigned number.
+      component: winlogbeat
+      pr:
+        - https://github.com/elastic/beats/pull/55038
+      impact: ""
+      action: ""
+      timestamp: 1795692072
+      file:
+        name: 1795692072-winlogbeat-sysmon-registry-qword.yaml
+        checksum: df56058ba6380a9b63e9b9fbf8556c0d2e422531
+    - kind: bug-fix
+      summary: Fix a goroutine leak in the autoops_es module that made memory grow on every fetch.
+      description: |
+        Every fetch of every `autoops_es` metricset started a goroutine that waited for an
+        Elasticsearch version mismatch. When the version was supported, which is the normal
+        case, that goroutine never ended. Memory grew at a constant rate that depended on the
+        number of metricsets and their period, not on the size of the cluster, until the
+        process was OOMKilled. The goroutine is now only started when the version is not
+        supported.
+      component: metricbeat
+      pr:
+        - https://github.com/elastic/beats/pull/55138
+      issue:
+        - https://github.com/elastic/elastic-agent/issues/17523
+      impact: ""
+      action: ""
+      timestamp: 1795695326
+      file:
+        name: 1795695326-autoops-es-version-check-goroutine-leak.yaml
+        checksum: bb102f185e220a7d7d0d9a26df94013c41082893
+    - kind: bug-fix
+      summary: Limit the size of blobs decoded by the Azure Blob Storage input codecs.
+      description: |
+        The Azure Blob Storage input read the whole of a blob into memory when the
+        parquet codec was configured, with no size limit. A very large blob could
+        exhaust Filebeat's memory. The new `max_decode_bytes` setting (default
+        256MiB, counted after gzip decompression) now limits what a `decoding`
+        codec reads from one blob. A parquet blob over the limit produces no events.
+        A CSV blob over the limit has the rows read before the limit published, and
+        is not marked as processed, so it is read again at each poll until the limit
+        is raised. Blobs read without a codec are not limited.
+      component: filebeat
+      pr:
+        - https://github.com/elastic/beats/pull/55140
+      impact: ""
+      action: ""
+      timestamp: 1795700000
+      file:
+        name: 1795700000-azureblobstorage-max-decode-bytes.yaml
+        checksum: 02749117348d33b1f1578d7a590bca261ed7f33e
+    - kind: bug-fix
+      summary: Fix the Heartbeat BEAT_SETUID_AS errors to report the requested user name on lookup failure and the GID on GID parse failure
+      description: ""
+      component: heartbeat
+      pr:
+        - https://github.com/elastic/beats/pull/55003
+      impact: ""
+      action: ""
+      timestamp: 1795711267
+      file:
+        name: 1795711267-heartbeat-setuid-lookup-error-message.yaml
+        checksum: ebc81c670e3ebfb2f6cd00199f37fa32db3568ef
+    - kind: bug-fix
+      summary: Fix the CEL input cutting HTTP header values longer than 1024 bytes.
+      description: |
+        The CEL input's OpenTelemetry tracing cuts HTTP header values longer than
+        1024 bytes to record them as span attributes, but it also cut them in the
+        real request and response. This happened even when trace export was not
+        enabled. Requests were sent with those headers cut, CEL programs saw cut
+        response headers, and redirects to a URL longer than 1024 bytes were
+        followed to the cut URL. For example, a pre-signed download URL lost the end
+        of its token and the download failed with a 403 error. Header values are now
+        cut only in the span attributes.
+      component: filebeat
+      pr:
+        - https://github.com/elastic/beats/pull/55028
+      impact: ""
+      action: ""
+      timestamp: 1795953138
+      file:
+        name: 1795953138-fix-cel-otel-header-truncation.yaml
+        checksum: 84fbab8be70b0af81ae35d65576e6dd6df0785d2
+    - kind: bug-fix
+      summary: Fail an entity analytics input that shares its ID instead of hanging on the state file.
+      description: ""
+      component: filebeat
+      pr:
+        - https://github.com/elastic/beats/pull/55052
+      issue:
+        - https://github.com/elastic/beats/issues/54434
+      impact: ""
+      action: ""
+      timestamp: 1795988093
+      file:
+        name: 1795988093-fix-entityanalytics-store-lock-timeout.yaml
+        checksum: 5a2a362dd96d7b779dfd5a4e1ac4451cbd5b3878
+    - kind: feature
+      summary: Collect the serverless.search.low_watermark.data_size, high_watermark.data_size and high_watermark.hysteresis_percentage cluster settings as numbers in the AutoOps ES cluster_settings metricset.
+      description: ""
+      component: metricbeat
+      pr:
+        - https://github.com/elastic/beats/pull/55041
+      impact: ""
+      action: ""
+      timestamp: 1796000000
+      file:
+        name: 1796000000-autoops-es-vectordb-storage-watermark.yaml
+        checksum: 62d44128d365ae4ad7b6043a2ef0e5ca6df7cd78
+    - kind: bug-fix
+      summary: Reject Active Directory ssl settings with an ldap:// URL instead of ignoring them.
+      description: |
+        An Active Directory entity analytics input that enables ssl with an
+        ldap:// ad_url now fails at startup with "ssl is set, but ad_url does
+        not use ldaps://; use an ldaps:// URL or remove ssl". Before, it
+        started, ignored the ssl settings and sent the bind, including the
+        password, unencrypted. To fix the configuration, change ad_url to
+        ldaps:// (usually port 636), or remove ssl or set ssl.enabled: false.
+        The Fleet integration's default ssl value holds only comments and is
+        not affected.
+      component: filebeat
+      pr:
+        - https://github.com/elastic/beats/pull/55061
+      issue:
+        - https://github.com/elastic/beats/issues/54441
+      impact: ""
+      action: ""
+      timestamp: 1796003166
+      file:
+        name: 1796003166-fix-entityanalytics-ad-ssl-ldap.yaml
+        checksum: 32f532e30bc3b9b8cce32fd6e59e66eb4d7d29b1
+    - kind: enhancement
+      summary: Exclude version conflicts from index_failed in the AutoOps ES module.
+      description: |
+        Elasticsearch 8.18+ reports indexing.index_failed_due_to_version_conflict as a subset of indexing.index_failed.
+        The node_stats and cat_shards metricsets now report index_failed minus that subset, so expected optimistic-concurrency conflicts are no longer counted as indexing failures.
+        Older versions, which do not report the subset, are unchanged.
+      component: metricbeat
+      pr:
+        - https://github.com/elastic/beats/pull/55035
+      issue:
+        - https://github.com/elastic/beats/issues/54950
+      impact: ""
+      action: ""
+      timestamp: 1796028755
+      file:
+        name: 1796028755-autoops-es-exclude-version-conflicts-from-index-failed.yaml
+        checksum: 7d8afa461fb5eb95ae32bd25e8885933dd8510a0
+    - kind: enhancement
+      summary: Collect cluster.routing.use_adaptive_replica_selection in the autoops_es cluster_settings metricset
+      description: ""
+      component: metricbeat
+      pr:
+        - https://github.com/elastic/beats/pull/55031
+      impact: ""
+      action: ""
+      timestamp: 1796047032
+      file:
+        name: 1796047032-autoops-es-collect-adaptive-replica-selection.yaml
+        checksum: b72766e1eb477e89b30edf248fd21cea46185ba6
+    - kind: enhancement
+      summary: Add sync metrics to the entity analytics input when use_minimal_state is true.
+      description: |
+        The input is now named with the provider, as it is when use_minimal_state is
+        false, for example entity-analytics-okta instead of entity-analytics. The
+        name labels the input's metrics, including the events_pipeline metrics that
+        these inputs already reported, and appears in its log messages.
+      component: filebeat
+      pr:
+        - https://github.com/elastic/beats/pull/55084
+      impact: ""
+      action: ""
+      timestamp: 1796084577
+      file:
+        name: 1796084577-entityanalytics-minimal-state-metrics.yaml
+        checksum: 5d9f11093ec259165c82036207fb511d12a97518
+    - kind: bug-fix
+      summary: Fix entity analytics input hang when its Elasticsearch state store is never ready.
+      description: |
+        With the Elasticsearch state store, a sync with use_minimal_state: true now
+        waits at most 30 seconds for the store to receive an Elasticsearch output
+        configuration and connect. If it doesn't, the sync fails and the input
+        reports degraded. Stopping the input no longer waits for the store.
+      component: filebeat
+      pr:
+        - https://github.com/elastic/beats/pull/55112
+      impact: ""
+      action: ""
+      timestamp: 1796094171
+      file:
+        name: 1796094171-entityanalytics-es-state-store-ready.yaml
+        checksum: 2c187574f0dd340bfe9be28ba0406da5064d5740
+    - kind: bug-fix
+      summary: Fix osquerybeat failing with exit status 78 when installed under a path that contains spaces.
+      description: |
+        Osquerybeat dropped every osqueryd flag whose value contained a space. Since the
+        osqueryd data path became absolute, the extensions_autoload, database_path,
+        pidfile and flagfile paths were dropped whenever the install path contained a
+        space. That is the default on Windows (C:\Program Files) and also applies to
+        custom install paths on Linux and macOS. Without the extension, osqueryd
+        stopped at startup with exit status 78 and the osquery_manager integration
+        stayed FAILED. These flags, and tls_server_certs,
+        are now always passed to osqueryd. osquery options set in the integration
+        policy whose values contain a space are now passed to osqueryd too, instead
+        of being silently ignored.
+      component: osquerybeat
+      pr:
+        - https://github.com/elastic/beats/pull/55073
+      issue:
+        - https://github.com/elastic/beats/issues/54999
+      impact: ""
+      action: ""
+      timestamp: 1796117925
+      file:
+        name: 1796117925-osquerybeat-windows-path-flags.yaml
+        checksum: 68bd0410841e707c1c3d894fa89de59b5330f4d4
+    - kind: bug-fix
+      summary: Drop non-IP values such as the "+N more not shown" truncation marker from dns.resolved_ip and related.ip in the Fortinet firewall fileset.
+      description: |
+        FortiGate truncates long DNS answer lists in the ipaddr field and appends a
+        "+N more not shown" element. The firewall fileset copied this element into the
+        ip-typed dns.resolved_ip and related.ip fields, which can cause documents to be
+        rejected at index time. Each element of dns.resolved_ip is now validated as an
+        IP address and invalid values are removed.
+      component: filebeat
+      pr:
+        - https://github.com/elastic/beats/pull/55064
+      impact: ""
+      action: ""
+      timestamp: 1796138609
+      file:
+        name: 1796138609-fortinet-dns-resolved-ip-truncation.yaml
+        checksum: 4b606245dd41ab11a8b8c083b1874ea24241c95a
+    - kind: bug-fix
+      summary: Emit `file.selinux` from the `file_integrity` module as an object so events for labelled files are indexed.
+      description: |
+        The file_integrity module sent the raw security.selinux extended attribute as a
+        single string, but Auditbeat's index template maps file.selinux as an object, as
+        the auditd module emits it. Elasticsearch rejected every event for an
+        SELinux-labelled file with a document_parsing_exception and the event was
+        dropped. The label is now split into user, role, domain, level and category, the
+        same split the auditd module applies to the contexts it reports, and
+        file.selinux.category has been added to the field definitions.
+      component: auditbeat
+      pr:
+        - https://github.com/elastic/beats/pull/55145
+      issue:
+        - https://github.com/elastic/beats/issues/55105
+      impact: ""
+      action: ""
+      timestamp: 1796333390
+      file:
+        name: 1796333390-fix-file-integrity-selinux-shape.yaml
+        checksum: 900fff7e2775d0bf513ccab461f708db3b38db0f

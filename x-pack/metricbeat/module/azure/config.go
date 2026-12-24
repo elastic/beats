@@ -11,7 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/x-pack/libbeat/common/identityfederation"
 )
 
 const (
@@ -44,7 +45,7 @@ func normalizeResourceManagerEndpoint(endpoint string) string {
 type Config struct {
 	// shared config options
 	ClientId       string        `config:"client_id"  validate:"required"`
-	ClientSecret   string        `config:"client_secret"  validate:"required"`
+	ClientSecret   string        `config:"client_secret"`
 	TenantId       string        `config:"tenant_id"  validate:"required"`
 	SubscriptionId string        `config:"subscription_id"  validate:"required"`
 	Period         time.Duration `config:"period" validate:"nonzero,required"`
@@ -54,6 +55,8 @@ type Config struct {
 	ResourceManagerEndpoint string        `config:"resource_manager_endpoint"`
 	ResourceManagerAudience string        `config:"resource_manager_audience"`
 	ActiveDirectoryEndpoint string        `config:"active_directory_endpoint"`
+	// UseCloudConnectors replaces client_secret with a workload-identity-issuer token.
+	UseCloudConnectors bool `config:"use_cloud_connectors"`
 	// specific to resource metrics
 	Resources           []ResourceConfig `config:"resources"`
 	RefreshListInterval time.Duration    `config:"refresh_list_interval"`
@@ -124,6 +127,9 @@ type DimensionConfig struct {
 }
 
 func (conf *Config) Validate() error {
+	if conf.ClientSecret == "" && !conf.UseCloudConnectors {
+		return fmt.Errorf("client_secret is required unless use_cloud_connectors is true")
+	}
 	if err := validateBillingDuration("billing_usage_lookback", conf.BillingUsageLookback); err != nil {
 		return err
 	}
@@ -148,6 +154,17 @@ func (conf *Config) Validate() error {
 		}
 		if conf.ActiveDirectoryEndpoint == "" {
 			return fmt.Errorf("no active directory endpoint has been configured")
+		}
+	}
+	if conf.UseCloudConnectors {
+		if err := identityfederation.AzureCheckPublicCloud(conf.ActiveDirectoryEndpoint); err != nil {
+			return err
+		}
+		// An explicit active_directory_endpoint skips the lookup above, so check the cloud of the resource calls too.
+		for _, r := range []string{conf.ResourceManagerEndpoint, conf.ResourceManagerAudience} {
+			if err := identityfederation.AzureCheckPublicCloudResource(r); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

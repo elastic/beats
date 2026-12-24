@@ -31,7 +31,7 @@ import (
 	"github.com/elastic/beats/v7/libbeat/statestore"
 
 	inpFile "github.com/elastic/beats/v7/filebeat/input/file"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/go-concert"
 	"github.com/elastic/go-concert/unison"
 )
@@ -159,7 +159,8 @@ var closeStore = (*store).close
 func openStore(log *logp.Logger, statestore statestore.States, prefix string) (*store, error) {
 	ok := false
 
-	persistentStore, err := statestore.StoreFor("")
+	// Empty arguments select the shared file store for filestream.
+	persistentStore, err := statestore.StoreFor("", "")
 	if err != nil {
 		return nil, err
 	}

@@ -40,8 +40,9 @@ import (
 	"github.com/elastic/beats/v7/libbeat/common/match"
 	"github.com/elastic/beats/v7/libbeat/reader/readfile"
 	"github.com/elastic/beats/v7/libbeat/reader/readfile/encoding"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 // --- Poll: close-on-state-change and resume/park decisions --------------
@@ -111,6 +112,24 @@ func TestHarvestSession_Poll(t *testing.T) {
 		s.lastData = time.Now().Add(-time.Hour)
 		require.Equal(t, loginp.PollResume, s.Poll())
 		require.True(t, s.pendingDelete, "the session should be flagged for deletion")
+	})
+
+	t.Run("a slice cut by its budget resumes even if inactive", func(t *testing.T) {
+		for name, deleteEnabled := range map[string]bool{"delete disabled": false, "delete enabled": true} {
+			t.Run(name, func(t *testing.T) {
+				closer := closerConfig{OnStateChange: stateChangeCloserConfig{Inactive: time.Minute}}
+				s := newPollSession(t, closer, "hello\n")
+				s.inp.deleterConfig.Enabled = deleteEnabled
+				// The read-ahead reached EOF, but a publish blocked past both the
+				// budget and the inactive timeout before the line was published.
+				s.state.Offset = 0
+				s.budgetCut = true
+				s.lastData = time.Now().Add(-time.Hour)
+
+				assert.Equal(t, loginp.PollResume, s.Poll(), "the lines already read must be published before the session closes")
+				assert.False(t, s.pendingDelete, "the file must not be deleted before its lines are published")
+			})
+		}
 	})
 
 	t.Run("stat reporting not-exist closes when close.removed", func(t *testing.T) {
@@ -262,6 +281,81 @@ func TestHarvestSession_ReadSlice(t *testing.T) {
 		require.Empty(t, pub.events, "an already-past budget must cut the slice short before any line is read")
 	})
 
+	t.Run("a slice cut by its budget resumes on the next poll", func(t *testing.T) {
+		onEOF := closerConfig{Reader: readerCloserConfig{OnEOF: true}}
+		// Each event is complete only once the next one starts, so the parser
+		// buffers an event when the budget cuts the slice.
+		multiline := `
+parsers:
+  - multiline:
+      type: pattern
+      pattern: '^[[:space:]]'
+      match: after`
+		tests := []struct {
+			name         string
+			closer       closerConfig
+			parsers      string
+			content      string
+			events       int
+			wantRetained bool
+			nextVerdict  loginp.SliceVerdict
+		}{
+			{
+				name:        "tailing with lines left",
+				content:     strings.Repeat("line\n", 100),
+				events:      100,
+				nextVerdict: loginp.SliceYield,
+			},
+			{
+				name:        "close on EOF with lines left",
+				closer:      onEOF,
+				content:     strings.Repeat("line\n", 100),
+				events:      100,
+				nextVerdict: loginp.SliceDone,
+			},
+			{
+				name:        "close on EOF after the last line",
+				closer:      onEOF,
+				content:     "line\n",
+				events:      1,
+				nextVerdict: loginp.SliceDone,
+			},
+			{
+				name:         "close on EOF with a multiline event buffered",
+				closer:       onEOF,
+				parsers:      multiline,
+				content:      strings.Repeat("event\n  continued\n", 50),
+				events:       50,
+				wantRetained: true,
+				nextVerdict:  loginp.SliceDone,
+			},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				s := newReadSession(t, tc.closer, tc.content, 0)
+				require.NoError(t, conf.MustNewConfigFrom(tc.parsers).Unpack(&s.inp.parsers), "parsers config must unpack")
+				s.inp.sliceBudget = 200 * time.Millisecond
+				// Each file fits in the 1 KiB read buffer, so the first read reaches
+				// EOF; the first publish then outlasts the budget.
+				pub := &countingPublisher{firstDelay: 300 * time.Millisecond}
+
+				verdict, err := s.ReadSlice(backgroundCtx(), pub)
+				require.NoError(t, err, "first ReadSlice")
+				require.Equal(t, loginp.SliceBudget, verdict, "the budget must cut the first slice")
+				assert.Len(t, pub.events, 1, "only the event published before the budget elapsed")
+				assert.Equal(t, tc.wantRetained, s.pipeline != nil, "pipeline retained across the cut")
+				assert.GreaterOrEqual(t, s.ReadOffset(), s.Offset(), "ReadOffset must not fall below Offset")
+				assert.Equal(t, loginp.PollResume, s.Poll(), "a slice cut by its budget has not seen the end of the data")
+
+				s.inp.sliceBudget = 0
+				verdict, err = s.ReadSlice(backgroundCtx(), pub)
+				require.NoError(t, err, "second ReadSlice")
+				assert.Equal(t, tc.nextVerdict, verdict, "verdict of the slice after the cut")
+				assert.Len(t, pub.events, tc.events, "the next slice must publish the remaining events")
+			})
+		}
+	})
+
 	t.Run("no slice budget reads to EOF regardless of content size", func(t *testing.T) {
 		// sliceBudget's zero value (the default, when nothing needs a bounded
 		// slice) must not change behaviour: the slice still runs to EOF.
@@ -295,6 +389,60 @@ func TestHarvestSession_Close(t *testing.T) {
 	})
 }
 
+func TestHarvestSession_TrackSource(t *testing.T) {
+	assert.NotPanics(t, func() {
+		(&harvestSession{}).TrackSource(fileSource{})
+	})
+
+	tbl := newFileStateTable()
+	h := tbl.NewHandle()
+	s := &harvestSession{harvesterState: h}
+
+	s.TrackSource(notAFileSource{})
+	assert.Empty(t, tbl.entries, "a non-file source must not list the session")
+
+	s.TrackSource(fileSource{fileID: "fingerprint::new", desc: completeDesc("sum")})
+	assert.Same(t, h, tbl.entries["fingerprint::new"], "the session must be listed under the source's identity")
+	assert.Equal(t, "sum", h.FingerprintSum(), "the entry must take the source's descriptor")
+}
+
+// TestHarvestSession_TrackSourceCarriesDescriptor reproduces a migration that
+// lands while OpenSession is still running. The scanner's UpdateDescriptor
+// under the new key finds no entry, so TrackSource must deliver the completed
+// fingerprint.
+func TestHarvestSession_TrackSourceCarriesDescriptor(t *testing.T) {
+	inp := testFilestream(t, closerConfig{Reader: readerCloserConfig{OnEOF: true}})
+	inp.includeFileFingerprint = true
+	inp.harvesterState = newFileStateTable()
+
+	oldSrc := tempFileSource(t, "first line\nsecond line\n")
+	oldSrc.fileID = "fingerprint::short"
+	oldSrc.desc.Fingerprint = loginp.FingerprintID{Raw: "deadbeef"}
+	newSrc := oldSrc
+	newSrc.fileID = "fingerprint::full"
+	newSrc.desc.Fingerprint = completeFP("full-sum")
+
+	s := mustOpenSession(t, inp, oldSrc, "id", testMetrics(t))
+	assert.Empty(t, inp.harvesterState.entries, "OpenSession must not list the file under its possibly stale identity")
+
+	inp.harvesterState.UpdateDescriptor(newSrc.Name(), newSrc.desc)
+	s.TrackSource(newSrc)
+
+	assert.Equal(t, "full-sum", s.harvesterState.FingerprintSum(),
+		"TrackSource must carry the completed fingerprint")
+
+	pub := &countingPublisher{}
+	verdict, err := s.ReadSlice(backgroundCtx(), pub)
+	require.NoError(t, err)
+	assert.Equal(t, loginp.SliceDone, verdict, "close.on_eof must end the slice")
+	assert.Len(t, pub.events, 2, "both lines must be published")
+	for _, e := range pub.events {
+		fp, err := e.Fields.GetValue("log.file.fingerprint")
+		assert.NoError(t, err, "every event after the migration must carry log.file.fingerprint")
+		assert.Equal(t, "full-sum", fp, "events must carry the completed fingerprint")
+	}
+}
+
 // --- OpenSession & Test -------------------------------------------------
 
 func TestFilestream_OpenSession_NotFileSource(t *testing.T) {
@@ -319,17 +467,11 @@ func TestFilestream_OpenSession_OpenError(t *testing.T) {
 // their progress can't be represented by a plain offset/size comparison.
 func TestFilestream_OpenSession_HarvesterOffsetMetric(t *testing.T) {
 	t.Run("registers, updates, and cleans up the offset", func(t *testing.T) {
-		path := writeTempFile(t, "a\nbc\n")
-		fi, err := os.Stat(path)
-		require.NoError(t, err)
 		inp := testFilestream(t, closerConfig{Reader: readerCloserConfig{OnEOF: true}})
 		metrics := testMetrics(t)
-		src := fileSource{newPath: path, fileID: "id", desc: loginp.FileDescriptor{Info: file.ExtendFileInfo(fi)}}
+		src := tempFileSource(t, "a\nbc\n")
 
-		sess, err := inp.OpenSession(backgroundCtx(), src, "harvester-id", loginp.NewCursorForTest("id", 0, 0), metrics)
-		require.NoError(t, err)
-		s, ok := sess.(*harvestSession)
-		require.True(t, ok)
+		s := mustOpenSession(t, inp, src, "harvester-id", metrics)
 		require.NotNil(t, s.metricsOffset, "a non-GZIP source must register an offset")
 		require.Zero(t, s.metricsOffset.Load())
 
@@ -349,18 +491,12 @@ func TestFilestream_OpenSession_HarvesterOffsetMetric(t *testing.T) {
 	})
 
 	t.Run("GZIP sources are excluded", func(t *testing.T) {
-		path := writeTempFile(t, "a\n")
-		fi, err := os.Stat(path)
-		require.NoError(t, err)
 		inp := testFilestream(t, closerConfig{})
 		metrics := testMetrics(t)
-		src := fileSource{newPath: path, fileID: "id", desc: loginp.FileDescriptor{GZIP: true, Info: file.ExtendFileInfo(fi)}}
+		src := tempFileSource(t, "a\n")
+		src.desc.GZIP = true
 
-		sess, err := inp.OpenSession(backgroundCtx(), src, "gzip-id", loginp.NewCursorForTest("id", 0, 0), metrics)
-		require.NoError(t, err)
-		defer sess.Close()
-		s, ok := sess.(*harvestSession)
-		require.True(t, ok)
+		s := mustOpenSession(t, inp, src, "gzip-id", metrics)
 		assert.Nil(t, s.metricsOffset)
 		assert.Nil(t, s.cleanupMetricsOffset)
 	})
@@ -392,6 +528,47 @@ func TestLogFile_Read(t *testing.T) {
 	})
 }
 
+// TestLogFile_ReadAfterClose checks that a reader stops on Close or on its
+// source's cancellation, and that Close leaves the source running.
+func TestLogFile_ReadAfterClose(t *testing.T) {
+	cases := []struct {
+		name         string
+		cancelSource bool
+		closeReader  bool
+		wantN        int
+		wantErr      error
+	}{
+		{name: "open reader returns data", wantN: 2},
+		{name: "closed reader returns ErrClosed", closeReader: true, wantErr: ErrClosed},
+		{name: "cancelled source returns ErrClosed", cancelSource: true, wantErr: ErrClosed},
+		{name: "closed reader on a cancelled source returns ErrClosed", cancelSource: true, closeReader: true, wantErr: ErrClosed},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			f := &fakeFile{readFunc: func(b []byte) (int, error) { return copy(b, "hi"), nil }}
+			r, err := newFileReader(logp.NewNopLogger(), ctx, f, closerConfig{})
+			require.NoError(t, err)
+
+			if tc.cancelSource {
+				cancel()
+			}
+			if tc.closeReader {
+				assert.NoError(t, r.Close())
+			}
+
+			n, err := r.Read(make([]byte, 8))
+			assert.Equal(t, tc.wantN, n)
+			assert.Equal(t, tc.wantErr, err)
+			if !tc.cancelSource {
+				assert.NoError(t, ctx.Err(), "closing the reader must not cancel its source")
+			}
+		})
+	}
+}
+
 func TestFilestream_Test(t *testing.T) {
 	inp := testFilestream(t, closerConfig{Reader: readerCloserConfig{OnEOF: true}})
 
@@ -405,10 +582,7 @@ func TestFilestream_Test(t *testing.T) {
 	})
 
 	t.Run("valid source passes", func(t *testing.T) {
-		path := writeTempFile(t, "line\n")
-		fi, err := os.Stat(path)
-		require.NoError(t, err)
-		src := fileSource{newPath: path, fileID: "id", desc: loginp.FileDescriptor{Info: file.ExtendFileInfo(fi)}}
+		src := tempFileSource(t, "line\n")
 		require.NoError(t, inp.Test(src, input.TestContext{Logger: logp.NewNopLogger(), Cancelation: context.Background()}))
 	})
 }
@@ -427,20 +601,33 @@ func testFilestream(t *testing.T, closer closerConfig) *filestream {
 	}
 }
 
-func testMetrics(t *testing.T) *loginp.Metrics {
-	t.Helper()
-	return loginp.NewMetrics(monitoring.NewRegistry(), logp.NewNopLogger())
+func testMetrics(tb testing.TB) *loginp.Metrics {
+	m := loginp.NewMetrics(monitoring.NewRegistry(), logp.NewNopLogger())
+	tb.Cleanup(m.Cleanup)
+	return m
 }
 
 func backgroundCtx() input.Context {
 	return input.Context{Logger: logp.NewNopLogger(), Cancelation: context.Background()}
 }
 
-func writeTempFile(t *testing.T, content string) string {
+func mustOpenSession(t *testing.T, inp *filestream, src fileSource, id string, metrics *loginp.Metrics) *harvestSession {
+	t.Helper()
+	sess, err := inp.OpenSession(backgroundCtx(), src, id, loginp.NewCursorForTest(id, 0, 0), metrics)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sess.Close() })
+	s, ok := sess.(*harvestSession)
+	require.Truef(t, ok, "Got %T instead of *harvestSession", sess)
+	return s
+}
+
+func tempFileSource(t *testing.T, content string) fileSource {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "test.log")
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
-	return path
+	fi, err := os.Stat(path)
+	require.NoError(t, err)
+	return fileSource{newPath: path, fileID: "id", desc: loginp.FileDescriptor{Info: file.ExtendFileInfo(fi)}}
 }
 
 // newPollSession builds a harvestSession over a real file with its offset at the
@@ -448,22 +635,16 @@ func writeTempFile(t *testing.T, content string) string {
 func newPollSession(t *testing.T, closer closerConfig, content string) *harvestSession {
 	t.Helper()
 	inp := testFilestream(t, closer)
-	path := writeTempFile(t, content)
-	rawFile, err := file.ReadOpen(path)
+	src := tempFileSource(t, content)
+	rawFile, err := file.ReadOpen(src.newPath)
 	require.NoError(t, err)
 	t.Cleanup(func() { rawFile.Close() })
 	f, err := inp.newFile(rawFile)
 	require.NoError(t, err)
-	fi, err := os.Stat(path)
-	require.NoError(t, err)
 	return &harvestSession{
-		inp: inp,
-		log: logp.NewNopLogger(),
-		src: fileSource{
-			newPath: path,
-			fileID:  "id",
-			desc:    loginp.FileDescriptor{Info: file.ExtendFileInfo(fi)},
-		},
+		inp:        inp,
+		log:        logp.NewNopLogger(),
+		src:        src,
 		file:       f,
 		metrics:    testMetrics(t),
 		state:      state{Offset: int64(len(content))},
@@ -479,6 +660,7 @@ func newReadSession(t *testing.T, closer closerConfig, content string, offset in
 	t.Helper()
 	s := newPollSession(t, closer, content)
 	s.state.Offset = offset
+	s.readOffset = offset // nothing read yet, as after OpenSession
 	enc, err := s.inp.encodingFactory(s.file)
 	require.NoError(t, err)
 	s.enc = enc
@@ -486,10 +668,12 @@ func newReadSession(t *testing.T, closer closerConfig, content string, offset in
 }
 
 // countingPublisher records published events; err, when set, fails Publish.
+// firstDelay, when set, blocks the first Publish like output backpressure.
 type countingPublisher struct {
-	mu     sync.Mutex
-	events []beat.Event
-	err    error
+	mu         sync.Mutex
+	events     []beat.Event
+	err        error
+	firstDelay time.Duration
 }
 
 func (p *countingPublisher) Publish(e beat.Event, _ any) error {
@@ -497,6 +681,9 @@ func (p *countingPublisher) Publish(e beat.Event, _ any) error {
 	defer p.mu.Unlock()
 	if p.err != nil {
 		return p.err
+	}
+	if len(p.events) == 0 {
+		time.Sleep(p.firstDelay)
 	}
 	p.events = append(p.events, e)
 	return nil

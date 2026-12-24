@@ -26,7 +26,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestInputSyslogIdentifier(t *testing.T) {
@@ -256,7 +256,7 @@ func TestInputSeek(t *testing.T) {
 			env := newInputTestingEnvironment(t)
 
 			if testCase.cursor != "" {
-				store, err := env.stateStore.StoreFor("")
+				store, err := env.stateStore.StoreFor("", "")
 				if err != nil {
 					t.Fatalf("failed to open store: %v", err)
 				}

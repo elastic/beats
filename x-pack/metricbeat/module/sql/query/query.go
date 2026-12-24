@@ -2,8 +2,6 @@
 // or more contributor license agreements. Licensed under the Elastic License;
 // you may not use this file except in compliance with the Elastic License.
 
-//go:build !requirefips
-
 package query
 
 import (
@@ -15,10 +13,10 @@ import (
 
 	"github.com/elastic/beats/v7/metricbeat/helper/sql"
 	"github.com/elastic/beats/v7/metricbeat/mb"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	sqlmod "github.com/elastic/beats/v7/x-pack/metricbeat/module/sql"
 	"github.com/elastic/beats/v7/x-pack/metricbeat/module/sql/query/cursor"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
 )
 
 // represents the response format of the query
@@ -307,7 +305,7 @@ func (m *MetricSet) fetch(ctx context.Context, db dbClient, reporter mb.Reporter
 			for _, ms := range mss {
 				if m.Config.MergeResults {
 					if len(mss) > 1 {
-						return ok, fmt.Errorf("cannot merge query resulting with more than one rows: %s", q)
+						return ok, fmt.Errorf("cannot merge query resulting in more than one row: %s", q)
 					} else {
 						for k, v := range ms {
 							_, ok := merged[k]

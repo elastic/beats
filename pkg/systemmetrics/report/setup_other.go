@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//go:build (!darwin || !cgo) && (!freebsd || !cgo) && !linux && !windows
+//go:build !darwin && (!freebsd || !cgo) && !linux && !windows
 
 package report
 
@@ -23,3 +23,6 @@ func SetupMetricsOptions(opts MetricOptions) error {
 	opts.Logger.Warn("Metrics not implemented for this OS.")
 	return nil
 }
+
+// SetupInfoMetrics is a no-op on platforms without metrics support.
+func SetupInfoMetrics(opts MetricOptions) {}

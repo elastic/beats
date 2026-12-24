@@ -2,7 +2,7 @@
 // or more contributor license agreements. Licensed under the Elastic License;
 // you may not use this file except in compliance with the Elastic License.
 
-//go:build aix && !securityonly
+//go:build aix && !edr
 
 package inputs
 
@@ -10,6 +10,7 @@ import (
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/statestore"
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/awss3"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/http_endpoint"
@@ -17,7 +18,7 @@ import (
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/lumberjack"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/o365audit"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/salesforce"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/x-pack/libbeat/schedule"
 )
 
 func xpackInputs(info beat.Info, log *logp.Logger, store statestore.States) []v2.Plugin {
@@ -26,7 +27,7 @@ func xpackInputs(info beat.Info, log *logp.Logger, store statestore.States) []v2
 		http_endpoint.Plugin(log),
 		httpjson.Plugin(log, store),
 		o365audit.Plugin(log, store),
-		awss3.Plugin(log, store, info.Paths),
+		awss3.Plugin(log, store, info.Paths, schedule.Periodic),
 		lumberjack.Plugin(log),
 		salesforce.Plugin(log, store),
 	}

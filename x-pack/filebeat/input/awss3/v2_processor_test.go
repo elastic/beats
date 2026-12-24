@@ -18,8 +18,8 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common/match"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 func TestV2Processor_EventFieldsMatchContract(t *testing.T) {
@@ -166,14 +166,25 @@ type fakeS3GetterV2 struct {
 	contentType string
 	requestURL  string
 	err         error
+	// newBody, if set, replaces body: it returns the body of each GetObject.
+	newBody func() io.Reader
+	// onGet, if set, runs at the start of each GetObject.
+	onGet func()
 }
 
 func (f *fakeS3GetterV2) GetObject(_ context.Context, _, _, _ string) (*s3.GetObjectOutput, error) {
+	if f.onGet != nil {
+		f.onGet()
+	}
 	if f.err != nil {
 		return nil, f.err
 	}
+	var body io.Reader = strings.NewReader(f.body)
+	if f.newBody != nil {
+		body = f.newBody()
+	}
 	out := &s3.GetObjectOutput{
-		Body:        io.NopCloser(strings.NewReader(f.body)),
+		Body:        io.NopCloser(body),
 		ContentType: &f.contentType,
 	}
 	out.ResultMetadata = middleware.Metadata{}

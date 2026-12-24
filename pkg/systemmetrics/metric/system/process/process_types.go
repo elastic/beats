@@ -20,9 +20,9 @@ package process
 import (
 	"time"
 
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/opt"
 	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/cgroup"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/opt"
 	sysinfotypes "github.com/elastic/go-sysinfo/types"
 )
 
@@ -109,6 +109,8 @@ type ProcMemInfo struct {
 	Share opt.Uint   `struct:"share,omitempty"`
 	Swap  opt.Uint   `struct:"swap,omitempty"`
 	Rss   MemBytePct `struct:"rss,omitempty"`
+	// Footprint is only collected on macOS.
+	Footprint opt.Uint `struct:"footprint,omitempty"`
 }
 
 // MemBytePct is the formatting struct for wrapping pct/byte metrics

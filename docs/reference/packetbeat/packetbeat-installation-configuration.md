@@ -171,6 +171,7 @@ The commands shown are for AMD platforms, but ARM packages are also available. R
 * [APT or YUM](/reference/packetbeat/setup-repositories.md)
 * [Download page](https://www.elastic.co/downloads/beats/packetbeat)
 * [Docker](/reference/packetbeat/running-on-docker.md)
+* [Kubernetes with ECK](docs-content://deploy-manage/deploy/cloud-on-k8s/configuration-examples-beats.md#k8s_packetbeat_monitoring_dns_and_http_traffic)
 
 
 ## Step 2: Connect to the {{stack}} [set-connection]

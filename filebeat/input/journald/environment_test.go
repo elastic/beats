@@ -31,8 +31,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
 	"github.com/stretchr/testify/require"
 	"go.elastic.co/ecszap"
 	"go.uber.org/zap"
@@ -44,10 +44,10 @@ import (
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/libbeat/statestore"
 	"github.com/elastic/beats/v7/libbeat/statestore/storetest"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 type inputTestingEnvironment struct {
@@ -139,7 +139,7 @@ func (e *inputTestingEnvironment) startInput(ctx context.Context, inp v2.Input) 
 	go func() {
 		defer e.wg.Done()
 
-		id := uuid.Must(uuid.NewV4()).String()
+		id := uuid.NewV4().String()
 		inputCtx := v2.Context{
 			ID:              id,
 			IDWithoutName:   id,
@@ -173,23 +173,6 @@ func (e *inputTestingEnvironment) waitUntilEventCount(count int) {
 
 		msg.Reset()
 		fmt.Fprintf(&msg, "too few events; expected: %d, actual: %d", count, sum)
-
-		return false
-	}, 5*time.Second, 10*time.Millisecond, &msg)
-}
-
-// waitUntilEventCount waits until total count events arrive to the client.
-func (e *inputTestingEnvironment) waitUntilEventsPublished(published int) {
-	e.t.Helper()
-	msg := strings.Builder{}
-	require.Eventually(e.t, func() bool {
-		sum := len(e.pipeline.GetAllEvents())
-		if sum >= published {
-			return true
-		}
-
-		msg.Reset()
-		fmt.Fprintf(&msg, "too few events; expected: %d, actual: %d", published, sum)
 
 		return false
 	}, 5*time.Second, 10*time.Millisecond, &msg)
@@ -230,11 +213,11 @@ func (s *testInputStore) Close() {
 	s.registry.Close()
 }
 
-func (s *testInputStore) StoreFor(string) (*statestore.Store, error) {
+func (s *testInputStore) StoreFor(_, _ string) (*statestore.Store, error) {
 	return s.registry.Get("filebeat")
 }
 
-func (s *testInputStore) StoreKey() string {
+func (s *testInputStore) StoreKey(_, _ string) string {
 	return fmt.Sprintf("test:%p", s.registry)
 }
 

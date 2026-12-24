@@ -5,12 +5,16 @@
 package kvstore
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"go.etcd.io/bbolt"
+	bolterrors "go.etcd.io/bbolt/errors"
 
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 type TxDoneFunc func(tx *Transaction, err error) error
@@ -74,17 +78,43 @@ func (s *Store) Close() error {
 }
 
 // NewStore creates a new Store, backed by a file at filename with mode perm.
-func NewStore(logger *logp.Logger, filename string, perm os.FileMode) (*Store, error) {
-	var err error
-
+// If another Store holds the file, NewStore waits for it to be released
+// until ctx is done or the wait times out. A timeout returns an error that
+// wraps ErrLocked.
+func NewStore(ctx context.Context, logger *logp.Logger, filename string, perm os.FileMode) (*Store, error) {
 	s := Store{
 		logger: logger.Named("kvstore"),
 	}
-	if s.db, err = bbolt.Open(filename, perm, nil); err != nil {
-		return nil, fmt.Errorf("kvstore: unable to open database: %w", err)
+	start := time.Now()
+	for {
+		// bbolt can't be cancelled while it waits for the lock, so wait in
+		// steps and check ctx between them.
+		db, err := bbolt.Open(filename, perm, &bbolt.Options{Timeout: lockStep})
+		if err == nil {
+			s.db = db
+			break
+		}
+		if !errors.Is(err, bolterrors.ErrTimeout) {
+			return nil, fmt.Errorf("kvstore: unable to open database: %w", err)
+		}
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("kvstore: waiting for lock on %s: %w", filename, ctx.Err())
+		}
+		if time.Since(start) >= lockWait {
+			return nil, fmt.Errorf("%w: %s", ErrLocked, filename)
+		}
 	}
 
 	s.logger.Debugf("Created new kvstore at %q", filename)
 
 	return &s, nil
 }
+
+// lockWait is how long NewStore waits for a locked file. lockStep is how
+// long each attempt to take the lock waits, so cancellation is seen within
+// about lockStep. bbolt retries the lock every 50ms within an attempt, so
+// lockStep must be well above 50ms, or an attempt gives up without waiting.
+var (
+	lockWait = 10 * time.Second
+	lockStep = time.Second
+)

@@ -26,9 +26,9 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 func TestDNSProcessorRun(t *testing.T) {
@@ -161,7 +161,7 @@ func TestDNSProcessorRunInParallel(t *testing.T) {
 
 	conf := defaultConfig()
 	reg := monitoring.NewRegistry()
-	cache, err := newLookupCache(reg, conf.cacheConfig, &stubResolver{})
+	cache, err := newLookupCache(reg, conf.CacheConfig, &stubResolver{})
 	if err != nil {
 		t.Fatal(err)
 	}

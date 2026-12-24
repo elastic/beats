@@ -33,9 +33,9 @@ import (
 	"github.com/elastic/beats/v7/auditbeat/ab"
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	"github.com/elastic/beats/v7/metricbeat/mb/parse"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 	"github.com/elastic/go-libaudit/v2"
 	"github.com/elastic/go-libaudit/v2/aucoalesce"
 	"github.com/elastic/go-libaudit/v2/auparse"
@@ -96,6 +96,10 @@ type MetricSet struct {
 		counter uint32
 	}
 	backpressureStrategy backpressureStrategy
+
+	// receiverDone is closed when the goroutine started by receiveEvents has
+	// returned. It is nil until that goroutine is started.
+	receiverDone chan struct{}
 }
 
 // New constructs a new MetricSet.
@@ -105,7 +109,7 @@ func New(base mb.BaseMetricSet) (mb.MetricSet, error) {
 		return nil, fmt.Errorf("failed to unpack the auditd config: %w", err)
 	}
 
-	log := logp.NewLogger(moduleName)
+	log := base.Logger().Named(moduleName)
 	_, _, kernel, _ := kernelVersion()
 	log.Infof("auditd module is running as euid=%v on kernel=%v", os.Geteuid(), kernel)
 
@@ -116,6 +120,7 @@ func New(base mb.BaseMetricSet) (mb.MetricSet, error) {
 
 	client, err := newAuditClient(&config, log)
 	if err != nil {
+		control.Close()
 		return nil, fmt.Errorf("failed to create audit data client: %w", err)
 	}
 
@@ -151,7 +156,13 @@ func newAuditClient(c *Config, log *logp.Logger) (*libaudit.AuditClient, error) 
 // Run initializes the audit client and receives audit messages from the
 // kernel until the reporter's done channel is closed.
 func (ms *MetricSet) Run(reporter mb.PushReporterV2) {
-	defer ms.client.Close()
+	// stop is closed when Run returns, whether the reporter is done or Run
+	// gives up early. It is what stops the receive goroutine.
+	stop := make(chan struct{})
+	defer func() {
+		close(stop)
+		ms.stopReceiver()
+	}()
 	defer ms.control.Close()
 
 	// Don't attempt to change configuration if audit rules are locked (enabled == 2).
@@ -174,15 +185,17 @@ func (ms *MetricSet) Run(reporter mb.PushReporterV2) {
 		return
 	}
 
-	out, err := ms.receiveEvents(reporter.Done())
+	out, err := ms.receiveEvents(stop)
 	if err != nil {
 		reporter.Error(err)
 		ms.log.Errorw("Failure receiving audit events", "error", err)
 		return
 	}
 
+	// Use the control socket: ms.client is being read by the receive
+	// goroutine, which can consume the ACK that SetImmutable waits for.
 	if ms.config.Immutable && status.Enabled != auditLocked {
-		if err := ms.client.SetImmutable(libaudit.WaitForReply); err != nil {
+		if err := ms.control.SetImmutable(libaudit.WaitForReply); err != nil {
 			reporter.Error(err)
 			ms.log.Errorw("Failure setting audit config as immutable", "error", err)
 			return
@@ -190,39 +203,7 @@ func (ms *MetricSet) Run(reporter mb.PushReporterV2) {
 	}
 
 	if ms.kernelLost.enabled {
-		client, err := libaudit.NewAuditClient(nil)
-		if err != nil {
-			reporter.Error(err)
-			ms.log.Errorw("Failure creating audit monitoring client", "error", err)
-		}
-		go func() {
-			defer func() { // Close the most recently allocated "client" instance.
-				if client != nil {
-					ms.client.Close()
-				}
-			}()
-			timer := time.NewTicker(lostEventsUpdateInterval)
-			defer timer.Stop()
-			for {
-				select {
-				case <-reporter.Done():
-					return
-				case <-timer.C:
-					if status, err := client.GetStatus(); err == nil {
-						ms.updateKernelLostMetric(status.Lost)
-					} else {
-						ms.log.Error("get status request failed:", err)
-						client.Close()
-						client, err = libaudit.NewAuditClient(nil)
-						if err != nil {
-							ms.log.Errorw("Failure creating audit monitoring client", "error", err)
-							reporter.Error(err)
-							return
-						}
-					}
-				}
-			}
-		}()
+		go ms.monitorKernelLost(reporter, newMonitorClient, lostEventsUpdateInterval)
 	}
 
 	// Spawn the stream buffer consumers
@@ -438,6 +419,50 @@ func (ms *MetricSet) setPID(retries int) (err error) {
 	return fmt.Errorf("could not set PID for audit process after %d attempts", retries)
 }
 
+// monitorKernelLost polls the kernel's lost event counter every interval until
+// the reporter is done or an audit client cannot be created. It uses its own
+// client, made by newClient, so that requests do not compete with the event
+// stream, and closes the client before returning.
+func (ms *MetricSet) monitorKernelLost(reporter mb.PushReporterV2, newClient func() (*libaudit.AuditClient, error), interval time.Duration) {
+	client, err := newClient()
+	if err != nil {
+		err = fmt.Errorf("failed to create audit client for lost event monitoring: %w", err)
+		reporter.Error(err)
+		ms.log.Errorw("Failure creating audit monitoring client", "error", err)
+		return
+	}
+	// client is replaced below, so close whichever one is current on return.
+	defer func() {
+		if client != nil {
+			client.Close()
+		}
+	}()
+
+	timer := time.NewTicker(interval)
+	defer timer.Stop()
+	for {
+		select {
+		case <-reporter.Done():
+			return
+		case <-timer.C:
+			status, err := client.GetStatus()
+			if err == nil {
+				ms.updateKernelLostMetric(status.Lost)
+				continue
+			}
+			ms.log.Errorw("Failure getting audit status for lost event monitoring", "error", err)
+			client.Close()
+			client, err = newClient()
+			if err != nil {
+				err = fmt.Errorf("failed to create audit client for lost event monitoring: %w", err)
+				ms.log.Errorw("Failure creating audit monitoring client", "error", err)
+				reporter.Error(err)
+				return
+			}
+		}
+	}
+}
+
 func (ms *MetricSet) updateKernelLostMetric(lost uint32) {
 	if !ms.kernelLost.enabled {
 		return
@@ -454,6 +479,74 @@ func (ms *MetricSet) updateKernelLostMetric(lost uint32) {
 		ms.log.Warnf("kernel lost event counter reset from %d to %d", ms.kernelLost.counter, lost)
 	}
 	ms.kernelLost.counter = lost
+}
+
+func newMonitorClient() (*libaudit.AuditClient, error) {
+	return libaudit.NewAuditClient(nil)
+}
+
+// receiverStopTimeout caps how long stopReceiver waits for the receive
+// goroutine to stop and the data client to be closed. Waking the reader is
+// quick: the kernel answers the wake-up request at once. What can take long is
+// the request itself. While the audit backlog is over its limit the kernel
+// makes the sender sleep after it has answered, for up to
+// audit_backlog_wait_time (60s by default), and closing a unicast client sends
+// a request too. The timeout does not bound that sleep. It only keeps Run from
+// waiting for all of it. A stop under that condition was seen to take close to
+// 6s (kernel 7.0), so the value leaves room for that.
+const receiverStopTimeout = 15 * time.Second
+
+// stopReceiver waits for the receive goroutine and closes the data client.
+//
+// Closing a descriptor does not interrupt a recvfrom that is blocked on it. A
+// goroutine left in Receive when the client is closed returns only when the
+// next message arrives, and then reads from whatever the descriptor number
+// refers to by then. So the goroutine is woken and waited for first, and the
+// client is closed only once nothing reads from it.
+func (ms *MetricSet) stopReceiver() {
+	client, receiverDone := ms.client, ms.receiverDone
+	if receiverDone == nil {
+		// The receive goroutine was never started.
+		client.Close()
+		return
+	}
+
+	// One goroutine wakes the reader, waits for it and closes the client, in
+	// that order, so that the client is never used after it is closed.
+	// stopReceiver does not wait for it forever: the kernel makes a sender
+	// sleep while the audit backlog is over its limit, and a reply can be
+	// lost. The goroutine finishes on its own then. Until it does the client
+	// stays open, and a unicast client stays registered as the audit daemon:
+	// a metricset started in this process meanwhile fails to set the audit
+	// PID with EEXIST.
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		// The kernel answers a request on the socket it was sent from, with
+		// the status or, without CAP_AUDIT_CONTROL, with an error. Either
+		// makes Receive return, and the receive goroutine drops both.
+		if _, err := client.GetStatusAsync(false); err != nil {
+			ms.log.Warnw("Failure waking up the audit receive goroutine", "error", err)
+		}
+		<-receiverDone
+		client.Close()
+	}()
+
+	select {
+	case <-closed:
+	case <-time.After(receiverStopTimeout):
+		const consequence = " The audit data client stays open until then. With a unicast socket " +
+			"it keeps the audit PID, and starting the module again in this process fails with " +
+			"\"An audit process is already running\"."
+		// Log which step is late
+		select {
+		case <-receiverDone:
+			ms.log.Warn("Timed out waiting for a request on the audit socket to return. " +
+				"The receive goroutine has stopped." + consequence)
+		default:
+			ms.log.Warn("Timed out waiting for the audit receive goroutine to stop." + consequence)
+		}
+	}
 }
 
 func (ms *MetricSet) receiveEvents(done <-chan struct{}) (<-chan []*auparse.AuditMessage, error) {
@@ -478,16 +571,33 @@ func (ms *MetricSet) receiveEvents(done <-chan struct{}) (<-chan []*auparse.Audi
 	}
 	go maintain(done, reassembler)
 
+	receiverDone := make(chan struct{})
+	ms.receiverDone = receiverDone
 	go func() {
+		defer close(receiverDone)
 		defer ms.log.Debug("receiveEvents goroutine exited")
-		defer close(out)
+		// out is not closed as maintain() sends on it too and can still be doing
+		// that when this goroutine returns. Closing the channel risks a panic
+		// and since nobody waits on that, it's safe to leave it be.
 		defer reassembler.Close()
 
 		for {
+			// done is what stops this goroutine. Run closes it, and
+			// stopReceiver makes a blocked Receive return so that it gets here.
+			select {
+			case <-done:
+				return
+			default:
+			}
+
 			raw, err := ms.client.Receive(false)
 			if err != nil {
 				if errors.Is(err, syscall.EBADF) {
-					// Client has been closed.
+					// The descriptor is gone. stopReceiver closes the
+					// client only once this goroutine has returned, so
+					// this is not the way out on a normal stop. It keeps
+					// the loop from spinning if the client is closed by
+					// anything else.
 					break
 				}
 				continue

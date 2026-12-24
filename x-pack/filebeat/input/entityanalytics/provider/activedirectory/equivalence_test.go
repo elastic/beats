@@ -14,8 +14,8 @@ import (
 
 	"github.com/go-ldap/ldap/v3"
 
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider/activedirectory/testactivedirectory"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
 	"github.com/elastic/entcollect"
 	ecad "github.com/elastic/entcollect/provider/ad"
 )
@@ -76,6 +76,7 @@ func runLegacyFetch(t *testing.T, url string) (users, devices []json.RawMessage)
 		users:   make(map[string]*User),
 		devices: make(map[string]*User),
 		groups:  make(map[string]*User),
+		cursors: make(map[string]time.Time),
 	}
 
 	ctx := context.Background()
@@ -148,7 +149,7 @@ func TestMinimalFullSync_ConfiguredAttrs(t *testing.T) {
 	}
 
 	var cursor time.Time
-	if err := store.Get("ad.cursor.when_changed", &cursor); err != nil {
+	if err := store.Get("ad.cursor.user.when_changed", &cursor); err != nil {
 		t.Fatalf("cursor not written: %v", err)
 	}
 	if cursor.IsZero() {

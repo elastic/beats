@@ -17,17 +17,17 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/libbeat/tests/integration"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/testing/estools"
 	"github.com/elastic/beats/v7/x-pack/osquerybeat/internal/osqd"
 	"github.com/elastic/beats/v7/x-pack/otel/oteltest"
 	"github.com/elastic/beats/v7/x-pack/otel/oteltestcol"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/testing/estools"
 )
 
 // ensureOsquerydAvailable skips the test if osqueryd is not available on the host.
@@ -96,7 +96,7 @@ func TestOsquerybeatOtelE2E(t *testing.T) {
 	esPass, _ := host.User.Password()
 	esURL := fmt.Sprintf("%s://%s", host.Scheme, host.Host)
 
-	namespace := strings.ReplaceAll(uuid.Must(uuid.NewV4()).String(), "-", "")
+	namespace := strings.ReplaceAll(uuid.NewV4().String(), "-", "")
 	otelIndex := "logs-integration-" + namespace
 	osqIndex := "logs-osquery_manager.result-" + namespace
 
@@ -258,7 +258,7 @@ func TestOsquerybeatOtelMultipleReceiversE2E(t *testing.T) {
 	esPass, _ := host.User.Password()
 	esURL := fmt.Sprintf("%s://%s", host.Scheme, host.Host)
 
-	namespace := strings.ReplaceAll(uuid.Must(uuid.NewV4()).String(), "-", "")
+	namespace := strings.ReplaceAll(uuid.NewV4().String(), "-", "")
 	index := "logs-integration-" + namespace
 
 	type receiverEntry struct {

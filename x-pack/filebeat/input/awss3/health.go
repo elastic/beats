@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/elastic/beats/v7/libbeat/management/status"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 // defaultRecvFailThreshold is the number of consecutive ReceiveMessage
@@ -30,8 +30,9 @@ const defaultProcFailThreshold = 3
 // reporter. Processing code reports events (Set*/Clear*); the aggregator
 // decides what state to publish based on active conditions.
 //
-// sqsHealth implements status.StatusReporter so it can be passed to
-// readSQSMessages (which expects that interface) without signature changes.
+// sqsHealth implements status.StatusReporter so it can be passed to the SQS
+// receive reporting (reportSQSReceiveError, reportSQSReceived), which expects
+// that interface.
 type sqsHealth struct {
 	mu       sync.Mutex
 	reporter status.StatusReporter
@@ -44,6 +45,7 @@ type sqsHealth struct {
 
 	consecutiveProcFails int
 	procFailThreshold    int
+	lastProcErr          error
 
 	currentStatus status.Status
 	currentMsg    string
@@ -77,13 +79,13 @@ func newSQSHealth(reporter status.StatusReporter, log *logp.Logger) *sqsHealth {
 	}
 }
 
-// UpdateStatus satisfies status.StatusReporter. It is called by
-// readSQSMessages (which reports receive-level Degraded/Running) and by
+// UpdateStatus satisfies status.StatusReporter. It is called by the SQS
+// receive loop (which reports receive-level Degraded/Running) and by
 // lifecycle code (Starting, Configuring, Failed, Stopped).
 //
 // Lifecycle states pass through directly and reset runtime conditions.
-// Running from readSQSMessages clears the receive condition.
-// Degraded from readSQSMessages tracks consecutive receive failures.
+// Running from the receive loop clears the receive condition.
+// Degraded from the receive loop tracks consecutive receive failures.
 func (h *sqsHealth) UpdateStatus(s status.Status, msg string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -108,10 +110,7 @@ func (h *sqsHealth) UpdateStatus(s status.Status, msg string) {
 	case status.Degraded:
 		h.consecutiveRecvFails++
 		if h.consecutiveRecvFails >= h.recvFailThreshold {
-			h.conditions[condReceive] = healthCondition{
-				msg: "The input cannot reach SQS: messages are not being collected. Check network connectivity, AWS credentials, and queue permissions.",
-				at:  time.Now(),
-			}
+			h.setReceiveFailed()
 		}
 		h.update()
 	}
@@ -147,12 +146,44 @@ func (h *sqsHealth) SetProcessingError(err error) {
 		return
 	}
 	h.consecutiveProcFails++
+	h.lastProcErr = err
 	if h.consecutiveProcFails >= h.procFailThreshold {
-		h.conditions[condProcess] = healthCondition{
-			msg: fmt.Sprintf("The input cannot process S3 objects (%d consecutive failures): %s", h.consecutiveProcFails, err),
-			at:  time.Now(),
-		}
+		h.setProcessingFailed()
 		h.update()
+	}
+}
+
+// Ended degrades the input for the receive or processing failures it ended on,
+// even below their threshold: its schedule is over, so it will not retry. It is
+// not called when the input is stopped.
+func (h *sqsHealth) Ended() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return
+	}
+	if h.consecutiveRecvFails > 0 {
+		h.setReceiveFailed()
+	}
+	if h.consecutiveProcFails > 0 {
+		h.setProcessingFailed()
+	}
+	h.update()
+}
+
+// setReceiveFailed must be called with h.mu held.
+func (h *sqsHealth) setReceiveFailed() {
+	h.conditions[condReceive] = healthCondition{
+		msg: "The input cannot reach SQS: messages are not being collected. Check network connectivity, AWS credentials, and queue permissions.",
+		at:  time.Now(),
+	}
+}
+
+// setProcessingFailed must be called with h.mu held.
+func (h *sqsHealth) setProcessingFailed() {
+	h.conditions[condProcess] = healthCondition{
+		msg: fmt.Sprintf("The input cannot process S3 objects (%d consecutive failures): %s", h.consecutiveProcFails, h.lastProcErr),
+		at:  time.Now(),
 	}
 }
 

@@ -162,8 +162,8 @@ func (c *config) Validate() error {
 			}
 		}
 	}
-	if c.NonAWSBucketName != "" && c.RegionName == "" {
-		return errors.New("region must be configured when using non_aws_bucket_name")
+	if c.NonAWSBucketName != "" && c.RegionName == "" && c.AWSConfig.DefaultRegion == "" {
+		return errors.New("region or default_region must be configured when using non_aws_bucket_name")
 	}
 
 	if c.StartTimestamp != "" {
@@ -324,15 +324,15 @@ func (c config) s3ConfigModifier(o *s3.Options) {
 	}
 	// Apply slightly different endpoint resolvers depending on whether we're in S3 or SQS mode.
 	if c.AWSConfig.Endpoint != "" {
+		// The S3 hostname is immutable only for AWS bucket/access-point
+		// polling. For non-AWS S3-compatible storage the hostname must
+		// stay mutable so the SDK can honor path_style (virtual-hosted
+		// addressing when path_style is false).
+		resolve := endpointFromURL(c.AWSConfig.Endpoint, c.getBucketARN() != "" && c.NonAWSBucketName == "")
 		//nolint:staticcheck // haven't migrated to the new interface yet
-		o.EndpointResolver = s3.EndpointResolverFromURL(c.AWSConfig.Endpoint,
-			func(e *awssdk.Endpoint) {
-				// The S3 hostname is immutable only for AWS bucket/access-point
-				// polling. For non-AWS S3-compatible storage the hostname must
-				// stay mutable so the SDK can honor path_style (virtual-hosted
-				// addressing when path_style is false).
-				e.HostnameImmutable = (c.getBucketARN() != "" && c.NonAWSBucketName == "")
-			})
+		o.EndpointResolver = s3.EndpointResolverFunc(func(region string, _ s3.EndpointResolverOptions) (awssdk.Endpoint, error) {
+			return resolve(region), nil
+		})
 	}
 	o.UsePathStyle = c.PathStyle
 
@@ -353,8 +353,32 @@ func (c config) sqsConfigModifier(o *sqs.Options) {
 		o.DisableMessageChecksumValidation = true
 	}
 	if c.AWSConfig.Endpoint != "" {
+		resolve := endpointFromURL(c.AWSConfig.Endpoint, false)
 		//nolint:staticcheck // not changing through this PR
-		o.EndpointResolver = sqs.EndpointResolverFromURL(c.AWSConfig.Endpoint)
+		o.EndpointResolver = sqs.EndpointResolverFunc(func(region string, _ sqs.EndpointResolverOptions) (awssdk.Endpoint, error) {
+			return resolve(region), nil
+		})
+	}
+}
+
+// endpointFromURL returns the endpoint at url, signed for the request's region.
+//
+// It replaces s3 and sqs EndpointResolverFromURL from the SDK's deprecated v1
+// endpoint resolution, which the input still uses. Their resolvers share one
+// aws.Endpoint and set its SigningRegion when called, a data race between
+// concurrent requests. Moving to v2 resolution (BaseEndpoint) would not need
+// this workaround, but it changes how S3 hostnames are built.
+// TestConfigModifierEndpointConcurrent catches the race under -race.
+//
+//nolint:staticcheck // the deprecated EndpointResolver interface needs aws.Endpoint
+func endpointFromURL(url string, hostnameImmutable bool) func(region string) awssdk.Endpoint {
+	return func(region string) awssdk.Endpoint {
+		return awssdk.Endpoint{
+			URL:               url,
+			Source:            awssdk.EndpointSourceCustom,
+			SigningRegion:     region,
+			HostnameImmutable: hostnameImmutable,
+		}
 	}
 }
 

@@ -28,8 +28,8 @@ import (
 
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/statestore"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 // DefaultStateCheckInterval is the default for close.on_state_change.check_interval,
@@ -176,7 +176,7 @@ func (cim *InputManager) Create(config *conf.C) (inp v2.Input, retErr error) {
 		Backoff             BackoffConfig      `config:"backoff"`
 		Close               struct {
 			OnStateChange struct {
-				CheckInterval time.Duration `config:"check_interval" validate:"nonzero"`
+				CheckInterval time.Duration `config:"check_interval" validate:"nonzero,positive"`
 			} `config:"on_state_change"`
 		} `config:"close"`
 	}{
@@ -343,7 +343,7 @@ func (cim *InputManager) acquireLease() (func(), bool) {
 	if closed {
 		return func() {}, false
 	}
-	_, release, ok := globalCache.Lease(cim.StateStore.StoreKey())
+	_, release, ok := globalCache.Lease(cim.StateStore.StoreKey("", ""))
 	return release, ok
 }
 

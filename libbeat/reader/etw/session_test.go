@@ -26,6 +26,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"golang.org/x/sys/windows"
+
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
 
 // TestSetSessionName tests the setSessionName function with various configurations.
@@ -160,7 +162,7 @@ func TestNewSessionProperties(t *testing.T) {
 			assert.Equal(t, windows.GUID{}, props.Wnode.Guid, "GUID should be empty")
 			assert.Equal(t, uint32(1), props.Wnode.ClientContext, "ClientContext should be 1")
 			assert.Equal(t, uint32(WNODE_FLAG_TRACED_GUID), props.Wnode.Flags, "Flags should match WNODE_FLAG_TRACED_GUID")
-			assert.Equal(t, uint32(EVENT_TRACE_REAL_TIME_MODE), props.LogFileMode, "LogFileMode should be set to real-time")
+			assert.Equal(t, uint32(EVENT_TRACE_REAL_TIME_MODE|EVENT_TRACE_INDEPENDENT_SESSION_MODE), props.LogFileMode, "LogFileMode should be real-time and independent")
 			assert.Equal(t, uint32(0), props.LogFileNameOffset, "LogFileNameOffset should be 0")
 			assert.Equal(t, uint32(64), props.BufferSize, "BufferSize should be 64")
 			assert.Equal(t, uint32(unsafe.Sizeof(EventTraceProperties{})), props.LoggerNameOffset, "LoggerNameOffset should be the size of EventTraceProperties")
@@ -174,7 +176,7 @@ func TestNewSession_AttachSession(t *testing.T) {
 		Session:     "Session1",
 		SessionName: "TestSession",
 	}
-	session, err := NewSession(conf)
+	session, err := NewSession(conf, logptest.NewTestingLogger(t, ""))
 
 	assert.NoError(t, err)
 	assert.Equal(t, "Session1", session.Name, "SessionName should match expected value")
@@ -188,7 +190,7 @@ func TestNewSession_Logfile(t *testing.T) {
 	conf := Config{
 		Logfile: "LogFile1.etl",
 	}
-	session, err := NewSession(conf)
+	session, err := NewSession(conf, logptest.NewTestingLogger(t, ""))
 
 	assert.NoError(t, err)
 	assert.Equal(t, "LogFile1.etl", session.Name, "SessionName should match expected value")
@@ -202,7 +204,7 @@ func TestSession_Reset(t *testing.T) {
 
 	t.Run("realtime session gets fresh handles and properties", func(t *testing.T) {
 		conf := Config{SessionName: "TestSession", BufferSize: 128}
-		session, err := NewSession(conf)
+		session, err := NewSession(conf, logptest.NewTestingLogger(t, ""))
 		assert.NoError(t, err, "NewSession should not fail")
 		session.Callback = callback
 
@@ -231,7 +233,7 @@ func TestSession_Reset(t *testing.T) {
 	})
 
 	t.Run("logfile session keeps nil properties", func(t *testing.T) {
-		session, err := NewSession(Config{Logfile: "LogFile1.etl"})
+		session, err := NewSession(Config{Logfile: "LogFile1.etl"}, logptest.NewTestingLogger(t, ""))
 		assert.NoError(t, err, "NewSession should not fail")
 		session.traceHandler = 67890
 

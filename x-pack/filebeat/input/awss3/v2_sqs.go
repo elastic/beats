@@ -18,8 +18,15 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/libbeat/management/status"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/x-pack/libbeat/schedule"
 )
+
+// sqsStopReturnTimeout bounds the call that makes a stopped message visible
+// again. The input's stop waits for it, and if it fails the message only
+// comes back after the visibility timeout, so a stop does not wait long.
+const sqsStopReturnTimeout = 5 * time.Second
 
 // sqsDiscoveryV2 implements the SQS receive loop and notification parsing for
 // the V2 input. It delegates S3 object processing to objectProcessorV2.
@@ -35,6 +42,9 @@ type sqsDiscoveryV2 struct {
 	log               *logp.Logger
 	health            *sqsHealth
 	warnOnce          sync.Once
+	stopReturnTimeout time.Duration
+
+	inFlight inFlightMessages
 }
 
 // sqsDiscoveryV2Config holds the parameters for creating V2 SQS discovery.
@@ -63,6 +73,7 @@ func newSQSDiscoveryV2(cfg sqsDiscoveryV2Config) *sqsDiscoveryV2 {
 		metrics:           cfg.Metrics,
 		log:               cfg.Log,
 		health:            cfg.Health,
+		stopReturnTimeout: sqsStopReturnTimeout,
 	}
 }
 
@@ -75,13 +86,19 @@ type sqsResultV2 struct {
 	cancelKeep   context.CancelFunc
 	waitKeep     func()
 	err          error
-	finalizers   []func() error
+	// stopped is set when processing failed because the input stopped: its
+	// context ended. It is decided from the context, not from err, because
+	// a network timeout while the input runs matches
+	// context.DeadlineExceeded too, and must count as a failure.
+	stopped    bool
+	finalizers []func() error
 }
 
 // ProcessMessage parses an SQS message, processes each S3 object notification,
 // and returns a result that must be finalized via Done() after all events are
 // ACKed.
 func (d *sqsDiscoveryV2) ProcessMessage(ctx context.Context, msg *types.Message, pub func(beat.Event)) sqsResultV2 {
+	d.inFlight.add()
 	log := d.log.With("message_id", *msg.MessageId, "message_receipt_time", time.Now().UTC())
 
 	keepCtx, keepCancel := context.WithCancel(ctx)
@@ -115,6 +132,7 @@ func (d *sqsDiscoveryV2) ProcessMessage(ctx context.Context, msg *types.Message,
 		cancelKeep:   keepCancel,
 		waitKeep:     func() { <-keepDone },
 		err:          procErr,
+		stopped:      procErr != nil && ctx.Err() != nil,
 		finalizers:   finalizers,
 	}
 }
@@ -123,6 +141,7 @@ func (d *sqsDiscoveryV2) ProcessMessage(ctx context.Context, msg *types.Message,
 // (delete or return), and runs S3 finalizers on success.
 func (r sqsResultV2) Done() {
 	d := r.disc
+	defer d.inFlight.done()
 	r.cancelKeep()
 	r.waitKeep()
 
@@ -149,6 +168,24 @@ func (r sqsResultV2) Done() {
 	}
 
 	procErr := r.err
+	if r.stopped {
+		// The input stopped while processing the message. That says nothing
+		// about the message, so a stop does not delete it, even at
+		// max_receive_count. Make it visible again now rather than after the
+		// visibility timeout, so the next receiver takes it over at once.
+		//
+		// SQS still raises ApproximateReceiveCount on every receive, so a
+		// stopped attempt uses one up, here and in any redrive policy. A
+		// message that keeps being stopped can reach the limit, and then one
+		// real failure deletes it with no retry.
+		ctx, cancel := context.WithTimeout(context.Background(), d.stopReturnTimeout)
+		defer cancel()
+		if err := d.sqs.ChangeMessageVisibility(ctx, r.msg, 0); err != nil {
+			d.log.Warnw("Failed to return SQS message after the input stopped; it returns after the visibility timeout.", "error", err)
+		}
+		d.metrics.sqsMessagesReturnedTotal.Inc()
+		return
+	}
 	if d.maxReceiveCount > 0 && r.receiveCount >= d.maxReceiveCount {
 		procErr = nonRetryableErrorWrap(fmt.Errorf(
 			"sqs ApproximateReceiveCount <%v> exceeds threshold %v: %w",
@@ -169,6 +206,55 @@ func (r sqsResultV2) Done() {
 
 	d.metrics.sqsMessagesReturnedTotal.Inc()
 	d.log.Warnf("SQS message will return after visibility timeout: %v", procErr)
+}
+
+// WaitDone waits until Done has finished for every message ProcessMessage
+// handed out, or returns ctx.Err() if ctx ends first.
+func (d *sqsDiscoveryV2) WaitDone(ctx context.Context) error {
+	return d.inFlight.wait(ctx)
+}
+
+// inFlightMessages counts messages whose Done has not finished.
+type inFlightMessages struct {
+	mu sync.Mutex
+	n  int
+	// none is closed when n drops to zero. It is nil while nobody waits.
+	none chan struct{}
+}
+
+func (m *inFlightMessages) add() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.n++
+}
+
+func (m *inFlightMessages) done() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.n--
+	if m.n == 0 && m.none != nil {
+		close(m.none)
+		m.none = nil
+	}
+}
+
+func (m *inFlightMessages) wait(ctx context.Context) error {
+	m.mu.Lock()
+	if m.n == 0 {
+		m.mu.Unlock()
+		return nil
+	}
+	if m.none == nil {
+		m.none = make(chan struct{})
+	}
+	none := m.none
+	m.mu.Unlock()
+	select {
+	case <-none:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // keepalive extends the SQS message visibility timeout periodically.
@@ -211,13 +297,20 @@ func (d *sqsDiscoveryV2) processNotifications(ctx context.Context, log *logp.Log
 			procErr = fmt.Errorf(
 				"failed processing S3 object %q in bucket %q (record %d of %d): %w",
 				evt.S3.Object.Key, evt.S3.Bucket.Name, i+1, len(s3Events), procErr)
-			d.health.SetProcessingError(procErr)
+			// A stop says nothing about the input's health, whatever error
+			// it surfaced as. Decide from the context, as for the message.
+			if ctx.Err() == nil {
+				d.health.SetProcessingError(procErr)
+			}
 			errs = append(errs, procErr)
 			continue
 		}
 		if n > 0 {
 			finalizers = append(finalizers, func() error {
-				return d.processor.Finalize(ctx, d.s3Move, evt)
+				// Finalizers run after the events were ACKed and the
+				// message deleted, which can be after the input stopped.
+				// The backup must still happen then.
+				return d.processor.Finalize(context.WithoutCancel(ctx), d.s3Move, evt)
 			})
 		}
 	}
@@ -286,17 +379,41 @@ func (d *sqsDiscoveryV2) filterRecords(records []s3EventV2) ([]s3EventV2, error)
 	return out, nil
 }
 
-// ReceiveLoop is the main SQS receive loop. It blocks until ctx is cancelled.
-// For each received message, it calls handle which is responsible for
-// processing and finalizing the message.
-func (d *sqsDiscoveryV2) ReceiveLoop(ctx context.Context, maxMessages int, handle func(context.Context, types.Message)) {
+// ReceiveUntilIdle is one cycle of the SQS receive loop. It hands each message
+// it receives to handle, and returns Exhausted when a receive comes back empty.
+// After each non-empty receive, a safe point, it returns More if budget is
+// spent. A failed receive is reported through the input's status and returned.
+// When ctx ends it returns ctx.Err(). ctx bounds receiving only: work handle
+// starts may outlive the cycle.
+func (d *sqsDiscoveryV2) ReceiveUntilIdle(ctx context.Context, budget schedule.Budget, maxMessages int, handle func(types.Message)) (schedule.Outcome, error) {
+	if maxMessages <= 0 {
+		return 0, fmt.Errorf("invalid SQS receive size %d", maxMessages)
+	}
 	for ctx.Err() == nil {
-		msgs := readSQSMessages(ctx, d.log, d.health, d.sqs, d.metrics, maxMessages, d.queueURL)
+		msgs, err := d.sqs.ReceiveMessage(ctx, maxMessages)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			// Stopped during the receive: not a failed receive.
+			return 0, ctxErr
+		}
+		if err != nil {
+			reportSQSReceiveError(d.log, d.health, d.queueURL, err)
+			return 0, fmt.Errorf("SQS receive from queue '%s' failed: %w", d.queueURL, err)
+		}
+		if len(msgs) == 0 {
+			// The queue looks idle; the input is running.
+			d.health.UpdateStatus(status.Running, "Input is running")
+			return schedule.Exhausted, nil
+		}
+		reportSQSReceived(d.log, d.health, d.metrics, msgs)
 		for _, msg := range msgs {
-			if ctx.Err() != nil {
-				return
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return 0, ctxErr
 			}
-			handle(ctx, msg)
+			handle(msg)
+		}
+		if budget.Spent() {
+			return schedule.More, nil
 		}
 	}
+	return 0, ctx.Err()
 }

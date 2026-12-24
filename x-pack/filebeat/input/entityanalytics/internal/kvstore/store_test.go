@@ -5,15 +5,18 @@
 package kvstore
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.etcd.io/bbolt"
 
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
 
 var (
@@ -23,7 +26,7 @@ var (
 )
 
 func testSetupStore(t *testing.T, filename string) *Store {
-	store, err := NewStore(logp.L(), filename, 0644)
+	store, err := NewStore(t.Context(), logptest.NewTestingLogger(t, "test"), filename, 0644)
 	require.NoError(t, err)
 
 	return store
@@ -222,4 +225,92 @@ func TestStore_BeginTx(t *testing.T) {
 
 		testAssertValueNil(t, store, testBucket, testKey)
 	})
+}
+
+func TestNewStore_Locked(t *testing.T) {
+	setLockWait(t, 300*time.Millisecond, 100*time.Millisecond)
+
+	t.Run("timeout", func(t *testing.T) {
+		filename := filepath.Join(t.TempDir(), "locked.db")
+		holder := testSetupStore(t, filename)
+		defer holder.Close()
+
+		var (
+			store *Store
+			err   error
+		)
+		start := time.Now()
+		returnsWithin(t, 5*time.Second, func() {
+			store, err = NewStore(t.Context(), logptest.NewTestingLogger(t, "test"), filename, 0o600)
+		})
+		elapsed := time.Since(start)
+		if store != nil {
+			store.Close()
+		}
+		require.ErrorIs(t, err, ErrLocked, "opening a locked store should time out")
+		require.ErrorContains(t, err, filename, "the error should name the file")
+		require.GreaterOrEqual(t, elapsed, lockWait, "NewStore gave up before lockWait")
+	})
+
+	t.Run("released", func(t *testing.T) {
+		filename := filepath.Join(t.TempDir(), "locked.db")
+		holder := testSetupStore(t, filename)
+		time.AfterFunc(100*time.Millisecond, func() { holder.Close() })
+
+		var (
+			store *Store
+			err   error
+		)
+		returnsWithin(t, 5*time.Second, func() {
+			store, err = NewStore(t.Context(), logptest.NewTestingLogger(t, "test"), filename, 0o600)
+		})
+		require.NoError(t, err, "the store should open once the lock is released")
+		store.Close()
+	})
+
+	t.Run("canceled", func(t *testing.T) {
+		setLockWait(t, time.Minute, 100*time.Millisecond)
+		filename := filepath.Join(t.TempDir(), "locked.db")
+		holder := testSetupStore(t, filename)
+		defer holder.Close()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(100*time.Millisecond, cancel)
+		var (
+			store *Store
+			err   error
+		)
+		returnsWithin(t, 5*time.Second, func() {
+			store, err = NewStore(ctx, logptest.NewTestingLogger(t, "test"), filename, 0o600)
+		})
+		if store != nil {
+			store.Close()
+		}
+		require.ErrorIs(t, err, context.Canceled, "cancellation should end the wait")
+	})
+}
+
+// returnsWithin calls f, and fails the test if f does not return within d,
+// so that a lock wait that never ends fails the test instead of hanging it.
+func returnsWithin(t *testing.T, d time.Duration, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f()
+	}()
+	select {
+	case <-done:
+	case <-time.After(d):
+		t.Fatalf("did not return within %v", d)
+	}
+}
+
+// setLockWait sets lockWait and lockStep for the test, and restores them
+// after it. It changes package variables, so it must not be used from
+// parallel tests.
+func setLockWait(t *testing.T, wait, step time.Duration) {
+	oldWait, oldStep := lockWait, lockStep
+	lockWait, lockStep = wait, step
+	t.Cleanup(func() { lockWait, lockStep = oldWait, oldStep })
 }

@@ -26,8 +26,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/elastic/elastic-agent-libs/helpers/windows/pdh"
-	"github.com/elastic/elastic-agent-libs/opt"
+	"github.com/elastic/beats/v7/pkg/helpers/windows/pdh"
+	"github.com/elastic/beats/v7/pkg/opt"
 	"github.com/elastic/gosigar/sys/windows"
 )
 
@@ -47,36 +47,31 @@ func Get(m *Monitor) (CPUMetrics, error) {
 }
 
 func getUsingSystemTimes() (CPUMetrics, error) {
-	idle, kernel, user, err := windows.GetSystemTimes()
+	cpus, err := windows.NtQuerySystemProcessorPerformanceInformation()
 	if err != nil {
-		return CPUMetrics{}, fmt.Errorf("call to GetSystemTimes failed: %w", err)
+		return CPUMetrics{}, fmt.Errorf("call to NtQuerySystemProcessorPerformanceInformation failed: %w", err)
 	}
 
 	globalMetrics := CPUMetrics{}
-	//convert from duration to ticks
-	idleMetric := uint64(idle / time.Millisecond)  //nolint:gosec // G115 — system time values are non-negative
-	sysMetric := uint64(kernel / time.Millisecond) //nolint:gosec // G115 — system time values are non-negative
-	userMetrics := uint64(user / time.Millisecond) //nolint:gosec // G115 — system time values are non-negative
-	globalMetrics.totals.Idle = opt.UintWith(idleMetric)
-	globalMetrics.totals.Sys = opt.UintWith(sysMetric)
-	globalMetrics.totals.User = opt.UintWith(userMetrics)
-
-	// get per-cpu data
-	cpus, err := windows.NtQuerySystemProcessorPerformanceInformation()
-	if err != nil {
-		return CPUMetrics{}, fmt.Errorf("catll to NtQuerySystemProcessorPerformanceInformation failed: %w", err)
-	}
+	var idle, kernel, user uint64
 	globalMetrics.list = make([]CPU, 0, len(cpus))
 	for _, cpu := range cpus {
 		idleMetric := uint64(cpu.IdleTime / time.Millisecond)  //nolint:gosec // G115 — CPU time values are non-negative
 		sysMetric := uint64(cpu.KernelTime / time.Millisecond) //nolint:gosec // G115 — CPU time values are non-negative
 		userMetrics := uint64(cpu.UserTime / time.Millisecond) //nolint:gosec // G115 — CPU time values are non-negative
+		idle += idleMetric
+		kernel += sysMetric
+		user += userMetrics
 		globalMetrics.list = append(globalMetrics.list, CPU{
 			Idle: opt.UintWith(idleMetric),
 			Sys:  opt.UintWith(sysMetric),
 			User: opt.UintWith(userMetrics),
 		})
 	}
+
+	globalMetrics.totals.Idle = opt.UintWith(idle)
+	globalMetrics.totals.Sys = opt.UintWith(kernel)
+	globalMetrics.totals.User = opt.UintWith(user)
 
 	return globalMetrics, nil
 }

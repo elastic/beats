@@ -31,7 +31,7 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	"github.com/elastic/beats/v7/metricbeat/mb/parse"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 const (
@@ -97,7 +97,7 @@ func New(base mb.BaseMetricSet) (mb.MetricSet, error) {
 		return nil, err
 	}
 
-	logger := logp.NewLogger(moduleName)
+	logger := base.Logger().Named(moduleName)
 	id := base.Module().Config().ID
 	if id != "" {
 		logger = logger.With("id", id)
@@ -153,19 +153,66 @@ func (ms *MetricSet) Run(reporter mb.PushReporterV2) {
 				continue
 			}
 
+			if ms.drainIfDone(reporter) {
+				return
+			}
 			ms.reportEvent(reporter, &event)
 		case event, ok := <-ms.scanChan:
 			if !ok {
 				ms.scanChan = nil
+				// A scanner aborted by Done closes its channel too; that is
+				// not a completed scan, so purging would delete live keys.
+				if ms.drainIfDone(reporter) {
+					return
+				}
 				// When the scan completes purge datastore keys that no longer
 				// exist on disk based on being older than scanStart.
 				ms.purgeDeleted(reporter)
 				continue
 			}
 
+			if ms.drainIfDone(reporter) {
+				return
+			}
 			ms.reportEvent(reporter, &event)
 		case <-reporter.Done():
+			// Drain and discard remaining events until both producers close their
+			// channels; once reporter.Done() is closed, reporter drops events and
+			// Close() may concurrently close the underlying datastore bucket.
+			ms.drain()
 			return
+		}
+	}
+}
+
+// drainIfDone drains remaining producer events and returns true if
+// reporter.Done() is closed.
+//
+// Because select picks randomly among ready cases, Run re-checks Done before
+// touching the datastore. This is best-effort: the module wrapper calls
+// Close() concurrently as soon as Done fires, so the bucket can still be
+// closed while reportEvent or purgeDeleted is already running.
+func (ms *MetricSet) drainIfDone(reporter mb.PushReporterV2) bool {
+	select {
+	case <-reporter.Done():
+		ms.drain()
+		return true
+	default:
+		return false
+	}
+}
+
+func (ms *MetricSet) drain() {
+	for ms.eventChan != nil || ms.scanChan != nil {
+		select {
+		case _, ok := <-ms.eventChan:
+			if !ok {
+				ms.eventChan = nil
+			}
+		case _, ok := <-ms.scanChan:
+			if !ok {
+				ms.scanChan = nil
+			}
 		}
 	}
 }
@@ -179,7 +226,7 @@ func (ms *MetricSet) Close() error {
 }
 
 func (ms *MetricSet) init(reporter mb.PushReporterV2) bool {
-	bucket, err := datastore.OpenBucket(bucketName, ms.GetPath())
+	bucket, err := datastore.OpenBucket(bucketName, ms.GetPath(), ms.log)
 	if err != nil {
 		err = fmt.Errorf("failed to open persistent datastore: %w", err)
 		reporter.Error(err)
@@ -198,7 +245,7 @@ func (ms *MetricSet) init(reporter mb.PushReporterV2) bool {
 
 	ms.scanStart = time.Now().UTC()
 	if ms.config.ScanAtStart {
-		ms.scanner, err = NewFileSystemScanner(ms.config, ms.findNewPaths())
+		ms.scanner, err = NewFileSystemScanner(ms.config, ms.findNewPaths(), ms.log)
 		if err != nil {
 			err = fmt.Errorf("failed to initialize file scanner: %w", err)
 			reporter.Error(err)

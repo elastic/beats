@@ -22,18 +22,18 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"uuid"
 
 	"github.com/cespare/xxhash/v2"
-	"github.com/gofrs/uuid/v5"
 	"go.etcd.io/bbolt"
 
 	"github.com/elastic/beats/v7/auditbeat/ab"
 	"github.com/elastic/beats/v7/auditbeat/datastore"
 	"github.com/elastic/beats/v7/metricbeat/mb"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/x-pack/auditbeat/cache"
 	"github.com/elastic/beats/v7/x-pack/auditbeat/module/system"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
 )
 
 const (
@@ -214,7 +214,7 @@ func New(base mb.BaseMetricSet) (mb.MetricSet, error) {
 
 	log := base.Logger().Named(metricsetName)
 
-	bucket, err := datastore.OpenBucketWithMigration(bucketNameV2, base.GetPath(), migrateDatastoreSchema)
+	bucket, err := datastore.OpenBucketWithMigration(bucketNameV2, base.GetPath(), log, migrateDatastoreSchema)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open persistent datastore: %w", err)
 	}
@@ -295,10 +295,7 @@ func (ms *MetricSet) reportState(report mb.ReporterV2) error {
 		return fmt.Errorf("failed to get packages: %w", err)
 	}
 
-	stateID, err := uuid.NewV4()
-	if err != nil {
-		return fmt.Errorf("error generating state ID: %w", err)
-	}
+	stateID := uuid.NewV4()
 
 	for _, pkg := range packages {
 		event := ms.packageEvent(pkg, eventTypeState, eventActionExistingPackage)
@@ -718,7 +715,7 @@ type packageV1 struct {
 //
 // It performs the migration entirely within the given write transaction such
 // that if any problems occur the changes are rolled back.
-func migrateDatastoreSchema(tx *bbolt.Tx) error {
+func migrateDatastoreSchema(tx *bbolt.Tx, logger *logp.Logger) error {
 	const bucketNameV1 = "package.v1"
 
 	v2Bucket := tx.Bucket([]byte(bucketNameV2))
@@ -733,7 +730,7 @@ func migrateDatastoreSchema(tx *bbolt.Tx) error {
 		return nil
 	}
 
-	log := logp.NewLogger(metricsetName)
+	log := logger.Named(metricsetName)
 	log.Debugf("Migrating data from %v to %v bucket.", bucketNameV1, bucketNameV2)
 
 	var packages []*Package

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//go:build (darwin && cgo) || (freebsd && cgo) || linux || windows
+//go:build darwin || (freebsd && cgo) || linux || windows
 
 package report
 
@@ -24,17 +24,17 @@ import (
 	"errors"
 	"os"
 	"runtime"
+	"time"
 
-	"github.com/shirou/gopsutil/v4/common"
 	psprocess "github.com/shirou/gopsutil/v4/process"
 
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/cgroup"
 	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/cpu"
 	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/numcpu"
 	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/process"
 	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/resolve"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/monitoring"
 )
 
 func MemStatsReporter(logger *logp.Logger, processStats *process.Stats) func(monitoring.Mode, monitoring.Visitor) {
@@ -49,7 +49,7 @@ func MemStatsReporter(logger *logp.Logger, processStats *process.Stats) func(mon
 
 	ctx := context.Background()
 	if processStats != nil && processStats.Hostfs != nil && processStats.Hostfs.IsSet() {
-		ctx = context.WithValue(context.Background(), common.EnvKey, common.EnvMap{common.HostProcEnvKey: processStats.Hostfs.ResolveHostFS("/proc")})
+		ctx = resolve.Context(ctx, processStats.Hostfs)
 	}
 
 	return func(m monitoring.Mode, V monitoring.Visitor) {
@@ -88,7 +88,7 @@ func InstanceCPUReporter(logger *logp.Logger, processStats *process.Stats) func(
 
 	ctx := context.Background()
 	if processStats != nil && processStats.Hostfs != nil && processStats.Hostfs.IsSet() {
-		ctx = context.WithValue(context.Background(), common.EnvKey, common.EnvMap{common.HostProcEnvKey: processStats.Hostfs.ResolveHostFS("/proc")})
+		ctx = resolve.Context(ctx, processStats.Hostfs)
 	}
 
 	return func(_ monitoring.Mode, V monitoring.Visitor) {
@@ -132,7 +132,7 @@ func ReportSystemLoadAverage(logger *logp.Logger) func(monitoring.Mode, monitori
 		V.OnRegistryStart()
 		defer V.OnRegistryFinished()
 
-		ctx := context.WithValue(context.Background(), common.EnvKey, common.EnvMap{common.HostProcEnvKey: localProcResolver{}.ResolveHostFS("/proc")})
+		ctx := resolve.Context(context.Background(), localProcResolver{})
 		load, err := cpu.LoadWithContextAndLogger(ctx, logger)
 		if err != nil {
 			logger.Errorf("Error retrieving load average: %v", err)
@@ -232,8 +232,8 @@ func ReportMetricsCGV1(logger *logp.Logger, pid int, cgroups *cgroup.Reader, V m
 			monitoring.ReportNamespace(V, "stats", func() {
 				monitoring.ReportInt(V, "periods", int64(cpu.Stats.Periods)) //nolint:gosec // G115 — cgroup stats fit in int64
 				monitoring.ReportNamespace(V, "throttled", func() {
-					monitoring.ReportInt(V, "periods", int64(cpu.Stats.Throttled.Periods)) //nolint:gosec // G115 — cgroup stats fit in int64
-					monitoring.ReportInt(V, "ns", int64(cpu.Stats.Throttled.Us))           //nolint:gosec // G115 — cgroup stats fit in int64
+					monitoring.ReportInt(V, "periods", int64(cpu.Stats.Throttled.Periods))                //nolint:gosec // G115 — cgroup stats fit in int64
+					monitoring.ReportInt(V, "ns", int64(cpu.Stats.Throttled.Us*uint64(time.Microsecond))) //nolint:gosec // G115 — cgroup stats fit in int64
 				})
 			})
 		})
@@ -282,8 +282,8 @@ func ReportMetricsCGV2(logger *logp.Logger, pid int, cgroups *cgroup.Reader, V m
 			monitoring.ReportNamespace(V, "stats", func() {
 				monitoring.ReportInt(V, "periods", int64(cpu.Stats.Periods.ValueOr(0))) //nolint:gosec // G115 — cgroup stats fit in int64
 				monitoring.ReportNamespace(V, "throttled", func() {
-					monitoring.ReportInt(V, "periods", int64(cpu.Stats.Throttled.Periods.ValueOr(0))) //nolint:gosec // G115 — cgroup stats fit in int64
-					monitoring.ReportInt(V, "ns", int64(cpu.Stats.Throttled.Us.ValueOr(0)))           //nolint:gosec // G115 — cgroup stats fit in int64
+					monitoring.ReportInt(V, "periods", int64(cpu.Stats.Throttled.Periods.ValueOr(0)))                //nolint:gosec // G115 — cgroup stats fit in int64
+					monitoring.ReportInt(V, "ns", int64(cpu.Stats.Throttled.Us.ValueOr(0)*uint64(time.Microsecond))) //nolint:gosec // G115 — cgroup stats fit in int64
 				})
 			})
 		})

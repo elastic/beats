@@ -17,7 +17,7 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common/backoff"
 	"github.com/elastic/beats/v7/libbeat/management/status"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/go-concert/timed"
 )
 
@@ -137,7 +137,7 @@ func (p *pollingDiscoveryV2) worker(ctx context.Context, pipeline beat.Pipeline,
 		client.Close()
 	}()
 
-	rateLimitWaiter := backoff.NewEqualJitterBackoff(1, 120)
+	rateLimitWaiter := backoff.NewEqualJitterBackoff(errorBackoffInit, errorBackoffMax)
 	for st := range work {
 		if err := p.registry.MarkObjectInFlight(st.Key); err != nil {
 			p.log.Errorf("failed to mark object in-flight: %v", err)
@@ -153,12 +153,29 @@ func (p *pollingDiscoveryV2) worker(ctx context.Context, pipeline beat.Pipeline,
 		_ = n
 		p.metrics.s3EventsPerObject.Update(int64(publishCount))
 
+		if procErr != nil && ctx.Err() != nil {
+			// The input stopped while reading the object. That says nothing
+			// about the object, so it is not recorded as failed: the next
+			// poll reads it again. Its events are still counted: see below.
+			acks.Add(publishCount, nil)
+			if err := p.registry.UnmarkObjectInFlight(st.Key); err != nil {
+				p.log.Errorf("failed to unmark object in-flight: %v", err)
+			}
+			continue
+		}
 		if errors.Is(procErr, errS3DownloadFailed) {
+			// A read can fail after some events were published. They are
+			// still counted, so the ACK handler keeps reading their ACKs after
+			// the deferred acks.Close. Otherwise those ACKs would fill its
+			// channel and block the queue's ACK loop for every input.
+			acks.Add(publishCount, nil)
 			p.status.UpdateStatus(status.Degraded, fmt.Sprintf("S3 download failure: %s/%s: %s", st.Bucket, st.Key, procErr))
 			if err := p.registry.UnmarkObjectInFlight(st.Key); err != nil {
 				p.log.Errorf("failed to unmark object in-flight: %v", err)
 			}
-			rateLimitWaiter.Wait(ctx)
+			if downloadErrorNeedsBackoff(procErr) {
+				rateLimitWaiter.Wait(ctx)
+			}
 			continue
 		}
 		rateLimitWaiter.Reset()
@@ -196,7 +213,7 @@ func (p *pollingDiscoveryV2) listObjects(ctx context.Context, workChan chan<- st
 	defer close(workChan)
 
 	isStateValid := p.filterProvider.getApplierFunc()
-	errorBackoff := backoff.NewEqualJitterBackoff(1, 120)
+	errorBackoff := backoff.NewEqualJitterBackoff(errorBackoffInit, errorBackoffMax)
 	circuitBreaker := 0
 
 	startAfterKey := p.registry.GetStartAfterKey()

@@ -19,31 +19,34 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/libbeat/statestore"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/paths"
 	awscommon "github.com/elastic/beats/v7/x-pack/libbeat/common/aws"
+	"github.com/elastic/beats/v7/x-pack/libbeat/schedule"
 	"github.com/elastic/beats/v7/x-pack/libbeat/statusreporterhelper"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/paths"
 )
 
 // inputV2 is the V2 implementation of the aws-s3 input, gated behind
 // the features.AwsS3V2 flag. It is a drop-in replacement for the legacy
 // SQS reader and S3 poller inputs.
 type inputV2 struct {
-	config config
-	store  statestore.States
-	path   *paths.Path
-	log    *logp.Logger
+	config    config
+	store     statestore.States
+	path      *paths.Path
+	scheduler schedule.Scheduler
+	log       *logp.Logger
 }
 
-func newInputV2(cfg config, store statestore.States, path *paths.Path, log *logp.Logger) (*inputV2, error) {
+func newInputV2(cfg config, store statestore.States, path *paths.Path, scheduler schedule.Scheduler, log *logp.Logger) (*inputV2, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid aws-s3 v2 config: %w", err)
 	}
 	return &inputV2{
-		config: cfg,
-		store:  store,
-		path:   path,
-		log:    log,
+		config:    cfg,
+		store:     store,
+		path:      path,
+		scheduler: scheduler,
+		log:       log,
 	}, nil
 }
 
@@ -64,7 +67,7 @@ func (in *inputV2) Run(inputCtx v2.Context, pipeline beat.Pipeline) error {
 		return fmt.Errorf("initializing AWS config: %w", err)
 	}
 
-	ctx := v2.GoContextFromCanceler(inputCtx.Cancelation)
+	ctx := inputCtx.Cancelation
 
 	if in.config.QueueURL != "" {
 		err = in.runSQS(ctx, log, awsCfg, pipeline, inputCtx)
@@ -100,17 +103,27 @@ func (in *inputV2) runSQS(ctx context.Context, log *logp.Logger, awsCfg awssdk.C
 	}
 	s3API := newAWSs3API(s3.NewFromConfig(awsCfg, in.config.s3ConfigModifier), log)
 
+	return in.runSQSWithClients(ctx, log, health, sqsAPI, s3API, pipeline, inputCtx)
+}
+
+// runSQSWithClients runs the SQS input against the given SQS and S3 clients.
+func (in *inputV2) runSQSWithClients(ctx context.Context, log *logp.Logger, health *sqsHealth, sqsAPI sqsAPI, s3API s3API, pipeline beat.Pipeline, inputCtx v2.Context) error {
 	// Validate the pipeline (including processors) before starting the
 	// receive loop so config errors are reported without needing an SQS
-	// round-trip. On failure, block until cancelled so the DEGRADED status
-	// remains visible to the management framework (which overwrites status
-	// when Run returns).
+	// round-trip.
 	probeACK := newAWSACKHandler()
 	probeClient, err := createPipelineClient(pipeline, probeACK)
 	if err != nil {
 		health.SetWorkerError(err)
-		<-ctx.Done()
-		return nil
+		if in.scheduler == schedule.Periodic {
+			// The input runs for as long as ctx: block until cancelled so
+			// the DEGRADED status remains visible to the management
+			// framework (which overwrites status when Run returns).
+			<-ctx.Done()
+			return nil
+		}
+		// The scheduler's host decides what follows a failed input.
+		return fmt.Errorf("failed to create pipeline client: %w", err)
 	}
 	probeACK.Close()
 	probeClient.Close()
@@ -146,8 +159,18 @@ func (in *inputV2) runSQS(ctx context.Context, log *logp.Logger, awsCfg awssdk.C
 		Registry:       inputCtx.MetricsRegistry,
 	})
 
-	// Start queue depth monitor.
-	go messageCountMonitor{sqs: sqsAPI, metrics: metrics}.run(ctx)
+	// Start queue depth monitor. It stops when this call returns: the schedule
+	// can end while ctx is live, and its metrics are then closed.
+	monitorCtx, stopMonitor := context.WithCancel(ctx)
+	monitorDone := make(chan struct{})
+	go func() {
+		defer close(monitorDone)
+		messageCountMonitor{sqs: sqsAPI, metrics: metrics}.run(monitorCtx)
+	}()
+	defer func() {
+		stopMonitor()
+		<-monitorDone
+	}()
 
 	health.UpdateStatus(status.Running, "Input is running")
 
@@ -157,22 +180,36 @@ func (in *inputV2) runSQS(ctx context.Context, log *logp.Logger, awsCfg awssdk.C
 	sem := make(chan struct{}, in.config.NumberOfWorkers)
 	var wg sync.WaitGroup
 
-	disc.ReceiveLoop(ctx, in.config.NumberOfWorkers, func(msgCtx context.Context, msg types.Message) {
-		select {
-		case sem <- struct{}{}:
-		case <-ctx.Done():
-			return
-		}
-		wg.Add(1)
-		go func() {
-			defer func() { <-sem; wg.Done() }()
-			in.processSQSMessage(msgCtx, disc, co, msg, pipeline, metrics)
-		}()
+	// Each cycle receives until the queue looks idle, its budget is spent or
+	// a receive fails; sqsRetryDelay is the wait between cycles. Received
+	// messages are processed on ctx, so only stopping the input abandons them.
+	err = in.scheduler.Run(ctx, sqsRetryDelay, func(cycleCtx context.Context, budget schedule.Budget) (schedule.Outcome, error) {
+		return disc.ReceiveUntilIdle(cycleCtx, budget, in.config.NumberOfWorkers, func(msg types.Message) {
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			wg.Add(1)
+			go func() {
+				defer func() { <-sem; wg.Done() }()
+				in.processSQSMessage(ctx, disc, co, msg, pipeline, metrics)
+			}()
+		})
 	})
 
 	wg.Wait()
+	// The schedule ended with ctx live: finish in-flight messages so their
+	// failures are reported before the input returns.
+	if ctx.Err() == nil && disc.WaitDone(ctx) == nil {
+		health.Ended()
+	}
 	health.UpdateStatus(status.Stopped, "Input execution ended")
-	return nil
+	if ctx.Err() != nil {
+		// Stopping is not an error, as before.
+		return nil
+	}
+	return err
 }
 
 func (in *inputV2) processSQSMessage(ctx context.Context, disc *sqsDiscoveryV2, co *concurrencyObserver, msg types.Message, pipeline beat.Pipeline, metrics *inputMetrics) {
@@ -199,9 +236,18 @@ func (in *inputV2) processSQSMessage(ctx context.Context, disc *sqsDiscoveryV2, 
 		publishCount++
 	})
 
-	if publishCount == 0 {
+	switch {
+	case result.stopped:
+		// The message is not deleted, so there is nothing to wait for: return
+		// it to the queue now. Its events are still counted, so the ACK
+		// handler keeps reading their ACKs after the deferred acks.Close.
+		// Otherwise those ACKs would fill its channel and block the queue's
+		// ACK loop for every input.
+		acks.Add(publishCount, nil)
 		result.Done()
-	} else {
+	case publishCount == 0:
+		result.Done()
+	default:
 		acks.Add(publishCount, result.Done)
 	}
 }

@@ -162,14 +162,14 @@ func Update() {
 func includeList() error {
 	options := devtools.DefaultIncludeListOptions()
 	options.ImportDirs = []string{"input/*", "processors/*"}
-	options.BuildTags = "\n//go:build !securityonly\n"
+	options.BuildTags = "\n//go:build !edr\n"
 	if err := devtools.GenerateIncludeListGo(options); err != nil {
 		return err
 	}
-	// generate include/list_securityonly.go
+	// generate include/list_edr.go
 	return devtools.GenerateIncludeListGo(devtools.IncludeListOptions{
-		Outfile:               "include/list_securityonly.go",
-		BuildTags:             "\n//go:build securityonly\n",
+		Outfile:               "include/list_edr.go",
+		BuildTags:             "\n//go:build edr\n",
 		Pkg:                   "include",
 		ForceInitializeModule: true,
 	})
@@ -198,6 +198,25 @@ func GoFIPSOnlyIntegTest(ctx context.Context) error {
 	args.Env["ES_USER"] = args.Env["ES_SUPERUSER_USER"]
 	args.Env["ES_PASS"] = args.Env["ES_SUPERUSER_PASS"]
 	return devtools.GoIntegTestFromHost(ctx, args)
+}
+
+// GoAWSS3IntegTest executes the Go integration tests of the aws-s3 input
+// only. They run against the AWS Emulator in Docker and need no AWS account.
+// The tests against real AWS resources also run once the Terraform module in
+// input/awss3/_meta/terraform has been applied; see its README.md.
+func GoAWSS3IntegTest(ctx context.Context) error {
+	args := devtools.DefaultGoTestIntegrationArgs(ctx)
+	args.TestName = "AWS S3 Integration"
+	args.Packages = []string{"./input/awss3"}
+	// The TestBenchmark tests measure throughput for minutes; the unit test
+	// and goIntegTest runs still run them.
+	args.ExtraFlags = append(args.ExtraFlags, "-skip=^TestBenchmark")
+	args.OutputFile = "build/TEST-go-aws_s3_integration.out"
+	args.JUnitReportFile = "build/TEST-go-aws_s3_integration.xml"
+	if args.CoverageProfileFile != "" {
+		args.CoverageProfileFile = "build/TEST-go-aws_s3_integration.cov"
+	}
+	return devtools.GoTest(ctx, args)
 }
 
 // GoWindowsIntegTest executes the Go windows integration tests.

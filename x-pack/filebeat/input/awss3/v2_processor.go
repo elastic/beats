@@ -20,10 +20,10 @@ import (
 	"github.com/elastic/beats/v7/libbeat/reader"
 	"github.com/elastic/beats/v7/libbeat/reader/readfile"
 	"github.com/elastic/beats/v7/libbeat/reader/readfile/encoding"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	x_reader "github.com/elastic/beats/v7/x-pack/libbeat/reader"
 	"github.com/elastic/beats/v7/x-pack/libbeat/reader/decoder"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
 )
 
 // objectProcessorV2 downloads and decodes an S3 object into beat.Events.
@@ -156,6 +156,16 @@ func (op *objectProcessorV2) ProcessObject(ctx context.Context, log *logp.Logger
 			return eventCount, fmt.Errorf("failed reading s3 object (elapsed_time_ns=%d): %w",
 				time.Since(start).Nanoseconds(), err)
 		}
+	}
+
+	// An object read to its end after the input stopped is cancelled, not
+	// processed. On a plain input stop every event published here is still
+	// accepted and ACKed. But when the Beat shuts down, its queue closes and
+	// drops events without Publish saying so, so reaching the end of the
+	// object does not prove every event was published. Treating it as
+	// cancelled means it is read again rather than possibly lost.
+	if err := ctx.Err(); err != nil {
+		return eventCount, err
 	}
 
 	op.metrics.s3ObjectSizeInBytes.Update(mReader.totalBytesReadCurrent)
@@ -330,6 +340,7 @@ func (op *objectProcessorV2) readFile(bld *eventBuilderV2, pub func(beat.Event),
 	rd = readfile.NewStripNewline(rd, rc.LineTerminator)
 	rd = rc.Parsers.Create(rd, log)
 	rd = readfile.NewLimitReader(rd, int(rc.MaxBytes))
+	defer rd.Close() // release to pool
 
 	var offset int64
 	for {

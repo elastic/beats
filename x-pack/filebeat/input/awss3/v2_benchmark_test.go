@@ -20,9 +20,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/monitoring"
+	"github.com/elastic/beats/v7/x-pack/libbeat/schedule"
 )
 
 func TestBenchmarkInputSQSV2(t *testing.T) {
@@ -124,7 +125,7 @@ func benchmarkInputSQSV2(t *testing.T, log *logp.Logger, workerCount int) testin
 		b.ResetTimer()
 		start := time.Now()
 
-		disc.ReceiveLoop(ctx, workerCount, func(msgCtx context.Context, msg sqsTypes.Message) {
+		receiveLoop(ctx, disc, workerCount, func(msg sqsTypes.Message) {
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():
@@ -133,7 +134,7 @@ func benchmarkInputSQSV2(t *testing.T, log *logp.Logger, workerCount int) testin
 			wg.Add(1)
 			go func() {
 				defer func() { <-sem; wg.Done() }()
-				processSQSMessageV2Bench(msgCtx, disc, co, msg, pipeline, metrics)
+				processSQSMessageV2Bench(ctx, disc, co, msg, pipeline, metrics)
 			}()
 		})
 
@@ -182,4 +183,12 @@ func processSQSMessageV2Bench(ctx context.Context, disc *sqsDiscoveryV2, co *con
 	} else {
 		acks.Add(publishCount, result.Done)
 	}
+}
+
+// receiveLoop runs ReceiveUntilIdle cycles on schedule.Periodic until ctx is
+// cancelled, as Filebeat runs the V2 SQS input.
+func receiveLoop(ctx context.Context, disc *sqsDiscoveryV2, maxMessages int, handle func(sqsTypes.Message)) {
+	_ = schedule.Periodic.Run(ctx, sqsRetryDelay, func(cycleCtx context.Context, budget schedule.Budget) (schedule.Outcome, error) {
+		return disc.ReceiveUntilIdle(cycleCtx, budget, maxMessages, handle)
+	})
 }

@@ -22,7 +22,9 @@ package add_docker_metadata
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -32,6 +34,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/pcommon"
+	"go.uber.org/zap/zapcore"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/otel/otelmap"
@@ -39,12 +42,12 @@ import (
 	"github.com/elastic/beats/v7/libbeat/tests/resources"
 	"github.com/elastic/beats/v7/pkg/autodiscover/bus"
 	"github.com/elastic/beats/v7/pkg/autodiscover/docker"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/cgroup"
 	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/resolve"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
-	"github.com/elastic/elastic-agent-libs/mapstr"
 )
 
 // assertRunPdataEquivalent verifies that RunPdata, given the same input fields
@@ -351,8 +354,127 @@ func TestMatchSource(t *testing.T) {
 		},
 	}, result.Fields)
 
-	// RunPdata path (log.file.path/sourceProcessor case): assert Run == RunPdata.
+	// RunPdata path (log.file.path case): assert Run == RunPdata.
 	assertRunPdataEquivalent(t, p, input, result.Fields)
+}
+
+func TestMatchSourceLookup(t *testing.T) {
+	const cid = "8c147fdfab5a2608fe513d10294bf77cb502a231da9725093a155bd25cd1f14b"
+	containerLog := filepath.FromSlash("/var/lib/docker/containers/" + cid + "/foo.log")
+	otherLog := filepath.FromSlash("/var/log/syslog")
+	logPath := func(path string) mapstr.M { return mapstr.M{"file": mapstr.M{"path": path}} }
+	enriched := func(fields mapstr.M) mapstr.M {
+		out := fields.Clone()
+		out.DeepUpdate(mapstr.M{"container": mapstr.M{
+			"id":     cid,
+			"image":  mapstr.M{"name": "image"},
+			"labels": mapstr.M{"a": "1", "b": "2"},
+			"name":   "name",
+		}})
+		return out
+	}
+
+	// match_fields is set in every case, so a case that carries container.id
+	// and stays unchanged shows that the log.file.path miss ended the lookup.
+	tests := []struct {
+		name     string
+		config   map[string]any
+		input    mapstr.M
+		enriched bool
+		warnings int
+	}{
+		{
+			name:     "container log path",
+			input:    mapstr.M{"log": logPath(containerLog)},
+			enriched: true,
+		},
+		{
+			name:     "no log.file.path falls back to match_fields",
+			input:    mapstr.M{"container": mapstr.M{"id": cid}},
+			enriched: true,
+		},
+		{
+			name:   "match_source disabled ignores log.file.path",
+			config: map[string]any{"match_source": false},
+			input:  mapstr.M{"log": logPath(containerLog)},
+		},
+		{
+			name:  "path shorter than match_source_index skips match_fields",
+			input: mapstr.M{"log": logPath(otherLog), "container": mapstr.M{"id": cid}},
+		},
+		{
+			name:     "negative match_source_index skips match_fields",
+			config:   map[string]any{"match_source_index": -1},
+			input:    mapstr.M{"log": logPath(containerLog), "container": mapstr.M{"id": cid}},
+			warnings: 1,
+		},
+		{
+			name:     "negative match_source_index ignored when match_source is disabled",
+			config:   map[string]any{"match_source": false, "match_source_index": -1},
+			input:    mapstr.M{"log": logPath(containerLog), "container": mapstr.M{"id": cid}},
+			enriched: true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := map[string]any{"match_fields": []string{"container.id"}}
+			maps.Copy(cfg, test.config)
+			testConfig, err := config.NewConfigFrom(cfg)
+			require.NoError(t, err, "building config %v", cfg)
+
+			logger, observedLogs := logptest.NewTestingLoggerWithObserver(t, "")
+			p, err := buildDockerMetadataProcessor(logger, testConfig, MockWatcherFactory(
+				map[string]*docker.Container{
+					cid: {ID: cid, Image: "image", Name: "name", Labels: map[string]string{"a": "1", "b": "2"}},
+				}, nil))
+			require.NoError(t, err, "initializing add_docker_metadata processor")
+			t.Cleanup(func() {
+				assert.NoError(t, processors.Close(p), "closing add_docker_metadata processor")
+			})
+			assert.Len(t, observedLogs.FilterLevelExact(zapcore.WarnLevel).FilterMessageSnippet("match_source_index").All(), test.warnings,
+				"warnings about match_source_index for config %v", cfg)
+
+			want := test.input
+			if test.enriched {
+				want = enriched(test.input)
+			}
+			result, err := p.Run(&beat.Event{Fields: test.input.Clone()})
+			require.NoError(t, err, "processing an event")
+			assert.Equal(t, want, result.Fields, "event fields after Run")
+
+			assertRunPdataEquivalent(t, p, test.input, result.Fields)
+		})
+	}
+}
+
+func TestNthPathSegment(t *testing.T) {
+	tests := []struct {
+		name string
+		path string
+		n    int
+		want string
+		ok   bool
+	}{
+		{name: "first segment", path: "/var/lib/docker", n: 0, want: "var", ok: true},
+		{name: "middle segment", path: "/var/lib/docker", n: 1, want: "lib", ok: true},
+		{name: "last segment", path: "/var/lib/docker", n: 2, want: "docker", ok: true},
+		{name: "no leading separator", path: "var/lib", n: 0, want: "var", ok: true},
+		{name: "trailing separator ignored", path: "/var/lib/", n: 1, want: "lib", ok: true},
+		{name: "repeated separators collapse", path: "//var///lib", n: 1, want: "lib", ok: true},
+		{name: "index past end", path: "/var/lib", n: 2},
+		{name: "negative index", path: "/var/lib", n: -1},
+		{name: "empty path", path: "", n: 0},
+		{name: "separators only", path: "///", n: 0},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, ok := nthPathSegment(test.path, "/", test.n)
+			assert.Equal(t, test.want, got, "nthPathSegment(%q, \"/\", %d)", test.path, test.n)
+			assert.Equal(t, test.ok, ok, "nthPathSegment(%q, \"/\", %d) ok", test.path, test.n)
+		})
+	}
 }
 
 func TestDisableSource(t *testing.T) {
@@ -937,7 +1059,8 @@ func BenchmarkAddDockerMetadata(b *testing.B) {
 		b.Fatal(err)
 	}
 
-	p, err := buildDockerMetadataProcessor(logptest.NewTestingLogger(b, ""), cfg, MockWatcherFactory(
+	// A Nop logger keeps debug logging off, as in production.
+	p, err := buildDockerMetadataProcessor(logp.NewNopLogger(), cfg, MockWatcherFactory(
 		map[string]*docker.Container{
 			"abc123": {
 				ID:    "abc123def456",
@@ -954,18 +1077,52 @@ func BenchmarkAddDockerMetadata(b *testing.B) {
 		b.Fatal(err)
 	}
 
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		event := &beat.Event{
-			Fields: mapstr.M{
-				"container": mapstr.M{"id": "abc123"},
-				"message":   "test log line",
+	pp, ok := p.(processors.PdataProcessor)
+	if !ok {
+		b.Fatal("processor must implement PdataProcessor")
+	}
+
+	logPath := func(path string) func() mapstr.M {
+		path = filepath.FromSlash(path) // match_source splits on os.PathSeparator.
+		return func() mapstr.M {
+			return mapstr.M{"log": mapstr.M{"file": mapstr.M{"path": path}}, "message": "test log line"}
+		}
+	}
+	benchmarks := []struct {
+		name   string
+		fields func() mapstr.M
+	}{
+		{
+			name: "match_fields",
+			fields: func() mapstr.M {
+				return mapstr.M{"container": mapstr.M{"id": "abc123"}, "message": "test log line"}
 			},
-		}
-		_, err := p.Run(event)
-		if err != nil {
-			b.Fatal(err)
-		}
+		},
+		// match_source is on by default and reads the container ID from log.file.path.
+		{name: "container_log_path", fields: logPath("/var/lib/docker/containers/abc123/abc123-json.log")},
+		{name: "other_log_path", fields: logPath("/var/log/syslog")},
+	}
+
+	for _, bm := range benchmarks {
+		b.Run("Run/"+bm.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := p.Run(&beat.Event{Fields: bm.fields()}); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+		b.Run("RunPdata/"+bm.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				body := pcommon.NewMap()
+				if err := otelmap.FromMapstr(body, bm.fields()); err != nil {
+					b.Fatal(err)
+				}
+				if _, err := pp.RunPdata(body); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }

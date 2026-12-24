@@ -2,8 +2,6 @@
 // or more contributor license agreements. Licensed under the Elastic License;
 // you may not use this file except in compliance with the Elastic License.
 
-//go:build !requirefips
-
 package sysmetric
 
 import (
@@ -14,8 +12,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/x-pack/metricbeat/module/oracle"
-	"github.com/elastic/elastic-agent-libs/mapstr"
 )
 
 type sysmetricMetric struct {

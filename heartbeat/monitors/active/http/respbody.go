@@ -25,19 +25,14 @@ import (
 	"io"
 	"net/http"
 	"strings"
-
-	"github.com/docker/go-units"
+	"sync"
 
 	"github.com/elastic/beats/v7/heartbeat/reason"
 	"github.com/elastic/beats/v7/libbeat/mime"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 const (
-	// maxBufferBodyBytes sets a hard limit on how much we're willing to buffer for any reason internally.
-	// since we must buffer the whole body for body validators this is effectively a cap on that.
-	// 100MiB out to be enough for everybody.
-	maxBufferBodyBytes = 100 * units.MiB
 	// minBufferBytes is the lower bound on how much of the body content we actually read. In order to do
 	// do mime type detection of the response body, we always need a small read buffer.
 	minBufferBodyBytes = 128
@@ -47,12 +42,15 @@ func processBody(resp *http.Response, config responseConfig, validator multiVali
 	// Determine how much of the body to actually buffer in memory
 	var bufferBodyBytes int
 	if validator.wantsBody() {
-		bufferBodyBytes = maxBufferBodyBytes
-	} else if config.IncludeBody == "always" || config.IncludeBody == "on_error" {
+		bufferBodyBytes = config.CheckBodyMaxBytes
+	}
+
+	if (config.IncludeBody == "always" || config.IncludeBody == "on_error") && config.IncludeBodyMaxBytes > bufferBodyBytes {
 		// If the user has asked for bodies to be recorded we only need to buffer that much
 		bufferBodyBytes = config.IncludeBodyMaxBytes
 	}
 
+	validationBodyBytes := bufferBodyBytes
 	if bufferBodyBytes < minBufferBodyBytes {
 		bufferBodyBytes = minBufferBodyBytes
 	}
@@ -64,7 +62,12 @@ func processBody(resp *http.Response, config responseConfig, validator multiVali
 	}
 
 	// Run any validations
-	errReason := validator.validate(resp, respBody)
+	validationBody := respBody
+	if validator.wantsBody() && config.CheckBodyMaxBytes > 0 {
+		// MIME detection may need more bytes than the configured validation limit.
+		validationBody = respBody[:min(len(respBody), validationBodyBytes)]
+	}
+	errReason := validator.validate(resp, validationBody)
 
 	bodyFields := mapstr.M{
 		"hash":  bodyHash,
@@ -97,16 +100,35 @@ func readBody(resp *http.Response, maxSampleBytes int) (bodySample string, bodyS
 	return bodySample, respSize, hash, err
 }
 
+// copyBufSize is the buffer size io.Copy uses when it is not given one. The
+// standard library does not export that default (io.copyBuffer hardcodes
+// 32 * 1024), so it is repeated here to keep the same read granularity as
+// before pooling. io.Copy only shrinks its buffer when the source is a
+// *io.LimitedReader itself; here the first copy reads from an io.TeeReader
+// wrapping one, so it always allocated the full size.
+const copyBufSize = 32 * 1024
+
+// copyBufPool holds the buffers readPrefixAndHash copies the body with.
+var copyBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, copyBufSize)
+		return &buf
+	},
+}
+
 func readPrefixAndHash(body io.ReadCloser, maxPrefixSize int) (respSize int, prefix string, hashStr string, err error) {
 	hash := sha256.New()
 
 	var prefixBuf strings.Builder
 
-	n, err := io.Copy(&prefixBuf, io.TeeReader(io.LimitReader(body, int64(maxPrefixSize)), hash))
+	bufp, _ := copyBufPool.Get().(*[]byte)
+	defer copyBufPool.Put(bufp)
+
+	n, err := io.CopyBuffer(&prefixBuf, io.TeeReader(io.LimitReader(body, int64(maxPrefixSize)), hash), *bufp)
 	if err == nil {
 		// finish streaming into hash if the body has not been fully consumed yet
 		var m int64
-		m, err = io.Copy(hash, body)
+		m, err = io.CopyBuffer(hash, body, *bufp)
 		n += m
 	}
 

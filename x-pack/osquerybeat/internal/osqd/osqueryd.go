@@ -23,9 +23,9 @@ import (
 	"go.uber.org/zap/zapcore"
 
 	"github.com/elastic/beats/v7/libbeat/common/proc"
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/x-pack/osquerybeat/internal/fileutil"
 	"github.com/elastic/beats/v7/x-pack/osquerybeat/internal/osqlog"
-	"github.com/elastic/elastic-agent-libs/logp"
 )
 
 const (
@@ -52,7 +52,10 @@ var (
 
 type Runner interface {
 	Check(ctx context.Context) error
-	Run(ctx context.Context, flags Flags) error
+	// onExit is called after the child is reaped, before logging and cleanup.
+	// It completes before Run returns and must return promptly. It is not
+	// called if process startup fails.
+	Run(ctx context.Context, flags Flags, onExit func(error)) error
 	SocketPath() string
 	DataPath() string
 	// SetExtensions configures customer-managed extension entries (directories,
@@ -298,7 +301,7 @@ func runCheckWithTimeout(ctx context.Context, timeout time.Duration, check func(
 }
 
 // Run executes osqueryd binary as a child process
-func (q *OSQueryD) Run(ctx context.Context, flags Flags) error {
+func (q *OSQueryD) Run(ctx context.Context, flags Flags, onExit func(error)) error {
 	cleanup, err := q.prepare()
 	if err != nil {
 		return err
@@ -349,7 +352,11 @@ func (q *OSQueryD) Run(ctx context.Context, flags Flags) error {
 
 	// Wait on osqueryd exit
 	wg.Go(func() {
-		finished <- cmd.Wait()
+		err := cmd.Wait()
+		if onExit != nil {
+			onExit(err)
+		}
+		finished <- err
 	})
 
 	select {
@@ -466,7 +473,7 @@ func prepareAutoloadFile(extensionAutoloadPath, mandatoryExtensionPath string, e
 
 	if rewrite {
 		if err := os.WriteFile(extensionAutoloadPath, []byte(desired), 0600); err != nil {
-			return fmt.Errorf("failed write osquery extension autoload file, %w", err)
+			return fmt.Errorf("failed to write osquery extension autoload file: %w", err)
 		}
 	}
 	return nil
@@ -740,7 +747,7 @@ func (q *OSQueryD) args(userFlags Flags) Args {
 	for k, userValue := range userFlags {
 		// Skip enable_tables and disable_tables flags, they are set later in this function
 		// after merging with default disabled tables
-		if k == flagEnableTables || flagEnableTables == flagDisableTables {
+		if k == flagEnableTables || k == flagDisableTables {
 			continue
 		}
 		flags[k] = userValue
@@ -822,7 +829,9 @@ func (q *OSQueryD) args(userFlags Flags) Args {
 		flags[flagDisableTables] = strings.Join(disabledTables, ",")
 	}
 
-	return convertToArgs(flags)
+	// Enforce the FIPS settings on the finished flags, so that nothing above
+	// can undo them. This changes nothing without the requirefips tag.
+	return convertToArgs(enforceFIPSFlags(flags, q.log))
 }
 
 func arrayToSet(arr []string) map[string]struct{} {

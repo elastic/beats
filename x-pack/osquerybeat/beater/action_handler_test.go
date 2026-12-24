@@ -9,13 +9,13 @@ import (
 	"runtime"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 	"github.com/elastic/beats/v7/x-pack/osquerybeat/internal/ecs"
 	"github.com/elastic/beats/v7/x-pack/osquerybeat/internal/osqdcli"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
 )
 
 type mockExecutor struct {
@@ -48,7 +48,7 @@ type mockPublisher struct {
 	profileSpaceID string
 }
 
-func (p *mockPublisher) Publish(index, idValue, idFieldKey, responseID, spaceID, packID, packName, queryName string, meta map[string]any, hits []map[string]any, ecsm ecs.Mapping, reqData any) {
+func (p *mockPublisher) PublishEach(_ context.Context, index, idValue, idFieldKey, responseID, spaceID, packID, packName, queryName string, meta map[string]any, hits []map[string]any, ecsm ecs.Mapping, reqData any, _ func() bool) int {
 	p.index = index
 	p.idValue = idValue
 	p.idFieldKey = idFieldKey
@@ -61,11 +61,13 @@ func (p *mockPublisher) Publish(index, idValue, idFieldKey, responseID, spaceID,
 	p.hits = hits
 	p.ecsm = ecsm
 	p.reqData = reqData
+	return len(hits)
 }
 
-func (p *mockPublisher) PublishQueryProfile(index, queryName, actionID, responseID, spaceID string, profile map[string]any, reqData any) {
+func (p *mockPublisher) PublishQueryProfile(_ context.Context, index, queryName, actionID, responseID, spaceID string, profile map[string]any, reqData any) bool {
 	p.profile = profile
 	p.profileSpaceID = spaceID
+	return true
 }
 
 func TestActionHandlerExecute(t *testing.T) {
@@ -74,7 +76,7 @@ func TestActionHandlerExecute(t *testing.T) {
 
 	ctx := context.Background()
 
-	actionID := uuid.Must(uuid.NewV4()).String()
+	actionID := uuid.NewV4().String()
 	actionSQL := "select * from uptime"
 	nonMatchingPlatform := "windows"
 	if runtime.GOOS == "windows" {
@@ -137,11 +139,14 @@ func TestActionHandlerExecute(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.Name, func(t *testing.T) {
+			live := newLiveResultDispatcher(nil, validLogger, time.Second)
+			defer live.stop()
 			ac := &actionHandler{
 				log:       validLogger,
 				inputType: inputType,
 				queryExec: tc.QueryExecutor,
 				publisher: tc.Publisher,
+				live:      live,
 			}
 
 			diff := cmp.Diff(inputType, ac.Name())
@@ -229,10 +234,7 @@ func TestActionHandlerExecuteSpaceID(t *testing.T) {
 	exec := &mockExecutor{result: []map[string]any{osqueryInfoRow}}
 	pub := &mockPublisher{}
 
-	id, err := uuid.NewV4()
-	if err != nil {
-		t.Fatal(err)
-	}
+	id := uuid.NewV4()
 	req := map[string]any{
 		"id":       id.String(),
 		"space_id": "my-space",
@@ -242,11 +244,14 @@ func TestActionHandlerExecuteSpaceID(t *testing.T) {
 		},
 	}
 
+	live := newLiveResultDispatcher(nil, logptest.NewTestingLogger(t, t.Name()), time.Second)
+	defer live.stop()
 	ac := &actionHandler{
 		log:       logptest.NewTestingLogger(t, t.Name()),
 		inputType: osqueryInputType,
 		queryExec: exec,
 		publisher: pub,
+		live:      live,
 	}
 
 	if _, err := ac.Execute(t.Context(), req); err != nil {

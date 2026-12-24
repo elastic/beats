@@ -25,11 +25,13 @@ import (
 	"sync"
 	"time"
 
+	"go.uber.org/zap"
+
 	inputv2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/management/status"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 // pollGracePeriod bounds how long an input's poll chain waits for one due source
@@ -91,6 +93,11 @@ type sourceState struct {
 	ctx       inputv2.Context
 	cancel    context.CancelFunc
 
+	// closedOffset is what finish reports to the observer for a source whose
+	// session failed to open, if hasClosedOffset is set.
+	closedOffset    int64
+	hasClosedOffset bool
+
 	// Runner bookkeeping, guarded by harvesterRunner.mu.
 	status         sourceStatus
 	holdsSlot      bool // occupies one of the harvesterLimit open slots
@@ -134,8 +141,8 @@ type harvesterRunner struct {
 	// open files. Sources that cannot get an open slot are queued (see waiting).
 	harvesterLimit uint64
 
-	ctx        inputv2.Context // input lifetime context, for the waker
-	notifyChan chan HarvesterStatus
+	ctx      inputv2.Context // input lifetime context, for the waker
+	observer HarvesterObserver
 
 	// readUntilEOF, when enabled, makes StopHarvesters drain every source to EOF
 	// (bounded by its Timeout) before tearing it down, instead of cancelling
@@ -250,7 +257,7 @@ func (g *harvesterRunner) start() {
 	}
 }
 
-func (g *harvesterRunner) SetObserver(c chan HarvesterStatus) { g.notifyChan = c }
+func (g *harvesterRunner) SetObserver(o HarvesterObserver) { g.observer = o }
 
 // run spawns a reader goroutine for state unless one is already reading it (or it is
 // being torn down, or the group is shutting down). While draining (read_until_eof
@@ -322,9 +329,13 @@ func (g *harvesterRunner) readOnce(state *sourceState) {
 	}
 
 	for {
-		before := state.session.Offset()
+		beforePublished, beforeRead := state.session.Offset(), state.session.ReadOffset()
 		verdict, err := state.session.ReadSlice(state.ctx, state.publisher)
-		after := state.session.Offset()
+		afterPublished, afterRead := state.session.Offset(), state.session.ReadOffset()
+		// Bytes buffered by a stateful parser (e.g. multiline) advance the read
+		// offset without advancing the published one; the source is still
+		// active, so that counts as progress.
+		progressed := afterPublished > beforePublished || afterRead > beforeRead
 
 		g.mu.Lock()
 		if state.status == statusClosing || state.finished {
@@ -357,16 +368,22 @@ func (g *harvesterRunner) readOnce(state *sourceState) {
 		}
 
 		// SliceYield: caught up to EOF. During a read_until_eof shutdown the source
-		// has now been drained, so tear it down instead of parking it.
+		// has now been drained, so publish whatever a stateful parser still
+		// buffers (it would otherwise be lost: nothing more is coming) and tear
+		// the source down instead of parking it. Flush runs outside g.mu, as it
+		// publishes; the cancel drainAndStop issues on timeout unblocks it.
 		if g.draining {
 			g.mu.Unlock()
+			if err := state.session.Flush(state.ctx, state.publisher); err != nil {
+				state.ctx.Logger.Debugf("Harvester flush stopped with error: %v", err)
+			}
 			g.finish(state)
 			return
 		}
 
 		// Park for the waker and exit the goroutine. A slice that made progress resets
 		// the backoff; one that read nothing grows it.
-		if after > before {
+		if progressed {
 			g.park(state, g.backoff.Init)
 		} else {
 			g.park(state, growBackoff(state.backoff, g.backoff.Init, g.backoff.Max))
@@ -377,21 +394,20 @@ func (g *harvesterRunner) readOnce(state *sourceState) {
 	}
 }
 
-// currentResource atomically returns state's current registration key and the
-// store resource for it, serialized against Migrate so a reader never pairs a
-// stale key with a resource that already moved under it (see Migrate).
-func (g *harvesterRunner) currentResource(state *sourceState) (string, *resource) {
+// currentResource reads the key, source, and store resource under the same
+// lock as Migrate, so setup receives a consistent snapshot.
+func (g *harvesterRunner) currentResource(state *sourceState) (string, Source, *resource) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	return state.srcID, g.store.Get(state.srcID)
+	return state.srcID, state.src, g.store.Get(state.srcID)
 }
 
 // setup acquires the per-source resources: registry lock, pipeline client,
 // cursor/publisher and the reading session, populating state. On error it releases
 // whatever it acquired and leaves state's resource fields nil.
 func (g *harvesterRunner) setup(state *sourceState) error {
-	id, resource := g.currentResource(state)
+	id, src, resource := g.currentResource(state)
 	if err := lockResource(state.ctx, resource, id); err != nil {
 		return err
 	}
@@ -418,14 +434,12 @@ func (g *harvesterRunner) setup(state *sourceState) error {
 	state.cursor = makeCursor(resource)
 	state.publisher = &cursorPublisher{canceler: state.ctx.Cancelation, client: client, cursor: &state.cursor}
 
-	session, err := g.harvester.OpenSession(state.ctx, state.src, id, state.cursor, g.metrics)
+	session, err := g.harvester.OpenSession(state.ctx, src, id, state.cursor, g.metrics)
 	if err != nil {
 		// Unnotified, the watcher never emits another event for an unchanged
-		// file, so a transient open failure (fd exhaustion) strands it. Notify
-		// before releasing the resource, while the cursor is still readable.
-		if offset, ok := cursorOffset(state.ctx.Logger, state.cursor); ok {
-			g.notifyObserver(state, offset)
-		}
+		// file, so a transient open failure (fd exhaustion) strands it. Read the
+		// offset before releasing the resource, while the cursor is still readable.
+		state.closedOffset, state.hasClosedOffset = cursorOffset(state.ctx.Logger, state.cursor)
 		_ = client.Close()
 		releaseResource(resource)
 		state.resource = nil
@@ -433,7 +447,7 @@ func (g *harvesterRunner) setup(state *sourceState) error {
 		state.publisher = nil
 		return err
 	}
-	state.session = session
+	g.publishSession(state, session)
 	state.isGZIP = session.IsGZIP()
 
 	g.metrics.FilesActive.Inc()
@@ -497,7 +511,7 @@ func (g *harvesterRunner) enqueue(ctx inputv2.Context, src Source) {
 	// for propagation.
 	hctx, cancel := context.WithCancel(context.Background())
 	ctx.Cancelation = hctx
-	ctx.Logger = ctx.Logger.With("source_file", src.LogPath())
+	ctx.Logger = ctx.Logger.WithLazy(zap.String("source_file", src.LogPath()))
 
 	state := &sourceState{
 		runner: g,
@@ -601,6 +615,14 @@ func (g *harvesterRunner) park(state *sourceState, backoff time.Duration) {
 	due := now.Add(backoff)
 	if state.nextStateCheck.Before(due) {
 		due = state.nextStateCheck
+	}
+	// Parser state buffered across slices (e.g. a multiline event) must be
+	// flushed when its deadline elapses, however far the backoff has grown. A
+	// deadline already in the past makes the source due immediately.
+	if state.session != nil {
+		if deadline := state.session.PendingDeadline(); !deadline.IsZero() && deadline.Before(due) {
+			due = deadline
+		}
 	}
 	state.nextCheck = due
 	g.setStatus(state, statusParked)
@@ -786,12 +808,10 @@ func (g *harvesterRunner) finish(state *sourceState) {
 	wasSetUp := state.setUp
 	g.mu.Unlock()
 
-	if state.session != nil {
-		g.notifyObserver(state, state.session.Offset())
-	}
-
 	log := state.ctx.Logger
+	offset, notify := state.closedOffset, state.hasClosedOffset
 	if state.session != nil {
+		offset, notify = state.session.Offset(), true
 		log.Debug("Closing reader of filestream")
 		_ = state.session.Close()
 	}
@@ -825,7 +845,9 @@ func (g *harvesterRunner) finish(state *sourceState) {
 
 	// Remove the source from the runner only after its resources are released,
 	// so anything that observes the removal (Restart's <-done wait, hasID) sees a
-	// fully torn-down source rather than one still closing its session. Releasing
+	// fully torn-down source rather than one still closing its session. The
+	// observer is told only after the removal too, because a Start prompted by
+	// the notification ignores a source that is still registered. Releasing
 	// the slot here (after the fd is closed) and promoting the next queued source
 	// keeps the open-files count at or below harvesterLimit at all times.
 	g.mu.Lock()
@@ -840,6 +862,10 @@ func (g *harvesterRunner) finish(state *sourceState) {
 	}
 	g.mu.Unlock()
 
+	if notify {
+		g.notifyObserver(state, offset)
+	}
+
 	close(state.done)
 
 	if promoted != nil {
@@ -848,13 +874,10 @@ func (g *harvesterRunner) finish(state *sourceState) {
 }
 
 func (g *harvesterRunner) notifyObserver(state *sourceState, offset int64) {
-	if g.notifyChan == nil {
+	if g.observer == nil {
 		return
 	}
-	select {
-	case g.notifyChan <- HarvesterStatus{ID: state.srcID, Size: offset}:
-	case <-g.ctx.Cancelation.Done():
-	}
+	g.observer.HarvesterClosed(HarvesterStatus{ID: state.srcID, Size: offset})
 }
 
 // cursorOffset returns the offset cursor holds in the registry, which is how much
@@ -913,7 +936,8 @@ func (g *harvesterRunner) Continue(ctx inputv2.Context, previous, next Source) {
 // or after it (Start sees the migrated registration and no-ops), never both
 // spawning a harvester for the same source. It is also safe to call when
 // nothing is registered under oldID (or the registration is already tearing
-// down): only the store is updated then.
+// down): only the store is updated then. An open session is told its new
+// source.
 func (g *harvesterRunner) Migrate(oldID string, next Source, updateStore func(newID string) error) error {
 	newID := g.identifier.ID(next)
 
@@ -942,7 +966,19 @@ func (g *harvesterRunner) Migrate(oldID string, next Source, updateStore func(ne
 	state.srcID = newID
 	state.src = next
 	g.states[newID] = state
+	if state.session != nil {
+		state.session.TrackSource(next)
+	}
 	return nil
+}
+
+// publishSession makes the open session visible to Migrate.
+func (g *harvesterRunner) publishSession(state *sourceState, session HarvesterSession) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	state.session = session
+	session.TrackSource(state.src)
 }
 
 // StopHarvesters tears down this input's harvesters and drops its reference to

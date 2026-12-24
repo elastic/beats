@@ -346,7 +346,10 @@ URL of the AWS SQS queue that messages will be received from. (Required when `bu
 
 ### `region` [_region]
 
-The name of the AWS region of the end point. If this option is given it takes precedence over the region name obtained from the `queue_url` value. This parameter is required when `non_aws_bucket_name` is defined.
+The name of the AWS region of the end point. If this option is given it takes precedence over the region name obtained from the `queue_url` value. When `non_aws_bucket_name` is defined:
+
+* {applies_to}`stack: ga 9.5+` `region` or `default_region` must be set. If both are set, `region` is used.
+* {applies_to}`stack: ga 9.0-9.4` `region` must be set.
 
 
 ### `visibility_timeout` [_visibility_timeout]
@@ -453,7 +456,11 @@ ARN of the AWS S3 Access Point that will be polled for list operation. (Required
 ### `non_aws_bucket_name` [_non_aws_bucket_name]
 
 Name of the S3 bucket that will be polled for list operation. Required for third-party S3 compatible services. (Required when `queue_url` and `bucket_arn` are not set).
-Note: `region` is required when `non_aws_bucket_name` is defined
+
+When `non_aws_bucket_name` is defined:
+
+* {applies_to}`stack: ga 9.5+` Either `region` or `default_region` is required. If both are set, `region` is used.
+* {applies_to}`stack: ga 9.0-9.4` `region` is required.
 
 ### `bucket_list_interval` [_bucket_list_interval]
 
@@ -1164,7 +1171,7 @@ After these steps are done, IAM role ARN can be used for authentication in Metri
 
 * Temporary security credentials
 
-Temporary security credentials has a limited lifetime and consists of an access key ID, a secret access key, and a security token which typically returned from `GetSessionToken`. MFA-enabled IAM users would need to submit an MFA code while calling `GetSessionToken`. Please see [Temporary Security Credentials](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_temp.html) for more details. `sts get-session-token` AWS CLI can be used to generate temporary credentials. For example. with MFA-enabled:
+Temporary security credentials, typically returned by `GetSessionToken`, have a limited lifetime and consist of an access key ID, a secret access key, and a security token. MFA-enabled IAM users need to submit an MFA code when calling `GetSessionToken`. For more details, refer to [Temporary Security Credentials](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_temp.html). You can use the `sts get-session-token` AWS CLI command to generate temporary credentials. For example, with MFA enabled:
 
 ```bash
 aws> sts get-session-token --serial-number arn:aws:iam::1234:mfa/your-email@example.com --token-code 456789 --duration-seconds 129600

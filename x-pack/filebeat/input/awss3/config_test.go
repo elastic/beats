@@ -5,20 +5,23 @@
 package awss3
 
 import (
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	awssdk "github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/dustin/go-humanize"
 	"github.com/stretchr/testify/assert"
 
 	"github.com/elastic/beats/v7/libbeat/common/match"
 	"github.com/elastic/beats/v7/libbeat/reader/parser"
 	"github.com/elastic/beats/v7/libbeat/reader/readfile"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestConfig(t *testing.T) {
@@ -405,7 +408,7 @@ func TestConfig(t *testing.T) {
 				"non_aws_bucket_name": nonAWSS3Bucket,
 				"number_of_workers":   5,
 			},
-			expectedErr: "region must be configured when using non_aws_bucket_name",
+			expectedErr: "region or default_region must be configured when using non_aws_bucket_name",
 			expectedCfg: nil,
 		},
 		{
@@ -424,6 +427,25 @@ func TestConfig(t *testing.T) {
 				c := makeConfig("", "", "", nonAWSS3Bucket)
 				c.NumberOfWorkers = 5
 				c.RegionName = "region"
+				return c
+			},
+		},
+		{
+			name:           "input for non-AWS S3 Bucket with default_region specified",
+			queueURL:       "",
+			s3Bucket:       "",
+			s3AccessPoint:  "",
+			nonAWSS3Bucket: nonAWSS3Bucket,
+			config: mapstr.M{
+				"non_aws_bucket_name": nonAWSS3Bucket,
+				"default_region":      "auto",
+				"number_of_workers":   5,
+			},
+			expectedErr: "",
+			expectedCfg: func(queueURL, s3Bucket, s3AccessPoint, nonAWSS3Bucket string) config {
+				c := makeConfig("", "", "", nonAWSS3Bucket)
+				c.NumberOfWorkers = 5
+				c.AWSConfig.DefaultRegion = "auto"
 				return c
 			},
 		},
@@ -797,6 +819,41 @@ func TestS3ConfigModifierHostnameImmutable(t *testing.T) {
 			assert.Equal(t, tc.wantUsePathStyle, o.UsePathStyle, "UsePathStyle")
 		})
 	}
+}
+
+// TestConfigModifierEndpointConcurrent resolves the configured endpoint from
+// many goroutines at once, as concurrent requests do. Run with -race, it
+// fails if a resolver writes shared state, as the SDK's
+// EndpointResolverFromURL does.
+func TestConfigModifierEndpointConcurrent(t *testing.T) {
+	const endpoint = "https://storage.example.com"
+	c := config{BucketARN: "arn:aws:s3:::my-bucket"}
+	c.AWSConfig.Endpoint = endpoint
+
+	var s3Opts s3.Options
+	c.s3ConfigModifier(&s3Opts)
+	var sqsOpts sqs.Options
+	c.sqsConfigModifier(&sqsOpts)
+
+	//nolint:staticcheck // the deprecated EndpointResolver interface returns aws.Endpoint
+	want := awssdk.Endpoint{URL: endpoint, Source: awssdk.EndpointSourceCustom, SigningRegion: "eu-west-1"}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			//nolint:staticcheck // the modifiers set the deprecated EndpointResolver; test it as configured
+			ep, err := s3Opts.EndpointResolver.ResolveEndpoint("eu-west-1", s3.EndpointResolverOptions{})
+			assert.NoError(t, err, "resolve the S3 endpoint")
+			s3Want := want
+			s3Want.HostnameImmutable = true
+			assert.Equal(t, s3Want, ep, "S3 endpoint")
+
+			//nolint:staticcheck // the modifiers set the deprecated EndpointResolver; test it as configured
+			ep, err = sqsOpts.EndpointResolver.ResolveEndpoint("eu-west-1", sqs.EndpointResolverOptions{})
+			assert.NoError(t, err, "resolve the SQS endpoint")
+			assert.Equal(t, want, ep, "SQS endpoint")
+		})
+	}
+	wg.Wait()
 }
 
 func TestBackupPrefixToExclude(t *testing.T) {

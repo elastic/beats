@@ -24,6 +24,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -257,4 +258,229 @@ func Test_readPrefixAndHash(t *testing.T) {
 
 func simpleHTTPResponse() *http.Response {
 	return &http.Response{Body: io.NopCloser(strings.NewReader("hello"))}
+}
+
+// capturingValidator returns a bodyValidator that stores the body it receives, and a pointer
+// to that stored value. Use it to assert how many bytes processBody passed to a validator.
+func capturingValidator() (bodyValidator, *string) {
+	var captured string
+	return func(_ *http.Response, body string) error {
+		captured = body
+		return nil
+	}, &captured
+}
+
+func fakeResponse(body string) *http.Response {
+	return &http.Response{Body: io.NopCloser(strings.NewReader(body))}
+}
+
+// TestBodyMaxBytesCapsBodiesSentToValidators verifies that body validators receive at most
+// CheckBodyMaxBytes bytes, regardless of the actual response size.
+func TestBodyMaxBytesCapsBodiesSentToValidators(t *testing.T) {
+	const limit = 200
+	v, captured := capturingValidator()
+	validator := multiValidator{bodyValidators: []bodyValidator{v}}
+
+	resp := fakeResponse(strings.Repeat("x", 3*limit))
+	defer resp.Body.Close()
+
+	processBody( //nolint: errcheck //testcode
+		resp,
+		responseConfig{IncludeBody: "never", CheckBodyMaxBytes: limit, IncludeBodyMaxBytes: 2048},
+		validator,
+	)
+
+	assert.Len(t, *captured, limit, "validator must receive exactly BodyMaxBytes bytes")
+}
+
+// TestBodyMaxBytesDoesNotTruncateSmallBodies verifies that a response body smaller than
+// CheckBodyMaxBytes is passed to validators in full.
+func TestBodyMaxBytesDoesNotTruncateSmallBodies(t *testing.T) {
+	const limit = 1024
+	body := strings.Repeat("x", limit/2)
+	v, captured := capturingValidator()
+	validator := multiValidator{bodyValidators: []bodyValidator{v}}
+
+	resp := fakeResponse(body)
+	defer resp.Body.Close()
+
+	processBody( //nolint: errcheck //testcode
+		resp,
+		responseConfig{IncludeBody: "never", CheckBodyMaxBytes: limit, IncludeBodyMaxBytes: 2048},
+		validator,
+	)
+
+	assert.Equal(t, body, *captured, "validator must receive the full body when it fits within BodyMaxBytes")
+}
+
+// TestBodyMaxBytesMinimalBufferWithNoValidatorsAndNoIncludeBody verifies that when no body
+// validators are registered and include_body is "never", processBody allocates only a minimal
+// prefix buffer (minBufferBodyBytes). The bytes field must still reflect the full response size.
+func TestBodyMaxBytesMinimalBufferWithNoValidatorsAndNoIncludeBody(t *testing.T) {
+	const bodyMaxBytes = 1024
+	body := strings.Repeat("x", 2*bodyMaxBytes)
+
+	resp := fakeResponse(body)
+	defer resp.Body.Close()
+
+	fields, _, _ := processBody(
+		resp,
+		responseConfig{IncludeBody: "never", CheckBodyMaxBytes: bodyMaxBytes, IncludeBodyMaxBytes: 2048},
+		multiValidator{},
+	)
+
+	assert.Equal(t, len(body), fields["bytes"], "bytes must reflect the full response length")
+	_, hasContent := fields["content"]
+	assert.False(t, hasContent, "content must be absent when include_body is never")
+}
+
+func TestBodyMaxBytesIncludeBodyDefaultSizeLessThanBodyMax(t *testing.T) {
+	const (
+		bodyMaxBytes        = 1024
+		includeBodyMaxBytes = 200 // default-like value, less than bodyMaxBytes
+	)
+	body := strings.Repeat("x", 2*bodyMaxBytes)
+
+	resp := fakeResponse(body)
+	defer resp.Body.Close()
+
+	fields, _, _ := processBody(
+		resp,
+		responseConfig{IncludeBody: "always", CheckBodyMaxBytes: bodyMaxBytes, IncludeBodyMaxBytes: includeBodyMaxBytes},
+		multiValidator{}, // no body validators — triggers the bug
+	)
+
+	content, ok := fields["content"]
+	require.True(t, ok, "content must be present when include_body is always")
+	assert.Len(t, content, includeBodyMaxBytes,
+		"event content should be IncludeBodyMaxBytes bytes; if it is %d (minBufferBodyBytes) the IncludeBody buffer condition is using the wrong comparator",
+		minBufferBodyBytes)
+}
+
+// TestBodyMaxBytesExpandsWhenIncludeBodyMaxBytesIsLarger verifies that when
+// IncludeBodyMaxBytes > BodyMaxBytes and include_body is active, the buffer expands so
+// that the event content is not silently truncated below the configured limit.
+func TestBodyMaxBytesExpandsWhenIncludeBodyMaxBytesIsLarger(t *testing.T) {
+	const (
+		bodyMaxBytes        = 100
+		includeBodyMaxBytes = 300 // explicitly larger than bodyMaxBytes
+	)
+	body := strings.Repeat("x", 500)
+	v, captured := capturingValidator()
+	validator := multiValidator{bodyValidators: []bodyValidator{v}}
+
+	resp := fakeResponse(body)
+	defer resp.Body.Close()
+
+	fields, _, _ := processBody(
+		resp,
+		responseConfig{IncludeBody: "always", CheckBodyMaxBytes: bodyMaxBytes, IncludeBodyMaxBytes: includeBodyMaxBytes},
+		validator,
+	)
+
+	assert.Len(t, *captured, includeBodyMaxBytes, "validator must see includeBodyMaxBytes when it exceeds bodyMaxBytes")
+	content, ok := fields["content"]
+	require.True(t, ok)
+	assert.Len(t, content, includeBodyMaxBytes, "event content must be capped at IncludeBodyMaxBytes")
+}
+
+// TestBodyMaxBytesEventContentTrimmedToIncludeBodyMaxBytes verifies that when validators
+// are present and CheckBodyMaxBytes > IncludeBodyMaxBytes, validators see CheckBodyMaxBytes bytes
+// while the event content is trimmed to IncludeBodyMaxBytes.
+func TestBodyMaxBytesEventContentTrimmedToIncludeBodyMaxBytes(t *testing.T) {
+	const (
+		bodyMaxBytes        = 500
+		includeBodyMaxBytes = 100
+	)
+	body := strings.Repeat("x", 1000)
+	v, captured := capturingValidator()
+	validator := multiValidator{bodyValidators: []bodyValidator{v}}
+
+	resp := fakeResponse(body)
+	defer resp.Body.Close()
+
+	fields, _, _ := processBody(
+		resp,
+		responseConfig{IncludeBody: "always", CheckBodyMaxBytes: bodyMaxBytes, IncludeBodyMaxBytes: includeBodyMaxBytes},
+		validator,
+	)
+
+	assert.Len(t, *captured, bodyMaxBytes, "validator must receive BodyMaxBytes bytes")
+	content, ok := fields["content"]
+	require.True(t, ok)
+	assert.Len(t, content, includeBodyMaxBytes, "event content must be trimmed to IncludeBodyMaxBytes")
+}
+
+func TestBodyMaxBytesBelowMIMEBuffer(t *testing.T) {
+	for _, limit := range []int{1, minBufferBodyBytes - 1, minBufferBodyBytes, minBufferBodyBytes + 1} {
+		t.Run(fmt.Sprintf("limit_%d", limit), func(t *testing.T) {
+			body := strings.Repeat("x", 2*minBufferBodyBytes)
+			v, captured := capturingValidator()
+			cfg := defaultConfig().Response
+			cfg.IncludeBody = "never"
+			cfg.CheckBodyMaxBytes = limit
+			resp := fakeResponse(body)
+			defer resp.Body.Close()
+			fields, mimeType, err := processBody(resp, cfg, multiValidator{bodyValidators: []bodyValidator{v}})
+			assert.Nil(t, err, "processing a valid response should succeed")
+			assert.Len(t, *captured, limit, "MIME detection must not increase the validation limit")
+			assert.Equal(t, len(body), fields["bytes"], "the full response must still be counted")
+			assert.Equal(t, "text/plain; charset=utf-8", mimeType, "MIME detection must retain its sample")
+		})
+	}
+}
+
+// plainBody hides the io.WriterTo of the underlying reader, like a real
+// http.Response.Body, so copying from it needs a buffer.
+type plainBody struct{ io.Reader }
+
+func (plainBody) Close() error { return nil }
+
+func newPlainBody(s string) io.ReadCloser { return plainBody{strings.NewReader(s)} }
+
+// readPrefixAndHash runs on every check of every http monitor and the body is
+// usually tiny, so it must not allocate copy buffers per call.
+func Test_readPrefixAndHashDoesNotAllocateCopyBuffers(t *testing.T) {
+	const content = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	reader := strings.NewReader(content)
+	body := plainBody{reader}
+
+	allocs := testing.AllocsPerRun(200, func() {
+		reader.Reset(content)
+		if _, _, _, err := readPrefixAndHash(body, 128); err != nil {
+			t.Error(err)
+		}
+	})
+	// Measured: 9 allocations with the pool, 11 without it (one copy buffer for
+	// each of the two copies), so 10 fails if either buffer is allocated per call.
+	assert.LessOrEqual(t, allocs, float64(10),
+		"readPrefixAndHash made %v allocations per call, expected the copy buffers to be pooled", allocs)
+}
+
+func Test_readPrefixAndHashConcurrent(t *testing.T) {
+	var wg sync.WaitGroup
+	for i := range 16 {
+		wg.Go(func() {
+			body := strings.Repeat(string([]byte{byte('a' + i%26)}), 70000+i)
+			expected := sha256.Sum256([]byte(body))
+			for range 20 {
+				size, prefix, hash, err := readPrefixAndHash(newPlainBody(body), 10)
+				assert.NoError(t, err)
+				assert.Equal(t, len(body), size)
+				assert.Equal(t, body[:10], prefix)
+				assert.Equal(t, hex.EncodeToString(expected[:]), hash)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func BenchmarkReadPrefixAndHash(b *testing.B) {
+	body := strings.Repeat("a", 100)
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, _, _, err := readPrefixAndHash(newPlainBody(body), 128); err != nil {
+			b.Fatal(err)
+		}
+	}
 }

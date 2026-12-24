@@ -28,6 +28,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/cfgfile"
@@ -36,13 +37,12 @@ import (
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/libbeat/outputs"
 	"github.com/elastic/beats/v7/libbeat/publisher/queue/memqueue"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 	"github.com/elastic/go-ucfg/yaml"
 
-	"github.com/gofrs/uuid/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -225,10 +225,7 @@ func TestNewInstanceUUID(t *testing.T) {
 	}
 
 	// Make sure the ID's are different
-	differentUUID, err := uuid.NewV4()
-	if err != nil {
-		t.Fatalf("error while generating ID: %v", err)
-	}
+	differentUUID := uuid.NewV4()
 	assert.NotEqual(t, b.Info.ID, differentUUID)
 }
 
@@ -295,7 +292,7 @@ func TestEmptyMetaJson(t *testing.T) {
 	err = b.LoadMeta(metaPath)
 
 	assert.Equal(t, nil, err, "Unable to load meta file properly")
-	assert.NotEqual(t, uuid.Nil, b.Info.ID, "Beats UUID is not set")
+	assert.NotEqual(t, uuid.Nil(), b.Info.ID, "Beats UUID is not set")
 }
 
 func TestMetaJsonWithTimestamp(t *testing.T) {
@@ -634,13 +631,20 @@ func TestLogSystemInfo(t *testing.T) {
 	b.Info.Logger = log
 	require.NoError(t, err, "could not create beat")
 
+	// logSystemInfo reads the process-wide UnderAgent flag, so reset it after
+	// the test to avoid leaking into other tests in this package.
+	t.Cleanup(func() { management.SetUnderAgent(false) })
+
 	for _, tc := range tcs {
-		buff.Reset()
+		t.Run(tc.name, func(t *testing.T) {
+			buff.Reset()
 
-		b.Manager = mockManager{enabled: tc.managed}
-		b.logSystemInfo(log)
+			management.SetUnderAgent(tc.managed)
+			b.Manager = mockManager{enabled: tc.managed}
+			b.logSystemInfo(log)
 
-		tc.assertFn(t, buff)
+			tc.assertFn(t, buff)
+		})
 	}
 }
 
@@ -650,7 +654,7 @@ type mockManager struct {
 
 func (m mockManager) AgentInfo() management.AgentInfo         { return management.AgentInfo{} }
 func (m mockManager) CheckRawConfig(cfg *config.C) error      { return nil }
-func (m mockManager) Enabled() bool                           { return m.enabled }
+func (m mockManager) ConfigFromControlProtocol() bool         { return m.enabled }
 func (m mockManager) RegisterAction(action management.Action) {}
 func (m mockManager) RegisterDiagnosticHook(name, description, filename, contentType string, hook management.DiagnosticHook) {
 }
@@ -683,7 +687,6 @@ func TestManager(t *testing.T) {
 		b, err := NewInitializedBeat(Settings{})
 		require.NoError(t, err)
 		require.NotNil(t, b)
-		require.True(t, b.Manager.Enabled())
 		require.True(t, management.UnderAgent())
 		require.IsType(t, mockManager{}, b.Manager)
 	})
@@ -697,7 +700,6 @@ func TestManager(t *testing.T) {
 		b, err := NewInitializedBeat(Settings{})
 		require.NoError(t, err)
 		require.NotNil(t, b)
-		require.False(t, b.Manager.Enabled())
 		require.False(t, management.UnderAgent())
 	})
 	t.Run("management.enabled not set", func(t *testing.T) {
@@ -710,7 +712,6 @@ func TestManager(t *testing.T) {
 		b, err := NewInitializedBeat(Settings{})
 		require.NoError(t, err)
 		require.NotNil(t, b)
-		require.False(t, b.Manager.Enabled())
 		require.False(t, management.UnderAgent())
 	})
 }

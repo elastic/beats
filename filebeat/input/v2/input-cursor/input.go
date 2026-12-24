@@ -24,15 +24,14 @@ import (
 	"runtime/debug"
 	"time"
 
-	"github.com/elastic/go-concert/ctxtool"
 	"github.com/elastic/go-concert/unison"
 
 	input "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common/acker"
 	"github.com/elastic/beats/v7/libbeat/monitoring/inputmon"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 // Input interface for cursor based inputs. This interface must be implemented
@@ -62,6 +61,7 @@ type Input interface {
 type managedInput struct {
 	manager      *InputManager
 	userID       string
+	cacheKey     string
 	sources      []Source
 	input        Input
 	cleanTimeout time.Duration
@@ -106,7 +106,7 @@ func (inp *managedInput) Run(
 ) (err error) {
 	// Setup cancellation using a custom cancel context. All workers will be
 	// stopped if one failed badly by returning an error.
-	cancelCtx, cancel := context.WithCancel(ctxtool.FromCanceller(ctx.Cancelation))
+	cancelCtx, cancel := context.WithCancel(ctx.Cancelation)
 	defer cancel()
 	ctx.Cancelation = cancelCtx
 
@@ -123,7 +123,7 @@ func (inp *managedInput) Run(
 	// Acquire a lease on the shared store. This increments the cache user
 	// count so the store cannot be drained by a concurrent Close() call
 	// until all source goroutines have finished and leaseRelease is called.
-	store, leaseRelease, ok := inp.manager.acquireLease()
+	store, leaseRelease, ok := inp.manager.acquireLease(inp.cacheKey)
 	if !ok {
 		return errors.New("input manager store is not available")
 	}
@@ -190,7 +190,7 @@ func (inp *managedInput) runSource(
 	defer client.Close()
 
 	resourceKey := inp.createSourceID(source)
-	resource, err := inp.manager.lock(ctx, resourceKey)
+	resource, err := lock(ctx, store, resourceKey)
 	if err != nil {
 		return err
 	}

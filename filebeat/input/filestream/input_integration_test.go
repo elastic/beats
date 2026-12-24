@@ -25,22 +25,25 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
 	"github.com/klauspost/compress/gzip"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/unicode"
 	"golang.org/x/text/transform"
 
+	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/tests/integration"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 // test_close_renamed from test_harvester.py
@@ -56,7 +59,7 @@ func TestFilestreamCloseRenamed(t *testing.T) {
 	// than close.on_state_change.check_interval to make sure
 	// the Harvester detects the rename first thus allowing
 	// the output to receive the event and then close the source file.
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id":                                     id,
 		"paths":                                  []string{env.abspath(testlogName) + "*"},
@@ -101,7 +104,7 @@ func TestFilestreamMetadataUpdatedOnRename(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id":                                     id,
 		"paths":                                  []string{env.abspath(testlogName) + "*"},
@@ -158,7 +161,7 @@ func TestFilestreamCloseRemoved(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id":                                     id,
 		"paths":                                  []string{env.abspath(testlogName) + "*"},
@@ -201,7 +204,7 @@ func TestFilestreamCloseEOF(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id":                                     id,
 		"paths":                                  []string{env.abspath(testlogName)},
@@ -239,7 +242,7 @@ func TestFilestreamEmptyLine(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id":                                     id,
 		"paths":                                  []string{env.abspath(testlogName)},
@@ -280,7 +283,7 @@ func TestFilestreamEmptyLinesOnly(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id":                                     id,
 		"paths":                                  []string{env.abspath(testlogName)},
@@ -306,7 +309,7 @@ func TestFilestreamExceedBuffer(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id":                                     id,
 		"paths":                                  []string{env.abspath(testlogName)},
@@ -337,7 +340,7 @@ func TestFilestreamBOMUTF8(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id":                                     id,
 		"paths":                                  []string{env.abspath(testlogName)},
@@ -381,7 +384,7 @@ func TestFilestreamUTF16BOMs(t *testing.T) {
 			env := newInputTestingEnvironment(t)
 
 			testlogName := "test.log"
-			id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+			id := "fake-ID-" + uuid.NewV4().String()
 			inp := env.mustCreateInput(map[string]any{
 				"id":                                     id,
 				"paths":                                  []string{env.abspath(testlogName)},
@@ -416,7 +419,7 @@ func TestFilestreamCloseTimeout(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id":                                     id,
 		"paths":                                  []string{env.abspath(testlogName)},
@@ -452,7 +455,7 @@ func TestFilestreamCloseAfterInterval(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id":                                     id,
 		"paths":                                  []string{env.abspath(testlogName)},
@@ -482,7 +485,7 @@ func TestFilestreamCloseAfterIntervalRemoved(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id":                                   id,
 		"paths":                                []string{env.abspath(testlogName)},
@@ -517,7 +520,7 @@ func TestFilestreamCloseAfterIntervalRenamed(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id":                                   id,
 		"paths":                                []string{env.abspath(testlogName)},
@@ -554,7 +557,7 @@ func TestFilestreamCloseAfterIntervalRotatedAndRemoved(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id":                                   id,
 		"paths":                                []string{env.abspath(testlogName)},
@@ -592,7 +595,7 @@ func TestFilestreamCloseAfterIntervalRotatedAndNewRemoved(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id":                                     id,
 		"paths":                                  []string{env.abspath(testlogName)},
@@ -638,7 +641,7 @@ func TestFilestreamTruncatedFileOpen(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id":                                     id,
 		"paths":                                  []string{env.abspath(testlogName)},
@@ -674,7 +677,7 @@ func TestFilestreamTruncatedFileClosed(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id":                                     id,
 		"paths":                                  []string{env.abspath(testlogName)},
@@ -714,7 +717,7 @@ func TestFilestreamTruncateWithSymlink(t *testing.T) {
 
 	testlogName := "test.log"
 	symlinkName := "test.log.symlink"
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id": id,
 		"paths": []string{
@@ -761,7 +764,7 @@ func TestFilestreamTruncateBigScannerInterval(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id":                                     id,
 		"paths":                                  []string{env.abspath(testlogName)},
@@ -795,7 +798,7 @@ func TestFilestreamTruncateCheckOffset(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id":                                     id,
 		"paths":                                  []string{env.abspath(testlogName)},
@@ -827,7 +830,7 @@ func TestFilestreamTruncateBlockedOutput(t *testing.T) {
 	env.pipeline = &mockPipelineConnector{blocking: true}
 
 	testlogName := "test.log"
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id":                                     id,
 		"paths":                                  []string{env.abspath(testlogName)},
@@ -880,7 +883,7 @@ func TestFilestreamIgnoreSymlink(t *testing.T) {
 
 	testlogName := "test.log"
 	symlinkName := "test.log.symlink"
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id": id,
 		"paths": []string{
@@ -912,7 +915,7 @@ func TestFilestreamSymlinksEnabled(t *testing.T) {
 
 	testlogName := "test.log"
 	symlinkName := "test.log.symlink"
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id": id,
 		"paths": []string{
@@ -946,7 +949,7 @@ func TestFilestreamSymlinkRotated(t *testing.T) {
 	firstTestlogName := "test1.log"
 	secondTestlogName := "test2.log"
 	symlinkName := "test.log"
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id": id,
 		"paths": []string{
@@ -998,7 +1001,7 @@ func TestFilestreamSymlinkRemoved(t *testing.T) {
 
 	testlogName := "test.log"
 	symlinkName := "test.log.symlink"
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id": id,
 		"paths": []string{
@@ -1044,7 +1047,7 @@ func TestFilestreamSymlinkAndFile(t *testing.T) {
 
 	testlogName := "test.log"
 	symlinkName := "test.log.symlink"
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id": id,
 		"paths": []string{
@@ -1078,7 +1081,7 @@ func TestFilestreamTruncate(t *testing.T) {
 
 	testlogName := "test.log"
 	symlinkName := "test.log.symlink"
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id": id,
 		"paths": []string{
@@ -1127,7 +1130,7 @@ func TestFilestreamDecodeError(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id":                                     id,
 		"paths":                                  []string{env.abspath(testlogName)},
@@ -1172,7 +1175,7 @@ func TestFilestreamDebugReader(t *testing.T) {
 	env.testLogger.Logger = l
 
 	testlogName := "test.log"
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id":                                     id,
 		"paths":                                  []string{env.abspath(testlogName)},
@@ -1226,7 +1229,7 @@ func TestRotatingCloseInactiveLargerWriteRate(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id": id,
 		"paths": []string{
@@ -1275,7 +1278,7 @@ func TestRotatingCloseInactiveLowWriteRate(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	inp := env.mustCreateInput(map[string]any{
 		"id": id,
 		"paths": []string{
@@ -1326,7 +1329,7 @@ func TestDataAddedAfterCloseInactive(t *testing.T) {
 
 	integration.WriteLogFile(t, logFilePath, 50, false)
 
-	id := "fake-ID-" + uuid.Must(uuid.NewV4()).String()
+	id := "fake-ID-" + uuid.NewV4().String()
 	// Close check interval needs to be smaller than the prospector check
 	// interval. Inactive timeout should be shorter than backoff so the
 	// reader context is cancelled while waiting on backoff.
@@ -1365,7 +1368,7 @@ func TestDataAddedAfterCloseInactive(t *testing.T) {
 // harvesterInputConfig returns a base filestream config used by the harvester
 // behavior tests below (read/tail, open-files cap, close-on-EOF, gzip).
 func harvesterInputConfig(env *inputTestingEnvironment, pathGlob string) (string, map[string]any) {
-	id := "harvester-" + uuid.Must(uuid.NewV4()).String()
+	id := "harvester-" + uuid.NewV4().String()
 	return id, map[string]any{
 		"id":                                     id,
 		"paths":                                  []string{pathGlob},
@@ -1464,7 +1467,7 @@ func TestHarvesterGZIP(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	logName := "data.log.gz"
-	id := "harvester-gzip-" + uuid.Must(uuid.NewV4()).String()
+	id := "harvester-gzip-" + uuid.NewV4().String()
 	// compression=auto requires the fingerprint file identity. Use a small
 	// fingerprint length so the (small) gzip file is not skipped by the scanner.
 	cfg := map[string]any{
@@ -1506,4 +1509,79 @@ func TestHarvesterGZIP(t *testing.T) {
 
 	cancelInput()
 	env.waitUntilInputStops()
+}
+
+// TestFilestreamGrowingFingerprintEmitsLiveFingerprint tests that a file
+// opened below the threshold must publish a fingerprint after it grows past
+// the threshold.
+func TestFilestreamGrowingFingerprintEmitsLiveFingerprint(t *testing.T) {
+	env := newInputTestingEnvironment(t)
+
+	logName := "growing.log"
+	id := "fake-ID-" + uuid.NewV4().String()
+	inp := env.mustCreateInput(map[string]any{
+		"id":                                    id,
+		"paths":                                 []string{env.abspath(logName)},
+		"prospector.scanner.fingerprint.offset": 0,
+		// Use the minimum fingerprint length to keep the test files small.
+		"prospector.scanner.fingerprint.length": 64,
+		"prospector.scanner.check_interval":     "100ms",
+		"file_identity.fingerprint.growing":     true,
+		"include_file_fingerprint":              true,
+		// Read appended data promptly so events are produced quickly.
+		"backoff.init": "10ms",
+		"backoff.max":  "50ms",
+	})
+
+	// A completed SHA-256 fingerprint has 64 lowercase hex characters.
+	// The growing header in this test has a different length.
+	sha256Re := regexp.MustCompile(`^[a-f0-9]{64}$`)
+
+	// Start below the 64-byte fingerprint threshold.
+	env.mustWriteToFile(logName, []byte("below-threshold-line\n")) // 21 bytes < 64
+
+	ctx, cancelInput := context.WithCancel(t.Context())
+	defer func() {
+		cancelInput()
+		env.waitUntilInputStops()
+	}()
+	env.startInput(ctx, id, inp)
+
+	// The first event must omit the fingerprint while the file is too small.
+	env.waitUntilEventCount(1)
+	require.Empty(t, eventStringField(env.pipeline.GetAllEvents()[0], "log.file.fingerprint"),
+		"a file below the fingerprint threshold must not emit log.file.fingerprint")
+
+	// Grow the file across the threshold.
+	env.mustAppendToFile(logName, []byte(strings.Repeat("A", 80)+"\n"))
+
+	// The scanner completes the fingerprint on a later scan, and only events
+	// read after that carry it, so keep appending until one does.
+	marker := 0
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		env.mustAppendToFile(logName, fmt.Appendf(nil, "marker-%d\n", marker))
+		marker++
+		events := env.pipeline.GetAllEvents()
+		assert.Regexp(c, sha256Re, eventStringField(events[len(events)-1], "log.file.fingerprint"),
+			"log.file.fingerprint of the latest event")
+	}, 30*time.Second, 200*time.Millisecond,
+		"an event must carry the completed SHA-256 after the file grew past the threshold")
+
+	// Publish only SHA-256 fingerprints. Raw headers can expose file content.
+	for _, evt := range env.pipeline.GetAllEvents() {
+		if fp := eventStringField(evt, "log.file.fingerprint"); fp != "" {
+			assert.Regexp(t, sha256Re, fp, "published fingerprint must be a SHA-256, never raw header hex")
+		}
+	}
+}
+
+// eventStringField returns the string value of key in evt, or "" when the key
+// is absent or not a string.
+func eventStringField(evt beat.Event, key string) string {
+	v, err := evt.Fields.GetValue(key)
+	if err != nil {
+		return ""
+	}
+	s, _ := v.(string)
+	return s
 }

@@ -25,16 +25,16 @@ import (
 	"syscall"
 	"time"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 
 	"github.com/elastic/beats/v7/heartbeat/config"
 	"github.com/elastic/beats/v7/heartbeat/hbregistry"
+	"github.com/elastic/beats/v7/heartbeat/hbscheduler"
 	"github.com/elastic/beats/v7/heartbeat/monitors"
 	"github.com/elastic/beats/v7/heartbeat/monitors/plugin"
 	"github.com/elastic/beats/v7/heartbeat/monitors/wrappers/monitorstate"
 	hbrunner "github.com/elastic/beats/v7/heartbeat/reload"
-	"github.com/elastic/beats/v7/heartbeat/scheduler"
 	_ "github.com/elastic/beats/v7/heartbeat/security"
 	"github.com/elastic/beats/v7/heartbeat/tracer"
 	"github.com/elastic/beats/v7/libbeat/autodiscover"
@@ -51,8 +51,14 @@ type Heartbeat struct {
 	done     chan struct{}
 	stopOnce sync.Once
 	// config is used for iterating over elements of the config.
-	config             *config.Config
-	scheduler          *scheduler.Scheduler
+	config *config.Config
+	// The scheduler is acquired by Run, as it may be shared with the other
+	// Heartbeat instances in this process that use the same scheduler group, see
+	// hbscheduler.Acquire. Acquiring it any earlier would pin it for Heartbeats
+	// that are created but never run.
+	schedulerGroup     string
+	schedulerParams    hbscheduler.Params
+	stateLoader        monitorstate.StateLoader
 	monitorReloader    *cfgfile.Reloader
 	monitorFactory     cfgfile.RunnerFactory
 	autodiscover       *autodiscover.Autodiscover
@@ -63,8 +69,24 @@ type Heartbeat struct {
 	logger                   *logp.Logger
 }
 
-// New creates a new heartbeat.
+// New creates a new heartbeat in the default scheduler group. That is what a
+// Heartbeat process wants, as it is the only Heartbeat instance in the process.
 func New(b *beat.Beat, rawConfig *conf.C) (beat.Beater, error) {
+	return newHeartbeat(b, rawConfig, "")
+}
+
+// NewWithSchedulerGroup creates Heartbeats that share one scheduler, and
+// therefore one set of concurrency limits, with every other Heartbeat in this
+// process created for the same schedulerGroup. It exists for hosts that run
+// several Heartbeat instances in a single process, such as the Heartbeat OTel
+// receiver. An empty schedulerGroup behaves like New.
+func NewWithSchedulerGroup(schedulerGroup string) beat.Creator {
+	return func(b *beat.Beat, rawConfig *conf.C) (beat.Beater, error) {
+		return newHeartbeat(b, rawConfig, schedulerGroup)
+	}
+}
+
+func newHeartbeat(b *beat.Beat, rawConfig *conf.C, schedulerGroup string) (beat.Beater, error) {
 	logger := b.Info.Logger
 
 	parsedConfig := config.DefaultConfig(logger)
@@ -90,7 +112,7 @@ func New(b *beat.Beat, rawConfig *conf.C) (beat.Beater, error) {
 
 	// Check if any of these can prevent using states client
 	stateLoader, replaceStateLoader := monitorstate.AtomicStateLoader(monitorstate.NilStateLoader, logger)
-	if b.Config.Output.Name() == "elasticsearch" && !b.Manager.Enabled() {
+	if b.Config.Output.Name() == "elasticsearch" && !management.UnderAgent() {
 		// Connect to ES and setup the State loader if the output is not managed by agent
 		// Note this, intentionally, blocks until connected or max attempts reached
 		esClient, err := makeESClient(context.TODO(), b.Config.Output.Config(), 3, 2*time.Second, logger, b.Info)
@@ -104,7 +126,7 @@ func New(b *beat.Beat, rawConfig *conf.C) (beat.Beater, error) {
 		} else {
 			replaceStateLoader(monitorstate.MakeESLoader(esClient, monitorstate.DefaultDataStreams, parsedConfig.RunFrom, logger))
 		}
-	} else if b.Manager.Enabled() {
+	} else if b.Manager.ConfigFromControlProtocol() {
 		stateLoader, replaceStateLoader = monitorstate.DeferredStateLoader(monitorstate.NilStateLoader, 15*time.Second, logger)
 	}
 
@@ -119,29 +141,21 @@ func New(b *beat.Beat, rawConfig *conf.C) (beat.Beater, error) {
 	}
 	jobConfig := parsedConfig.Jobs
 
-	sched := scheduler.Create(limit, hbregistry.SchedulerRegistry, location, jobConfig, parsedConfig.RunOnce, logger)
-
-	pipelineClientFactory := func(p beat.Pipeline) (beat.Client, error) {
-		return p.Connect()
-	}
-
 	bt := &Heartbeat{
-		done:               make(chan struct{}),
-		config:             parsedConfig,
-		scheduler:          sched,
+		done:           make(chan struct{}),
+		config:         parsedConfig,
+		schedulerGroup: schedulerGroup,
+		schedulerParams: hbscheduler.Params{
+			Limit:          limit,
+			Registry:       hbregistry.SchedulerRegistry,
+			Location:       location,
+			JobLimitByType: jobConfig,
+			RunOnce:        parsedConfig.RunOnce,
+		},
+		stateLoader:        stateLoader,
 		replaceStateLoader: replaceStateLoader,
-		// monitorFactory is the factory used for creating all monitor instances,
-		// wiring them up to everything needed to actually execute.
-		monitorFactory: monitors.NewFactory(monitors.FactoryParams{
-			BeatInfo:              b.Info,
-			AddTask:               sched.Add,
-			StateLoader:           stateLoader,
-			PluginsReg:            plugin.GlobalPluginsReg,
-			PipelineClientFactory: pipelineClientFactory,
-			BeatRunFrom:           parsedConfig.RunFrom,
-		}),
-		trace:  trace,
-		logger: logger,
+		trace:              trace,
+		logger:             logger,
 	}
 	runFromID := "<unknown location>"
 	if parsedConfig.RunFrom != nil {
@@ -170,11 +184,29 @@ func (bt *Heartbeat) Run(b *beat.Beat) error {
 	groups, _ := syscall.Getgroups()
 	bt.logger.Infof("Effective user/group ids: %d/%d, with groups: %v", syscall.Geteuid(), syscall.Getegid(), groups)
 
-	if bt.otelStatusFactoryWrapper != nil {
-		bt.monitorFactory = bt.otelStatusFactoryWrapper(bt.monitorFactory)
+	sched, releaseSched, err := hbscheduler.Acquire(bt.logger, bt.schedulerGroup, bt.schedulerParams)
+	if err != nil {
+		return err
 	}
+	defer releaseSched()
 
-	waitMonitors := monitors.NewSignalWait()
+	// monitorFactory is the factory used for creating all monitor instances,
+	// wiring them up to everything needed to actually execute.
+	bt.monitorFactory = monitors.NewFactory(monitors.FactoryParams{
+		BeatInfo:    b.Info,
+		AddTask:     sched.Add,
+		StateLoader: bt.stateLoader,
+		PluginsReg:  plugin.GlobalPluginsReg,
+		PipelineClientFactory: func(p beat.Pipeline) (beat.Client, error) {
+			return p.Connect()
+		},
+		BeatRunFrom: bt.config.RunFrom,
+	})
+
+	if bt.otelStatusFactoryWrapper != nil {
+		// In receiver mode one invalid monitor must not stop the others.
+		bt.monitorFactory = bt.otelStatusFactoryWrapper(invalidMonitorFactory{RunnerFactory: bt.monitorFactory, logger: bt.logger})
+	}
 
 	// It is important this appear before we check for run once mode
 	// In run once mode we depend on these monitors being loaded, but not other more
@@ -185,12 +217,9 @@ func (bt *Heartbeat) Run(b *beat.Beat) error {
 	}
 	defer stopStaticMonitors()
 
-	if bt.config.RunOnce {
-		waitMonitors.Add(monitors.WithLog(bt.scheduler.WaitForRunOnce, "Ending run_once run.", bt.logger))
-	}
-
-	if b.Manager.Enabled() {
-		bt.RunCentralMgmtMonitors(b)
+	if b.Manager.ConfigFromControlProtocol() {
+		stopCentralMgmt := bt.RunCentralMgmtMonitors(b)
+		defer stopCentralMgmt()
 	}
 
 	if bt.config.ConfigMonitors.Enabled() {
@@ -218,11 +247,16 @@ func (bt *Heartbeat) Run(b *beat.Beat) error {
 		defer bt.autodiscover.Stop()
 	}
 
-	defer bt.scheduler.Stop()
-
-	// Wait until run_once ends or bt is being shut down
-	waitMonitors.AddChan(bt.done)
-	waitMonitors.Wait()
+	// Wait until run_once ends or bt is being shut down. Outside of run_once
+	// only bt.done can end the wait, so don't spend goroutines on a signalWait.
+	if bt.config.RunOnce {
+		waitMonitors := monitors.NewSignalWait()
+		waitMonitors.Add(monitors.WithLog(sched.WaitForRunOnce, "Ending run_once run.", bt.logger))
+		waitMonitors.AddChan(bt.done)
+		waitMonitors.Wait()
+	} else {
+		<-bt.done
+	}
 
 	bt.logger.Info("Shutting down, waiting for output to complete")
 
@@ -246,6 +280,14 @@ func (bt *Heartbeat) Run(b *beat.Beat) error {
 // RunStaticMonitors runs the `heartbeat.monitors` portion of the yaml config if present.
 func (bt *Heartbeat) RunStaticMonitors(b *beat.Beat, pipeline beat.Pipeline) (stop func(), err error) {
 	runners := make([]cfgfile.Runner, 0, len(bt.config.Monitors))
+	enabledMonitors := make([]*conf.C, 0, len(bt.config.Monitors))
+	for _, cfg := range bt.config.Monitors {
+		if cfg.Enabled() {
+			enabledMonitors = append(enabledMonitors, cfg)
+		}
+	}
+	cfgfile.SetRunnerConfigs(bt.monitorFactory, bt, enabledMonitors)
+
 	for _, cfg := range bt.config.Monitors {
 		created, err := bt.monitorFactory.Create(pipeline, cfg)
 		if err != nil {
@@ -269,8 +311,9 @@ func (bt *Heartbeat) RunStaticMonitors(b *beat.Beat, pipeline beat.Pipeline) (st
 	return stop, nil
 }
 
-// RunCentralMgmtMonitors loads any central management configured configs.
-func (bt *Heartbeat) RunCentralMgmtMonitors(b *beat.Beat) {
+// RunCentralMgmtMonitors loads any central management configured configs and
+// returns a function that stops all managed monitors on shutdown.
+func (bt *Heartbeat) RunCentralMgmtMonitors(b *beat.Beat) func() {
 	// Register output reloader for managed outputs
 	b.OutputConfigReloader = reload.ReloadableFunc(func(r *reload.ConfigWithMeta) error {
 		// Do not return error here, it will prevent libbeat output from processing the same event
@@ -296,6 +339,7 @@ func (bt *Heartbeat) RunCentralMgmtMonitors(b *beat.Beat) {
 
 	inputs := hbrunner.NewHBRunnerList(management.DebugK, bt.monitorFactory, b.Publisher, b.Info.Logger)
 	b.Registry.MustRegisterInput(inputs)
+	return inputs.Stop
 }
 
 // RunReloadableMonitors runs the `heartbeat.config.monitors` portion of the yaml config if present.
@@ -327,6 +371,23 @@ func (bt *Heartbeat) Stop() {
 
 func (bt *Heartbeat) WithOtelFactoryWrapper(wrapper cfgfile.FactoryWrapper) {
 	bt.otelStatusFactoryWrapper = wrapper
+}
+
+// WithElasticsearchStateLoader atomically installs a monitor state loader that reads
+// prior monitor state from Elasticsearch using requester. Callers such as the OTel
+// Heartbeat receiver invoke this before Run so monitors use the injected client.
+func (bt *Heartbeat) WithElasticsearchStateLoader(requester monitorstate.ElasticsearchRequester) {
+	bt.replaceStateLoader(monitorstate.MakeESLoader(requester, monitorstate.DefaultDataStreams, bt.config.RunFrom, bt.logger))
+}
+
+// WithoutStateLoader atomically installs a state loader that reports no prior
+// monitor state. Hosts that take their monitors over the control protocol get a
+// deferred state loader, which blocks every state load until it is replaced, so
+// callers such as the OTel Heartbeat receiver invoke this before Run when no
+// Elasticsearch client is available. Monitors then start without prior state
+// instead of waiting out the deferred loader's timeout.
+func (bt *Heartbeat) WithoutStateLoader() {
+	bt.replaceStateLoader(monitorstate.NilStateLoader)
 }
 
 // makeESClient establishes an ES connection meant to load monitors' state

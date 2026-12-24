@@ -28,9 +28,9 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/internal/testutil"
 	"github.com/elastic/beats/v7/libbeat/management"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/sarama"
 )
 
@@ -78,6 +78,16 @@ func TestConfigInvalid(t *testing.T) {
 		},
 		// The default config does not set `topic` nor `topics`.
 		"No topics or topic provided": mapstr.M{},
+		"password without username": mapstr.M{
+			"password": "secret",
+			"topic":    "foo",
+		},
+		"OAUTHBEARER with username and password": mapstr.M{
+			"sasl":     mapstr.M{"mechanism": "OAUTHBEARER"},
+			"username": "user",
+			"password": "secret",
+			"topic":    "foo",
+		},
 	}
 
 	for name, test := range tests {
