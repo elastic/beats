@@ -1,6 +1,6 @@
 module github.com/elastic/beats/v7
 
-go 1.27.4
+go 1.27.5
 
 require (
 	cel.dev/cel-go v0.32.0
