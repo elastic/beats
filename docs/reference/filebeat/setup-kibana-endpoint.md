@@ -10,7 +10,7 @@ applies_to:
 # Configure the {{kib}} endpoint [setup-kibana-endpoint]
 
 
-{{kib}} dashboards are loaded into {{kib}} via the {{kib}} API. This requires a {{kib}} endpoint configuration. For details on authenticating to the {{kib}} API, see [Authentication](https://www.elastic.co/docs/api/doc/kibana/authentication).
+{{kib}} dashboards are loaded into {{kib}} via the {{kib}} API. This requires a {{kib}} endpoint configuration. For details on authenticating to the {{kib}} API, see [Authentication](https://www.elastic.co/docs/api/kibana/authentication).
 
 You configure the endpoint in the `setup.kibana` section of the `filebeat.yml` config file.
 
