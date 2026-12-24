@@ -1,0 +1,4 @@
+kind: enhancement
+summary: Allow the AWS CloudWatch Logs input to start from an explicit timestamp.
+component: filebeat
+issue: https://github.com/elastic/beats/issues/55351
