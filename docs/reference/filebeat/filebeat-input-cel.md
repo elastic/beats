@@ -1730,6 +1730,19 @@ stack: ga 8.18.0
 This specifies that CEL code evaluation coverage should be recorded and logged in debug logs. This is a developer-only option.
 
 
+### `action_requests` [cel-action-requests]
+
+```{applies_to}
+stack: preview 9.7.0
+```
+
+When {{filebeat}} runs under {{agent}}, setting this to `true` lets {{agent}} ask the input to make an HTTP request on demand, through Fleet `INPUT_ACTION` actions with input type `cel` and the action name `request`. The action parameters are `method`, `url`, `headers`, and `body`. Default: `false`.
+
+The request uses the HTTP client and `resource` settings of the input. It is sent once, without retries, and redirects are returned rather than followed. The URL must use the scheme and host of `resource.url`. The input drops any `Authorization`, `Proxy-Authorization`, and `Cookie` headers sent with the action, and adds the credentials from its own `auth` configuration.
+
+The action result has the response `status_code`, `headers` as a list of `name`/`value` pairs, `body` as a string of at most 256 KiB, and `truncated`. If the request couldn't be made, the result has an `error` instead.
+
+
 ## Metrics [_metrics_5]
 
 This input exposes metrics under the [HTTP monitoring endpoint](/reference/filebeat/http-endpoint.md). These metrics are exposed under the `/inputs` path. They can be used to observe the activity of the input.

@@ -84,6 +84,11 @@ type config struct {
 	// name and version are expected.
 	Package map[string]string `config:"package"`
 
+	// ActionRequests lets Elastic Agent send complete requests to
+	// resource.url with the "request" action. The input adds its auth to
+	// them; credentials sent with the action are dropped.
+	ActionRequests bool `config:"action_requests"`
+
 	// OTel configuration for which headers and request parameters should be
 	// redacted or unredacted in span attributes.
 	OTelTraceConfig *otel.TraceConfig `config:"otel.trace"`

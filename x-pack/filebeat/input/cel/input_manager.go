@@ -16,30 +16,43 @@ import (
 // and one cursor input manager. It will create one or the other
 // based on the config that is passed.
 type InputManager struct {
-	cursor *inputcursor.InputManager
+	cursor  *inputcursor.InputManager
+	actions *actionRegistry
 }
 
-var _ v2.InputManager = InputManager{}
+var (
+	_ v2.InputManager   = InputManager{}
+	_ v2.ActionProvider = InputManager{}
+)
 
 func NewInputManager(log *logp.Logger, store statestore.States) InputManager {
+	actions := newActionRegistry()
 	return InputManager{
 		cursor: &inputcursor.InputManager{
 			Logger:     log,
 			StateStore: store,
 			Type:       inputName,
-			Configure:  cursorConfigure,
+			Configure: func(cfg *conf.C, logger *logp.Logger) ([]inputcursor.Source, inputcursor.Input, error) {
+				return cursorConfigure(cfg, logger, actions)
+			},
 		},
+		actions: actions,
 	}
 }
 
-func cursorConfigure(cfg *conf.C, logger *logp.Logger) ([]inputcursor.Source, inputcursor.Input, error) {
+// ServeActions implements v2.ActionProvider.
+func (m InputManager) ServeActions(registrar v2.ActionRegistrar) (stop func()) {
+	return m.actions.start(registrar)
+}
+
+func cursorConfigure(cfg *conf.C, logger *logp.Logger, actions *actionRegistry) ([]inputcursor.Source, inputcursor.Input, error) {
 	src := &source{cfg: defaultConfig()}
 	if err := cfg.Unpack(&src.cfg); err != nil {
 		return nil, nil, err
 	}
 	src.cfg.DataStream = dataStreamName(cfg)
 	src.cfg.checkUnsupportedParams(logger)
-	return []inputcursor.Source{src}, input{}, nil
+	return []inputcursor.Source{src}, input{actions: actions}, nil
 }
 
 // checkUnsupportedParams checks if unsupported/deprecated/discouraged paramaters are set and logs a warning
