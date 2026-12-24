@@ -506,3 +506,31 @@ func genSelfSignedClientCert() (certPEM, keyPEM []byte, err error) {
 	keyPEM = pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
 	return certPEM, keyPEM, nil
 }
+
+func TestInitializeAWSConfigPreservesDefaultTransportTimeouts(t *testing.T) {
+	cfg := ConfigAWS{
+		AccessKeyID:     "AKIAEXAMPLE",
+		SecretAccessKey: "SECRETEXAMPLE",
+		DefaultRegion:   "us-east-1",
+		ProxyUrl:        "http://127.0.0.1:8080",
+		TLS: &tlscommon.Config{
+			VerificationMode: tlscommon.VerifyNone,
+		},
+	}
+
+	awsCfg, err := InitializeAWSConfig(cfg, logptest.NewTestingLogger(t, ""))
+	require.NoError(t, err)
+
+	httpClient, ok := awsCfg.HTTPClient.(*http.Client)
+	require.True(t, ok, "expected *http.Client")
+	transport, ok := httpClient.Transport.(*http.Transport)
+	require.True(t, ok, "expected *http.Transport")
+
+	assert.Greater(t, transport.TLSHandshakeTimeout, time.Duration(0), "TLSHandshakeTimeout should be preserved")
+	assert.Greater(t, transport.ExpectContinueTimeout, time.Duration(0), "ExpectContinueTimeout should be preserved")
+	assert.Greater(t, transport.IdleConnTimeout, time.Duration(0), "IdleConnTimeout should be preserved")
+	assert.NotNil(t, transport.DialContext, "DialContext should be preserved")
+	assert.NotNil(t, transport.Proxy, "custom Proxy should be applied")
+	require.NotNil(t, transport.TLSClientConfig, "custom TLSClientConfig should be applied")
+	assert.True(t, transport.TLSClientConfig.InsecureSkipVerify)
+}

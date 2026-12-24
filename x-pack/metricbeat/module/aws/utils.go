@@ -93,7 +93,9 @@ func GetListMetricsOutput(namespace string, regionName string, period time.Durat
 
 	// List metrics of a given namespace for each region
 	for paginator.HasMorePages() {
-		page, err := paginator.NextPage(context.TODO())
+		ctx, cancel := getContextWithTimeout(DefaultApiTimeout)
+		page, err := paginator.NextPage(ctx)
+		cancel()
 		if err != nil {
 			return metricWithAccountID, fmt.Errorf("error ListMetrics with Paginator, skipping region %s: %w", regionName, err)
 		}
@@ -181,7 +183,10 @@ func GetMetricDataResults(metricDataQueries []types.MetricDataQuery, svc cloudwa
 		var err error
 		var page *cloudwatch.GetMetricDataOutput
 		for paginator.HasMorePages() {
-			if page, err = paginator.NextPage(context.TODO()); err != nil {
+			ctx, cancel := getContextWithTimeout(DefaultApiTimeout)
+			page, err = paginator.NextPage(ctx)
+			cancel()
+			if err != nil {
 				return getMetricDataOutput.MetricDataResults, fmt.Errorf("error GetMetricData with Paginator: %w", err)
 			}
 			getMetricDataOutput.MetricDataResults = append(getMetricDataOutput.MetricDataResults, page.MetricDataResults...)

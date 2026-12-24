@@ -122,7 +122,7 @@ func (in *cloudwatchInput) Run(inputContext v2.Context, pipeline beat.Pipeline) 
 	if len(logGroupIDs) == 0 {
 		// We haven't extracted group identifiers directly from the input configurations,
 		// now fallback to provided LogGroupNamePrefix and use derived service client to derive logGroupIDs
-		logGroupIDs, err = getLogGroupNames(svc, in.config.LogGroupNamePrefix, in.config.IncludeLinkedAccountsForPrefixMode)
+		logGroupIDs, err = getLogGroupNames(ctx, svc, in.config.LogGroupNamePrefix, in.config.IncludeLinkedAccountsForPrefixMode, in.config.APITimeout)
 		if err != nil {
 			in.status.UpdateStatus(status.Failed, fmt.Sprintf("Configuration loading error: %s", err.Error()))
 			return fmt.Errorf("failed to get log group names from LogGroupNamePrefix: %w", err)
@@ -194,7 +194,7 @@ func fromConfig(cfg config, awsCfg awssdk.Config) (logGroupIDs []string, region 
 }
 
 // getLogGroupNames uses DescribeLogGroups API to retrieve LogGroupArn entries that matches the provided logGroupNamePrefix
-func getLogGroupNames(svc *cloudwatchlogs.Client, logGroupNamePrefix string, withLinkedAccount bool) ([]string, error) {
+func getLogGroupNames(ctx context.Context, svc *cloudwatchlogs.Client, logGroupNamePrefix string, withLinkedAccount bool, apiTimeout time.Duration) ([]string, error) {
 	// construct DescribeLogGroupsInput
 	describeLogGroupsInput := &cloudwatchlogs.DescribeLogGroupsInput{
 		LogGroupNamePrefix:    awssdk.String(logGroupNamePrefix),
@@ -204,8 +204,16 @@ func getLogGroupNames(svc *cloudwatchlogs.Client, logGroupNamePrefix string, wit
 	// make API request
 	var logGroupIDs []string
 	paginator := cloudwatchlogs.NewDescribeLogGroupsPaginator(svc, describeLogGroupsInput)
-	for paginator.HasMorePages() {
-		page, err := paginator.NextPage(context.TODO())
+	for paginator.HasMorePages() && ctx.Err() == nil {
+		pageCtx := ctx
+		var cancel context.CancelFunc
+		if apiTimeout > 0 {
+			pageCtx, cancel = context.WithTimeout(ctx, apiTimeout)
+		}
+		page, err := paginator.NextPage(pageCtx)
+		if cancel != nil {
+			cancel()
+		}
 		if err != nil {
 			return nil, fmt.Errorf("error DescribeLogGroups with Paginator: %w", err)
 		}
