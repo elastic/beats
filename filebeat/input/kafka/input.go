@@ -337,7 +337,10 @@ func (h *groupHandler) ack(message *sarama.ConsumerMessage) {
 
 func (h *groupHandler) ConsumeClaim(session sarama.ConsumerGroupSession, claim sarama.ConsumerGroupClaim) error {
 	reader := h.createReader(claim)
-	parser := h.parsers.Create(reader, h.log)
+	parser, err := h.parsers.Create(reader, h.log)
+	if err != nil {
+		return fmt.Errorf("failed to create parsers: %w", err)
+	}
 	for h.session.Context().Err() == nil {
 		message, err := parser.Next()
 		if errors.Is(err, io.EOF) {

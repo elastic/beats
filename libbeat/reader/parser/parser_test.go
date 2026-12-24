@@ -21,6 +21,7 @@ import (
 	"io"
 
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -323,7 +324,8 @@ func TestParsersConfigAndReading(t *testing.T) {
 				return
 			}
 
-			p := c.Create(testReader(test.lines), logger)
+			p, err := c.Create(testReader(test.lines), logger)
+			require.NoError(t, err, "creating parsers")
 
 			i := 0
 			msg, err := p.Next()
@@ -611,7 +613,8 @@ func TestJSONParsersWithFields(t *testing.T) {
 			require.NoError(t, err)
 			c, err := NewConfig(CommonConfig{MaxBytes: 1024, LineTerminator: readfile.AutoLineTerminator}, parsersConfig.Parsers)
 			require.NoError(t, err)
-			p := c.Create(msgReader(test.message), logger)
+			p, err := c.Create(msgReader(test.message), logger)
+			require.NoError(t, err, "creating parsers")
 
 			msg, _ := p.Next()
 			require.Equal(t, test.expectedMessage, msg)
@@ -725,7 +728,8 @@ func TestContainerParser(t *testing.T) {
 			require.NoError(t, err)
 			c, err := NewConfig(CommonConfig{MaxBytes: 1024, LineTerminator: readfile.AutoLineTerminator}, parsersConfig.Parsers)
 			require.NoError(t, err)
-			p := c.Create(testReader(test.lines), logger)
+			p, err := c.Create(testReader(test.lines), logger)
+			require.NoError(t, err, "creating parsers")
 
 			i := 0
 			msg, err := p.Next()
@@ -762,7 +766,8 @@ func TestParserIncludeMessages(t *testing.T) {
 	require.NoError(t, err)
 
 	logger := logptest.NewTestingLogger(t, "")
-	p := c.Parsers.Create(testReader(lines), logger)
+	p, err := c.Parsers.Create(testReader(lines), logger)
+	require.NoError(t, err, "creating parsers")
 
 	readMsgs := []string{}
 	msg, err := p.Next()
@@ -772,6 +777,128 @@ func TestParserIncludeMessages(t *testing.T) {
 	}
 
 	require.Equal(t, expectedMessages, readMsgs, "fii")
+}
+
+// TestCreateConcurrent builds and drains parser chains from one Config in
+// parallel. Run with -race to catch chains mutating the shared parser configs.
+func TestCreateConcurrent(t *testing.T) {
+	const auditdLine = `type=SYSCALL msg=audit(1485893834.891:18877199): arch=c000003e syscall=59 success=yes exit=0 a0=7f095d0a4b88 items=2 ppid=1234 pid=5678 auid=1000 uid=0 gid=0 comm="ls" exe="/bin/ls" key=(null)`
+	tests := map[string]struct {
+		parsers []map[string]any
+		lines   string
+		want    []string
+	}{
+		"ndjson, multiline pattern and include_message": {
+			parsers: []map[string]any{
+				{"ndjson": map[string]any{"message_key": "log"}},
+				{"multiline": map[string]any{"match": "after", "negate": true, "pattern": `^\[log\]`}},
+				{"include_message": map[string]any{"patterns": []string{`^\[log\] first`}}},
+			},
+			lines: `{"log":"[log] first\n"}
+{"log":" continued"}
+{"log":"[log] second\n"}
+{"log":" dropped with second"}
+`,
+			want: []string{"[log] first\n\n continued"},
+		},
+		"container and multiline count": {
+			parsers: []map[string]any{
+				{"container": map[string]any{"format": "docker"}},
+				{"multiline": map[string]any{"type": "count", "count_lines": 2}},
+			},
+			lines: `{"log":"a\n","stream":"stdout","time":"2016-03-02T22:58:51.338462311Z"}
+{"log":"b\n","stream":"stdout","time":"2016-03-02T22:58:51.338462311Z"}
+{"log":"c\n","stream":"stdout","time":"2016-03-02T22:58:51.338462311Z"}
+{"log":"d\n","stream":"stdout","time":"2016-03-02T22:58:51.338462311Z"}
+`,
+			want: []string{"a\n\nb\n", "c\n\nd\n"},
+		},
+		"syslog and multiline while_pattern": {
+			parsers: []map[string]any{
+				{"syslog": map[string]any{"format": "rfc3164", "timezone": "America/New_York"}},
+				{"multiline": map[string]any{"type": "while_pattern", "pattern": `^cont`}},
+			},
+			lines: `<13>Jan 12 12:32:15 host proc[1]: first
+<13>Jan 12 12:32:16 host proc[1]: cont 1
+<13>Jan 12 12:32:17 host proc[1]: cont 2
+<13>Jan 12 12:32:18 host proc[1]: last
+`,
+			want: []string{"first\n", "cont 1\n\ncont 2\n", "last\n"},
+		},
+		"auditd": {
+			parsers: []map[string]any{
+				{"auditd": map[string]any{"mode": "parse"}},
+			},
+			lines: auditdLine + "\n",
+			want:  []string{auditdLine + "\n"},
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			var c inputParsersConfig
+			cfg := config.MustNewConfigFrom(map[string]any{"parsers": tc.parsers})
+			require.NoError(t, cfg.Unpack(&c), "unpacking parsers config")
+			logger := logptest.NewTestingLogger(t, "")
+
+			var wg sync.WaitGroup
+			for range 8 {
+				wg.Go(func() {
+					p, err := c.Parsers.Create(testReader(tc.lines), logger)
+					if !assert.NoError(t, err, "creating parsers") {
+						return
+					}
+					defer func() { assert.NoError(t, p.Close(), "closing parsers") }()
+
+					var got []string
+					for {
+						msg, err := p.Next()
+						if err != nil {
+							assert.ErrorIs(t, err, io.EOF, "reading parser chain")
+							break
+						}
+						got = append(got, string(msg.Content))
+					}
+					assert.Equal(t, tc.want, got, "message contents read from the parser chain")
+				})
+			}
+			wg.Wait()
+		})
+	}
+}
+
+// TestConfigEmptyParsersDifferFromUnset checks that "parsers: []" is not
+// reflect.DeepEqual to a config without parsers, which inputs rely on.
+func TestConfigEmptyParsersDifferFromUnset(t *testing.T) {
+	var unset, empty Config
+	require.NoError(t, config.NewConfig().Unpack(&unset), "unpacking config without parsers")
+	require.NoError(t, config.MustNewConfigFrom(map[string]any{"parsers": []any{}}).Unpack(&empty), "unpacking config with empty parsers")
+	assert.NotEqual(t, unset, empty, "config with \"parsers: []\" must differ from one without parsers")
+}
+
+// TestSyslogTimezonePerConfig checks that a syslog parser keeps its configured
+// timezone after other configs are unpacked, and that none changes time.Local.
+func TestSyslogTimezonePerConfig(t *testing.T) {
+	localName := time.Local.String()
+	unpack := func(tz string) Config {
+		var c inputParsersConfig
+		cfg := config.MustNewConfigFrom(map[string]any{"parsers": []map[string]any{
+			{"syslog": map[string]any{"format": "rfc3164", "timezone": tz}},
+		}})
+		require.NoError(t, cfg.Unpack(&c), "unpacking syslog parser with timezone %q", tz)
+		return c.Parsers
+	}
+	newYork := unpack("America/New_York")
+	_ = unpack("Asia/Kathmandu")
+
+	in := msgReader(reader.Message{Content: []byte("<13>Jan 12 12:32:15 host proc[1]: hello")})
+	p, err := newYork.Create(in, logptest.NewTestingLogger(t, ""))
+	require.NoError(t, err, "creating parsers")
+	msg, err := p.Next()
+	require.NoError(t, err, "reading syslog message")
+
+	assert.Equal(t, "America/New_York", msg.Ts.Location().String(), "timezone of the parsed timestamp")
+	assert.Equal(t, localName, time.Local.String(), "unpacking syslog timezones changed time.Local")
 }
 
 type testParsersConfig struct {
@@ -832,7 +959,9 @@ func createFlushPipeline(t *testing.T, src reader.Reader, maxBytes int, parsers 
 	require.NoError(t, cfg.Unpack(&parsersConfig), "unpacking parsers config")
 	c, err := NewConfig(CommonConfig{MaxBytes: cfgtype.ByteSize(maxBytes), LineTerminator: readfile.AutoLineTerminator}, parsersConfig.Parsers)
 	require.NoError(t, err, "creating parsers config")
-	return readfile.NewLimitReader(c.Create(src, logp.NewNopLogger()), maxBytes)
+	p, err := c.Create(src, logp.NewNopLogger())
+	require.NoError(t, err, "creating parsers")
+	return readfile.NewLimitReader(p, maxBytes)
 }
 
 func logFlags(t *testing.T, msg reader.Message) []string {
