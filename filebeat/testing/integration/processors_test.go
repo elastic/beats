@@ -70,6 +70,7 @@ filebeat.inputs:
 
 output.console:
   enabled: true
+queue.mem.flush.timeout: 0s
 
 processors:
   - drop_fields:
@@ -170,8 +171,9 @@ func TestProcessorsDropEvent(t *testing.T) {
 	var droppedCount atomic.Int64
 	test.CountOutput(&droppedCount, "test1 message")
 
+	// EOF of test1.log means its event reached drop_event before Filebeat stops.
 	test.
-		ExpectEOF(logFile2).
+		ExpectEOF(logFile1, logFile2).
 		WithReportOptions(reportOptions).
 		ExpectStart().
 		Start(ctx).

@@ -66,6 +66,7 @@ filebeat.inputs:
     prospector.scanner.fingerprint.enabled: false	  
 output.console:
   enabled: true
+queue.mem.flush.timeout: 0s
 `
 
 		test := NewTest(t, TestOptions{
@@ -110,6 +111,7 @@ filebeat.inputs:
     prospector.scanner.fingerprint.enabled: false	  
 output.console:
   enabled: true
+queue.mem.flush.timeout: 0s
 `
 
 		test := NewTest(t, TestOptions{
@@ -146,6 +148,7 @@ filebeat.inputs:
 name: testShipperName
 output.console:
   enabled: true
+queue.mem.flush.timeout: 0s
 `
 
 		test := NewTest(t, TestOptions{
