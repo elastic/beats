@@ -36,6 +36,7 @@ func TestIsRecoverable(t *testing.T) {
 	}{
 		{"RPC_S_UNKNOWN_IF is recoverable", win.RPC_S_UNKNOWN_IF, false, true},
 		{"RPC_S_SERVER_UNAVAILABLE recoverable", win.RPC_S_SERVER_UNAVAILABLE, false, true},
+		{"RPC_S_SERVER_TOO_BUSY recoverable", win.RPC_S_SERVER_TOO_BUSY, false, true},
 		{"RPC_S_CALL_CANCELLED recoverable", win.RPC_S_CALL_CANCELLED, false, true},
 		{"ERROR_INVALID_HANDLE recoverable", win.ERROR_INVALID_HANDLE, false, true},
 		{"nil is not recoverable", nil, false, false},
