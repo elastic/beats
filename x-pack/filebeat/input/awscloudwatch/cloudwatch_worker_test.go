@@ -5,15 +5,25 @@
 package awscloudwatch
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	awssdk "github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
+	"github.com/elastic/beats/v7/libbeat/beat"
+	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 func TestAckTracker(t *testing.T) {
@@ -133,4 +143,202 @@ func TestFilterLogEventsInput(t *testing.T) {
 		assert.Equal(t, test.expected, result)
 	}
 
+}
+
+type noopStatusReporter struct{}
+
+func (noopStatusReporter) UpdateStatus(_ status.Status, _ string) {}
+
+type testAckPipeline struct {
+	mu     sync.Mutex
+	events []beat.Event
+}
+
+func (p *testAckPipeline) ConnectWith(cfg beat.ClientConfig) (beat.Client, error) {
+	return &testAckClient{pipeline: p, listener: cfg.EventListener}, nil
+}
+
+func (p *testAckPipeline) Connect() (beat.Client, error) {
+	return p.ConnectWith(beat.ClientConfig{})
+}
+
+func (*testAckPipeline) Disconnect(context.Context) error { return nil }
+
+func (p *testAckPipeline) Events() []beat.Event {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]beat.Event(nil), p.events...)
+}
+
+type testAckClient struct {
+	pipeline *testAckPipeline
+	listener beat.EventListener
+}
+
+func (c *testAckClient) Publish(e beat.Event) {
+	c.pipeline.mu.Lock()
+	c.pipeline.events = append(c.pipeline.events, e)
+	c.pipeline.mu.Unlock()
+	if c.listener != nil {
+		c.listener.AddEvent(e, true)
+		c.listener.ACKEvents(1)
+	}
+}
+
+func (c *testAckClient) PublishAll(es []beat.Event) {
+	for _, e := range es {
+		c.Publish(e)
+	}
+}
+
+func (*testAckClient) Close() error { return nil }
+
+func TestCWWorkerFailedWindowNotMarkedComplete(t *testing.T) {
+	t.Run("partial pages published before error are acked and state does not advance", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+			if calls.Add(1) == 1 {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{
+					"events": [
+						{"eventId": "1", "logStreamName": "stream-1", "ingestionTime": 1000, "message": "first", "timestamp": 1000},
+						{"eventId": "2", "logStreamName": "stream-1", "ingestionTime": 2000, "message": "second", "timestamp": 2000}
+					],
+					"nextToken": "page-2"
+				}`))
+				return
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"__type":"ServiceUnavailableException","message":"boom"}`))
+		}))
+		defer srv.Close()
+
+		svc := cloudwatchlogs.New(cloudwatchlogs.Options{
+			Region:       "us-east-1",
+			BaseEndpoint: awssdk.String(srv.URL),
+			Credentials:  credentials.NewStaticCredentialsProvider("ak", "sk", ""),
+			RetryMaxAttempts: 1,
+		})
+
+		logger := logp.NewLogger("test")
+		cfg := defaultConfig()
+		cfg.APISleep = 0
+		cfg.LogGroupARN = "arn:aws:logs:us-east-1:123456789012:log-group:test"
+
+		st, err := newStateHandler(logger, cfg, createTestInputStore(), "test-id")
+		require.NoError(t, err)
+		defer st.Close()
+
+		pipe := &testAckPipeline{}
+		worker, err := newCWWorker(cfg, "us-east-1", newInputMetrics(monitoring.NewRegistry()), noopStatusReporter{}, svc, pipe, logger)
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		workReq := make(chan struct{})
+		workRsp := make(chan workResponse, 1)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			worker.Start(ctx, workReq, workRsp, st)
+		}()
+
+		endTime := time.UnixMilli(5000)
+		st.WorkRegister(endTime.UnixMilli(), 1)
+		<-workReq
+		workRsp <- workResponse{
+			logGroupId: "test",
+			startTime:  time.UnixMilli(0),
+			endTime:    endTime,
+		}
+
+		// Wait until worker finishes the failed window and requests the next unit of work.
+		select {
+		case <-workReq:
+			cancel()
+			workRsp <- workResponse{}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for worker to finish failed window")
+		}
+		<-done
+
+		// Give backgroundRunner a chance to process any unexpected WorkComplete call.
+		time.Sleep(50 * time.Millisecond)
+
+		state, err := st.GetState()
+		require.NoError(t, err)
+		assert.Equal(t, int64(0), state.LastSyncEpoch, "failed window must not advance saved LastSyncEpoch")
+
+		// Both events from page 1 must have been published and acknowledged.
+		assert.Equal(t, 2, len(pipe.Events()))
+	})
+
+	t.Run("successful window marks work complete and advances state", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{
+				"events": [
+					{"eventId": "1", "logStreamName": "stream-1", "ingestionTime": 1000, "message": "ok", "timestamp": 1000}
+				]
+			}`))
+		}))
+		defer srv.Close()
+
+		svc := cloudwatchlogs.New(cloudwatchlogs.Options{
+			Region:           "us-east-1",
+			BaseEndpoint:     awssdk.String(srv.URL),
+			Credentials:      credentials.NewStaticCredentialsProvider("ak", "sk", ""),
+			RetryMaxAttempts: 1,
+		})
+
+		logger := logp.NewLogger("test")
+		cfg := defaultConfig()
+		cfg.APISleep = 0
+		cfg.LogGroupARN = "arn:aws:logs:us-east-1:123456789012:log-group:test"
+
+		st, err := newStateHandler(logger, cfg, createTestInputStore(), "test-id")
+		require.NoError(t, err)
+		defer st.Close()
+
+		pipe := &testAckPipeline{}
+		worker, err := newCWWorker(cfg, "us-east-1", newInputMetrics(monitoring.NewRegistry()), noopStatusReporter{}, svc, pipe, logger)
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		workReq := make(chan struct{})
+		workRsp := make(chan workResponse, 1)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			worker.Start(ctx, workReq, workRsp, st)
+		}()
+
+		endTime := time.UnixMilli(5000)
+		st.WorkRegister(endTime.UnixMilli(), 1)
+		<-workReq
+		workRsp <- workResponse{
+			logGroupId: "test",
+			startTime:  time.UnixMilli(0),
+			endTime:    endTime,
+		}
+
+		select {
+		case <-workReq:
+			cancel()
+			workRsp <- workResponse{}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for worker to finish successful window")
+		}
+		<-done
+
+		require.Eventually(t, func() bool {
+			state, err := st.GetState()
+			return err == nil && state.LastSyncEpoch == endTime.UnixMilli()
+		}, 2*time.Second, 10*time.Millisecond)
+	})
 }
