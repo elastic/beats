@@ -1,0 +1,4 @@
+kind: bug-fix
+summary: Do not mark failed `aws-cloudwatch` `FilterLogEvents` windows complete and preserve partial event counts for ACK tracking.
+component: filebeat
+issue: https://github.com/elastic/beats/issues/55312
