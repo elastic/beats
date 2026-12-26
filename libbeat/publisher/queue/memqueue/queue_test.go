@@ -445,3 +445,39 @@ func BenchmarkProducerThroughput(b *testing.B) {
 	cancel()
 	testQueue.Close(true)
 }
+
+// TestForceCloseDuringACKDoesNotStrandWorkers force-closes the queue right
+// after a batch is acknowledged, so the ackLoop may be mid-ACK when the
+// runLoop stops reading deleteChan. Both workers must still exit.
+func TestForceCloseDuringACKDoesNotStrandWorkers(t *testing.T) {
+	for i := range 500 {
+		q := NewQueue[int](logp.NewNopLogger(), nil, Settings{
+			Events: 64, MaxGetRequest: 64, FlushTimeout: time.Millisecond,
+		}, 0, nil)
+
+		p := q.Producer(queue.ProducerConfig{ACK: func(int) {}})
+		_, ok := p.Publish(1)
+		require.True(t, ok, "publish must succeed (iteration %d)", i)
+		batch, err := q.Get(1)
+		require.NoError(t, err, "Get must succeed (iteration %d)", i)
+
+		// Let the ackLoop learn about the batch, then ack and force-close
+		// back to back.
+		time.Sleep(time.Millisecond)
+		batch.Done()
+		// Cancelling the context directly stops the runLoop reading
+		// deleteChan without going through its (racy) close handshake.
+		q.ctxCancel()
+
+		done := make(chan struct{})
+		go func() {
+			q.wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("queue workers did not exit after force close (iteration %d)", i)
+		}
+	}
+}

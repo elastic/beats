@@ -1,0 +1,4 @@
+kind: bug-fix
+summary: Fix the memory queue ACK loop blocking forever when the queue is force-closed while acknowledgements are being processed.
+component: libbeat
+issue: https://github.com/elastic/beats/issues/54110
