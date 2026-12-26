@@ -167,6 +167,10 @@ runLoop:
 
 			if len(records) > 0 {
 				if err := publisher.Publish(records); err != nil {
+					// A stop during a publish is not a publisher failure.
+					if cancelCtx.Err() != nil && errors.Is(err, context.Canceled) {
+						break runLoop
+					}
 					reporter.UpdateStatus(status.Failed, fmt.Sprintf("Publisher error: %v", err))
 					return err
 				}
