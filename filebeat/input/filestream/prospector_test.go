@@ -1916,6 +1916,33 @@ func TestOnFSEvent_HarvesterStateTable(t *testing.T) {
 	}
 }
 
+// TestOnFSEvent_DeleteForgetsScannedFile checks that a delete of the file in an
+// open file's descriptor drops its stat and keeps the fingerprint.
+func TestOnFSEvent_DeleteForgetsScannedFile(t *testing.T) {
+	log := logptest.NewTestingLogger(t, "")
+	path := "/var/log/app.log"
+	desc := completeDesc("the-sum")
+	desc.Filename = path
+	desc.Info = file.ExtendFileInfo(&testFileInfo{name: "app.log", size: 10})
+
+	identifier, err := newFingerprintIdentifier(nil, log)
+	require.NoError(t, err, "newFingerprintIdentifier")
+	tbl := newFileStateTable()
+	p := &fileProspector{
+		logger:         log,
+		identifier:     identifier,
+		harvesterState: tbl,
+	}
+	event := loginp.FSEvent{Op: loginp.OpDelete, OldPath: path, Descriptor: desc}
+	src := p.identifier.GetSource(event)
+	h := publishHandle(tbl, src.Name(), desc)
+
+	p.onFSEvent(log, input.Context{}, event, src, newMockMetadataUpdater(), newTestHarvesterGroup(), time.Time{})
+
+	assert.Nil(t, h.desc.Info, "a delete must drop the deleted file's stat")
+	assert.Equal(t, "the-sum", h.FingerprintSum(), "a delete must keep the fingerprint")
+}
+
 func TestBuildShortFingerprintSet(t *testing.T) {
 	growingKey := "filestream::input::fingerprint::" + loginp.HashRawFingerprint("aabb")
 	growingMapKey := "filestream::input::fingerprint::" + loginp.HashRawFingerprint("ccdd")

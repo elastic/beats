@@ -86,22 +86,19 @@ func (t *fileStateTable) UpdateDescriptor(name string, desc loginp.FileDescripto
 	}
 }
 
-// LookupOSState returns the open file identity for name.
-// A missing entry or zero StateOS returns ok=false. For example, Windows can
-// fail to read the identity of a locked file or a file pending deletion.
-func (t *fileStateTable) LookupOSState(name string) (file.StateOS, bool) {
+// ForgetDeletedFile drops the stat from name's descriptor if it describes path,
+// which the scanner reported deleted. The fingerprint stays for FingerprintSum.
+func (t *fileStateTable) ForgetDeletedFile(name, path string) {
 	if t == nil {
-		return file.StateOS{}, false
+		return
 	}
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	h, ok := t.entries[name]
-	if !ok || h.os == (file.StateOS{}) {
-		return file.StateOS{}, false
+	if h, ok := t.entries[name]; ok && h.desc.Filename == path {
+		h.desc.Info = nil
 	}
-	return h.os, true
 }
 
 // PinOSState records the open file identity from fstat.
@@ -132,6 +129,28 @@ func (h *openFileState) Publish(name string, desc loginp.FileDescriptor) {
 	}
 	h.name = name
 	t.entries[name] = h
+}
+
+// OtherFileWithMoreData returns the path in the latest scanner descriptor if it is
+// a different file from the open one and larger than offset, or "".
+func (h *openFileState) OtherFileWithMoreData(offset int64) string {
+	if h == nil {
+		return ""
+	}
+
+	h.table.mu.Lock()
+	defer h.table.mu.Unlock()
+
+	// GZIP sizes are compressed, so they cannot be compared to offset.
+	if h.desc.Info == nil || h.desc.GZIP || h.desc.Info.Size() <= offset {
+		return ""
+	}
+	// A zero StateOS means fstat or the scanner could not read the identity.
+	scanned := h.desc.Info.GetOSState()
+	if h.os == (file.StateOS{}) || scanned == (file.StateOS{}) || h.os.IsSame(scanned) {
+		return ""
+	}
+	return h.desc.Filename
 }
 
 // FingerprintSum returns the completed SHA-256 fingerprint or "".

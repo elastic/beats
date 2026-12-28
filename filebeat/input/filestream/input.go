@@ -76,6 +76,10 @@ type filestream struct {
 	includeFileFingerprint    bool
 	hasLineFilter             bool
 
+	// followReplacements needs the fingerprint identity, the only one tied to the
+	// content; close.on_state_change.removed closes a removed file before it applies.
+	followReplacements bool
+
 	// sliceBudget, when > 0, bounds how long a single ReadSlice call keeps
 	// reading a file that never runs dry, so Poll still runs on schedule for a
 	// continuously-busy file.
@@ -190,6 +194,7 @@ func configure(
 		includeFileFingerprint:    c.IncludeFileFingerprint && c.FileWatcher.Scanner.Fingerprint.Enabled,
 		hasLineFilter:             len(c.Reader.IncludeLines) > 0 || len(c.Reader.ExcludeLines) > 0,
 		deleterConfig:             c.Delete,
+		followReplacements:        c.FileWatcher.Scanner.Fingerprint.Enabled && !c.Close.OnStateChange.Removed,
 		harvesterState:            harvesterState,
 		waitGracePeriodFn:         waitGracePeriod,
 		tickFn:                    time.Tick,
