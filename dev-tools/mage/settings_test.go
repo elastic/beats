@@ -48,7 +48,9 @@ func TestFuncMapTitleConcurrent(t *testing.T) {
 		for in, want := range inputs {
 			wg.Go(func() {
 				for range 200 {
-					assert.Equal(t, want, title(in))
+					if !assert.Equalf(t, want, title(in), "title(%q)", in) {
+						return
+					}
 				}
 			})
 		}
