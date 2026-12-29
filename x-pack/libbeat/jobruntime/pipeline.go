@@ -21,13 +21,13 @@ import (
 // Publish mode DropIfFull is not supported: the pipeline reports an event it
 // drops for a full queue as published, and never acknowledges it.
 //
-// Every client gets an EventListener. A host client that can cancel a
-// publish anyway, as a Beat receiver pipeline's can (and so the
-// OTelPipeline's), is published to through PublishContext with a context
-// that ends when the job closes its clients, so a cancelled job releases an
-// input blocked publishing. On a host pipeline that cancels a
-// PublishContext only for clients without a listener, as a Beat's own
-// pipeline (memqueue) does, a job's publishes are never cancelled.
+// Every client gets an EventListener. A host client that implements
+// beat.ContextPublisher, as a libbeat pipeline's clients do with a listener
+// or without (and so the OTelPipeline's), is published to through
+// PublishContext with a context that ends when the job closes its clients,
+// so a cancelled job releases an input blocked publishing. A host client
+// that does not implement it is published to with Publish, and a job's
+// publishes to it are never cancelled.
 type jobPipeline struct {
 	host beat.PipelineConnector
 	log  *logp.Logger

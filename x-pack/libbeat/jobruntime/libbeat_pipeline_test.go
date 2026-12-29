@@ -146,7 +146,7 @@ func TestRunWithLibbeatPipeline(t *testing.T) {
 		assert.Equal(t, 25, cursor, "the last event's cursor is written before the job returns")
 	})
 
-	t.Run("an input blocked on a full queue does not hold the job past its shutdown timeout", func(t *testing.T) {
+	t.Run("an input blocked on a full queue is released when the job ends", func(t *testing.T) {
 		out := &heldOutput{held: true}
 		p := newLibbeatPipeline(t, out, 32)
 
@@ -173,22 +173,25 @@ func TestRunWithLibbeatPipeline(t *testing.T) {
 			return input(ctx, env)
 		})
 
-		// On a Beat's own pipeline (memqueue) a client with an EventListener
-		// cannot release a Publish blocked on a full queue, so the input is
-		// abandoned still blocked.
+		// The input is blocked publishing when its budget is spent, so it
+		// reaches no safe point: the job cancels it at the end of its
+		// shutdown timeout.
 		require.ErrorContains(t, rep.Err, "the input did not stop")
 		assert.Equal(t, TimedOut, rep.Result)
 		assert.Less(t, time.Since(start), budget+shutdownTimeout+time.Second)
 
-		// Once the output takes events again, the publish returns, closes
-		// its client, and the cancelled input returns.
-		out.release()
+		// Closing the job's clients releases the publish, though its client
+		// has an EventListener, so the input returns while the output still
+		// holds every event.
 		select {
 		case <-returned:
-		case <-time.After(10 * time.Second):
-			t.Fatal("the abandoned input did not return once its publish could")
+		case <-time.After(5 * time.Second):
+			t.Fatal("the cancelled input is still blocked publishing")
 		}
-		// The events the job left in the queue are delivered after all.
+
+		// The events the job left in the queue are delivered once the output
+		// takes events again.
+		out.release()
 		unacked := int(rep.Published - rep.Acked)
 		assert.Eventually(t, func() bool {
 			late := 0

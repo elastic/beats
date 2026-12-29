@@ -62,8 +62,8 @@ type OTelSettings struct {
 // rather than dropped after a failed attempt.
 //
 // The job's queue joins the process-wide pool of the Beat receivers'
-// queues, and a client with an EventListener can cancel a publish waiting
-// for room in it, so a job that ends releases an input blocked publishing.
+// queues, and a client can cancel a publish waiting for room in it, so a job
+// that ends releases an input blocked publishing.
 type OTelPipeline struct {
 	*pipeline.Pipeline
 	support processing.Supporter

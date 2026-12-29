@@ -297,9 +297,8 @@ func TestOTelPipeline(t *testing.T) {
 				// so it reaches no safe point: the job cancels it at the end
 				// of its shutdown timeout.
 				require.ErrorContains(t, rep.Err, "the input did not stop", "the job fails")
-				// Unlike on a Beat's own pipeline (memqueue), cancelling the
-				// job releases the input's publish, so the input returns
-				// without waiting for the consumer.
+				// Cancelling the job releases the input's publish, so the
+				// input returns without waiting for the consumer.
 				select {
 				case <-returned:
 				case <-time.After(5 * time.Second):
