@@ -555,8 +555,7 @@ func TestNewForReceiverConnects(t *testing.T) {
 // TestReceiverClientPublishContextCancel checks that a Beat receiver client can
 // cancel a publish blocked on a full queue, with an event listener or without.
 // The receiver pipeline wraps its producers in trackedProducer, which must
-// forward PublishContext, and PublishContextAccepted for a client with a
-// listener. The listener must never count the cancelled event.
+// forward PublishContext. The listener must never count the cancelled event.
 func TestReceiverClientPublishContextCancel(t *testing.T) {
 	const events = 32 // the smallest queue.mem.events allowed
 	for _, withListener := range []bool{false, true} {
@@ -639,8 +638,7 @@ func TestClientPublishContextReceiverClosed(t *testing.T) {
 				Producer:   q.Producer(queue.ProducerConfig{}),
 				controller: &otelOutputController{},
 			}
-			c := newContextTestClient(p, listener, nil)
-			require.NotNil(t, c.ctxProducer, "a receiver's client must publish through trackedProducer.PublishContext")
+			c := newContextTestClient(fixedProducer(p), listener, nil)
 			if tc.closeClient {
 				require.NoError(t, c.Close(), "Close must succeed")
 			}

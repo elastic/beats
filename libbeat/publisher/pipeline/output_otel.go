@@ -81,34 +81,11 @@ type otelOutputController struct {
 // closes the underlying producer once.
 //
 // Publish, PublishContext and TryPublish are promoted from the embedded
-// producer unchanged. PublishContextAccepted is forwarded when the embedded
-// producer has it.
+// producer unchanged.
 type trackedProducer struct {
 	queue.Producer[publisher.Event]
 	controller *otelOutputController
 	closed     atomic.Bool
-}
-
-// withAccepting returns p as a queue.AcceptingProducer when the embedded
-// producer is one (a slabqueue producer), else p. A method on trackedProducer
-// itself would make every trackedProducer look like one.
-func (p *trackedProducer) withAccepting() queue.Producer[publisher.Event] {
-	ap, ok := p.Producer.(queue.AcceptingProducer[publisher.Event])
-	if !ok {
-		return p
-	}
-	return acceptingTrackedProducer{trackedProducer: p, accepting: ap}
-}
-
-// acceptingTrackedProducer is a trackedProducer over a producer that is a
-// queue.AcceptingProducer.
-type acceptingTrackedProducer struct {
-	*trackedProducer
-	accepting queue.AcceptingProducer[publisher.Event]
-}
-
-func (p acceptingTrackedProducer) PublishContextAccepted(ctx context.Context, e publisher.Event, accepted func(publisher.Event)) (queue.EntryID, error) {
-	return p.accepting.PublishContextAccepted(ctx, e, accepted)
 }
 
 func (p *trackedProducer) Close() {
@@ -337,11 +314,11 @@ func (c *otelOutputController) queueProducer(config queue.ProducerConfig) queue.
 		// The pipeline is already shutting down.
 		c.producersMu.Unlock()
 		p.Close()
-		return p.withAccepting()
+		return p
 	}
 	c.producers[p] = struct{}{}
 	c.producersMu.Unlock()
-	return p.withAccepting()
+	return p
 }
 
 // untrackProducer removes a producer from the tracking set once it has been

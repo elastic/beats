@@ -41,22 +41,31 @@ import (
 	"github.com/elastic/beats/v7/pkg/paths"
 )
 
-// newContextTestClient returns an open client publishing to p, wired like
-// Pipeline.ConnectWith with el as ClientConfig.EventListener (nil for none).
-func newContextTestClient(p queue.Producer[publisher.Event], l beat.ClientListener, el beat.EventListener) *client {
+// newContextTestClient returns an open client wired like Pipeline.ConnectWith,
+// with el as ClientConfig.EventListener (nil for none). newProducer makes its
+// producer from the client's queue.ProducerConfig, whose ACK callback passes
+// ACKs to el through the client's ackGate.
+func newContextTestClient(newProducer func(queue.ProducerConfig) queue.Producer[publisher.Event], l beat.ClientListener, el beat.EventListener) *client {
+	if el == nil {
+		el = acker.Nil()
+	}
 	c := &client{
 		logger:         logp.NewNopLogger(),
-		producer:       p,
 		observer:       nilObserver,
 		eventListener:  el,
 		clientListener: l,
 	}
-	if el == nil {
-		c.eventListener = acker.Nil()
-	}
-	c.setCancellation(el)
+	c.acks.listener = el
+	c.producer = newProducer(queue.ProducerConfig{ACK: c.onQueueACK})
+	c.closeCtx, c.closeCancel = context.WithCancel(context.Background())
 	c.isOpen.Store(true)
 	return c
+}
+
+// fixedProducer returns a newContextTestClient producer maker that ignores the
+// client's ACK callback and returns p.
+func fixedProducer(p queue.Producer[publisher.Event]) func(queue.ProducerConfig) queue.Producer[publisher.Event] {
+	return func(queue.ProducerConfig) queue.Producer[publisher.Event] { return p }
 }
 
 // TestClientPublishContextCancelReleasesClose checks that cancelling a
@@ -68,7 +77,7 @@ func TestClientPublishContextCancelReleasesClose(t *testing.T) {
 		q := pool.Connect()
 		defer q.Close(true)
 		listener := &mockClientListener{}
-		c := newContextTestClient(q.Producer(queue.ProducerConfig{}), listener, nil)
+		c := newContextTestClient(q.Producer, listener, nil)
 
 		cp, ok := beat.Client(c).(beat.ContextPublisher)
 		require.True(t, ok, "the pipeline client must implement beat.ContextPublisher")
@@ -114,7 +123,7 @@ func TestClientPublishContextNewContext(t *testing.T) {
 		pool := slabqueue.NewPool[publisher.Event](slabqueue.Settings{Events: 1}, nil)
 		q := pool.Connect()
 		defer q.Close(true)
-		c := newContextTestClient(q.Producer(queue.ProducerConfig{}), &mockClientListener{}, nil)
+		c := newContextTestClient(q.Producer, &mockClientListener{}, nil)
 		require.NoError(t, c.PublishContext(t.Context(), beat.Event{}), "the first publish must fill the queue")
 
 		ctx, cancel := context.WithCancel(t.Context())
@@ -136,8 +145,7 @@ func TestClientPublishContextNewContext(t *testing.T) {
 
 // TestClientPublishContextRefused checks the error PublishContext reports, and
 // that it counts the event as dropped, when the client is closed and when the
-// producer refuses the event, with and without an event listener (which makes
-// the publish not cancellable).
+// producer refuses the event, with and without an event listener.
 func TestClientPublishContextRefused(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -156,10 +164,9 @@ func TestClientPublishContextRefused(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			listener := &mockClientListener{}
-			c := newContextTestClient(&testProducer{
+			c := newContextTestClient(fixedProducer(&testProducer{
 				publish: func(bool, publisher.Event) (queue.EntryID, bool) { return 0, false },
-			}, listener, tc.el)
-			require.Equal(t, tc.el == nil, c.ctxProducer != nil, "the publish must be cancellable only without an event listener")
+			}), listener, tc.el)
 			c.canDrop = tc.canDrop
 			if tc.close {
 				require.NoError(t, c.Close(), "Close must succeed")
@@ -201,8 +208,7 @@ func TestClientPublishContextClosedQueues(t *testing.T) {
 				q := qc.new()
 				defer q.Close(true)
 				listener := &mockClientListener{}
-				c := newContextTestClient(q.Producer(queue.ProducerConfig{}), listener, nil)
-				require.NotNil(t, c.ctxProducer, "the client must publish through the queue's PublishContext")
+				c := newContextTestClient(q.Producer, listener, nil)
 				if closeClient {
 					require.NoError(t, c.Close(), "Close must succeed")
 				} else {
@@ -242,7 +248,7 @@ func TestClientCloseReleasesPublishContext(t *testing.T) {
 			entered := make(chan struct{}, 2)
 			p := &signallingProducer{Producer: q.Producer(queue.ProducerConfig{}), entered: entered}
 			listener := &mockClientListener{}
-			c := newContextTestClient(p, listener, nil)
+			c := newContextTestClient(fixedProducer(p), listener, nil)
 			require.NoError(t, c.PublishContext(tc.ctx, beat.Event{}), "the first publish must fill the queue")
 			<-entered
 
@@ -327,9 +333,8 @@ func TestClientPublishContextDiskQueue(t *testing.T) {
 					}
 				}
 				listener := &mockClientListener{}
-				c := newContextTestClient(p, listener, nil)
+				c := newContextTestClient(fixedProducer(p), listener, nil)
 				defer c.Close()
-				require.NotNil(t, c.ctxProducer, "the client must publish through the disk queue's PublishContext")
 
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
@@ -380,7 +385,7 @@ func TestClientPublishContextFiltered(t *testing.T) {
 	q := pool.Connect()
 	defer q.Close(true)
 	listener := &mockClientListener{}
-	c := newContextTestClient(q.Producer(queue.ProducerConfig{}), listener, nil)
+	c := newContextTestClient(q.Producer, listener, nil)
 	c.processors = &testProcessor{
 		processorFn: func(*beat.Event) (*beat.Event, error) { return nil, nil },
 	}
@@ -396,12 +401,12 @@ func TestClientPublishContextFiltered(t *testing.T) {
 func TestClientPublishContextCancelledByProcessors(t *testing.T) {
 	queued := 0
 	listener := &mockClientListener{}
-	c := newContextTestClient(&testProducer{
+	c := newContextTestClient(fixedProducer(&testProducer{
 		publish: func(bool, publisher.Event) (queue.EntryID, bool) {
 			queued++
 			return 0, true
 		},
-	}, listener, nil)
+	}), listener, nil)
 	ctx, cancel := context.WithCancel(t.Context())
 	c.processors = &testProcessor{
 		processorFn: func(e *beat.Event) (*beat.Event, error) {
@@ -416,141 +421,151 @@ func TestClientPublishContextCancelledByProcessors(t *testing.T) {
 	assert.Equal(t, 0, listener.eventsPublished, "no event must be published")
 }
 
+// contextTestQueues are the queues the event listener tests run on: a
+// receiver's slabqueue and a Beat's memqueue, each holding one event.
+var contextTestQueues = []struct {
+	name string
+	new  func() queue.Queue[publisher.Event]
+}{
+	{name: "slabqueue", new: func() queue.Queue[publisher.Event] {
+		return slabqueue.NewPool[publisher.Event](slabqueue.Settings{Events: 1}, nil).Connect()
+	}},
+	{name: "memqueue", new: func() queue.Queue[publisher.Event] {
+		return memqueue.NewQueue[publisher.Event](logp.NewNopLogger(), nil, memqueue.Settings{
+			Events: 1, MaxGetRequest: 1,
+		}, 0, nil)
+	}},
+}
+
+// closeQueue force-closes q and waits for it to finish, so a synctest bubble
+// holds none of its goroutines when the test ends.
+func closeQueue(t *testing.T, q queue.Queue[publisher.Event]) {
+	t.Helper()
+	assert.NoError(t, q.Close(true), "closing the queue must succeed")
+	<-q.Done()
+}
+
 // TestClientPublishContextWithEventListener checks that a client with an event
-// listener, over a queue that says when it takes an event (slabqueue), cancels
-// a publish waiting for room, and that the listener never sees the cancelled
-// event: an input's cursor is not advanced past it, and nothing is left
-// waiting for its ACK.
+// listener cancels a publish waiting for room, and that the listener never
+// sees the cancelled event: an input's cursor is not advanced past it, and
+// nothing is left waiting for its ACK.
 func TestClientPublishContextWithEventListener(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		pool := slabqueue.NewPool[publisher.Event](slabqueue.Settings{Events: 1}, nil)
-		q := pool.Connect()
-		defer q.Close(true)
-		var reported []any
-		el := acker.EventPrivateReporter(func(_ int, data []any) { reported = append(reported, data...) })
-		listener := &mockClientListener{}
-		c := newContextTestClient(q.Producer(queue.ProducerConfig{ACK: el.ACKEvents}), listener, el)
-		require.NoError(t, c.PublishContext(t.Context(), beat.Event{Private: "a"}), "the first publish must fill the queue")
+	for _, qc := range contextTestQueues {
+		t.Run(qc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				q := qc.new()
+				defer closeQueue(t, q)
+				var reported []any
+				el := acker.EventPrivateReporter(func(_ int, data []any) { reported = append(reported, data...) })
+				listener := &mockClientListener{}
+				c := newContextTestClient(q.Producer, listener, el)
+				require.NoError(t, c.PublishContext(t.Context(), beat.Event{Private: "a"}), "the first publish must fill the queue")
 
-		ctx, cancel := context.WithCancel(t.Context())
-		errc := make(chan error, 1)
-		go func() { errc <- c.PublishContext(ctx, beat.Event{Private: "b"}) }()
-		synctest.Wait()
-		cancel()
-		assert.ErrorIs(t, <-errc, context.Canceled, "a publish waiting for room must be cancelled")
+				ctx, cancel := context.WithCancel(t.Context())
+				errc := make(chan error, 1)
+				go func() { errc <- c.PublishContext(ctx, beat.Event{Private: "b"}) }()
+				synctest.Wait()
+				select {
+				case err := <-errc:
+					t.Fatalf("PublishContext returned %v on a full queue; want it to wait", err)
+				default:
+				}
+				cancel()
+				assert.ErrorIs(t, <-errc, context.Canceled, "a publish waiting for room must be cancelled")
 
-		ackBatch(t, q)
-		require.NoError(t, c.PublishContext(t.Context(), beat.Event{Private: "c"}), "a publish must succeed once the queue has room")
-		ackBatch(t, q)
-		assert.Equal(t, []any{"a", "c"}, reported, "the listener must report the ACKed events, and never the cancelled one")
-		assert.Equal(t, 2, listener.eventsPublished, "two events must be published")
-		assert.Equal(t, 1, listener.eventsDroppedOnPublish, "the cancelled event must be reported as dropped")
-	})
+				ackBatch(t, q)
+				require.NoError(t, c.PublishContext(t.Context(), beat.Event{Private: "c"}), "a publish must succeed once the queue has room")
+				ackBatch(t, q)
+				assert.Equal(t, []any{"a", "c"}, reported, "the listener must report the ACKed events, and never the cancelled one")
+				assert.Equal(t, 2, listener.eventsPublished, "two events must be published")
+				assert.Equal(t, 1, listener.eventsDroppedOnPublish, "the cancelled event must be reported as dropped")
+			})
+		})
+	}
 }
 
-// hidingProducer hides the queue.AcceptingProducer of the producer it wraps,
-// as a queue that cannot say when it takes an event (memqueue) would.
-type hidingProducer struct {
-	queue.Producer[publisher.Event]
-}
-
-// TestClientPublishContextWithEventListenerCannotCancel checks that a client
-// with an event listener, over a queue that cannot say when it takes an event,
-// does not cancel a publish, which would leave the listener counting an event
-// that is never ACKed, and publishes like Publish instead.
-func TestClientPublishContextWithEventListenerCannotCancel(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		pool := slabqueue.NewPool[publisher.Event](slabqueue.Settings{Events: 1}, nil)
-		q := pool.Connect()
-		defer q.Close(true)
-		var acked atomic.Int64
-		el := acker.Counting(func(n int) { acked.Add(int64(n)) })
-		listener := &mockClientListener{}
-		c := newContextTestClient(hidingProducer{q.Producer(queue.ProducerConfig{ACK: el.ACKEvents})}, listener, el)
-		require.NoError(t, c.PublishContext(t.Context(), beat.Event{}), "the first publish must fill the queue")
-
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		errc := make(chan error, 1)
-		go func() { errc <- c.PublishContext(ctx, beat.Event{}) }()
-		synctest.Wait()
-		select {
-		case err := <-errc:
-			t.Fatalf("PublishContext with an event listener returned %v on a full queue; want it to block like Publish", err)
-		default:
-		}
-
-		ackBatch(t, q)
-		assert.NoError(t, <-errc, "PublishContext must publish once the queue has room")
-		ackBatch(t, q)
-		synctest.Wait()
-		assert.Equal(t, int64(2), acked.Load(), "both events must be ACKed, with none left pending")
-		assert.Equal(t, 2, listener.eventsPublished, "both events must be published")
-		assert.Equal(t, 0, listener.eventsDroppedOnPublish, "no event must be dropped")
-	})
-}
-
-// instantACKProducer is a queue.AcceptingProducer that ACKs each event as
-// soon as it takes it, before PublishContextAccepted returns: the earliest a
-// real queue could.
+// instantACKProducer ACKs each event it takes before PublishContext returns:
+// the earliest a real queue could, if a consumer read and ACKed the event at
+// once.
 type instantACKProducer struct {
 	nopProducer
 	ack func(int)
 }
 
-func (p instantACKProducer) PublishContextAccepted(_ context.Context, e publisher.Event, accepted func(publisher.Event)) (queue.EntryID, error) {
-	if accepted != nil {
-		accepted(e)
-	}
+func (p instantACKProducer) PublishContext(context.Context, publisher.Event) (queue.EntryID, error) {
 	p.ack(1)
 	return 0, nil
 }
 
-// TestClientPublishContextReportsBeforeACK checks that the client tells its
-// listener of an event no later than the queue takes it, so an ACK can never
-// overtake it. acker.TrackingCounter panics when ACKed for an event it was not
-// told of.
-func TestClientPublishContextReportsBeforeACK(t *testing.T) {
+// TestClientPublishContextACKBeforeReport checks that an ACK the queue sends
+// before PublishContext has told the listener of the event is held back until
+// it has. acker.TrackingCounter panics when ACKed for an event it was not told
+// of, so this fails if the ACK reaches the listener first.
+func TestClientPublishContextACKBeforeReport(t *testing.T) {
 	var acked int
 	el := acker.TrackingCounter(func(n, _ int) { acked += n })
-	c := newContextTestClient(instantACKProducer{ack: el.ACKEvents}, &mockClientListener{}, el)
-	require.NotNil(t, c.acceptingProducer, "the client must use the producer's accepted callback")
+	c := newContextTestClient(func(cfg queue.ProducerConfig) queue.Producer[publisher.Event] {
+		return instantACKProducer{ack: cfg.ACK}
+	}, &mockClientListener{}, el)
 	for range 3 {
 		require.NoError(t, c.PublishContext(t.Context(), beat.Event{}), "the publish must succeed")
 	}
 	assert.Equal(t, 3, acked, "every event must be ACKed")
 }
 
+// TestClientPublishAndPublishContextWithEventListener checks that a client
+// with a listener may mix Publish, which tells the listener of an event before
+// queueing it, and PublishContext, which tells it after: every event is ACKed
+// once, in order.
+func TestClientPublishAndPublishContextWithEventListener(t *testing.T) {
+	var reported []any
+	el := acker.EventPrivateReporter(func(_ int, data []any) { reported = append(reported, data...) })
+	c := newContextTestClient(func(cfg queue.ProducerConfig) queue.Producer[publisher.Event] {
+		return instantACKProducer{nopProducer: nopProducer{ack: cfg.ACK}, ack: cfg.ACK}
+	}, &mockClientListener{}, el)
+	c.Publish(beat.Event{Private: 1})
+	require.NoError(t, c.PublishContext(t.Context(), beat.Event{Private: 2}), "the publish must succeed")
+	c.Publish(beat.Event{Private: 3})
+	require.NoError(t, c.PublishContext(t.Context(), beat.Event{Private: 4}), "the publish must succeed")
+	assert.Equal(t, []any{1, 2, 3, 4}, reported, "every event must be ACKed once, in order")
+}
+
 // TestClientPublishContextWithEventListenerConcurrent publishes from many
-// clients with listeners, cancelling publishes at random, while a consumer
-// ACKs batches, for the race detector. Every client's listener must end with
-// exactly the events it published ACKed, and count no cancelled one.
+// clients with listeners, cancelling publishes at random, while concurrent
+// workers ACK batches, for the race detector. Every client's listener must
+// end with exactly the events it published ACKed, and count no cancelled one;
+// acker.TrackingCounter panics on an ACK for an event it was not told of.
 func TestClientPublishContextWithEventListenerConcurrent(t *testing.T) {
 	const (
 		clients   = 8
 		perClient = 500
+		workers   = 4
 	)
 	pool := slabqueue.NewPool[publisher.Event](slabqueue.Settings{Events: 4}, nil)
 	q := pool.Connect()
 	defer q.Close(true)
 
-	done := make(chan struct{})
-	consumed := make(chan struct{})
-	go func() {
-		defer close(consumed)
+	// One reader hands batches to several workers, which ACK them in any
+	// order, as an output's workers do.
+	batches := make(chan queue.Batch[publisher.Event])
+	var consumers sync.WaitGroup
+	consumers.Go(func() {
+		defer close(batches)
 		for {
-			select {
-			case <-done:
-				return
-			default:
-			}
 			b, err := q.Get(3)
 			if err != nil {
 				return
 			}
-			b.Done()
+			batches <- b
 		}
-	}()
+	})
+	for range workers {
+		consumers.Go(func() {
+			for b := range batches {
+				b.Done()
+			}
+		})
+	}
 
 	type result struct {
 		published int
@@ -566,7 +581,7 @@ func TestClientPublishContextWithEventListenerConcurrent(t *testing.T) {
 			r.acked.Add(int64(acked))
 			r.total.Add(int64(total))
 		})
-		c := newContextTestClient(q.Producer(queue.ProducerConfig{ACK: el.ACKEvents}), &mockClientListener{}, el)
+		c := newContextTestClient(q.Producer, &mockClientListener{}, el)
 		wg.Go(func() {
 			for n := range perClient {
 				ctx, cancel := context.WithCancel(context.Background())
@@ -591,9 +606,8 @@ func TestClientPublishContextWithEventListenerConcurrent(t *testing.T) {
 		}
 		return true
 	}, 10*time.Second, time.Millisecond, "every published event must be ACKed")
-	close(done)
 	q.Close(true)
-	<-consumed
+	consumers.Wait()
 	for i, r := range results {
 		assert.Equal(t, int64(r.published), r.acked.Load(), "client %d: ACKed events", i)
 		assert.Equal(t, int64(r.published), r.total.Load(), "client %d: the listener must count only events the queue took", i)
@@ -601,49 +615,52 @@ func TestClientPublishContextWithEventListenerConcurrent(t *testing.T) {
 }
 
 // ackBatch reads the queued events and ACKs them.
-func ackBatch(t *testing.T, q *slabqueue.Queue[publisher.Event]) {
+func ackBatch(t *testing.T, q queue.Queue[publisher.Event]) {
 	t.Helper()
-	b, err := q.Get(0)
+	b, err := q.Get(1)
 	require.NoError(t, err, "Get must return the queued events")
 	b.Done()
 	synctest.Wait()
 }
 
-// TestConnectWithCancellablePublish checks that ConnectWith makes publishes to
-// a slabqueue cancellable, with an event listener or without. The listener
-// case is cancellable because slabqueue says when it takes an event.
-func TestConnectWithCancellablePublish(t *testing.T) {
-	tests := []struct {
-		name string
-		el   beat.EventListener
-		want bool
-	}{
-		{name: "no event listener", el: nil, want: true},
-		{name: "event listener", el: acker.Counting(func(int) {}), want: true},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := slabqueue.NewPool[publisher.Event](slabqueue.Settings{Events: 1}, nil)
-			p := makePipeline(t, Settings{}, pool.Connect())
-			defer func() { _ = p.Disconnect(t.Context()) }()
+// TestConnectWithEventListenerCancellablePublish checks, through ConnectWith
+// on a Beat's memqueue, that a client with an event listener can cancel a
+// publish waiting for room, and that its listener counts only the event the
+// queue took.
+func TestConnectWithEventListenerCancellablePublish(t *testing.T) {
+	q := memqueue.NewQueue[publisher.Event](logp.NewNopLogger(), nil, memqueue.Settings{
+		Events: 1, MaxGetRequest: 1,
+	}, 0, nil)
+	defer closeQueue(t, q)
+	p := makePipeline(t, Settings{}, q)
+	defer func() { _ = p.Disconnect(cancelledContext()) }()
 
-			bc, err := p.ConnectWith(beat.ClientConfig{EventListener: tc.el})
-			require.NoError(t, err, "ConnectWith must succeed")
-			defer bc.Close()
-			cl, ok := bc.(*client)
-			require.True(t, ok, "ConnectWith must return a *client")
-			got := cl.ctxProducer != nil
-			assert.Equal(t, tc.want, got, "whether the client's publishes can be cancelled")
-			assert.Equal(t, tc.el != nil, cl.acceptingProducer != nil, "a client with a listener must report events once the queue takes them")
-		})
+	var added atomic.Int64
+	bc, err := p.ConnectWith(beat.ClientConfig{EventListener: countingAddListener{added: &added}})
+	require.NoError(t, err, "ConnectWith must succeed")
+	defer bc.Close()
+	cp, ok := bc.(beat.ContextPublisher)
+	require.True(t, ok, "the pipeline client must implement beat.ContextPublisher")
+	require.NoError(t, cp.PublishContext(t.Context(), beat.Event{}), "the first publish must fill the queue")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	errc := make(chan error, 1)
+	go func() { errc <- cp.PublishContext(ctx, beat.Event{}) }()
+	select {
+	case err := <-errc:
+		assert.ErrorIs(t, err, context.DeadlineExceeded, "a publish on a full queue must stop at its ctx deadline")
+	case <-time.After(10 * time.Second):
+		t.Fatal("PublishContext on a full queue ignored its ctx deadline")
 	}
+	assert.EqualValues(t, 1, added.Load(), "the listener must be told of the queued event only")
 }
 
 // BenchmarkClientPublish measures the client's own publish overhead, with a
 // producer that accepts every event at once.
 func BenchmarkClientPublish(b *testing.B) {
 	newClient := func() *client {
-		return newContextTestClient(&nopProducer{}, noopClientListener{}, nil)
+		return newContextTestClient(fixedProducer(&nopProducer{}), noopClientListener{}, nil)
 	}
 	b.Run("Publish", func(b *testing.B) {
 		c := newClient()
@@ -670,10 +687,18 @@ func BenchmarkClientPublish(b *testing.B) {
 	})
 }
 
-// nopProducer accepts every event at once.
-type nopProducer struct{}
+// nopProducer accepts every event at once. If ack is set, Publish ACKs the
+// event before returning, as instantACKProducer.PublishContext does.
+type nopProducer struct {
+	ack func(int)
+}
 
-func (nopProducer) Publish(publisher.Event) (queue.EntryID, bool)    { return 0, true }
+func (p nopProducer) Publish(publisher.Event) (queue.EntryID, bool) {
+	if p.ack != nil {
+		p.ack(1)
+	}
+	return 0, true
+}
 func (nopProducer) TryPublish(publisher.Event) (queue.EntryID, bool) { return 0, true }
 func (nopProducer) PublishContext(context.Context, publisher.Event) (queue.EntryID, error) {
 	return 0, nil
