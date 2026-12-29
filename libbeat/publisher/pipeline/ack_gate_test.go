@@ -116,3 +116,51 @@ func TestACKGateConcurrent(t *testing.T) {
 	require.EqualValues(t, events, acked.Load(), "every event must be ACKed exactly once")
 	assert.EqualValues(t, events, g.released.Load(), "the gate must have released every ACK")
 }
+
+// TestACKGateCallsListenerInOrder holds the queue goroutine in its listener
+// call while the publisher releases a held ACK: the publisher must leave that
+// ACK to the queue goroutine, so the input sees its ACKs in order.
+func TestACKGateCallsListenerInOrder(t *testing.T) {
+	var (
+		mu           sync.Mutex
+		cursor       int
+		calls        atomic.Int32
+		firstEntered = make(chan struct{})
+		releaseFirst = make(chan struct{})
+	)
+	g := &ackGate{listener: acker.LastEventPrivateReporter(func(_ int, d any) {
+		if calls.Add(1) == 1 {
+			close(firstEntered)
+			<-releaseFirst
+		}
+		v, ok := d.(int)
+		assert.True(t, ok, "the private must be the event's cursor")
+		mu.Lock()
+		cursor = v
+		mu.Unlock()
+	})}
+
+	// Event 1 is reported, then the queue ACKs events 1 and 2 before event
+	// 2's publish returns: the queue goroutine passes on event 1's ACK and is
+	// held in the listener.
+	g.listener.AddEvent(beat.Event{Private: 1}, true)
+	g.eventReported()
+	queueDone := make(chan struct{})
+	go func() {
+		defer close(queueDone)
+		g.ack(2)
+	}()
+	<-firstEntered
+
+	// Event 2's publish returns and releases its held ACK.
+	g.listener.AddEvent(beat.Event{Private: 2}, true)
+	g.eventReported()
+	assert.Equal(t, int32(1), calls.Load(), "the publisher must not call the listener while the queue goroutine is in it")
+
+	close(releaseFirst)
+	<-queueDone
+	assert.Equal(t, int32(2), calls.Load(), "the queue goroutine must pass on the ACK the publisher left it")
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, 2, cursor, "both events were ACKed, so the cursor must be at the last one")
+}

@@ -37,21 +37,23 @@ import (
 // The three counts only grow. reported counts the events reported to the
 // listener as published, acked the events the queue ACKed, and released the
 // ACKs passed on to the listener. The listener may be given
-// min(acked, reported) ACKs in all. release claims the ones not yet given by
-// moving released with a compare-and-swap, so no ACK is given twice, and calls
-// the listener with no lock held. Whoever makes the later of an event's two
-// increments, of reported and of acked, then releases its ACK or finds it
-// released, so no ACK is held for good.
+// min(acked, reported) ACKs in all. Whoever makes the later of an event's two
+// increments, of reported and of acked, finds its ACK ready, so no ACK is held
+// for good.
 //
 // The listener is called from two goroutines: the queue's, which ACKs, and the
-// publisher's, which releases an ACK it held. Their calls can overlap only
-// when an ACK arrived before its event was reported, and then pass on
-// disjoint ACKs.
+// publisher's, which releases an ACK it held. Only the one that sets draining
+// calls it, until no ACK is left to pass on; the other leaves its ACKs to it.
+// So the listener's calls never overlap and arrive in order, with no lock
+// held: listeners that hand an input its ACKs, such as
+// acker.LastEventPrivateReporter, would otherwise let an older ACK reach the
+// input after a newer one and move its cursor back.
 type ackGate struct {
 	listener beat.EventListener
 	reported atomic.Uint64
 	acked    atomic.Uint64
 	released atomic.Uint64
+	draining atomic.Bool
 }
 
 // eventReported records that the listener was told of one more published
@@ -68,19 +70,29 @@ func (g *ackGate) ack(n int) {
 	g.release()
 }
 
-// release passes on the ACKs the listener may now be given.
+// release passes on the ACKs the listener may now be given. Only the
+// goroutine that sets draining calls the listener, so its calls never overlap
+// and arrive in order; any other leaves its ACKs to that goroutine.
 func (g *ackGate) release() {
-	for {
-		released := g.released.Load()
-		// Either load may be stale, which only makes target smaller: a
-		// later increment's own release passes on the rest.
-		target := min(g.acked.Load(), g.reported.Load())
-		if target <= released {
-			return
-		}
-		if g.released.CompareAndSwap(released, target) {
+	for g.ready() && g.draining.CompareAndSwap(false, true) {
+		for {
+			released := g.released.Load()
+			target := min(g.acked.Load(), g.reported.Load())
+			if target <= released {
+				break
+			}
+			g.released.Store(target)
 			g.listener.ACKEvents(int(target - released)) //nolint:gosec // G115: bounded by an ACK count
-			return
 		}
+		// An increment made after the last check may have seen draining set
+		// and left its ACKs here: the loop condition takes them.
+		g.draining.Store(false)
 	}
+}
+
+// ready reports whether there are ACKs the listener may be given that are not
+// passed on yet. Checking it first spares the common case, nothing to pass
+// on, the compare-and-swap on draining.
+func (g *ackGate) ready() bool {
+	return min(g.acked.Load(), g.reported.Load()) > g.released.Load()
 }
