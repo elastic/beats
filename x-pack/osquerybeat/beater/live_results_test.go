@@ -609,33 +609,6 @@ func TestExecuteCancelledWhileStoppingCountsShutdown(t *testing.T) {
 	})
 }
 
-// TestClearWaitBoundedByLiveTimeout checks that Clear behind one queued
-// action waits about the live timeout. With several actions queued on the
-// handler, the wait adds up per action. It uses real time: synctest does not
-// advance its clock while a goroutine waits for a sync.Mutex.
-func TestClearWaitBoundedByLiveTimeout(t *testing.T) {
-	log := logptest.NewTestingLogger(t, "")
-	pub := newGatedLivePublisher(0)
-	d := newLiveResultDispatcher(monitoring.NewRegistry(), log, 200*time.Millisecond)
-	rah := newResetableActionHandler(d, pub, log)
-	rah.Attach(newLiveTestHandler(t, d, pub, 5))
-
-	executed := make(chan struct{})
-	go func() {
-		defer close(executed)
-		_, _ = rah.Execute(context.Background(), liveRequest("a1"))
-	}()
-	<-pub.blocked
-
-	start := time.Now()
-	rah.Clear()
-	assert.Less(t, time.Since(start), time.Second, "Clear behind one action must wait about the live timeout, not until the output recovers")
-
-	<-executed
-	close(pub.release)
-	d.stop()
-}
-
 func TestLiveClientsCloseDoesNotWaitForStuckPublish(t *testing.T) {
 	var made []*gatedLivePublisher
 	c := &liveClients{newPublisher: func() liveQueryPublisher {

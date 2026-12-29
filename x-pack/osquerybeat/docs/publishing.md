@@ -95,7 +95,7 @@ A row is accepted when it enters the output's queue, which has room again once
 the output has delivered or dropped earlier events.
 
 The whole wait is limited to 10 minutes, or to `live.timeout` if that is longer,
-because other live queries and osqueryd re-registration wait behind it.
+because other live queries wait behind it.
 
 On the OTel runtime the action's own context can end first, at the Fleet action
 timeout. That is 1 minute by default, or the query's own timeout if it sets
@@ -113,11 +113,14 @@ output, when the pipeline supports it. If osquerybeat is stopping, the
 action reports an error instead of a count. If no results stream is configured,
 the action reports that error instead.
 
-Live actions run one at a time. While one waits, `Attach` and `Clear` (called
-when osqueryd is re-registered) wait too, each queued action for up to its
-query time plus its publish time. With an output that accepts nothing, the
-publish time is `live.timeout`; with one that keeps accepting rows, it is at
-most the 10-minute limit. With several actions queued, these waits add up.
+Live actions run one at a time, so each one waits for those before it, for up
+to their query time plus their publish time. With an output that accepts
+nothing, the publish time is `live.timeout`; with one that keeps accepting rows,
+it is at most the 10-minute limit. With several actions queued, these waits add
+up. An action whose own context ends while it waits is not run.
+
+An osqueryd restart does not wait for a running action. The action finishes
+publishing the rows it has, and later actions use the new osqueryd.
 
 A live query that fails but asked for a profile publishes the profile through
 the live queue and can wait up to `live.timeout` for it before reporting the

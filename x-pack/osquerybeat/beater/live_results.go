@@ -81,8 +81,8 @@ const liveMaxPublish = 10 * time.Minute
 // liveResultDispatcher publishes live results, profiles and action responses
 // in order on one worker for the lifetime of the beat. An action stops waiting
 // for its rows when none is accepted for the timeout, or after liveMaxPublish,
-// so neither a full nor a slow output can hold it, or the
-// resetableActionHandler lock, indefinitely.
+// so neither a full nor a slow output can hold it, or the live actions waiting
+// behind it, indefinitely.
 type liveResultDispatcher struct {
 	log      *logp.Logger
 	metrics  *publishingMetrics
