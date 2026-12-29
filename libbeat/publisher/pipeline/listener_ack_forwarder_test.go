@@ -32,7 +32,7 @@ import (
 )
 
 // recordingListener records the ACK counts it receives and how many events
-// were reported to it as published.
+// were added to it as published.
 type recordingListener struct {
 	added int
 	acks  []int
@@ -47,47 +47,46 @@ func (l *recordingListener) ACKEvents(n int) { l.acks = append(l.acks, n) }
 func (*recordingListener) ClientClosed()     {}
 
 // TestListenerACKForwarderHoldsEarlyACK checks that an ACK that arrives before
-// its event is reported is held back, then forwarded once the event is
-// reported.
+// AddEvent is called for its event is held back, then forwarded once it is.
 func TestListenerACKForwarderHoldsEarlyACK(t *testing.T) {
 	l := &recordingListener{}
 	f := &listenerACKForwarder{listener: l}
 
 	l.AddEvent(beat.Event{}, true)
-	f.report()
+	f.eventAdded()
 	f.release()
-	f.ack(2) // the queue ACKs the reported event and one not yet reported
-	assert.Equal(t, []int{1}, l.acks, "only the reported event's ACK must be forwarded")
+	f.ack(2) // the queue ACKs the added event and one not yet added
+	assert.Equal(t, []int{1}, l.acks, "only the added event's ACK must be forwarded")
 
 	l.AddEvent(beat.Event{}, true)
-	f.report()
+	f.eventAdded()
 	f.release()
-	assert.Equal(t, []int{1, 1}, l.acks, "the held ACK must be forwarded once its event is reported")
+	assert.Equal(t, []int{1, 1}, l.acks, "the held ACK must be forwarded once its event is added")
 
 	f.ack(0)
-	f.report() // reported, never ACKed: nothing to forward
+	f.eventAdded() // added, never ACKed: nothing to forward
 	f.release()
 	assert.Equal(t, []int{1, 1}, l.acks, "no ACK must be forwarded without one from the queue")
 }
 
 // TestListenerACKForwarderPassesACKsThrough checks that ACKs for events that
-// were already reported (as Publish does) are forwarded right away.
+// were already added (as Publish does) are forwarded right away.
 func TestListenerACKForwarderPassesACKsThrough(t *testing.T) {
 	l := &recordingListener{}
 	f := &listenerACKForwarder{listener: l}
 	for range 5 {
 		l.AddEvent(beat.Event{}, true)
-		f.report()
+		f.eventAdded()
 		f.release()
 	}
 	f.ack(2)
 	f.ack(3)
-	assert.Equal(t, []int{2, 3}, l.acks, "ACKs for reported events must be forwarded as they come")
+	assert.Equal(t, []int{2, 3}, l.acks, "ACKs for added events must be forwarded as they come")
 }
 
-// TestListenerACKForwarderConcurrent reports events from one goroutine (the
+// TestListenerACKForwarderConcurrent adds events from one goroutine (the
 // client) while another ACKs them (the queue), sometimes before they are
-// reported. acker.TrackingCounter panics on an ACK for an unknown event. Every
+// added. acker.TrackingCounter panics on an ACK for an unknown event. Every
 // event must be ACKed exactly once.
 func TestListenerACKForwarderConcurrent(t *testing.T) {
 	const events = 200_000
@@ -96,14 +95,14 @@ func TestListenerACKForwarderConcurrent(t *testing.T) {
 	f := &listenerACKForwarder{listener: el}
 
 	// queued counts the events the "queue" has accepted. The queue may ACK an
-	// event as soon as it accepts it, before the client reports it.
+	// event as soon as it accepts it, before the client adds it.
 	var queued atomic.Int64
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		for range events {
 			queued.Add(1)
 			el.AddEvent(beat.Event{}, true)
-			f.report()
+			f.eventAdded()
 			f.release()
 		}
 	})
@@ -148,11 +147,11 @@ func TestListenerACKForwarderCallsListenerInOrder(t *testing.T) {
 		mu.Unlock()
 	})}
 
-	// Event 1 is reported. The queue then ACKs events 1 and 2 before event 2
-	// is reported, so the queue goroutine forwards event 1's ACK and blocks
+	// Event 1 is added. The queue then ACKs events 1 and 2 before event 2
+	// is added, so the queue goroutine forwards event 1's ACK and blocks
 	// in the listener.
 	f.listener.AddEvent(beat.Event{Private: 1}, true)
-	f.report()
+	f.eventAdded()
 	f.release()
 	queueDone := make(chan struct{})
 	go func() {
@@ -161,9 +160,9 @@ func TestListenerACKForwarderCallsListenerInOrder(t *testing.T) {
 	}()
 	<-firstEntered
 
-	// Event 2 is reported and its held ACK released.
+	// Event 2 is added and its held ACK released.
 	f.listener.AddEvent(beat.Event{Private: 2}, true)
-	f.report()
+	f.eventAdded()
 	f.release()
 	assert.Equal(t, int32(1), calls.Load(), "the publisher must not call the listener while the queue goroutine is in it")
 
@@ -212,10 +211,10 @@ func TestListenerACKForwarderClosesAfterLeftACK(t *testing.T) {
 	l := &callLog{entered: entered, unblock: make(chan struct{})}
 	f := &listenerACKForwarder{listener: l}
 
-	// A PublishContext event, ACKed before it was reported. Its publisher
+	// A PublishContext event, ACKed before it was added. Its publisher
 	// forwards the ACK and blocks inside the listener.
 	f.ack(1)
-	f.report()
+	f.eventAdded()
 	released := make(chan struct{})
 	go func() {
 		defer close(released)
@@ -225,25 +224,25 @@ func TestListenerACKForwarderClosesAfterLeftACK(t *testing.T) {
 
 	// A Publish event. The queue ACKs it and its callback returns without
 	// calling the listener. Then the client is disconnected.
-	f.report()
+	f.eventAdded()
 	f.ack(1)
 	f.close()
 
 	close(l.unblock)
 	<-released
 	assert.Equal(t, []string{"ack 1", "ack 1", "closed"}, l.calls,
-		"ClientClosed must come after every ACK the queue reported")
+		"ClientClosed must come after every ACK the queue sent")
 }
 
 // TestListenerACKForwarderClosesAfterHeldACK checks that close forwards an
-// early ACK whose event was reported but not yet released. PublishContext
+// early ACK whose event was added but not yet released. PublishContext
 // releases it only after unlocking the client, and Close can run in between.
 func TestListenerACKForwarderClosesAfterHeldACK(t *testing.T) {
 	l := &callLog{}
 	f := &listenerACKForwarder{listener: l}
 
 	f.ack(1)
-	f.report() // reported under the client's lock; no release yet
+	f.eventAdded() // added under the client's lock; no release yet
 	f.close()
 	f.release() // the publisher, late: nothing left to forward
 	f.close()   // ClientClosed is sent only once
@@ -258,7 +257,7 @@ func TestListenerACKForwarderCloseFromListener(t *testing.T) {
 	f := &listenerACKForwarder{listener: l}
 	l.onACK = f.close
 
-	f.report()
+	f.eventAdded()
 	f.ack(1)
 	assert.Equal(t, []string{"ack 1", "closed"}, l.calls)
 }

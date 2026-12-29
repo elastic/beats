@@ -30,8 +30,8 @@ import (
 // accepts the event, so a cancelled publish never reaches the listener. But the
 // queue can ACK the event before AddEvent has been called. Listeners match ACKs
 // to events in order, and acker.TrackingCounter panics on an ACK for an event
-// it doesn't know about. So the forwarder holds an ACK back until its event has
-// been reported.
+// it doesn't know about. So the forwarder holds an ACK back until AddEvent has
+// been called for its event.
 //
 // Ordering: ACKs can be forwarded from several goroutines: the queue's ACK
 // callback, PublishContext (for an early ACK), and disconnect (for
@@ -41,11 +41,11 @@ import (
 // after a newer one.
 //
 // Three counters track progress. They only increase:
-//   - reported: events passed to AddEvent as published
+//   - added: events passed to AddEvent as published
 //   - acked: events the queue has ACKed
 //   - released: ACKs forwarded to the listener
 //
-// The listener may receive min(acked, reported) ACKs in total.
+// The listener may receive min(acked, added) ACKs in total.
 //
 // The goroutine that sets draining does all pending listener calls. Any other
 // goroutine returns right away instead of waiting, so a listener can call back
@@ -55,7 +55,7 @@ import (
 // the listener's last call.
 type listenerACKForwarder struct {
 	listener beat.EventListener
-	reported atomic.Uint64
+	added    atomic.Uint64
 	acked    atomic.Uint64
 	released atomic.Uint64
 	draining atomic.Bool
@@ -63,12 +63,12 @@ type listenerACKForwarder struct {
 	closed   atomic.Bool // ClientClosed was called
 }
 
-// report records that AddEvent(e, true) was called for one more event. Call
-// it after AddEvent returns. If the event's ACK may already have arrived, as
-// with PublishContext, call release afterwards, without holding the client's
-// lock.
-func (f *listenerACKForwarder) report() {
-	f.reported.Add(1)
+// eventAdded records that AddEvent(e, true) was called for one more event.
+// Call it after AddEvent returns. If the event's ACK may already have arrived,
+// as with PublishContext, call release afterwards, without holding the
+// client's lock.
+func (f *listenerACKForwarder) eventAdded() {
+	f.added.Add(1)
 }
 
 // ack records that the queue ACKed n more events, and forwards what it can.
@@ -92,7 +92,7 @@ func (f *listenerACKForwarder) release() {
 	for f.pending() && f.draining.CompareAndSwap(false, true) {
 		for {
 			released := f.released.Load()
-			target := min(f.acked.Load(), f.reported.Load())
+			target := min(f.acked.Load(), f.added.Load())
 			if target > released {
 				f.released.Store(target)
 				f.listener.ACKEvents(int(target - released)) //nolint:gosec // G115: bounded by an ACK count
@@ -114,6 +114,6 @@ func (f *listenerACKForwarder) release() {
 // pending reports whether there is anything to forward. Checking it before
 // the compare-and-swap keeps the common case, nothing to do, cheap.
 func (f *listenerACKForwarder) pending() bool {
-	return min(f.acked.Load(), f.reported.Load()) > f.released.Load() ||
+	return min(f.acked.Load(), f.added.Load()) > f.released.Load() ||
 		(f.closing.Load() && !f.closed.Load())
 }

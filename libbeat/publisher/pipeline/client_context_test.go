@@ -497,11 +497,11 @@ func (p instantACKProducer) PublishContext(context.Context, publisher.Event) (qu
 	return 0, nil
 }
 
-// TestClientPublishContextACKBeforeReport checks that an ACK sent before
-// PublishContext reports the event is held back until the event is reported.
+// TestClientPublishContextACKBeforeAddEvent checks that an ACK sent before
+// PublishContext calls AddEvent is held back until AddEvent has been called.
 // acker.TrackingCounter panics on an ACK for an unknown event, so the test
 // fails if the ACK reaches the listener first.
-func TestClientPublishContextACKBeforeReport(t *testing.T) {
+func TestClientPublishContextACKBeforeAddEvent(t *testing.T) {
 	var acked int
 	el := acker.TrackingCounter(func(n, _ int) { acked += n })
 	c := newContextTestClient(func(cfg queue.ProducerConfig) queue.Producer[publisher.Event] {
@@ -551,9 +551,9 @@ func TestClientPublishContextEarlyACKCallsBackIntoClient(t *testing.T) {
 }
 
 // TestClientPublishAndPublishContextWithEventListener checks that a client
-// with a listener can mix Publish (which reports an event before queueing it)
-// and PublishContext (which reports it after). Every event must be ACKed once,
-// in order.
+// with a listener can mix Publish (which calls AddEvent before queueing an
+// event) and PublishContext (which calls it after). Every event must be ACKed
+// once, in order.
 func TestClientPublishAndPublishContextWithEventListener(t *testing.T) {
 	var reported []any
 	el := acker.EventPrivateReporter(func(_ int, data []any) { reported = append(reported, data...) })

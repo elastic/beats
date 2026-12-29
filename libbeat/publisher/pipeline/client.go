@@ -106,7 +106,7 @@ func (c *client) Publish(e beat.Event) {
 // publish publishes e and reports whether it was queued or filtered out; false
 // means the event was dropped.
 func (c *client) publish(e beat.Event) bool {
-	if !c.prepare(&e, false) {
+	if !c.prepare(&e, addEventNow) {
 		return c.isOpen.Load()
 	}
 
@@ -144,7 +144,7 @@ func (c *client) publish(e beat.Event) bool {
 // (see beat.EventListener).
 func (c *client) PublishContext(ctx context.Context, e beat.Event) error {
 	err := c.publishContext(ctx, e)
-	// Forward an ACK that arrived before the event was reported. This runs
+	// Forward an ACK that arrived before AddEvent was called. This runs
 	// after c.mutex is released, so a listener can call back into the client
 	// (Close, Publish) without deadlocking.
 	c.listenerACKs.release()
@@ -171,7 +171,7 @@ func (c *client) publishContext(ctx context.Context, e beat.Event) error {
 		}
 	}
 
-	if !c.prepare(&e, true) {
+	if !c.prepare(&e, addEventDeferred) {
 		if !c.isOpen.Load() {
 			return beat.ErrClientClosed
 		}
@@ -201,7 +201,7 @@ func (c *client) publishContext(ctx context.Context, e beat.Event) error {
 		}
 		return err
 	}
-	c.reportPublished(e)
+	c.addPublishedEvent(e)
 	c.onPublished()
 	return nil
 }
@@ -232,13 +232,28 @@ func (c *client) publishCtx(ctx context.Context) context.Context {
 	return c.merged
 }
 
-// reportPublished tells the event listener that e is being published.
+// addPublishedEvent tells the event listener that e is being published.
 // Publish calls it before queueing the event; PublishContext calls it after
 // the queue accepts the event (see listenerACKForwarder).
-func (c *client) reportPublished(e beat.Event) {
+func (c *client) addPublishedEvent(e beat.Event) {
 	c.eventListener.AddEvent(e, true)
-	c.listenerACKs.report()
+	c.listenerACKs.eventAdded()
 }
+
+// addEventTiming says when a publish path calls the event listener's
+// AddEvent for an event that will be published.
+type addEventTiming int
+
+const (
+	// addEventNow: prepare calls AddEvent before the event is queued. Used by
+	// Publish.
+	addEventNow addEventTiming = iota
+	// addEventDeferred: prepare leaves AddEvent to the caller, which calls
+	// addPublishedEvent after the queue accepts the event. Used by
+	// PublishContext, so a cancelled publish never reaches the listener. The
+	// event's ACK can then arrive first; listenerACKForwarder holds it back.
+	addEventDeferred
+)
 
 // onQueueACK is the producer's ACK callback. It is called when the queue has
 // ACKed n of the client's events.
@@ -250,9 +265,9 @@ func (c *client) onQueueACK(n int) {
 // prepare does the bookkeeping and processing shared by every publish path,
 // leaving the processed event in e. It returns false, having reported the
 // event, if the client is closed or the processors filtered the event out.
-// If deferReport is true, prepare does not report a published event to the
-// listener; the caller calls reportPublished after the queue accepts it.
-func (c *client) prepare(e *beat.Event, deferReport bool) bool {
+// timing says whether prepare calls AddEvent for an event that will be
+// published, or leaves it to the caller (see addEventTiming).
+func (c *client) prepare(e *beat.Event, timing addEventTiming) bool {
 	var (
 		event   = e
 		publish = true
@@ -287,8 +302,8 @@ func (c *client) prepare(e *beat.Event, deferReport bool) bool {
 		c.onFilteredOut()
 		return false
 	}
-	if !deferReport {
-		c.reportPublished(*e)
+	if timing == addEventNow {
+		c.addPublishedEvent(*e)
 	}
 	return true
 }
