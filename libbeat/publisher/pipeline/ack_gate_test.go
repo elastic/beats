@@ -18,6 +18,7 @@
 package pipeline
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"sync"
 	"sync/atomic"
@@ -170,4 +171,93 @@ func TestACKGateCallsListenerInOrder(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	assert.Equal(t, 2, cursor, "both events were ACKed, so the cursor must be at the last one")
+}
+
+// callLog records the listener calls it is given, in order. Its first
+// ACKEvents call may block until unblock is closed. The gate never overlaps
+// listener calls, so calls needs no lock: the race detector reports any
+// overlap.
+type callLog struct {
+	calls   []string
+	entered chan struct{} // closed when the first ACKEvents call starts
+	unblock chan struct{} // nil: never block
+	onACK   func()        // run inside every ACKEvents call
+}
+
+func (*callLog) AddEvent(beat.Event, bool) {}
+func (l *callLog) ACKEvents(n int) {
+	l.calls = append(l.calls, fmt.Sprintf("ack %d", n))
+	if l.entered != nil {
+		close(l.entered)
+		l.entered = nil
+		if l.unblock != nil {
+			<-l.unblock
+		}
+	}
+	if l.onACK != nil {
+		l.onACK()
+	}
+}
+func (l *callLog) ClientClosed() { l.calls = append(l.calls, "closed") }
+
+// TestACKGateClosesAfterLeftACK checks that ClientClosed reaches the listener
+// after an ACK that the queue left to another goroutine. The queue's ACK
+// callback returns at once while a publisher passes an earlier ACK on, so
+// the producer counts the event acknowledged, and the client may be
+// disconnected, before the listener has its ACK.
+func TestACKGateClosesAfterLeftACK(t *testing.T) {
+	entered := make(chan struct{})
+	l := &callLog{entered: entered, unblock: make(chan struct{})}
+	g := &ackGate{listener: l}
+
+	// A PublishContext event: ACKed before it was reported. Its publisher
+	// passes the ACK on, and is held inside the listener.
+	g.ack(1)
+	g.report()
+	released := make(chan struct{})
+	go func() {
+		defer close(released)
+		g.release()
+	}()
+	<-entered
+
+	// A Publish event: the queue ACKs it, and its callback returns without
+	// calling the listener. The client is then disconnected.
+	g.report()
+	g.ack(1)
+	g.close()
+
+	close(l.unblock)
+	<-released
+	assert.Equal(t, []string{"ack 1", "ack 1", "closed"}, l.calls,
+		"ClientClosed must come after every ACK the queue reported")
+}
+
+// TestACKGateClosesAfterHeldACK checks that close passes on an early ACK
+// whose event was reported but whose publisher has not released it yet:
+// PublishContext releases it only after unlocking the client, and Close may
+// run in between.
+func TestACKGateClosesAfterHeldACK(t *testing.T) {
+	l := &callLog{}
+	g := &ackGate{listener: l}
+
+	g.ack(1)
+	g.report() // reported under the client's lock; no release yet
+	g.close()
+	g.release() // the publisher, late: nothing left to pass on
+	g.close()   // ClientClosed is passed on once
+	assert.Equal(t, []string{"ack 1", "closed"}, l.calls)
+}
+
+// TestACKGateCloseFromListener checks that a listener that leads to the
+// client's disconnect from within ACKEvents does not deadlock, and gets
+// ClientClosed after that ACKEvents returns.
+func TestACKGateCloseFromListener(t *testing.T) {
+	l := &callLog{}
+	g := &ackGate{listener: l}
+	l.onACK = g.close
+
+	g.report()
+	g.ack(1)
+	assert.Equal(t, []string{"ack 1", "closed"}, l.calls)
 }

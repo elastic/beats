@@ -138,6 +138,11 @@ func (c *client) publish(e beat.Event) bool {
 // listener that matches ACKs to events in order (acker.TrackingCounter,
 // acker.EventPrivateReporter) would otherwise stall behind the cancelled
 // event, or count the next event's ACK as its own.
+//
+// The queue may ACK the event before it is reported; PublishContext then
+// passes that ACK on, and any ACKs the queue left to it meanwhile, on the
+// caller's goroutine before returning (see ackGate). A listener must therefore
+// not wait for the goroutine that publishes (see beat.EventListener).
 func (c *client) PublishContext(ctx context.Context, e beat.Event) error {
 	err := c.publishContext(ctx, e)
 	// The queue may have ACKed the event before it was reported. Pass that ACK
@@ -344,7 +349,10 @@ func (c *client) disconnect() {
 	if c.disconnected.Swap(true) {
 		return
 	}
-	c.eventListener.ClientClosed()
+	// Through the gate, so the listener sees ClientClosed after every ACK the
+	// queue has reported: the producer may count an event acknowledged before
+	// another goroutine has passed its ACK on.
+	c.acks.close()
 	c.logger.Debug("client: done closing acker")
 	c.onClosed()
 	if c.onRemove != nil {
