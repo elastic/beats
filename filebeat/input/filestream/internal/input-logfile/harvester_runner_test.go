@@ -1461,6 +1461,93 @@ func TestHarvesterRunner_ReadUntilEOFTimeoutBoundsDrain(t *testing.T) {
 	require.False(t, g.hasID(id))
 }
 
+// TestHarvesterRunner_ReadUntilEOFLeavesStoppedSourceToItsReader asserts that the
+// drain does not tear down a stopped source while its reader is still reading.
+func TestHarvesterRunner_ReadUntilEOFLeavesStoppedSourceToItsReader(t *testing.T) {
+	reading := make(chan struct{})
+	release := make(chan struct{})
+	var closedDuringRead atomic.Bool
+	var h *fakeHarvester
+	h = &fakeHarvester{readFn: func(call int, ctx v2.Context) (SliceVerdict, error) {
+		close(reading)
+		_, _ = blockUntilCancelled(call, ctx)
+		<-release // still blocked after the cancel, like a blocked Publish
+		closedDuringRead.Store(h.lastSession().isClosed())
+		return SliceDone, nil
+	}}
+	g := testHarvesterRunnerEOF(t, h, 0, ReadUntilEOFConfig{Enabled: true, Timeout: 5 * time.Second})
+
+	goroutines := resources.NewGoroutinesChecker()
+	defer goroutines.WaitUntilOriginalCount()
+
+	g.start()
+	src := &testSource{name: "/path/to/test"}
+	id := g.identifier.ID(src)
+	g.Start(startContext(t), src)
+	<-reading
+
+	g.Stop(src)
+	time.AfterFunc(200*time.Millisecond, func() { close(release) })
+	require.NoError(t, g.StopHarvesters(), "the drain should finish once the read returns")
+
+	assert.False(t, closedDuringRead.Load(), "the session was closed while ReadSlice was still running")
+	assert.False(t, g.hasID(id), "the source should be removed once its reader finishes it")
+	assert.True(t, h.lastSession().isClosed(), "the reader should close the session after its read returns")
+}
+
+// TestHarvesterRunner_RestartDoesNotBlockStopOnDroppedPoll asserts that a
+// Restart waiting on a source the poll chain dropped after close does not block
+// StopHarvesters, and that the source is still torn down.
+func TestHarvesterRunner_RestartDoesNotBlockStopOnDroppedPoll(t *testing.T) {
+	enqueuePoll := func(g *harvesterRunner, state *sourceState) { g.enqueuePoll(state) }
+	drainPolls := func(g *harvesterRunner, state *sourceState) {
+		g.mu.Lock()
+		g.pollQueue, g.polling = []*sourceState{state}, true
+		g.mu.Unlock()
+		g.drainPolls()
+	}
+	drain := ReadUntilEOFConfig{Enabled: true, Timeout: 100 * time.Millisecond}
+	tests := map[string]struct {
+		eof  ReadUntilEOFConfig
+		drop func(g *harvesterRunner, state *sourceState)
+	}{
+		"drain/enqueuePoll": {drain, enqueuePoll},
+		"drain/drainPolls":  {drain, drainPolls},
+		"stopNow":           {ReadUntilEOFConfig{}, enqueuePoll},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			h := &fakeHarvester{
+				readFn: func(_ int, _ v2.Context) (SliceVerdict, error) { return SliceYield, nil },
+				pollFn: func(int) PollResult { return PollPark },
+			}
+			g := testHarvesterRunnerEOF(t, h, 0, tc.eof)
+			g.stuckGrace = 100 * time.Millisecond
+			src := &testSource{name: "/path/to/test"}
+			id, state := startParkedAndClaimDue(t, g, src)
+
+			g.Restart(startContext(t), src) // waits for the polling source to be torn down
+			requireEventually(t, func() bool {
+				s, _ := g.statusOf(id)
+				return s == statusClosing
+			}, "Restart should mark the source closing")
+
+			stopped := make(chan error, 1)
+			go func() { stopped <- g.StopHarvesters() }()
+			requireEventually(t, func() bool {
+				g.mu.Lock()
+				defer g.mu.Unlock()
+				return g.closed
+			}, "the runner should close")
+			tc.drop(g, state)
+
+			assert.NoError(t, <-stopped, "StopHarvesters should not wait on the dropped source")
+			assert.False(t, g.hasID(id), "the dropped source should be torn down")
+			assert.True(t, h.lastSession().isClosed(), "the dropped source's session should be closed")
+		})
+	}
+}
+
 // TestGrowBackoff covers the backoff growth, including the cap at the maximum.
 func TestGrowBackoff(t *testing.T) {
 	const init, max = time.Second, 10 * time.Second
