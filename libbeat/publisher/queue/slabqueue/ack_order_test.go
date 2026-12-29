@@ -92,7 +92,8 @@ func TestACKCallbacksRunOneAtATime(t *testing.T) {
 // several workers, in random order, for the race detector. Each producer's
 // callbacks must never overlap, and must report the producer's ACK counts in
 // the order its batches left the queue. The callbacks append to a slice per
-// producer without a lock, so the race detector reports any overlap.
+// producer without a lock, so the race detector reports any overlap. The
+// queue may merge consecutive ACKs of a producer into one callback.
 func TestACKCallbacksInPublishOrder(t *testing.T) {
 	const (
 		producers   = 4
@@ -161,8 +162,28 @@ func TestACKCallbacksInPublishOrder(t *testing.T) {
 	<-q.Done()
 
 	for i := range producers {
-		assert.Equal(t, want[i], got[i], "producer %d: ACK counts must arrive in the order its batches left the queue", i)
+		assertMergedInOrder(t, want[i], got[i], i)
 	}
+}
+
+// assertMergedInOrder checks that got is want with runs of consecutive counts
+// summed: the queue may merge a producer's ACKs for batches it acknowledges
+// together, but must not reorder them.
+func assertMergedInOrder(t *testing.T, want, got []int, producer int) {
+	t.Helper()
+	w := 0
+	for k, n := range got {
+		sum := 0
+		for sum < n && w < len(want) {
+			sum += want[w]
+			w++
+		}
+		if sum != n {
+			t.Errorf("producer %d: ACK %d is %d, not a sum of the next counts in the order its batches left the queue", producer, k, n)
+			return
+		}
+	}
+	assert.Equal(t, len(want), w, "producer %d: every batch must be acknowledged", producer)
 }
 
 // rng16 varies the batch size between 1 and 16.

@@ -83,6 +83,10 @@ type Queue[T any] struct {
 	ackHead, ackTail *batch[T]
 	acking           bool
 	ackWake          chan struct{}
+	// ackSums and ackSumIdx are fireAndRecycle's scratch space for summing
+	// each producer's counts, reused across calls. Only ackLoop uses them.
+	ackSums   []producerACK[T]
+	ackSumIdx map[*producer[T]]int
 
 	// notify wakes Get when new events arrive. It is also handed out by
 	// ReadyChan so a consumer can wait for events in a select instead.
@@ -123,6 +127,7 @@ func newQueue[T any](pool *Pool[T]) *Queue[T] {
 		tail:      -1,
 		notify:    make(chan struct{}, 1),
 		ackWake:   make(chan struct{}, 1),
+		ackSumIdx: make(map[*producer[T]]int),
 		closeCh:   make(chan struct{}),
 		doneCh:    make(chan struct{}),
 		producers: make(map[*producer[T]]struct{}),
@@ -618,7 +623,7 @@ func (q *Queue[T]) ackLoop() {
 			// forced is read under q.mu, with the list it applies to.
 			forced := q.forced.Load()
 			q.mu.Unlock()
-			q.pool.fireAndRecycle(head, forced)
+			q.fireAndRecycle(head, forced)
 			q.mu.Lock()
 		}
 		q.acking = false

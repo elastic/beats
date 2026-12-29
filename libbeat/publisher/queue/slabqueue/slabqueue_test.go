@@ -213,20 +213,20 @@ func TestACKCallbackFiresInPublishOrder(t *testing.T) {
 		// expected
 	}
 
-	// Done the earlier batch. Now both ACK callbacks should fire in publish
-	// order: first for b1 (count=2), then for b2 (count=2).
+	// Done the earlier batch. Now both batches are acknowledged, in one
+	// callback: the queue sums a producer's counts across the batches it
+	// acknowledges together.
 	b1.Done()
 	select {
 	case n := <-ackedCounts:
-		assert.Equal(t, 2, n, "first ACK should fire for the earlier batch")
+		assert.Equal(t, 4, n, "one ACK should cover both batches")
 	case <-time.After(time.Second):
-		t.Fatal("first ACK callback did not fire")
+		t.Fatal("ACK callback did not fire")
 	}
 	select {
 	case n := <-ackedCounts:
-		assert.Equal(t, 2, n, "second ACK should fire for the later batch")
-	case <-time.After(time.Second):
-		t.Fatal("second ACK callback did not fire")
+		t.Fatalf("no further ACK expected (n=%d)", n)
+	case <-time.After(50 * time.Millisecond):
 	}
 }
 
@@ -345,13 +345,12 @@ func TestReleaseDrainsStrandedCompletedSuccessors(t *testing.T) {
 	require.True(t, ok, "Get must return a *batch[int]")
 	bAi.Release()
 
-	for i := range 2 {
-		select {
-		case n := <-acked:
-			assert.Equal(t, 1, n, "B and C each produced one event so each ACK should be 1")
-		case <-time.After(time.Second):
-			t.Fatalf("expected B/C ACK callback after Release drained the head prefix (got %d/2)", i)
-		}
+	// B and C are acknowledged together, in one callback.
+	select {
+	case n := <-acked:
+		assert.Equal(t, 2, n, "B and C each produced one event, acknowledged in one ACK")
+	case <-time.After(time.Second):
+		t.Fatal("expected the B/C ACK callback after Release drained the head prefix")
 	}
 
 	// Drain the last published event (still in the queue's own FIFO) so
