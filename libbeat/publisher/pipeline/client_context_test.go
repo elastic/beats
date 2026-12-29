@@ -41,10 +41,10 @@ import (
 	"github.com/elastic/beats/v7/pkg/paths"
 )
 
-// newContextTestClient returns an open client set up like
-// Pipeline.ConnectWith, with el as its event listener (nil for none).
-// newProducer creates the producer from the client's queue.ProducerConfig,
-// whose ACK callback forwards ACKs to el through the client's ackGate.
+// newContextTestClient returns an open client set up like Pipeline.ConnectWith,
+// with el as its event listener (nil for none). newProducer creates the
+// producer from the client's queue.ProducerConfig, whose ACK callback forwards
+// ACKs to el through the client's listenerACKForwarder.
 func newContextTestClient(newProducer func(queue.ProducerConfig) queue.Producer[publisher.Event], l beat.ClientListener, el beat.EventListener) *client {
 	if el == nil {
 		el = acker.Nil()
@@ -55,7 +55,7 @@ func newContextTestClient(newProducer func(queue.ProducerConfig) queue.Producer[
 		eventListener:  el,
 		clientListener: l,
 	}
-	c.acks.listener = el
+	c.listenerACKs.listener = el
 	c.producer = newProducer(queue.ProducerConfig{ACK: c.onQueueACK})
 	c.closeCtx, c.closeCancel = context.WithCancel(context.Background())
 	c.isOpen.Store(true)

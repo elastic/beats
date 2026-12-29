@@ -388,7 +388,7 @@ func (p *Pipeline) ConnectWith(cfg beat.ClientConfig) (beat.Client, error) {
 		ackHandler = acker.Nil()
 	}
 	client.eventListener = ackHandler
-	client.acks.listener = ackHandler
+	client.listenerACKs.listener = ackHandler
 
 	producerCfg := queue.ProducerConfig{ACK: client.onQueueACK}
 	client.producer = p.outputController.queueProducer(producerCfg)

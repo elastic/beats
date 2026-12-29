@@ -46,7 +46,7 @@ func newDrainedClient(onRemove func()) *client {
 		logger:         logp.NewNopLogger(),
 		observer:       nilObserver,
 		eventListener:  acker.Nil(),
-		acks:           ackGate{listener: acker.Nil()},
+		listenerACKs:   listenerACKForwarder{listener: acker.Nil()},
 		clientListener: &mockClientListener{},
 		// nil ackWait → testProducer.ACKWaitChan returns closedChan
 		producer: &testProducer{},
@@ -63,7 +63,7 @@ func newHeldClient(onRemove func()) (*client, chan struct{}) {
 		logger:         logp.NewNopLogger(),
 		observer:       nilObserver,
 		eventListener:  acker.Nil(),
-		acks:           ackGate{listener: acker.Nil()},
+		listenerACKs:   listenerACKForwarder{listener: acker.Nil()},
 		clientListener: &mockClientListener{},
 		producer:       &testProducer{ackWait: ackWait},
 		onRemove:       onRemove,

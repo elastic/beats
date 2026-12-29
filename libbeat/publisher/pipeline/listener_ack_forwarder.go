@@ -23,19 +23,19 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 )
 
-// ackGate forwards a client's ACKs from the queue to the client's event
-// listener. It handles two problems.
+// listenerACKForwarder forwards a client's ACKs from the queue to the client's
+// event listener. It handles two problems.
 //
-// Early ACKs: PublishContext calls the listener's AddEvent only after the
-// queue accepts the event, so a cancelled publish never reaches the listener.
-// But the queue can ACK the event before AddEvent has been called. Listeners
-// match ACKs to events in order, and acker.TrackingCounter panics on an ACK
-// for an event it doesn't know about. So the gate holds an ACK back until its
-// event has been reported.
+// Early ACKs: PublishContext calls the listener's AddEvent only after the queue
+// accepts the event, so a cancelled publish never reaches the listener. But the
+// queue can ACK the event before AddEvent has been called. Listeners match ACKs
+// to events in order, and acker.TrackingCounter panics on an ACK for an event
+// it doesn't know about. So the forwarder holds an ACK back until its event has
+// been reported.
 //
 // Ordering: ACKs can be forwarded from several goroutines: the queue's ACK
 // callback, PublishContext (for an early ACK), and disconnect (for
-// ClientClosed). The gate lets only one goroutine at a time call the
+// ClientClosed). The forwarder lets only one goroutine at a time call the
 // listener, so calls never overlap and arrive in order. Otherwise a listener
 // such as acker.LastEventPrivateReporter could give an input an older cursor
 // after a newer one.
@@ -51,9 +51,9 @@ import (
 // goroutine returns right away instead of waiting, so a listener can call back
 // into the client, for example to close it, without deadlocking. As a result,
 // the queue's ACK callback can return before the listener has received that
-// ACK. That is why ClientClosed also goes through the gate: it is always the
-// listener's last call.
-type ackGate struct {
+// ACK. That is why ClientClosed also goes through the forwarder: it is always
+// the listener's last call.
+type listenerACKForwarder struct {
 	listener beat.EventListener
 	reported atomic.Uint64
 	acked    atomic.Uint64
@@ -67,45 +67,45 @@ type ackGate struct {
 // it after AddEvent returns. If the event's ACK may already have arrived, as
 // with PublishContext, call release afterwards, without holding the client's
 // lock.
-func (g *ackGate) report() {
-	g.reported.Add(1)
+func (f *listenerACKForwarder) report() {
+	f.reported.Add(1)
 }
 
 // ack records that the queue ACKed n more events, and forwards what it can.
-func (g *ackGate) ack(n int) {
-	g.acked.Add(uint64(n)) //nolint:gosec // G115: n is an ACK count, never negative
-	g.release()
+func (f *listenerACKForwarder) ack(n int) {
+	f.acked.Add(uint64(n)) //nolint:gosec // G115: n is an ACK count, never negative
+	f.release()
 }
 
 // close calls the listener's ClientClosed once, after any ACKs that can be
 // forwarded now. If another goroutine is calling the listener, close returns
 // right away and that goroutine calls ClientClosed when it finishes.
-func (g *ackGate) close() {
-	g.closing.Store(true)
-	g.release()
+func (f *listenerACKForwarder) close() {
+	f.closing.Store(true)
+	f.release()
 }
 
 // release forwards the ACKs the listener may now receive, then ClientClosed
 // if close was called. If another goroutine is already doing this, release
 // returns and leaves the work to it.
-func (g *ackGate) release() {
-	for g.pending() && g.draining.CompareAndSwap(false, true) {
+func (f *listenerACKForwarder) release() {
+	for f.pending() && f.draining.CompareAndSwap(false, true) {
 		for {
-			released := g.released.Load()
-			target := min(g.acked.Load(), g.reported.Load())
+			released := f.released.Load()
+			target := min(f.acked.Load(), f.reported.Load())
 			if target > released {
-				g.released.Store(target)
-				g.listener.ACKEvents(int(target - released)) //nolint:gosec // G115: bounded by an ACK count
+				f.released.Store(target)
+				f.listener.ACKEvents(int(target - released)) //nolint:gosec // G115: bounded by an ACK count
 				continue
 			}
-			if g.closing.Load() && !g.closed.Load() {
-				g.closed.Store(true)
-				g.listener.ClientClosed()
+			if f.closing.Load() && !f.closed.Load() {
+				f.closed.Store(true)
+				f.listener.ClientClosed()
 				continue
 			}
 			break
 		}
-		g.draining.Store(false)
+		f.draining.Store(false)
 		// Check again: another goroutine may have added work after our last
 		// check, seen draining set, and returned without doing it.
 	}
@@ -113,7 +113,7 @@ func (g *ackGate) release() {
 
 // pending reports whether there is anything to forward. Checking it before
 // the compare-and-swap keeps the common case, nothing to do, cheap.
-func (g *ackGate) pending() bool {
-	return min(g.acked.Load(), g.reported.Load()) > g.released.Load() ||
-		(g.closing.Load() && !g.closed.Load())
+func (f *listenerACKForwarder) pending() bool {
+	return min(f.acked.Load(), f.reported.Load()) > f.released.Load() ||
+		(f.closing.Load() && !f.closed.Load())
 }

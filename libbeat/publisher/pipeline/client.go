@@ -82,8 +82,9 @@ type client struct {
 	eventListener  beat.EventListener
 	clientListener beat.ClientListener
 
-	// acks forwards the queue's ACKs to eventListener (see ackGate).
-	acks ackGate
+	// listenerACKs forwards the queue's ACKs to eventListener (see
+	// listenerACKForwarder).
+	listenerACKs listenerACKForwarder
 }
 
 func (c *client) PublishAll(events []beat.Event) {
@@ -138,15 +139,15 @@ func (c *client) publish(e beat.Event) bool {
 // acker.EventPrivateReporter) don't wait for an ACK that never comes.
 //
 // If the queue ACKs the event before AddEvent is called, PublishContext
-// forwards that ACK itself before returning (see ackGate). So the listener
-// may be called on the caller's goroutine, and must not wait for it (see
-// beat.EventListener).
+// forwards that ACK itself before returning (see listenerACKForwarder). So the
+// listener may be called on the caller's goroutine, and must not wait for it
+// (see beat.EventListener).
 func (c *client) PublishContext(ctx context.Context, e beat.Event) error {
 	err := c.publishContext(ctx, e)
 	// Forward an ACK that arrived before the event was reported. This runs
 	// after c.mutex is released, so a listener can call back into the client
 	// (Close, Publish) without deadlocking.
-	c.acks.release()
+	c.listenerACKs.release()
 	return err
 }
 
@@ -233,17 +234,17 @@ func (c *client) publishCtx(ctx context.Context) context.Context {
 
 // reportPublished tells the event listener that e is being published.
 // Publish calls it before queueing the event; PublishContext calls it after
-// the queue accepts the event (see ackGate).
+// the queue accepts the event (see listenerACKForwarder).
 func (c *client) reportPublished(e beat.Event) {
 	c.eventListener.AddEvent(e, true)
-	c.acks.report()
+	c.listenerACKs.report()
 }
 
 // onQueueACK is the producer's ACK callback. It is called when the queue has
 // ACKed n of the client's events.
 func (c *client) onQueueACK(n int) {
 	c.observer.eventsACKed(n)
-	c.acks.ack(n)
+	c.listenerACKs.ack(n)
 }
 
 // prepare does the bookkeeping and processing shared by every publish path,
@@ -348,9 +349,9 @@ func (c *client) disconnect() {
 	if c.disconnected.Swap(true) {
 		return
 	}
-	// Go through the gate so ClientClosed comes after any ACK that another
-	// goroutine is still forwarding.
-	c.acks.close()
+	// Go through the forwarder so ClientClosed comes after any ACK that
+	// another goroutine is still forwarding.
+	c.listenerACKs.close()
 	c.logger.Debug("client: done closing acker")
 	c.onClosed()
 	if c.onRemove != nil {
