@@ -55,7 +55,7 @@ type BeatReceiver struct {
 	releaseSystemBridge func()
 	startHook           func(component.Host) error
 	diagnosticsExtra    func() mapstr.M
-	stopRequested       atomic.Bool   // set once Shutdown is called
+	stopRequested       *atomic.Bool  // set once Shutdown is called; a pointer because BeatReceiver is copied by value
 	startCalled         chan struct{} // closed when Start is called
 	runDone             chan error    // receives the error from beater.Run; closed when Run returns
 }
@@ -157,6 +157,7 @@ func NewBeatReceiver(ctx context.Context, b *instance.Beat, creator beat.Creator
 		Logger:              b.Info.Logger,
 		bridge:              bridge,
 		releaseSystemBridge: releaseSystem,
+		stopRequested:       new(atomic.Bool),
 		startCalled:         make(chan struct{}),
 		runDone:             make(chan error, 1),
 	}, nil
