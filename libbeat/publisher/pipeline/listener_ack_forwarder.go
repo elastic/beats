@@ -113,6 +113,10 @@ func (f *listenerACKForwarder) release() {
 
 // pending reports whether there is anything to forward. Checking it before
 // the compare-and-swap keeps the common case, nothing to do, cheap.
+//
+// Its loads aren't atomic together, which is fine: the counters only grow, so
+// a stale read only delays work, and the goroutine holding draining re-reads
+// them before calling the listener.
 func (f *listenerACKForwarder) pending() bool {
 	return min(f.acked.Load(), f.added.Load()) > f.released.Load() ||
 		(f.closing.Load() && !f.closed.Load())
