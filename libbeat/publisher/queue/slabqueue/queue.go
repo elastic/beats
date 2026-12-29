@@ -72,6 +72,17 @@ type Queue[T any] struct {
 	// this list drains.
 	pendingHead, pendingTail *batch[T]
 
+	// ackHead/ackTail is the FIFO of batches peeled off pendingHead whose
+	// producer ACK callbacks have not run yet, in publish order. acking is set
+	// while one goroutine runs them. Callbacks run outside mu, so without this
+	// hand-off two workers completing batches at once would each run their own
+	// drained batches' callbacks, concurrently and possibly out of order. With
+	// it only the goroutine that set acking runs callbacks: any other appends
+	// its batches here and returns, and the running goroutine runs them, in
+	// order, before it clears acking (see fireReadyUnlock).
+	ackHead, ackTail *batch[T]
+	acking           bool
+
 	// notify wakes Get when new events arrive. It is also handed out by
 	// ReadyChan so a consumer can wait for events in a select instead.
 	notify chan struct{}
@@ -533,10 +544,11 @@ func (q *Queue[T]) signal() {
 }
 
 // maybeMarkDone closes doneCh if the queue is closing and fully drained: no
-// events left in the FIFO and no batches still in flight at the consumer. It
-// must be called with q.mu held.
+// events left in the FIFO, no batches still in flight at the consumer, and no
+// producer ACK callbacks left to run, so whoever waits on Done sees every
+// callback finished. It must be called with q.mu held.
 func (q *Queue[T]) maybeMarkDone() {
-	if q.closing && q.count == 0 && q.pendingHead == nil {
+	if q.closing && q.count == 0 && q.pendingHead == nil && q.ackHead == nil && !q.acking {
 		q.markDone()
 	}
 }
@@ -546,28 +558,44 @@ func (q *Queue[T]) markDone() {
 	q.doneOnce.Do(func() { close(q.doneCh) })
 }
 
-// drainReadyLocked peels every already-Done() batch off the head of the pending
-// FIFO and returns them as a list in publish order, the prefix whose producer
-// ACK callbacks are now ready to fire. Anything from a not-yet-done batch onward
-// stays in the list. It also re-checks whether the queue is now fully drained.
-// Returned batches are no longer reachable from the queue, so the caller may ACK
-// and recycle them once it releases q.mu. Must be called with q.mu held.
-func (q *Queue[T]) drainReadyLocked() *batch[T] {
-	var head, tail *batch[T]
+// fireReadyUnlock moves every already-Done() batch off the head of the
+// pending FIFO onto the ack FIFO, the prefix whose producer ACK callbacks are
+// now ready to run, then runs the callbacks of the ack FIFO, in publish order,
+// unless another goroutine already is: that goroutine then runs them. Anything
+// from a not-yet-done batch onward stays pending. The callbacks run outside
+// q.mu, so a callback that publishes or completes a batch on this queue does
+// not deadlock. Must be called with q.mu held; returns with it released.
+func (q *Queue[T]) fireReadyUnlock() {
 	for q.pendingHead != nil && q.pendingHead.done {
 		ready := q.pendingHead
 		q.pendingHead = ready.next
 		ready.next = nil
-		if tail == nil {
-			head = ready
+		if q.ackTail == nil {
+			q.ackHead = ready
 		} else {
-			tail.next = ready
+			q.ackTail.next = ready
 		}
-		tail = ready
+		q.ackTail = ready
 	}
 	if q.pendingHead == nil {
 		q.pendingTail = nil
 	}
+	if q.acking {
+		// The goroutine running callbacks runs these after the earlier ones.
+		q.mu.Unlock()
+		return
+	}
+	q.acking = true
+	for q.ackHead != nil {
+		head := q.ackHead
+		q.ackHead, q.ackTail = nil, nil
+		// forced is read under q.mu, with the list it applies to.
+		forced := q.forced.Load()
+		q.mu.Unlock()
+		q.pool.fireAndRecycle(head, forced)
+		q.mu.Lock()
+	}
+	q.acking = false
 	q.maybeMarkDone()
-	return head
+	q.mu.Unlock()
 }

@@ -1,0 +1,9 @@
+kind: bug-fix
+summary: Fix acknowledgements that could reach an input out of order, or concurrently, in OTel receiver mode when several output workers finished batches at once.
+description: |
+  The queue of the Beat receivers now runs a queue's acknowledgement
+  callbacks one at a time, in the order its events were published, as the
+  memory queue of a Beat does. A gracefully closed queue also reports itself
+  drained only once its last acknowledgement callback has returned.
+component: libbeat
+pr: https://github.com/elastic/beats/pull/55465

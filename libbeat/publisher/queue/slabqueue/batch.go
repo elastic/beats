@@ -132,23 +132,19 @@ func (b *batch[T]) Done() {
 	// blocked on this queue's cap can proceed.
 	b.queue.releaseLive(n)
 
-	// Mark this batch done and drain the now-ready prefix of the pending FIFO.
-	// forced is read under the same lock so the snapshot is consistent with the
-	// drain. Slots are already back in the pool; the only work left is firing
-	// the drained prefix's ACK callbacks (in publish order) and recycling them.
+	// Mark this batch done and run the ACK callbacks of the now-ready prefix of
+	// the pending FIFO. Slots are already back in the pool; the only work left
+	// is running the callbacks, in publish order and one batch at a time per
+	// queue, and recycling the batches.
 	q := b.queue
 	q.mu.Lock()
 	b.done = true
-	toAck := q.drainReadyLocked()
-	forced := q.forced.Load()
-	q.mu.Unlock()
-
-	pool.fireAndRecycle(toAck, forced)
+	q.fireReadyUnlock()
 }
 
 // fireAndRecycle invokes producer ACK callbacks for each batch in the
 // publish-order list, then returns the batches to the recycle pool. The list
-// comes from Queue.drainReadyLocked and is no longer reachable from the queue,
+// comes from Queue.fireReadyUnlock and is no longer reachable from the queue,
 // so visiting it after q.mu is released is safe; a callback that re-publishes
 // through the queue is free to take the pool/queue locks without deadlocking.
 //
@@ -270,9 +266,9 @@ func (b *batch[T]) Release() {
 		prev = cur
 	}
 	b.next = nil
-	toAck := q.drainReadyLocked()
-	forced := q.forced.Load()
-	q.mu.Unlock()
+	// Run the ACK callbacks of the successors this exposed, in publish order
+	// (suppressed under force-close, inside fireAndRecycle), then recycle them.
+	q.fireReadyUnlock()
 
 	// Advance finished accounting for this batch's own (abandoned) events so a
 	// producer whose tail batch is Released still has its ackWait closed. Done
@@ -284,13 +280,8 @@ func (b *batch[T]) Release() {
 		pr.finishN(b.ackCounts[i])
 	}
 
-	// Fire ACK callbacks and advance finished accounting for the drained
-	// successors in publish order (suppressed under force-close, inside
-	// fireAndRecycle), then recycle them.
-	pool.fireAndRecycle(toAck, forced)
-
 	// b itself is no longer reachable from the queue and the caller
-	// has released it — safe to recycle. It is never part of toAck (it was
+	// has released it — safe to recycle. It never reaches the ack FIFO (it was
 	// spliced out above and never marked done), so it is recycled here without
 	// firing its producer callbacks, which is the whole point of Release.
 	pool.putBatch(b)
