@@ -46,6 +46,10 @@ func TestDoRequest(t *testing.T) {
 	}{
 		{name: "ok", wantReqs: 1},
 		{name: "server_error", responses: []response{{status: 500}, {status: 503}}, wantReqs: 3},
+		{name: "bad_gateway", responses: []response{{status: 502}}, wantReqs: 2},
+		// Trying again would get the same answer.
+		{name: "not_implemented", responses: []response{{status: 501}}, wantReqs: 1, wantFail: true},
+		{name: "server_error_then_not_implemented", responses: []response{{status: 500}, {status: 501}}, wantReqs: 2, wantFail: true},
 		{name: "too_many_requests", responses: []response{{status: 429}}, wantReqs: 2},
 		{name: "retry_after", responses: []response{{status: 429, header: map[string]string{"Retry-After": "1"}}}, wantReqs: 2, minElapsed: time.Second},
 		{name: "unauthorized", responses: []response{{status: 401}}, wantReqs: 2, wantExpires: 1},
