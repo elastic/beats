@@ -82,8 +82,7 @@ type client struct {
 	eventListener  beat.EventListener
 	clientListener beat.ClientListener
 
-	// acks passes the queue's ACKs on to eventListener, never ahead of the
-	// events they acknowledge (see ackGate).
+	// acks forwards the queue's ACKs to eventListener (see ackGate).
 	acks ackGate
 }
 
@@ -130,29 +129,28 @@ func (c *client) publish(e beat.Event) bool {
 	return published
 }
 
-// PublishContext implements beat.ContextPublisher. When the client drops events
-// on a full queue it publishes like Publish, which never waits.
+// PublishContext implements beat.ContextPublisher. If the client drops events
+// when the queue is full, it behaves like Publish, which never waits.
 //
-// Unlike Publish, it tells the event listener of an event only once the queue
-// took it, so a cancelled publish leaves the listener no ACK to wait for: a
-// listener that matches ACKs to events in order (acker.TrackingCounter,
-// acker.EventPrivateReporter) would otherwise stall behind the cancelled
-// event, or count the next event's ACK as its own.
+// Unlike Publish, it calls the listener's AddEvent only after the queue
+// accepts the event. That way a cancelled publish is never reported, and
+// listeners that match ACKs to events in order (acker.TrackingCounter,
+// acker.EventPrivateReporter) don't wait for an ACK that never comes.
 //
-// The queue may ACK the event before it is reported; PublishContext then
-// passes that ACK on, and any ACKs the queue left to it meanwhile, on the
-// caller's goroutine before returning (see ackGate). A listener must therefore
-// not wait for the goroutine that publishes (see beat.EventListener).
+// If the queue ACKs the event before AddEvent is called, PublishContext
+// forwards that ACK itself before returning (see ackGate). So the listener
+// may be called on the caller's goroutine, and must not wait for it (see
+// beat.EventListener).
 func (c *client) PublishContext(ctx context.Context, e beat.Event) error {
 	err := c.publishContext(ctx, e)
-	// The queue may have ACKed the event before it was reported. Pass that ACK
-	// on only now, with c.mutex released, so a listener that calls back into
-	// the client, to Close or Publish, does not deadlock.
+	// Forward an ACK that arrived before the event was reported. This runs
+	// after c.mutex is released, so a listener can call back into the client
+	// (Close, Publish) without deadlocking.
 	c.acks.release()
 	return err
 }
 
-// publishContext is PublishContext with c.mutex held.
+// publishContext does the work of PublishContext while holding c.mutex.
 func (c *client) publishContext(ctx context.Context, e beat.Event) error {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
@@ -233,15 +231,16 @@ func (c *client) publishCtx(ctx context.Context) context.Context {
 	return c.merged
 }
 
-// reportPublished tells the event listener of e. Publish reports an event
-// before queueing it, PublishContext once the queue took it (see ackGate).
+// reportPublished tells the event listener that e is being published.
+// Publish calls it before queueing the event; PublishContext calls it after
+// the queue accepts the event (see ackGate).
 func (c *client) reportPublished(e beat.Event) {
 	c.eventListener.AddEvent(e, true)
 	c.acks.report()
 }
 
-// onQueueACK is the producer's ACK callback: the queue ACKed n of the client's
-// events.
+// onQueueACK is the producer's ACK callback. It is called when the queue has
+// ACKed n of the client's events.
 func (c *client) onQueueACK(n int) {
 	c.observer.eventsACKed(n)
 	c.acks.ack(n)
@@ -250,8 +249,8 @@ func (c *client) onQueueACK(n int) {
 // prepare does the bookkeeping and processing shared by every publish path,
 // leaving the processed event in e. It returns false, having reported the
 // event, if the client is closed or the processors filtered the event out.
-// With deferReport it does not tell the listener of an event to publish: the
-// caller does, with reportPublished, once the queue took it.
+// If deferReport is true, prepare does not report a published event to the
+// listener; the caller calls reportPublished after the queue accepts it.
 func (c *client) prepare(e *beat.Event, deferReport bool) bool {
 	var (
 		event   = e
@@ -349,9 +348,8 @@ func (c *client) disconnect() {
 	if c.disconnected.Swap(true) {
 		return
 	}
-	// Through the gate, so the listener sees ClientClosed after every ACK the
-	// queue has reported: the producer may count an event acknowledged before
-	// another goroutine has passed its ACK on.
+	// Go through the gate so ClientClosed comes after any ACK that another
+	// goroutine is still forwarding.
 	c.acks.close()
 	c.logger.Debug("client: done closing acker")
 	c.onClosed()

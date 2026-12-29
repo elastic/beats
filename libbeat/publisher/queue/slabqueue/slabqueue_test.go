@@ -213,9 +213,9 @@ func TestACKCallbackFiresInPublishOrder(t *testing.T) {
 		// expected
 	}
 
-	// Done the earlier batch. Now both batches are acknowledged, in one
-	// callback: the queue sums a producer's counts across the batches it
-	// acknowledges together.
+	// Complete the earlier batch. Both batches are now acknowledged in a
+	// single callback: the queue adds up a producer's counts across the
+	// batches it acknowledges together.
 	b1.Done()
 	select {
 	case n := <-ackedCounts:

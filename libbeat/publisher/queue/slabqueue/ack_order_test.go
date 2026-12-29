@@ -48,8 +48,9 @@ func getBatches(t *testing.T, q *Queue[int], p queue.Producer[int], n int) []que
 }
 
 // TestACKCallbacksRunOneAtATime checks that when two workers complete batches
-// at once, the second batch's ACK callback waits for the first one's to
-// return instead of running beside it, and that its Done does not wait.
+// at the same time, the second batch's ACK callback waits for the first to
+// return instead of running alongside it, and that the second Done doesn't
+// wait.
 func TestACKCallbacksRunOneAtATime(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		q := NewPool[int](Settings{Events: 4}, nil).Connect()
@@ -89,11 +90,11 @@ func TestACKCallbacksRunOneAtATime(t *testing.T) {
 }
 
 // TestACKCallbacksInPublishOrder completes batches from several producers on
-// several workers, in random order, for the race detector. Each producer's
-// callbacks must never overlap, and must report the producer's ACK counts in
-// the order its batches left the queue. The callbacks append to a slice per
-// producer without a lock, so the race detector reports any overlap. The
-// queue may merge consecutive ACKs of a producer into one callback.
+// several workers, in random order. Run it with the race detector. Each
+// producer's callbacks must never overlap and must report its ACK counts in
+// the order its batches left the queue. The queue may merge consecutive ACKs
+// for one producer into one callback. The callbacks append to a slice per
+// producer without a lock, so the race detector reports any overlap.
 func TestACKCallbacksInPublishOrder(t *testing.T) {
 	const (
 		producers   = 4
@@ -122,7 +123,7 @@ func TestACKCallbacksInPublishOrder(t *testing.T) {
 	}
 
 	// One reader records each batch's count per producer, in the order the
-	// batches leave the queue, and hands the batch to a worker. The workers
+	// batches leave the queue, and hands each batch to a worker. The workers
 	// complete batches in any order.
 	want := make([][]int, producers)
 	batches := make(chan queue.Batch[int])
@@ -156,8 +157,8 @@ func TestACKCallbacksInPublishOrder(t *testing.T) {
 	close(batches)
 	workersWG.Wait()
 	publishers.Wait()
-	// The queue's ackLoop runs the callbacks; a graceful close reports Done
-	// once the last has returned.
+	// The callbacks run on the queue's ackLoop. After a graceful close, Done
+	// is closed once the last callback has returned.
 	require.NoError(t, q.Close(false))
 	<-q.Done()
 
@@ -166,9 +167,9 @@ func TestACKCallbacksInPublishOrder(t *testing.T) {
 	}
 }
 
-// assertMergedInOrder checks that got is want with runs of consecutive counts
-// summed: the queue may merge a producer's ACKs for batches it acknowledges
-// together, but must not reorder them.
+// assertMergedInOrder checks that got equals want, except that runs of
+// consecutive counts may be added together. The queue may merge a producer's
+// ACKs, but must not reorder them.
 func assertMergedInOrder(t *testing.T, want, got []int, producer int) {
 	t.Helper()
 	w := 0
@@ -189,9 +190,9 @@ func assertMergedInOrder(t *testing.T, want, got []int, producer int) {
 // rng16 varies the batch size between 1 and 16.
 func rng16(i int) int { return i%16 + 1 }
 
-// TestACKCallbackCompletesBatch checks that an ACK callback may complete
-// another batch of the same queue without deadlocking, and that the batch's
-// callback then runs after the current one returns.
+// TestACKCallbackCompletesBatch checks that an ACK callback can complete
+// another batch on the same queue without deadlocking, and that the other
+// batch's callback runs after the current one returns.
 func TestACKCallbackCompletesBatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		q := NewPool[int](Settings{Events: 4}, nil).Connect()
@@ -223,9 +224,9 @@ func TestACKCallbackCompletesBatch(t *testing.T) {
 	})
 }
 
-// TestCloseWaitsForACKCallbacks checks that a gracefully closed queue is not
-// done while an ACK callback is still running, so whoever waits on Done sees
-// every callback finished.
+// TestCloseWaitsForACKCallbacks checks that a gracefully closed queue isn't
+// done while an ACK callback is still running, so every callback has finished
+// when Done is closed.
 func TestCloseWaitsForACKCallbacks(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		q := NewPool[int](Settings{Events: 4}, nil).Connect()
@@ -253,10 +254,9 @@ func TestCloseWaitsForACKCallbacks(t *testing.T) {
 	})
 }
 
-// TestDoneDoesNotRunACKCallbacks checks that an output worker's Done returns
-// while an ACK callback is blocked: the queue's own goroutine runs the
-// callbacks, so a slow callback never holds a worker away from its next
-// batch.
+// TestDoneDoesNotRunACKCallbacks checks that Done returns while an ACK
+// callback is blocked. Callbacks run on the queue's own goroutine, so a slow
+// callback never delays an output worker.
 func TestDoneDoesNotRunACKCallbacks(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		q := NewPool[int](Settings{Events: 4}, nil).Connect()
@@ -277,9 +277,9 @@ func TestDoneDoesNotRunACKCallbacks(t *testing.T) {
 }
 
 // TestACKLoopExitsOnForceCloseAfterGracefulClose checks that the queue's ACK
-// goroutine returns when a graceful close that could not drain is followed by
-// a force-close, as on a shutdown timeout. synctest fails the test if the
-// goroutine is left blocked.
+// goroutine exits when a graceful close that couldn't drain is followed by a
+// force-close, as happens on a shutdown timeout. synctest fails the test if
+// the goroutine is still blocked at the end.
 func TestACKLoopExitsOnForceCloseAfterGracefulClose(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		q := NewPool[int](Settings{Events: 4}, nil).Connect()

@@ -23,82 +23,71 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 )
 
-// ackGate passes the queue's ACKs for one client on to the client's event
-// listener, never ahead of the events they acknowledge, and passes
-// ClientClosed on after them.
+// ackGate forwards a client's ACKs from the queue to the client's event
+// listener. It handles two problems.
 //
-// An ACK from the queue is only a count, which the listener matches, in order,
-// to the events it was told of with AddEvent(e, true): acker.TrackingCounter
-// panics on an ACK for an event it was not told of. PublishContext tells the
-// listener of an event only once the queue took it, so that a cancelled
-// publish leaves the listener nothing to wait for. A consumer may read and ACK
-// the event before the producer returns it to the client, so its ACK can
-// arrive first: ackGate holds such an ACK back until the event is reported.
+// Early ACKs: PublishContext calls the listener's AddEvent only after the
+// queue accepts the event, so a cancelled publish never reaches the listener.
+// But the queue can ACK the event before AddEvent has been called. Listeners
+// match ACKs to events in order, and acker.TrackingCounter panics on an ACK
+// for an event it doesn't know about. So the gate holds an ACK back until its
+// event has been reported.
 //
-// The three counts only grow. reported counts the events reported to the
-// listener as published, acked the events the queue ACKed, and released the
-// ACKs passed on to the listener. The listener may be given
-// min(acked, reported) ACKs in all. Whoever makes the later of an event's two
-// increments, of reported and of acked, finds its ACK ready, so no ACK is held
-// for good.
+// Ordering: ACKs can be forwarded from several goroutines: the queue's ACK
+// callback, PublishContext (for an early ACK), and disconnect (for
+// ClientClosed). The gate lets only one goroutine at a time call the
+// listener, so calls never overlap and arrive in order. Otherwise a listener
+// such as acker.LastEventPrivateReporter could give an input an older cursor
+// after a newer one.
 //
-// The listener is called from several goroutines: the queue's, which ACKs;
-// the publisher's, which releases an ACK that arrived early once it has
-// reported the event and released the client's lock, so a listener may call
-// back into the client; and the one that disconnects the client. Only the one
-// that sets draining calls it, until nothing is left to pass on; the others
-// leave their calls to it and return without waiting, so a listener that
-// calls back into the gate from its own call does not deadlock. So the
-// listener's calls never overlap and arrive in order, with no lock held:
-// listeners that hand an input its ACKs, such as
-// acker.LastEventPrivateReporter, would otherwise let an older ACK reach the
-// input after a newer one and move its cursor back.
+// Three counters track progress. They only increase:
+//   - reported: events passed to AddEvent as published
+//   - acked: events the queue has ACKed
+//   - released: ACKs forwarded to the listener
 //
-// Because a goroutine may leave its ACK to another, the queue's ACK callback
-// can return, and the producer report every event acknowledged, before the
-// listener has the ACK. The client is disconnected only after that, so close
-// passes ClientClosed through the gate: whoever drains calls it after every
-// ACK that was ready when close was called, and the listener never sees
-// ClientClosed ahead of them.
+// The listener may receive min(acked, reported) ACKs in total.
+//
+// The goroutine that sets draining does all pending listener calls. Any other
+// goroutine returns right away instead of waiting, so a listener can call back
+// into the client, for example to close it, without deadlocking. As a result,
+// the queue's ACK callback can return before the listener has received that
+// ACK. That is why ClientClosed also goes through the gate: it is always the
+// listener's last call.
 type ackGate struct {
 	listener beat.EventListener
 	reported atomic.Uint64
 	acked    atomic.Uint64
 	released atomic.Uint64
 	draining atomic.Bool
-	// closing is set by close; closed once ClientClosed was called.
-	closing atomic.Bool
-	closed  atomic.Bool
+	closing  atomic.Bool // close was called
+	closed   atomic.Bool // ClientClosed was called
 }
 
-// report records that the listener was told of one more published event.
-// Call it after AddEvent(e, true) returns, never before: release counts on the
-// listener knowing every event reported counts. An ACK that arrived before the
-// event was reported is passed on only by the next release, so call release
-// afterwards, with no lock held, unless the event was reported before it was
-// queued, as Publish reports it: its ACK cannot arrive first.
+// report records that AddEvent(e, true) was called for one more event. Call
+// it after AddEvent returns. If the event's ACK may already have arrived, as
+// with PublishContext, call release afterwards, without holding the client's
+// lock.
 func (g *ackGate) report() {
 	g.reported.Add(1)
 }
 
-// ack records that the queue ACKed n more events.
+// ack records that the queue ACKed n more events, and forwards what it can.
 func (g *ackGate) ack(n int) {
 	g.acked.Add(uint64(n)) //nolint:gosec // G115: n is an ACK count, never negative
 	g.release()
 }
 
-// close calls the listener's ClientClosed once, after every ACK it may be
-// given now. It returns at once if another goroutine is calling the listener:
-// that goroutine calls ClientClosed when it is done.
+// close calls the listener's ClientClosed once, after any ACKs that can be
+// forwarded now. If another goroutine is calling the listener, close returns
+// right away and that goroutine calls ClientClosed when it finishes.
 func (g *ackGate) close() {
 	g.closing.Store(true)
 	g.release()
 }
 
-// release passes on the ACKs the listener may now be given, then ClientClosed
-// if close was called. Only the goroutine that sets draining calls the
-// listener, so its calls never overlap and arrive in order; any other leaves
-// its calls to that goroutine.
+// release forwards the ACKs the listener may now receive, then ClientClosed
+// if close was called. If another goroutine is already doing this, release
+// returns and leaves the work to it.
 func (g *ackGate) release() {
 	for g.pending() && g.draining.CompareAndSwap(false, true) {
 		for {
@@ -116,15 +105,14 @@ func (g *ackGate) release() {
 			}
 			break
 		}
-		// A call left here after the last check may have seen draining set
-		// and returned: the loop condition takes it.
 		g.draining.Store(false)
+		// Check again: another goroutine may have added work after our last
+		// check, seen draining set, and returned without doing it.
 	}
 }
 
-// pending reports whether the listener has a call due: ACKs it may be given
-// that are not passed on yet, or ClientClosed. Checking it first spares the
-// common case, nothing to pass on, the compare-and-swap on draining.
+// pending reports whether there is anything to forward. Checking it before
+// the compare-and-swap keeps the common case, nothing to do, cheap.
 func (g *ackGate) pending() bool {
 	return min(g.acked.Load(), g.reported.Load()) > g.released.Load() ||
 		(g.closing.Load() && !g.closed.Load())

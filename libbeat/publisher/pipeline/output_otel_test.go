@@ -553,7 +553,7 @@ func TestNewForReceiverConnects(t *testing.T) {
 }
 
 // TestReceiverClientPublishContextCancel checks that a Beat receiver client can
-// cancel a publish blocked on a full queue, with an event listener or without.
+// cancel a publish blocked on a full queue, with or without an event listener.
 // The receiver pipeline wraps its producers in trackedProducer, which must
 // forward PublishContext. The listener must never count the cancelled event.
 func TestReceiverClientPublishContextCancel(t *testing.T) {
@@ -575,8 +575,8 @@ func TestReceiverClientPublishContextCancel(t *testing.T) {
 			bc, err := p.ConnectWith(cfg)
 			require.NoError(t, err, "ConnectWith must succeed")
 			defer bc.Close()
-			// Runs first: force-closes the queue, so a publish that ignored its ctx
-			// cannot block bc.Close.
+			// Deferred after bc.Close, so it runs first. It force-closes the
+			// queue, so a publish that ignored its ctx can't block bc.Close.
 			defer func() { _ = p.Disconnect(cancelledContext()) }()
 
 			cp, ok := bc.(beat.ContextPublisher)
@@ -602,7 +602,7 @@ func TestReceiverClientPublishContextCancel(t *testing.T) {
 	}
 }
 
-// countingAddListener counts the events it is told were published.
+// countingAddListener counts the events reported to it as published.
 type countingAddListener struct {
 	added *atomic.Int64
 }

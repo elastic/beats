@@ -72,19 +72,19 @@ type Queue[T any] struct {
 	// this list drains.
 	pendingHead, pendingTail *batch[T]
 
-	// ackHead/ackTail is the FIFO of batches peeled off pendingHead whose
-	// producer ACK callbacks have not run yet, in publish order. The queue's
-	// own goroutine, ackLoop, runs them, one batch at a time, as memqueue's
-	// ackLoop does: an output worker that completes a batch only moves the
-	// ready prefix here and wakes ackLoop, so it never runs callbacks, its own
-	// or another worker's, and two workers can never run one producer's
-	// callbacks concurrently or out of order. acking is set while ackLoop runs
-	// callbacks outside mu. ackWake wakes ackLoop.
+	// ackHead/ackTail is the list of finished batches, in publish order,
+	// whose ACK callbacks have not run yet. Each queue runs its callbacks on
+	// its own goroutine, ackLoop, like memqueue does. Output workers only add
+	// batches here and wake ackLoop; they never run callbacks themselves. So
+	// one producer's callbacks never run concurrently or out of order.
+	//
+	// acking is true while ackLoop is running callbacks without holding mu.
+	// ackWake wakes ackLoop.
 	ackHead, ackTail *batch[T]
 	acking           bool
 	ackWake          chan struct{}
-	// ackSums and ackSumIdx are fireAndRecycle's scratch space for summing
-	// each producer's counts, reused across calls. Only ackLoop uses them.
+	// ackSums and ackSumIdx are reusable scratch space for fireAndRecycle.
+	// Only ackLoop uses them.
 	ackSums   []producerACK[T]
 	ackSumIdx map[*producer[T]]int
 
@@ -485,7 +485,7 @@ func (q *Queue[T]) Close(force bool) error {
 		q.wakeLimitWaiters()
 	})
 	q.signal()
-	// Let ackLoop see the close: it returns once nothing is left to run.
+	// Wake ackLoop so it can exit once there is nothing left to run.
 	select {
 	case q.ackWake <- struct{}{}:
 	default: // ackLoop is already due to run
@@ -558,8 +558,8 @@ func (q *Queue[T]) signal() {
 
 // maybeMarkDone closes doneCh if the queue is closing and fully drained: no
 // events left in the FIFO, no batches still in flight at the consumer, and no
-// producer ACK callbacks left to run, so whoever waits on Done sees every
-// callback finished. It must be called with q.mu held.
+// ACK callbacks left to run. So when Done is closed, every callback has
+// finished. It must be called with q.mu held.
 func (q *Queue[T]) maybeMarkDone() {
 	if q.closing && q.count == 0 && q.pendingHead == nil && q.ackHead == nil && !q.acking {
 		q.markDone()
@@ -571,11 +571,11 @@ func (q *Queue[T]) markDone() {
 	q.doneOnce.Do(func() { close(q.doneCh) })
 }
 
-// moveReadyLocked moves every already-Done() batch off the head of the
-// pending FIFO onto the ack FIFO, the prefix whose producer ACK callbacks are
-// now ready to run, and wakes ackLoop to run them. Anything from a
-// not-yet-done batch onward stays pending. It also re-checks whether the queue
-// is now fully drained. Must be called with q.mu held.
+// moveReadyLocked moves finished batches from the front of the pending list
+// to the ack list and wakes ackLoop to run their callbacks. It stops at the
+// first batch that isn't finished, so callbacks always run in publish order.
+// It also checks whether the queue is now fully drained. Must be called with
+// q.mu held.
 func (q *Queue[T]) moveReadyLocked() {
 	moved := false
 	for q.pendingHead != nil && q.pendingHead.done {
@@ -602,25 +602,24 @@ func (q *Queue[T]) moveReadyLocked() {
 	q.maybeMarkDone()
 }
 
-// ackLoop runs the producer ACK callbacks of the ack FIFO, in publish order
-// and one batch at a time, outside q.mu, so a callback that publishes to or
-// completes a batch on this queue does not deadlock. It returns once the queue
-// is closing and fully drained, or force-closed: no batch can then reach the
-// ack FIFO again.
+// ackLoop runs the ACK callbacks of the batches on the ack list, in publish
+// order. It runs them without holding q.mu, so a callback can publish to the
+// queue or complete a batch without deadlocking. It returns when the queue is
+// closing and fully drained, or force-closed.
 //
-// A callback that waits for this queue's Done deadlocks: Done waits for the
-// callbacks to finish.
+// A callback must not wait for this queue's Done: Done waits for the
+// callbacks to finish, so it would deadlock.
 func (q *Queue[T]) ackLoop() {
 	for {
-		// Done and Release wake it when they move batches here, and Close
-		// on every call, graceful or forced, so it sees when to return.
+		// Done and Release wake ackLoop when they add batches. Close always
+		// wakes it, so it can exit.
 		<-q.ackWake
 		q.mu.Lock()
 		for q.ackHead != nil {
 			head := q.ackHead
 			q.ackHead, q.ackTail = nil, nil
 			q.acking = true
-			// forced is read under q.mu, with the list it applies to.
+			// Read forced while holding q.mu, together with the list.
 			forced := q.forced.Load()
 			q.mu.Unlock()
 			q.fireAndRecycle(head, forced)
