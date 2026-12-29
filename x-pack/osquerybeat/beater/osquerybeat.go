@@ -433,7 +433,8 @@ func (bt *osquerybeat) Run(b *beat.Beat) error {
 
 	// Start osquery runner.
 	// It restarts osquery on configuration options change
-	// It exits if osqueryd fails to run for any reason, like a bad configuration for example
+	// It restarts osqueryd with backoff when it exits, and returns an error once the
+	// restart budget is exhausted, for example because of a bad configuration
 	runner := newOsqueryRunner(bt.log)
 	runner.reportStatus = reportDaemonStatus
 	g.Go(func() error {

@@ -7,6 +7,7 @@ package beater
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os/exec"
 	"strings"
@@ -40,7 +41,7 @@ func isRecoverableOsqueryError(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
-	if errors.Is(err, errOsqueryRuntimeExit78) || errors.Is(err, errOsqueryRuntimeExit) || isBrokenPipeOrEOFError(err) {
+	if errors.Is(err, errOsqueryStartupExit) || errors.Is(err, errOsqueryRuntimeExit78) || errors.Is(err, errOsqueryRuntimeExit) || isBrokenPipeOrEOFError(err) {
 		return true
 	}
 	// osquery-go's extension manager watchdog shares a single thrift socket, and a single
@@ -64,9 +65,9 @@ func isOsqueryExit78(err error) bool {
 	return errors.As(err, &exitError) && exitError.ExitCode() == 78
 }
 
-// osqueryRunState distinguishes runtime failure from invalid startup configuration.
+// osqueryRunState records whether osqueryd became ready before it exited.
 // Exit seals the state before logger cleanup, so late config callbacks cannot
-// turn a startup failure into a recoverable runtime failure.
+// mark an exited process ready.
 type osqueryRunState struct {
 	state atomic.Uint32
 	// Written by the process-exit callback; read only after all run goroutines finish.
@@ -79,6 +80,10 @@ const (
 	osqueryExited
 )
 
+// errOsqueryStartupExit marks an exit before readiness. It is recoverable because
+// osqueryd can fail to start for reasons that do not last, and exits with the
+// same status 78 as for invalid configuration. The restart budget bounds the rest.
+var errOsqueryStartupExit = errors.New("osqueryd exited before it was ready")
 var errOsqueryRuntimeExit78 = errors.New("osqueryd runtime exit 78")
 var errOsqueryRuntimeExit = errors.New("osqueryd unexpected runtime exit")
 
@@ -88,29 +93,26 @@ func (s *osqueryRunState) ready() bool {
 
 func (s *osqueryRunState) exit(err error) error {
 	ready := s.state.Swap(osqueryExited) == osqueryReady
-	if isOsqueryExit78(err) {
-		if ready {
-			return errors.Join(errOsqueryRuntimeExit78, err)
-		}
-		s.startupErr = err
+	var exitError *exec.ExitError
+	if err != nil && !errors.As(err, &exitError) {
+		return err
 	}
 	if !ready {
 		if err == nil {
-			s.startupErr = ErrOsquerydExited
-			return s.startupErr
+			err = ErrOsquerydExited
 		}
-		var exitError *exec.ExitError
-		if errors.As(err, &exitError) {
-			s.startupErr = err
-		}
+		// isRecoverableOsqueryError still rejects a cancelled exit.
+		s.startupErr = fmt.Errorf("%w: %w", errOsqueryStartupExit, err)
+		return s.startupErr
 	}
-	if ready && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-		var exitError *exec.ExitError
-		if err == nil || errors.As(err, &exitError) {
-			return errors.Join(errOsqueryRuntimeExit, err)
-		}
+	switch {
+	case isOsqueryExit78(err):
+		return errors.Join(errOsqueryRuntimeExit78, err)
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return err
+	default:
+		return errors.Join(errOsqueryRuntimeExit, err)
 	}
-	return err
 }
 
 // run classifies the process error before Run waits for output logging and cleanup.
@@ -133,7 +135,8 @@ func (s *osqueryRunState) run(ctx context.Context, runner osqd.Runner, flags osq
 }
 
 // result must be called after the run's errgroup finishes. A startup process exit
-// takes precedence over an extension error reported during process cleanup.
+// takes precedence over an extension error reported during process cleanup, as
+// it is the cause of that error.
 func (s *osqueryRunState) result(parent context.Context, err error) error {
 	if parent.Err() != nil {
 		return parent.Err()

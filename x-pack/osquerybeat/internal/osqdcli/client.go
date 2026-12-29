@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"strconv"
 	"sync"
 	"time"
@@ -21,6 +20,7 @@ import (
 	"github.com/osquery/osquery-go/transport"
 
 	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/x-pack/osquerybeat/internal/osqsocket"
 )
 
 const (
@@ -197,13 +197,13 @@ func (c *Client) connectWithRetry(ctx context.Context, timeout time.Duration) (c
 	return cli, err
 }
 
-// waitSocketCtx polls until the socket file at path exists or ctx is cancelled.
+// waitSocketCtx polls until the socket at path is ready or ctx is cancelled.
 func waitSocketCtx(ctx context.Context, path string) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if _, err := os.Stat(path); err == nil {
+		if osqsocket.Ready(path) {
 			return nil
 		}
 		t := time.NewTimer(retryWait)

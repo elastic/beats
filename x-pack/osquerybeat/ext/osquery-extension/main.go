@@ -43,6 +43,7 @@ import (
 	"github.com/elastic/beats/v7/x-pack/osquerybeat/ext/osquery-extension/pkg/logger"
 	"github.com/elastic/beats/v7/x-pack/osquerybeat/ext/osquery-extension/pkg/tables"
 	"github.com/elastic/beats/v7/x-pack/osquerybeat/ext/osquery-extension/pkg/views"
+	"github.com/elastic/beats/v7/x-pack/osquerybeat/internal/osqsocket"
 )
 
 var (
@@ -128,7 +129,7 @@ func waitForSocket(socketPath string, timeout time.Duration, log *logger.Logger)
 	retryInterval := 500 * time.Millisecond
 	for time.Now().Before(deadline) {
 		log.Infof("Waiting for socket: %s", socketPath)
-		if socketExists(socketPath) {
+		if osqsocket.Ready(socketPath) {
 			log.Infof("Socket found: %s", socketPath)
 			return nil
 		}
@@ -143,12 +144,6 @@ func waitForSocket(socketPath string, timeout time.Duration, log *logger.Logger)
 	}
 
 	return os.ErrNotExist
-}
-
-// socketExists checks if a socket/pipe exists
-func socketExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
 }
 
 // continuously monitor for ppid and exit if osqueryd is no longer the parent process.
