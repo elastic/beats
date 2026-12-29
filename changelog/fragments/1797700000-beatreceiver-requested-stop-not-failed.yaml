@@ -1,0 +1,4 @@
+kind: bug-fix
+summary: Report a requested stop of a beat receiver as Stopped instead of `Permanent - context canceled`, notably for osquerybeat.
+component: osquerybeat
+issue: https://github.com/elastic/beats/issues/55471

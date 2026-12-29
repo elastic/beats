@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/component"
+	"go.opentelemetry.io/collector/component/componentstatus"
 	"go.opentelemetry.io/collector/component/componenttest"
 	"go.opentelemetry.io/collector/consumer/consumertest"
 	"go.opentelemetry.io/collector/receiver"
@@ -31,6 +32,7 @@ import (
 
 	"github.com/elastic/beats/v7/filebeat/cmd"
 	"github.com/elastic/beats/v7/libbeat/beat"
+	"github.com/elastic/beats/v7/libbeat/cfgfile"
 	"github.com/elastic/beats/v7/libbeat/common/acker"
 	"github.com/elastic/beats/v7/libbeat/management"
 	"github.com/elastic/beats/v7/libbeat/statestore/backend"
@@ -38,6 +40,7 @@ import (
 	"github.com/elastic/beats/v7/pkg/logp/logptest"
 	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/x-pack/otel/otelmanager"
+	"github.com/elastic/beats/v7/x-pack/otel/oteltest"
 	oteltelemetry "github.com/elastic/beats/v7/x-pack/otel/telemetry"
 )
 
@@ -795,4 +798,78 @@ func TestReceiverHTTPStatsIncludesSystemMetrics(t *testing.T) {
 	assert.Contains(t, stats, "system", "/stats should contain the system namespace")
 	info, _ := beatNS["info"].(map[string]any)
 	assert.NotEqual(t, "beat", info["name"], "beat.info must be the receiver's own")
+}
+
+// otelStatusBeater is a beater that returns runErr from Run once stopped (or
+// immediately when immediate is set) and accepts the OTel factory wrapper so
+// that the receiver creates a status reporter for it.
+type otelStatusBeater struct {
+	mockReceiverBeater
+	runErr    error
+	immediate bool
+}
+
+func (o *otelStatusBeater) WithOtelFactoryWrapper(cfgfile.FactoryWrapper) {}
+
+func (o *otelStatusBeater) Run(*beat.Beat) error {
+	if !o.immediate {
+		<-o.done
+	}
+	return o.runErr
+}
+
+func TestBeatReceiverRunErrorStatus(t *testing.T) {
+	tests := []struct {
+		name       string
+		runErr     error
+		stopFirst  bool
+		wantFailed bool
+	}{
+		{name: "context canceled after requested stop", runErr: context.Canceled, stopFirst: true},
+		{name: "real error after requested stop", runErr: errors.New("boom"), stopFirst: true, wantFailed: true},
+		{name: "context canceled without stop", runErr: context.Canceled, wantFailed: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mb := &otelStatusBeater{
+				mockReceiverBeater: mockReceiverBeater{done: make(chan struct{})},
+				runErr:             tc.runErr,
+				immediate:          !tc.stopFirst,
+			}
+			creator := func(*beat.Beat, *conf.C) (beat.Beater, error) { return mb, nil }
+			b, err := NewBeatForReceiver(
+				cmd.FilebeatSettings("filebeat"),
+				map[string]any{"path.home": t.TempDir()},
+				consumertest.NewNop(),
+				"test-receiver",
+				zapcore.NewNopCore(),
+			)
+			require.NoError(t, err, "building the receiver beat should succeed")
+
+			var rs receiver.Settings
+			rs.Logger = zap.NewNop()
+			rs.ID = component.NewIDWithName(component.MustNewType("mockbeatreceiver"), "r1")
+			br, err := NewBeatReceiver(t.Context(), b, creator, rs)
+			require.NoError(t, err, "creating the beat receiver should succeed")
+
+			host := &oteltest.MockHost{}
+			require.NoError(t, br.Start(t.Context(), host), "Start should succeed")
+			if tc.stopFirst {
+				require.NoError(t, br.Shutdown(t.Context()), "Shutdown should succeed")
+			} else {
+				require.Eventually(t, func() bool {
+					return len(host.GetEvents()) > 0
+				}, 10*time.Second, 10*time.Millisecond, "a status event should be reported")
+				require.NoError(t, br.Shutdown(t.Context()), "Shutdown should succeed")
+			}
+
+			var failed bool
+			for _, evt := range host.GetEvents() {
+				if evt.Status() == componentstatus.StatusPermanentError {
+					failed = true
+				}
+			}
+			assert.Equal(t, tc.wantFailed, failed, "unexpected failed status, events: %v", host.GetEvents())
+		})
+	}
 }

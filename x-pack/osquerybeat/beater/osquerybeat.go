@@ -409,6 +409,11 @@ func (bt *osquerybeat) Run(b *beat.Beat) error {
 	// Check that osqueryd exists and runnable
 	err = osq.Check(ctx)
 	if err != nil {
+		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+			// Stop requested during the check; not a failure.
+			reportDaemonStatus(status.Stopped, "Stopped")
+			return err
+		}
 		reportDaemonStatus(status.Failed, "Failed to check osqueryd: "+err.Error())
 		return err
 	}

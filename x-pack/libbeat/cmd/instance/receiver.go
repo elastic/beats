@@ -7,9 +7,11 @@ package instance
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/elastic/beats/v7/libbeat/api"
@@ -53,6 +55,7 @@ type BeatReceiver struct {
 	releaseSystemBridge func()
 	startHook           func(component.Host) error
 	diagnosticsExtra    func() mapstr.M
+	stopRequested       atomic.Bool   // set once Shutdown is called
 	startCalled         chan struct{} // closed when Start is called
 	runDone             chan error    // receives the error from beater.Run; closed when Run returns
 }
@@ -268,7 +271,10 @@ func (br *BeatReceiver) Start(ctx context.Context, host component.Host) (retErr 
 
 	go func() {
 		err := br.beater.Run(&br.beat.Beat)
-		if err != nil {
+		// A context cancellation after Shutdown is the requested stop, not a
+		// failure. Reporting it would leave a permanent error as the last status.
+		stopRequested := br.stopRequested.Load() && errors.Is(err, context.Canceled)
+		if err != nil && !stopRequested {
 			groupReporter.UpdateStatus(status.Failed, err.Error())
 		}
 		br.runDone <- err
@@ -281,6 +287,7 @@ func (br *BeatReceiver) Start(ctx context.Context, host component.Host) (retErr 
 // it is force-closed (issue #49794); if it carries no deadline the pipeline's
 // configured close timeout is used.
 func (br *BeatReceiver) Shutdown(ctx context.Context) error {
+	br.stopRequested.Store(true)
 	if br.bridge != nil {
 		br.bridge.Shutdown()
 	}
