@@ -132,19 +132,20 @@ func (b *batch[T]) Done() {
 	// blocked on this queue's cap can proceed.
 	b.queue.releaseLive(n)
 
-	// Mark this batch done and run the ACK callbacks of the now-ready prefix of
-	// the pending FIFO. Slots are already back in the pool; the only work left
-	// is running the callbacks, in publish order and one batch at a time per
-	// queue, and recycling the batches.
+	// Mark this batch done and hand the now-ready prefix of the pending FIFO
+	// to the queue's ackLoop. Slots are already back in the pool; the only
+	// work left is running the ACK callbacks, in publish order, and recycling
+	// the batches, which ackLoop does.
 	q := b.queue
 	q.mu.Lock()
 	b.done = true
-	q.fireReadyUnlock()
+	q.moveReadyLocked()
+	q.mu.Unlock()
 }
 
 // fireAndRecycle invokes producer ACK callbacks for each batch in the
 // publish-order list, then returns the batches to the recycle pool. The list
-// comes from Queue.fireReadyUnlock and is no longer reachable from the queue,
+// comes from Queue.ackLoop and is no longer reachable from the queue,
 // so visiting it after q.mu is released is safe; a callback that re-publishes
 // through the queue is free to take the pool/queue locks without deadlocking.
 //
@@ -266,9 +267,11 @@ func (b *batch[T]) Release() {
 		prev = cur
 	}
 	b.next = nil
-	// Run the ACK callbacks of the successors this exposed, in publish order
-	// (suppressed under force-close, inside fireAndRecycle), then recycle them.
-	q.fireReadyUnlock()
+	// Hand the successors this exposed to ackLoop, which runs their ACK
+	// callbacks in publish order (suppressed under force-close, inside
+	// fireAndRecycle) and recycles them.
+	q.moveReadyLocked()
+	q.mu.Unlock()
 
 	// Advance finished accounting for this batch's own (abandoned) events so a
 	// producer whose tail batch is Released still has its ackWait closed. Done

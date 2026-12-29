@@ -155,6 +155,10 @@ func TestACKCallbacksInPublishOrder(t *testing.T) {
 	close(batches)
 	workersWG.Wait()
 	publishers.Wait()
+	// The queue's ackLoop runs the callbacks; a graceful close reports Done
+	// once the last has returned.
+	require.NoError(t, q.Close(false))
+	<-q.Done()
 
 	for i := range producers {
 		assert.Equal(t, want[i], got[i], "producer %d: ACK counts must arrive in the order its batches left the queue", i)
@@ -225,5 +229,48 @@ func TestCloseWaitsForACKCallbacks(t *testing.T) {
 		default:
 			t.Fatal("the queue must be done once its last ACK callback returned")
 		}
+	})
+}
+
+// TestDoneDoesNotRunACKCallbacks checks that an output worker's Done returns
+// while an ACK callback is blocked: the queue's own goroutine runs the
+// callbacks, so a slow callback never holds a worker away from its next
+// batch.
+func TestDoneDoesNotRunACKCallbacks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := NewPool[int](Settings{Events: 4}, nil).Connect()
+		defer q.Close(true)
+
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		p := q.Producer(queue.ProducerConfig{ACK: func(int) {
+			close(entered)
+			<-release
+		}})
+		batches := getBatches(t, q, p, 1)
+
+		batches[0].Done() // would never return if it ran the callback itself
+		<-entered
+		close(release)
+	})
+}
+
+// TestACKLoopExitsOnForceCloseAfterGracefulClose checks that the queue's ACK
+// goroutine returns when a graceful close that could not drain is followed by
+// a force-close, as on a shutdown timeout. synctest fails the test if the
+// goroutine is left blocked.
+func TestACKLoopExitsOnForceCloseAfterGracefulClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := NewPool[int](Settings{Events: 4}, nil).Connect()
+		p := q.Producer(queue.ProducerConfig{ACK: func(int) {}})
+		_, ok := p.Publish(1)
+		require.True(t, ok, "publish must succeed")
+		_, err := q.Get(1) // in flight, never completed
+		require.NoError(t, err)
+
+		require.NoError(t, q.Close(false))
+		synctest.Wait()
+		require.NoError(t, q.Close(true))
+		<-q.Done()
 	})
 }

@@ -197,8 +197,12 @@ func TestDoubleDoneIsSafe(t *testing.T) {
 	b, err := q.Get(0)
 	require.NoError(t, err)
 
-	// First Done: legitimate completion. Recycles the batch.
+	// First Done: legitimate completion. The queue's ackLoop recycles the
+	// batch; a graceful close reports Done once it has, so the stale
+	// reference below is only touched after recycling.
 	b.Done()
+	require.NoError(t, q.Close(false))
+	<-q.Done()
 	// Capture the batch's available slot count after Done — should be
 	// back to full capacity.
 	require.Equal(t, 4, pool.Available())
