@@ -513,6 +513,43 @@ func TestClientPublishContextACKBeforeReport(t *testing.T) {
 	assert.Equal(t, 3, acked, "every event must be ACKed")
 }
 
+// closingListener closes its client from its first ACK callback, as an input
+// that stops once its events are acknowledged may.
+type closingListener struct {
+	beat.EventListener
+	client *client
+	once   sync.Once
+}
+
+func (l *closingListener) ACKEvents(n int) {
+	l.EventListener.ACKEvents(n)
+	l.once.Do(func() { _ = l.client.Close() })
+}
+
+// TestClientPublishContextEarlyACKCallsBackIntoClient checks that an ACK the
+// queue sends before PublishContext has reported the event is passed on after
+// PublishContext released the client's lock: a listener that closes the client
+// from its ACK callback would otherwise deadlock.
+func TestClientPublishContextEarlyACKCallsBackIntoClient(t *testing.T) {
+	var acked atomic.Int64
+	l := &closingListener{EventListener: acker.TrackingCounter(func(n, _ int) { acked.Add(int64(n)) })}
+	c := newContextTestClient(func(cfg queue.ProducerConfig) queue.Producer[publisher.Event] {
+		return instantACKProducer{ack: cfg.ACK}
+	}, &mockClientListener{}, l)
+	l.client = c
+
+	done := make(chan error, 1)
+	go func() { done <- c.PublishContext(t.Context(), beat.Event{}) }()
+	select {
+	case err := <-done:
+		assert.NoError(t, err, "the publish must succeed")
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "PublishContext deadlocked: the listener's ACK callback ran with the client's lock held")
+	}
+	assert.Equal(t, int64(1), acked.Load(), "the event must be ACKed")
+	assert.False(t, c.isOpen.Load(), "the listener must have closed the client")
+}
+
 // TestClientPublishAndPublishContextWithEventListener checks that a client
 // with a listener may mix Publish, which tells the listener of an event before
 // queueing it, and PublishContext, which tells it after: every event is ACKed

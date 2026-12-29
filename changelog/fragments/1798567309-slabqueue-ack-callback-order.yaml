@@ -3,7 +3,9 @@ summary: Fix acknowledgements that could reach an input out of order, or concurr
 description: |
   The queue of the Beat receivers now runs a queue's acknowledgement
   callbacks one at a time, in the order its events were published, as the
-  memory queue of a Beat does. A gracefully closed queue also reports itself
-  drained only once its last acknowledgement callback has returned.
+  memory queue of a Beat does. A slow acknowledgement callback therefore
+  delays the queue's later callbacks, as it already does with the memory
+  queue. A gracefully closed queue also reports itself drained only once
+  its last acknowledgement callback has returned.
 component: libbeat
 pr: https://github.com/elastic/beats/pull/55465

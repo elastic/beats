@@ -42,7 +42,9 @@ import (
 // for good.
 //
 // The listener is called from two goroutines: the queue's, which ACKs, and the
-// publisher's, which releases an ACK it held. Only the one that sets draining
+// publisher's, which releases an ACK that arrived early once it has reported
+// the event and released the client's lock, so a listener may call back into
+// the client. Only the one that sets draining
 // calls it, until no ACK is left to pass on; the other leaves its ACKs to it.
 // So the listener's calls never overlap and arrive in order, with no lock
 // held: listeners that hand an input its ACKs, such as
@@ -56,12 +58,14 @@ type ackGate struct {
 	draining atomic.Bool
 }
 
-// eventReported records that the listener was told of one more published
-// event. Call it after AddEvent(e, true) returns, never before: release counts
-// on the listener knowing every event reported counts.
-func (g *ackGate) eventReported() {
+// report records that the listener was told of one more published event.
+// Call it after AddEvent(e, true) returns, never before: release counts on the
+// listener knowing every event reported counts. An ACK that arrived before the
+// event was reported is passed on only by the next release, so call release
+// afterwards, with no lock held, unless the event was reported before it was
+// queued, as Publish reports it: its ACK cannot arrive first.
+func (g *ackGate) report() {
 	g.reported.Add(1)
-	g.release()
 }
 
 // ack records that the queue ACKed n more events.

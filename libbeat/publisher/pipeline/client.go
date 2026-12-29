@@ -139,6 +139,16 @@ func (c *client) publish(e beat.Event) bool {
 // acker.EventPrivateReporter) would otherwise stall behind the cancelled
 // event, or count the next event's ACK as its own.
 func (c *client) PublishContext(ctx context.Context, e beat.Event) error {
+	err := c.publishContext(ctx, e)
+	// The queue may have ACKed the event before it was reported. Pass that ACK
+	// on only now, with c.mutex released, so a listener that calls back into
+	// the client, to Close or Publish, does not deadlock.
+	c.acks.release()
+	return err
+}
+
+// publishContext is PublishContext with c.mutex held.
+func (c *client) publishContext(ctx context.Context, e beat.Event) error {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 
@@ -218,10 +228,11 @@ func (c *client) publishCtx(ctx context.Context) context.Context {
 	return c.merged
 }
 
-// reportPublished tells the event listener of e, an event the queue took.
+// reportPublished tells the event listener of e. Publish reports an event
+// before queueing it, PublishContext once the queue took it (see ackGate).
 func (c *client) reportPublished(e beat.Event) {
 	c.eventListener.AddEvent(e, true)
-	c.acks.eventReported()
+	c.acks.report()
 }
 
 // onQueueACK is the producer's ACK callback: the queue ACKed n of the client's

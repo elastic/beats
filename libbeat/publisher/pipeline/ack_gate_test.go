@@ -52,16 +52,19 @@ func TestACKGateHoldsEarlyACK(t *testing.T) {
 	g := &ackGate{listener: l}
 
 	l.AddEvent(beat.Event{}, true)
-	g.eventReported()
+	g.report()
+	g.release()
 	g.ack(2) // the queue ACKs the reported event and one not yet reported
 	assert.Equal(t, []int{1}, l.acks, "only the reported event's ACK must be passed on")
 
 	l.AddEvent(beat.Event{}, true)
-	g.eventReported()
+	g.report()
+	g.release()
 	assert.Equal(t, []int{1, 1}, l.acks, "the held ACK must be passed on once its event is reported")
 
 	g.ack(0)
-	g.eventReported() // reported, never ACKed: nothing to pass on
+	g.report() // reported, never ACKed: nothing to pass on
+	g.release()
 	assert.Equal(t, []int{1, 1}, l.acks, "no ACK must be passed on without one from the queue")
 }
 
@@ -72,7 +75,8 @@ func TestACKGatePassesACKsThrough(t *testing.T) {
 	g := &ackGate{listener: l}
 	for range 5 {
 		l.AddEvent(beat.Event{}, true)
-		g.eventReported()
+		g.report()
+		g.release()
 	}
 	g.ack(2)
 	g.ack(3)
@@ -97,7 +101,8 @@ func TestACKGateConcurrent(t *testing.T) {
 		for range events {
 			queued.Add(1)
 			el.AddEvent(beat.Event{}, true)
-			g.eventReported()
+			g.report()
+			g.release()
 		}
 	})
 	wg.Go(func() {
@@ -144,7 +149,8 @@ func TestACKGateCallsListenerInOrder(t *testing.T) {
 	// 2's publish returns: the queue goroutine passes on event 1's ACK and is
 	// held in the listener.
 	g.listener.AddEvent(beat.Event{Private: 1}, true)
-	g.eventReported()
+	g.report()
+	g.release()
 	queueDone := make(chan struct{})
 	go func() {
 		defer close(queueDone)
@@ -154,7 +160,8 @@ func TestACKGateCallsListenerInOrder(t *testing.T) {
 
 	// Event 2's publish returns and releases its held ACK.
 	g.listener.AddEvent(beat.Event{Private: 2}, true)
-	g.eventReported()
+	g.report()
+	g.release()
 	assert.Equal(t, int32(1), calls.Load(), "the publisher must not call the listener while the queue goroutine is in it")
 
 	close(releaseFirst)
