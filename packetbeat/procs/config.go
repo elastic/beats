@@ -87,7 +87,6 @@ type ProcsConfig struct {
 	// a negative value disables both.
 	MaxProcReadFreq time.Duration `config:"max_proc_read_freq"`
 	Monitored       []ProcConfig  `config:"monitored"`
-	RefreshPidsFreq time.Duration `config:"refresh_pids_freq"`
 
 	// KernelTracingGraceTime is how long the kernel_tracing backend
 	// keeps closed connections and exited processes resolvable. It is
