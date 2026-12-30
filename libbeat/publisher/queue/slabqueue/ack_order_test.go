@@ -319,7 +319,9 @@ func TestACKLoopExitsOnForceCloseAfterGracefulClose(t *testing.T) {
 
 // TestForceCloseWaitsForACKCallbacksAlreadyReady checks that Close(true) does
 // not abandon batches that were done before it: their callbacks still run, and
-// the queue is not done until they have returned.
+// neither the producer's ACKWaitChan nor the queue's Done closes until they
+// have returned. A client may be finalized as soon as ACKWaitChan closes, so
+// closing it first would lose those ACKs.
 func TestForceCloseWaitsForACKCallbacksAlreadyReady(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		testQueue := NewPool[int](Settings{Events: 4}, nil).Connect()
@@ -342,15 +344,18 @@ func TestForceCloseWaitsForACKCallbacksAlreadyReady(t *testing.T) {
 		require.NoError(t, testQueue.Close(true))
 		synctest.Wait()
 		select {
+		case <-producer.ACKWaitChan():
+			t.Fatal("ACKWaitChan must not close while ready batches still have callbacks to run")
 		case <-testQueue.Done():
 			t.Fatal("the queue must not be done while an ACK callback is running")
 		default:
 		}
 
 		close(unblockCallback)
-		<-testQueue.Done()
+		<-producer.ACKWaitChan()
 		assert.Equal(t, []int{1, 1}, callbackCounts,
-			"both batches were done before the force-close, so both callbacks must run")
+			"both batches were done before the force-close, so both callbacks must run before ACKWaitChan closes")
+		<-testQueue.Done()
 	})
 }
 

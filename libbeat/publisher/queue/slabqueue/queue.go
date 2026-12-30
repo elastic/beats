@@ -57,11 +57,19 @@ type Queue[T any] struct {
 	closing bool
 
 	// producers is the set of open producers publishing into this queue. It
-	// exists so Close can fan out and unblock every producer's ACKWaitChan on
-	// (force-)close — force-close suppresses per-event ACK callbacks, so the
-	// ack accounting alone would never close those channels. Producers add
-	// themselves in Producer and remove themselves in Close; guarded by mu.
-	producers map[*producer[T]]struct{}
+	// exists so a force-close can unblock every producer's ACKWaitChan: events
+	// abandoned by the force-close get no ACK callbacks, so the ack accounting
+	// alone would never close those channels. Producers add themselves in
+	// Producer and remove themselves in Close; guarded by mu.
+	//
+	// Close(true) moves the set to forceClosedProducers. Their ACKWaitChans
+	// are closed by finishForceClose, after ackLoop has run the callbacks it
+	// already had: a client may be finalized as soon as its ACKWaitChan
+	// closes, and ACKs that reach it after that are lost. forceCloseFinishing
+	// is set by the one caller that does this. Both guarded by mu.
+	producers            map[*producer[T]]struct{}
+	forceClosedProducers []*producer[T]
+	forceCloseFinishing  bool
 
 	// pendingHead/pendingTail is the intrusive FIFO of batches that have been
 	// returned from Get but not yet Done()'d, threaded through batch.next in
@@ -426,9 +434,10 @@ func (q *Queue[T]) buildBatchLocked(n int) *batch[T] {
 // pool without ACK callbacks, and batches still held by workers get no ACK
 // callbacks when their Done eventually runs: the caller gave up on these
 // events. Batches that were already done and ready for ackLoop still get
-// their callbacks, because their events were delivered. Done() unblocks
-// once ackLoop has finished those callbacks, so after Done() no callback
-// is running and none will start.
+// their callbacks, because their events were delivered. Once ackLoop has
+// finished those callbacks, every producer's ACKWaitChan is closed and then
+// Done() unblocks, so after Done() no callback is running and none will
+// start.
 func (q *Queue[T]) Close(force bool) error {
 	q.mu.Lock()
 	if force {
@@ -438,20 +447,17 @@ func (q *Queue[T]) Close(force bool) error {
 		q.forced.Store(true)
 	}
 	q.closing = true
-	// On force-close, snapshot and clear the producer set so we can fan out an
-	// unconditional ackWait close outside the lock — force-close suppresses the
-	// per-event ACK callbacks that would otherwise close those channels. A
-	// graceful close leaves the set intact: events keep draining and each
-	// producer's ackWait closes naturally as its events are acked (and a later
-	// force-close, e.g. on timeout, can still fan out to them).
-	var ackWaitProducers []*producer[T]
+	// On force-close, move the producer set aside so finishForceClose can
+	// close every producer's ackWait once ackLoop is idle. A graceful close
+	// leaves the set intact: events keep draining and each producer's ackWait
+	// closes naturally as its events are acked (and a later force-close, e.g.
+	// on timeout, can still close them).
 	var releaseIndices []int
 	abandonedLive := 0
 	if force {
 		if len(q.producers) > 0 {
-			ackWaitProducers = make([]*producer[T], 0, len(q.producers))
 			for p := range q.producers {
-				ackWaitProducers = append(ackWaitProducers, p)
+				q.forceClosedProducers = append(q.forceClosedProducers, p)
 			}
 			q.producers = make(map[*producer[T]]struct{})
 		}
@@ -499,12 +505,6 @@ func (q *Queue[T]) Close(force bool) error {
 	default: // ackLoop is already due to run
 	}
 
-	// Force-close: unblock every still-open producer's ACKWaitChan, since the
-	// suppressed ACK callbacks will never advance their ack accounting.
-	for _, p := range ackWaitProducers {
-		p.forceCloseAckWait()
-	}
-
 	if len(releaseIndices) > 0 {
 		var zero T
 		for _, i := range releaseIndices {
@@ -520,13 +520,17 @@ func (q *Queue[T]) Close(force bool) error {
 	}
 	q.releaseLive(abandonedLive)
 
-	// Signal Done if nothing is left to do. After a force-close the FIFO and
-	// the pending list are empty, so this only waits for ackLoop to finish
-	// the callbacks of batches already on the ack list. Once Done is closed,
-	// no callback is running and none will start.
-	q.mu.Lock()
-	q.maybeMarkDone()
-	q.mu.Unlock()
+	if force {
+		// If ackLoop is idle, finish now. Otherwise ackLoop finishes once it
+		// has run the callbacks of batches already on the ack list.
+		q.finishForceClose()
+	} else {
+		// Signal Done if the FIFO is empty and no batches or callbacks are
+		// left.
+		q.mu.Lock()
+		q.maybeMarkDone()
+		q.mu.Unlock()
+	}
 
 	q.pool.disconnect(q)
 	return nil
@@ -564,11 +568,42 @@ func (q *Queue[T]) signal() {
 // maybeMarkDone closes doneCh if the queue is closing and fully drained: no
 // events left in the FIFO, no batches still in flight at the consumer, and no
 // ACK callbacks left to run. So when Done is closed, every callback has
-// finished. It must be called with q.mu held.
+// finished. After a force-close it does nothing: finishForceClose closes
+// doneCh instead. It must be called with q.mu held.
 func (q *Queue[T]) maybeMarkDone() {
+	if q.forced.Load() {
+		return
+	}
 	if q.closing && q.count == 0 && q.pendingHead == nil && q.ackHead == nil && !q.acking {
 		q.markDone()
 	}
+}
+
+// finishForceClose closes the ackWait of every producer that was open at
+// Close(true), then closes doneCh, once ackLoop has run the callbacks of every
+// batch already on the ack list. Closing ackWait any earlier would let a
+// client be finalized before those callbacks deliver its ACKs.
+//
+// Close and ackLoop both call it, without q.mu held. Only one of them does the
+// work; doneCh is closed after the ackWaits, so Done still means everything is
+// finished.
+func (q *Queue[T]) finishForceClose() {
+	q.mu.Lock()
+	if !q.forced.Load() || q.forceCloseFinishing || q.ackHead != nil || q.acking {
+		q.mu.Unlock()
+		return
+	}
+	q.forceCloseFinishing = true
+	producers := q.forceClosedProducers
+	q.forceClosedProducers = nil
+	q.mu.Unlock()
+
+	// Without q.mu: a producer closing its own ackWait at the same time
+	// takes q.mu inside the same sync.Once.
+	for _, p := range producers {
+		p.forceCloseAckWait()
+	}
+	q.markDone()
 }
 
 // markDone closes doneCh idempotently.
@@ -632,6 +667,7 @@ func (q *Queue[T]) ackLoop() {
 		q.maybeMarkDone()
 		exit := q.closing && q.count == 0 && q.pendingHead == nil
 		q.mu.Unlock()
+		q.finishForceClose()
 		if exit {
 			return
 		}
