@@ -50,3 +50,7 @@ func TestSlabQueueConformance(t *testing.T) {
 		queuetest.TestSingleProducerConsumer(t, events, batchSize, makeTestQueue(bufferSize))
 	})
 }
+
+func TestScheduleACK(t *testing.T) {
+	queuetest.TestScheduleACK(t, makeTestQueue(64))
+}

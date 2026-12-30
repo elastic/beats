@@ -138,21 +138,9 @@ func (c *client) publish(e beat.Event) bool {
 // listeners that match ACKs to events in order (acker.TrackingCounter,
 // acker.EventPrivateReporter) don't wait for an ACK that never comes.
 //
-// If the queue ACKs the event before AddEvent is called, PublishContext
-// forwards that ACK itself before returning (see listenerACKForwarder). So the
-// listener may be called on the caller's goroutine, and must not wait for it
-// (see beat.EventListener).
+// If the queue ACKs the event before AddEvent is called, the ACK is held back
+// until AddEvent has been called (see listenerACKForwarder).
 func (c *client) PublishContext(ctx context.Context, e beat.Event) error {
-	err := c.publishContext(ctx, e)
-	// Forward an ACK that arrived before AddEvent was called. This runs
-	// after c.mutex is released, so a listener can call back into the client
-	// (Close, Publish) without deadlocking.
-	c.listenerACKs.forward()
-	return err
-}
-
-// publishContext does the work of PublishContext while holding c.mutex.
-func (c *client) publishContext(ctx context.Context, e beat.Event) error {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 
@@ -237,7 +225,12 @@ func (c *client) publishCtx(ctx context.Context) context.Context {
 // the queue accepts the event (see listenerACKForwarder).
 func (c *client) addPublishedEvent(e beat.Event) {
 	c.eventListener.AddEvent(e, true)
-	c.listenerACKs.eventAdded()
+	if c.listenerACKs.eventAdded() {
+		// The event's ACK arrived first and is being held back. Have the
+		// queue's ACK goroutine forward it. If that goroutine has stopped,
+		// disconnect forwards it.
+		c.producer.ScheduleACK()
+	}
 }
 
 // addEventTiming says when a publish path calls the event listener's
@@ -255,10 +248,13 @@ const (
 	addEventDeferred
 )
 
-// onQueueACK is the producer's ACK callback. It is called when the queue has
-// ACKed n of the client's events.
+// onQueueACK is the producer's ACK callback. The queue calls it on its ACK
+// goroutine when it has ACKed n of the client's events, or with n = 0 when the
+// client asked for a call with ScheduleACK.
 func (c *client) onQueueACK(n int) {
-	c.observer.eventsACKed(n)
+	if n > 0 {
+		c.observer.eventsACKed(n)
+	}
 	c.listenerACKs.ack(n)
 }
 
@@ -364,9 +360,13 @@ func (c *client) disconnect() {
 	if c.disconnected.Swap(true) {
 		return
 	}
-	// Go through the forwarder so ClientClosed comes after any ACK that
-	// another goroutine is still forwarding.
+	// The queue's ACK goroutine calls ClientClosed, after the ACKs it has
+	// received. If that goroutine has stopped, no more ACKs can come, so
+	// call it here.
 	c.listenerACKs.close()
+	if !c.producer.ScheduleACK() {
+		c.listenerACKs.forward()
+	}
 	c.logger.Debug("client: done closing acker")
 	c.onClosed()
 	if c.onRemove != nil {

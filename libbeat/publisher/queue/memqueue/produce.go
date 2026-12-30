@@ -157,6 +157,9 @@ func (p *forgetfulProducer[T]) Close() {
 
 func (p *forgetfulProducer[T]) ACKWaitChan() <-chan struct{} { return p.ackWait }
 
+// ScheduleACK returns false: a forgetful producer has no ACK callback.
+func (p *forgetfulProducer[T]) ScheduleACK() bool { return false }
+
 func (p *ackProducer[T]) makePushRequest(event T, id producerID) pushRequest[T] {
 	return pushRequest[T]{
 		event:      event,
@@ -220,6 +223,12 @@ func (p *ackProducer[T]) Close() {
 }
 
 func (p *ackProducer[T]) ACKWaitChan() <-chan struct{} { return p.ackWait }
+
+// ScheduleACK has the ackLoop call the producer's ACK callback with 0. See
+// queue.Producer.
+func (p *ackProducer[T]) ScheduleACK() bool {
+	return p.broker.ackLoop.scheduled.Add(p.state.cb)
+}
 
 // maybeCloseAckWait closes ackWait exactly once, when the producer has been
 // closed and every published event has been acknowledged, and unregisters the

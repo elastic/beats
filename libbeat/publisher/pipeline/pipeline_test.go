@@ -227,6 +227,8 @@ func (p *testProducer) Close() {
 	}
 }
 
+func (p *testProducer) ScheduleACK() bool { return false }
+
 func (p *testProducer) ACKWaitChan() <-chan struct{} {
 	if p.ackWait != nil {
 		return p.ackWait

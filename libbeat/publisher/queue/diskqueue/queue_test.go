@@ -210,3 +210,7 @@ func makeDiskQueueTestEvent(msg string) publisher.Event {
 		"payload": strings.Repeat("x", 2048),
 	})
 }
+
+func TestScheduleACK(t *testing.T) {
+	queuetest.TestScheduleACK(t, makeTestQueue())
+}

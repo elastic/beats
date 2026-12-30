@@ -24,7 +24,7 @@ import (
 )
 
 // listenerACKForwarder forwards a client's ACKs from the queue to the client's
-// event listener. It handles two problems.
+// event listener, followed by ClientClosed once the client is disconnected.
 //
 // Early ACKs: PublishContext calls the listener's AddEvent only after the queue
 // accepts the event, so a cancelled publish never reaches the listener. But the
@@ -35,91 +35,63 @@ import (
 // report for it. So the forwarder holds an ACK back until AddEvent has been
 // called for its event.
 //
-// Ordering: ACKs can be forwarded from several goroutines: the queue's ACK
-// callback, PublishContext (for an early ACK), and disconnect (for
-// ClientClosed). The forwarder lets only one goroutine at a time call the
-// listener, so calls never overlap and arrive in order. Otherwise a listener
-// such as acker.LastEventPrivateReporter could give an input an older cursor
-// after a newer one.
-//
-// Three counters track progress. They only increase:
-//   - added: events passed to AddEvent as published
-//   - acked: events the queue has ACKed
-//   - forwarded: ACKs forwarded to the listener
-//
-// The listener may receive min(acked, added) ACKs in total.
-//
-// The goroutine that sets draining does all pending listener calls. Any other
-// goroutine returns right away instead of waiting, so a listener can call back
-// into the client, for example to close it, without deadlocking. As a result,
-// the queue's ACK callback can return before the listener has received that
-// ACK. That is why ClientClosed also goes through the forwarder: it is always
-// the listener's last call.
+// One goroutine: only the queue's ACK goroutine calls forward, which is what
+// calls the listener. It runs from the producer's ACK callback, or from a
+// callback the client asks for with Producer.ScheduleACK when there is
+// something to forward that no ACK will trigger: a held ACK whose event has
+// just been added, or ClientClosed. So listener calls never overlap and
+// arrive in order. Only after the queue's ACK goroutine has stopped does
+// disconnect call forward itself.
 type listenerACKForwarder struct {
-	listener  beat.EventListener
-	added     atomic.Uint64
-	acked     atomic.Uint64
-	forwarded atomic.Uint64
-	draining  atomic.Bool
-	closing   atomic.Bool // close was called
-	closed    atomic.Bool // ClientClosed was called
+	listener beat.EventListener
+
+	// added and acked only increase. The publisher adds to added and the
+	// queue's ACK goroutine to acked; each reads the other.
+	added   atomic.Uint64 // events passed to AddEvent as published
+	acked   atomic.Uint64 // events the queue has ACKed
+	closing atomic.Bool   // the client was disconnected
+
+	// Only forward uses these.
+	forwarded uint64 // ACKs passed to the listener
+	closed    bool   // ClientClosed was called
 }
 
-// eventAdded records that AddEvent(e, true) was called for one more event.
-// Call it after AddEvent returns. If the event's ACK may already have arrived,
-// as with PublishContext, call forward afterwards, without holding the
-// client's lock.
-func (f *listenerACKForwarder) eventAdded() {
-	f.added.Add(1)
+// eventAdded records that AddEvent(e, true) was called for one more event. It
+// returns true if the event's ACK has already arrived and is being held back:
+// the caller must then have the queue's ACK goroutine call forward.
+//
+// No ACK is missed: if the queue's ACK callback read added before this
+// increment, this read of acked sees that callback's ACK, because atomics are
+// sequentially consistent.
+func (f *listenerACKForwarder) eventAdded() bool {
+	added := f.added.Add(1)
+	return f.acked.Load() >= added
 }
 
 // ack records that the queue ACKed n more events, and forwards what it can.
+// It runs on the queue's ACK goroutine.
 func (f *listenerACKForwarder) ack(n int) {
 	f.acked.Add(uint64(n)) //nolint:gosec // G115: n is an ACK count, never negative
 	f.forward()
 }
 
-// close calls the listener's ClientClosed once, after any ACKs that can be
-// forwarded now. If another goroutine is calling the listener, close returns
-// right away and that goroutine calls ClientClosed when it finishes.
+// close records that the client was disconnected. The next forward calls
+// ClientClosed, after the ACKs it can forward.
 func (f *listenerACKForwarder) close() {
 	f.closing.Store(true)
-	f.forward()
 }
 
-// forward sends the listener the ACKs it may now receive, then ClientClosed
-// if close was called. If another goroutine is already doing this, forward
-// returns and leaves the work to it.
+// forward passes the listener the ACKs it may now receive, then ClientClosed
+// if close was called. It must only run on the queue's ACK goroutine, or once
+// that goroutine has stopped.
 func (f *listenerACKForwarder) forward() {
-	for f.pending() && f.draining.CompareAndSwap(false, true) {
-		for {
-			forwarded := f.forwarded.Load()
-			target := min(f.acked.Load(), f.added.Load())
-			if target > forwarded {
-				f.forwarded.Store(target)
-				f.listener.ACKEvents(int(target - forwarded)) //nolint:gosec // G115: bounded by an ACK count
-				continue
-			}
-			if f.closing.Load() && !f.closed.Load() {
-				f.closed.Store(true)
-				f.listener.ClientClosed()
-				continue
-			}
-			break
-		}
-		f.draining.Store(false)
-		// Check again: another goroutine may have added work after our last
-		// check, seen draining set, and returned without doing it.
+	if target := min(f.acked.Load(), f.added.Load()); target > f.forwarded {
+		n := target - f.forwarded
+		f.forwarded = target
+		f.listener.ACKEvents(int(n)) //nolint:gosec // G115: bounded by an ACK count
 	}
-}
-
-// pending reports whether there is anything to forward. Checking it before
-// the compare-and-swap keeps the common case, nothing to do, cheap.
-//
-// Its loads aren't atomic together, which is fine: the counters only grow, so
-// a stale read only delays work, and the goroutine holding draining re-reads
-// them before calling the listener.
-func (f *listenerACKForwarder) pending() bool {
-	return min(f.acked.Load(), f.added.Load()) > f.forwarded.Load() ||
-		(f.closing.Load() && !f.closed.Load())
+	if !f.closed && f.closing.Load() {
+		f.closed = true
+		f.listener.ClientClosed()
+	}
 }

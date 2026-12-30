@@ -17,6 +17,8 @@
 
 package memqueue
 
+import "github.com/elastic/beats/v7/libbeat/publisher/queue"
+
 // ackLoop implements the brokers asynchronous ACK worker.
 // Multiple concurrent ACKs from consecutive published batches will be batched up by the
 // worker, to reduce the number of signals to return to the producer and the
@@ -28,10 +30,14 @@ type ackLoop[T any] struct {
 	// A list of batches given to queue consumers,
 	// used to maintain sequencing of event acknowledgements.
 	pendingBatches batchList[T]
+
+	// scheduled holds the ACK callbacks producers asked for with
+	// ScheduleACK.
+	scheduled *queue.ScheduledACKs
 }
 
 func newACKLoop[T any](broker *broker[T]) *ackLoop[T] {
-	return &ackLoop[T]{broker: broker}
+	return &ackLoop[T]{broker: broker, scheduled: queue.NewScheduledACKs()}
 }
 
 func (l *ackLoop[T]) run() {
@@ -42,7 +48,11 @@ func (l *ackLoop[T]) run() {
 		select {
 		case <-b.ctx.Done():
 			// The queue is shutting down.
+			l.scheduled.Stop()
 			return
+
+		case <-l.scheduled.Wake():
+			l.scheduled.Run()
 
 		case chanList := <-b.consumedChan:
 			// New batches have been generated, add them to the pending list

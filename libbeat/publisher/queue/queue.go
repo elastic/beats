@@ -150,6 +150,16 @@ type Producer[T any] interface {
 	// The same channel instance is returned across calls. ACKWaitChan is safe to
 	// call concurrently with Publish, TryPublish and Close.
 	ACKWaitChan() <-chan struct{}
+
+	// ScheduleACK asks the queue to call this producer's ACK callback with a
+	// count of 0, on the goroutine the queue runs ACK callbacks on. It returns
+	// without waiting. The pipeline client uses it to do work that must run
+	// in order with the producer's ACKs.
+	//
+	// It returns false if the producer has no ACK callback, or if the queue
+	// has stopped running ACK callbacks. Once it returns false, no ACK
+	// callback for this producer is running, and none will run again.
+	ScheduleACK() bool
 }
 
 // Batch of entries (usually publisher.Event) to be returned to Consumers.

@@ -87,6 +87,9 @@ type Queue[T any] struct {
 	// Only ackLoop uses them.
 	ackSums   []producerACK[T]
 	ackSumIdx map[*producer[T]]int
+	// scheduledACKs holds the ACK callbacks producers asked for with
+	// ScheduleACK. ackLoop runs them.
+	scheduledACKs *queue.ScheduledACKs
 
 	// notify wakes Get when new events arrive. It is also handed out by
 	// ReadyChan so a consumer can wait for events in a select instead.
@@ -134,6 +137,7 @@ func newQueue[T any](pool *Pool[T]) *Queue[T] {
 		debounce:  DefaultGetDebounce,
 	}
 	q.limCond = sync.NewCond(&q.limMu)
+	q.scheduledACKs = queue.NewScheduledACKs()
 	go q.ackLoop()
 	return q
 }
@@ -605,15 +609,21 @@ func (q *Queue[T]) moveReadyLocked() {
 // ackLoop runs the ACK callbacks of the batches on the ack list, in publish
 // order. It runs them without holding q.mu, so a callback can publish to the
 // queue or complete a batch without deadlocking. It returns when the queue is
-// closing and fully drained, or force-closed.
+// closing and fully drained, or force-closed. It also runs the callbacks
+// producers schedule with ScheduleACK, which Done doesn't wait for.
 //
 // A callback must not wait for this queue's Done: Done waits for the
 // callbacks to finish, so it would deadlock.
 func (q *Queue[T]) ackLoop() {
 	for {
 		// Done and Release wake ackLoop when they add batches. Close always
-		// wakes it, so it can exit.
-		<-q.ackWake
+		// wakes it, so it can exit. ScheduleACK wakes it through
+		// scheduledACKs.
+		select {
+		case <-q.ackWake:
+		case <-q.scheduledACKs.Wake():
+		}
+		q.scheduledACKs.Run()
 		q.mu.Lock()
 		for q.ackHead != nil {
 			head := q.ackHead
@@ -630,6 +640,7 @@ func (q *Queue[T]) ackLoop() {
 		exit := q.closing && q.count == 0 && q.pendingHead == nil
 		q.mu.Unlock()
 		if exit {
+			q.scheduledACKs.Stop()
 			return
 		}
 	}

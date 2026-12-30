@@ -22,6 +22,7 @@ import (
 	"encoding/binary"
 	"time"
 
+	"github.com/elastic/beats/v7/libbeat/publisher/queue"
 	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/paths"
 )
@@ -96,6 +97,11 @@ type writerLoop struct {
 
 	// buffer Used to gather write information so there is only one write syscall
 	buffer *bytes.Buffer
+
+	// scheduledACKs holds the ACK callbacks producers asked for with
+	// ScheduleACK. The writer loop runs producer ACK callbacks, so it runs
+	// these too.
+	scheduledACKs *queue.ScheduledACKs
 }
 
 func newWriterLoop(
@@ -114,12 +120,20 @@ func newWriterLoop(
 
 		currentRetryInterval: settings.RetryInterval,
 		buffer:               buffer,
+		scheduledACKs:        queue.NewScheduledACKs(),
 	}
 }
 
 func (wl *writerLoop) run() {
 	for {
-		request, ok := <-wl.requestChan
+		var request writerLoopRequest
+		var ok bool
+		select {
+		case request, ok = <-wl.requestChan:
+		case <-wl.scheduledACKs.Wake():
+			wl.scheduledACKs.Run()
+			continue
+		}
 		if !ok {
 			// The request channel is closed, we are done. If there is an active
 			// segment file, finalize its frame count and close it.
@@ -129,6 +143,7 @@ func (wl *writerLoop) run() {
 				wl.outputFile.Close()
 				wl.outputFile = nil
 			}
+			wl.scheduledACKs.Stop()
 			return
 		}
 		wl.responseChan <- wl.processRequest(request)

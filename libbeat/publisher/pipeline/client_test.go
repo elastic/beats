@@ -214,6 +214,7 @@ func TestDisconnectIsIdempotent(t *testing.T) {
 		eventListener:  acker.Nil(),
 		listenerACKs:   listenerACKForwarder{listener: acker.Nil()},
 		clientListener: &mockClientListener{},
+		producer:       &testProducer{},
 		onRemove:       func() { removed++ },
 	}
 
