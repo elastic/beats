@@ -119,7 +119,7 @@ type readerCloserConfig struct {
 }
 
 type stateChangeCloserConfig struct {
-	CheckInterval time.Duration `config:"check_interval" validate:"nonzero"`
+	CheckInterval time.Duration `config:"check_interval" validate:"nonzero,positive"`
 	Inactive      time.Duration `config:"inactive"`
 	Removed       bool          `config:"removed"`
 	Renamed       bool          `config:"renamed"`
