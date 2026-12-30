@@ -132,25 +132,25 @@ func (b *batch[T]) Done() {
 	// blocked on this queue's cap can proceed.
 	b.queue.releaseLive(n)
 
-	// Mark this batch done and drain the now-ready prefix of the pending FIFO.
-	// forced is read under the same lock so the snapshot is consistent with the
-	// drain. Slots are already back in the pool; the only work left is firing
-	// the drained prefix's ACK callbacks (in publish order) and recycling them.
+	// Mark this batch done and pass any batches that are now ready to the
+	// queue's ackLoop, which runs their ACK callbacks in publish order and
+	// recycles them. The slots are already back in the pool.
 	q := b.queue
 	q.mu.Lock()
 	b.done = true
-	toAck := q.drainReadyLocked()
-	forced := q.forced.Load()
+	q.moveReadyLocked()
 	q.mu.Unlock()
-
-	pool.fireAndRecycle(toAck, forced)
 }
 
-// fireAndRecycle invokes producer ACK callbacks for each batch in the
-// publish-order list, then returns the batches to the recycle pool. The list
-// comes from Queue.drainReadyLocked and is no longer reachable from the queue,
-// so visiting it after q.mu is released is safe; a callback that re-publishes
-// through the queue is free to take the pool/queue locks without deadlocking.
+// fireAndRecycle runs the producer ACK callbacks for a list of batches in
+// publish order, then returns the batches to the recycle pool. Only ackLoop
+// calls it. The list is no longer reachable from the queue, so it is safe to
+// read without q.mu, and a callback can publish to the queue without
+// deadlocking.
+//
+// Each producer's callback is called once for the whole list, with the total
+// count, as memqueue's ackLoop does. Each producer still gets its ACKs in
+// order, and when ackLoop falls behind it makes fewer calls, not more.
 //
 // ACK callbacks are suppressed once the queue has been force-closed: the caller
 // explicitly abandoned in-flight events (Close(true) released FIFO slots without
@@ -158,28 +158,46 @@ func (b *batch[T]) Done() {
 // workers would be inconsistent and could mislead order-sensitive consumers
 // (e.g. filestream's registry tracker). This matches memqueue, whose ackLoop
 // exits on force-close and fires no further callbacks.
-func (p *Pool[T]) fireAndRecycle(head *batch[T], forced bool) {
+func (q *Queue[T]) fireAndRecycle(head *batch[T], forced bool) {
 	if !forced {
-		// Invoke ACK callbacks outside the lock in publish (Get) order, and
-		// advance each producer's finished count so its ackWait can close. Under
-		// force-close this block is skipped: ACK callbacks are suppressed and
-		// producers' ackWait channels were already closed by Queue.Close's force
-		// fan-out, so there is nothing to finish.
+		// Add up each producer's counts, then call its callback and advance
+		// its finished count so its ackWait can close. After a force-close
+		// this is skipped: callbacks are suppressed, and Queue.Close already
+		// closed every producer's ackWait.
+		sums := q.ackSums[:0]
 		for ab := head; ab != nil; ab = ab.next {
 			for i, pr := range ab.ackProducers {
-				if pr.cfg.ACK != nil {
-					pr.cfg.ACK(ab.ackCounts[i])
+				j, ok := q.ackSumIdx[pr]
+				if !ok {
+					j = len(sums)
+					q.ackSumIdx[pr] = j
+					sums = append(sums, producerACK[T]{producer: pr})
 				}
-				pr.finishN(ab.ackCounts[i])
+				sums[j].count += ab.ackCounts[i]
 			}
 		}
+		for _, s := range sums {
+			if s.producer.cfg.ACK != nil {
+				s.producer.cfg.ACK(s.count)
+			}
+			s.producer.finishN(s.count)
+		}
+		clear(sums) // drop the producer references
+		q.ackSums = sums[:0]
+		clear(q.ackSumIdx)
 	}
 	// Capture next before putBatch clears the .next field.
 	for ab := head; ab != nil; {
 		next := ab.next
-		p.putBatch(ab)
+		q.pool.putBatch(ab)
 		ab = next
 	}
+}
+
+// producerACK is one producer's total ACK count in fireAndRecycle.
+type producerACK[T any] struct {
+	producer *producer[T]
+	count    int
 }
 
 // Release returns this batch's slot indices to the pool's free list
@@ -270,8 +288,10 @@ func (b *batch[T]) Release() {
 		prev = cur
 	}
 	b.next = nil
-	toAck := q.drainReadyLocked()
-	forced := q.forced.Load()
+	// Removing b may have unblocked finished batches behind it. Pass them to
+	// ackLoop, which runs their ACK callbacks in publish order (unless the
+	// queue was force-closed) and recycles them.
+	q.moveReadyLocked()
 	q.mu.Unlock()
 
 	// Advance finished accounting for this batch's own (abandoned) events so a
@@ -284,14 +304,8 @@ func (b *batch[T]) Release() {
 		pr.finishN(b.ackCounts[i])
 	}
 
-	// Fire ACK callbacks and advance finished accounting for the drained
-	// successors in publish order (suppressed under force-close, inside
-	// fireAndRecycle), then recycle them.
-	pool.fireAndRecycle(toAck, forced)
-
-	// b itself is no longer reachable from the queue and the caller
-	// has released it — safe to recycle. It is never part of toAck (it was
-	// spliced out above and never marked done), so it is recycled here without
-	// firing its producer callbacks, which is the whole point of Release.
+	// b is no longer reachable from the queue, so it is safe to recycle. It
+	// was removed above and never marked done, so it never reaches the ack
+	// list and its callbacks never run, which is the point of Release.
 	pool.putBatch(b)
 }
