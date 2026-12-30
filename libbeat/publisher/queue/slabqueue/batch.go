@@ -166,14 +166,14 @@ func (q *Queue[T]) fireAndRecycle(head *batch[T], forced bool) {
 		// closed every producer's ackWait.
 		sums := q.ackSums[:0]
 		for ab := head; ab != nil; ab = ab.next {
-			for i, pr := range ab.ackProducers {
-				j, ok := q.ackSumIdx[pr]
+			for producerIndex, pr := range ab.ackProducers {
+				sumIndex, ok := q.ackSumIdx[pr]
 				if !ok {
-					j = len(sums)
-					q.ackSumIdx[pr] = j
+					sumIndex = len(sums)
+					q.ackSumIdx[pr] = sumIndex
 					sums = append(sums, producerACK[T]{producer: pr})
 				}
-				sums[j].count += ab.ackCounts[i]
+				sums[sumIndex].count += ab.ackCounts[producerIndex]
 			}
 		}
 		for _, s := range sums {
