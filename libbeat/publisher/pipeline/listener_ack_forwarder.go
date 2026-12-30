@@ -29,9 +29,11 @@ import (
 // Early ACKs: PublishContext calls the listener's AddEvent only after the queue
 // accepts the event, so a cancelled publish never reaches the listener. But the
 // queue can ACK the event before AddEvent has been called. Listeners match ACKs
-// to events in order, and acker.TrackingCounter panics on an ACK for an event
-// it doesn't know about. So the forwarder holds an ACK back until AddEvent has
-// been called for its event.
+// to the events passed to AddEvent, in order, so an ACK that arrives before its
+// event would be counted against the wrong event, or against none.
+// acker.EventPrivateReporter, for example, would have no private data to
+// report for it. So the forwarder holds an ACK back until AddEvent has been
+// called for its event.
 //
 // Ordering: ACKs can be forwarded from several goroutines: the queue's ACK
 // callback, PublishContext (for an early ACK), and disconnect (for
@@ -43,7 +45,7 @@ import (
 // Three counters track progress. They only increase:
 //   - added: events passed to AddEvent as published
 //   - acked: events the queue has ACKed
-//   - released: ACKs forwarded to the listener
+//   - forwarded: ACKs forwarded to the listener
 //
 // The listener may receive min(acked, added) ACKs in total.
 //
@@ -54,18 +56,18 @@ import (
 // ACK. That is why ClientClosed also goes through the forwarder: it is always
 // the listener's last call.
 type listenerACKForwarder struct {
-	listener beat.EventListener
-	added    atomic.Uint64
-	acked    atomic.Uint64
-	released atomic.Uint64
-	draining atomic.Bool
-	closing  atomic.Bool // close was called
-	closed   atomic.Bool // ClientClosed was called
+	listener  beat.EventListener
+	added     atomic.Uint64
+	acked     atomic.Uint64
+	forwarded atomic.Uint64
+	draining  atomic.Bool
+	closing   atomic.Bool // close was called
+	closed    atomic.Bool // ClientClosed was called
 }
 
 // eventAdded records that AddEvent(e, true) was called for one more event.
 // Call it after AddEvent returns. If the event's ACK may already have arrived,
-// as with PublishContext, call release afterwards, without holding the
+// as with PublishContext, call forward afterwards, without holding the
 // client's lock.
 func (f *listenerACKForwarder) eventAdded() {
 	f.added.Add(1)
@@ -74,7 +76,7 @@ func (f *listenerACKForwarder) eventAdded() {
 // ack records that the queue ACKed n more events, and forwards what it can.
 func (f *listenerACKForwarder) ack(n int) {
 	f.acked.Add(uint64(n)) //nolint:gosec // G115: n is an ACK count, never negative
-	f.release()
+	f.forward()
 }
 
 // close calls the listener's ClientClosed once, after any ACKs that can be
@@ -82,20 +84,20 @@ func (f *listenerACKForwarder) ack(n int) {
 // right away and that goroutine calls ClientClosed when it finishes.
 func (f *listenerACKForwarder) close() {
 	f.closing.Store(true)
-	f.release()
+	f.forward()
 }
 
-// release forwards the ACKs the listener may now receive, then ClientClosed
-// if close was called. If another goroutine is already doing this, release
+// forward sends the listener the ACKs it may now receive, then ClientClosed
+// if close was called. If another goroutine is already doing this, forward
 // returns and leaves the work to it.
-func (f *listenerACKForwarder) release() {
+func (f *listenerACKForwarder) forward() {
 	for f.pending() && f.draining.CompareAndSwap(false, true) {
 		for {
-			released := f.released.Load()
+			forwarded := f.forwarded.Load()
 			target := min(f.acked.Load(), f.added.Load())
-			if target > released {
-				f.released.Store(target)
-				f.listener.ACKEvents(int(target - released)) //nolint:gosec // G115: bounded by an ACK count
+			if target > forwarded {
+				f.forwarded.Store(target)
+				f.listener.ACKEvents(int(target - forwarded)) //nolint:gosec // G115: bounded by an ACK count
 				continue
 			}
 			if f.closing.Load() && !f.closed.Load() {
@@ -118,6 +120,6 @@ func (f *listenerACKForwarder) release() {
 // a stale read only delays work, and the goroutine holding draining re-reads
 // them before calling the listener.
 func (f *listenerACKForwarder) pending() bool {
-	return min(f.acked.Load(), f.added.Load()) > f.released.Load() ||
+	return min(f.acked.Load(), f.added.Load()) > f.forwarded.Load() ||
 		(f.closing.Load() && !f.closed.Load())
 }

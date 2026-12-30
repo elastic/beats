@@ -147,7 +147,7 @@ func (c *client) PublishContext(ctx context.Context, e beat.Event) error {
 	// Forward an ACK that arrived before AddEvent was called. This runs
 	// after c.mutex is released, so a listener can call back into the client
 	// (Close, Publish) without deadlocking.
-	c.listenerACKs.release()
+	c.listenerACKs.forward()
 	return err
 }
 

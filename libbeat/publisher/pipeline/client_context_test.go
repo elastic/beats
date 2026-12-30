@@ -571,7 +571,8 @@ func TestClientPublishAndPublishContextWithEventListener(t *testing.T) {
 // clients with listeners, cancelling publishes at random, while several
 // workers ACK batches. Run it with the race detector. Each listener must end
 // up with exactly its published events ACKed and no cancelled ones.
-// acker.TrackingCounter panics on an ACK for an unknown event.
+// acker.TrackingCounter panics on an ACK for an unknown event, so an ACK that
+// reaches a listener too early fails the test.
 func TestClientPublishContextWithEventListenerConcurrent(t *testing.T) {
 	const (
 		clients   = 8
