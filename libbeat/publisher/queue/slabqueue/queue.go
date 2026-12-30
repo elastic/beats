@@ -24,6 +24,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/sys/cpu"
+
 	"github.com/elastic/beats/v7/libbeat/publisher/queue"
 )
 
@@ -117,9 +119,17 @@ type Queue[T any] struct {
 	//   limit: this queue's cap (0 = unlimited, bounded only by the pool).
 	//   limWaiters/limMu/limCond: park point for producers blocked on the cap,
 	//          touched only on the blocking slow path.
+	//
+	// Every publish writes live, and ackLoop writes it too. The padding keeps
+	// live, limit and limWaiters on their own cache line, so those writes do
+	// not slow down other goroutines using the fields around them. Without it,
+	// small changes to this struct moved live next to a busy field and made
+	// the ACK path about 20% slower.
+	_          cpu.CacheLinePad
 	live       atomic.Int64
 	limit      atomic.Int64
 	limWaiters atomic.Int64
+	_          cpu.CacheLinePad
 	limMu      sync.Mutex
 	limCond    *sync.Cond
 
