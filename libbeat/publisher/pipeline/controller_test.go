@@ -61,8 +61,9 @@ func TestOutputReload(t *testing.T) {
 				numOutputReloads := 350 + (q % 150)      // 350 to 499
 
 				queueConfig := conf.Namespace{}
+				// The default 10s flush timeout would stall each iteration's last batch.
 				conf, _ := conf.NewConfigFrom(
-					fmt.Sprintf("mem.events: %v", numEventsToPublish))
+					fmt.Sprintf("mem.events: %v\nmem.flush.timeout: 10ms", numEventsToPublish))
 				_ = queueConfig.Unpack(conf)
 
 				var publishedCount atomic.Uint64
