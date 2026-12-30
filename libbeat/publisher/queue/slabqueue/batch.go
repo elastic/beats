@@ -164,27 +164,25 @@ func (q *Queue[T]) fireAndRecycle(head *batch[T], forced bool) {
 		// its finished count so its ackWait can close. After a force-close
 		// this is skipped: callbacks are suppressed, and Queue.Close already
 		// closed every producer's ackWait.
-		sums := q.ackSums[:0]
+		ready := q.ackReady[:0]
 		for ab := head; ab != nil; ab = ab.next {
 			for producerIndex, pr := range ab.ackProducers {
-				sumIndex, ok := q.ackSumIdx[pr]
-				if !ok {
-					sumIndex = len(sums)
-					q.ackSumIdx[pr] = sumIndex
-					sums = append(sums, producerACK[T]{producer: pr})
+				if _, seen := q.ackPending[pr]; !seen {
+					ready = append(ready, pr)
 				}
-				sums[sumIndex].count += ab.ackCounts[producerIndex]
+				q.ackPending[pr] += ab.ackCounts[producerIndex]
 			}
 		}
-		for _, s := range sums {
-			if s.producer.cfg.ACK != nil {
-				s.producer.cfg.ACK(s.count)
+		for _, pr := range ready {
+			count := q.ackPending[pr]
+			if pr.cfg.ACK != nil {
+				pr.cfg.ACK(count)
 			}
-			s.producer.finishN(s.count)
+			pr.finishN(count)
 		}
-		clear(sums) // drop the producer references
-		q.ackSums = sums[:0]
-		clear(q.ackSumIdx)
+		clear(ready) // drop the producer references
+		q.ackReady = ready[:0]
+		clear(q.ackPending)
 	}
 	// Capture next before putBatch clears the .next field.
 	for ab := head; ab != nil; {
@@ -192,12 +190,6 @@ func (q *Queue[T]) fireAndRecycle(head *batch[T], forced bool) {
 		q.pool.putBatch(ab)
 		ab = next
 	}
-}
-
-// producerACK is one producer's total ACK count in fireAndRecycle.
-type producerACK[T any] struct {
-	producer *producer[T]
-	count    int
 }
 
 // Release returns this batch's slot indices to the pool's free list

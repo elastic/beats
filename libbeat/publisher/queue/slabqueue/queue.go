@@ -83,10 +83,12 @@ type Queue[T any] struct {
 	ackHead, ackTail *batch[T]
 	acking           bool
 	ackWake          chan struct{}
-	// ackSums and ackSumIdx are reusable scratch space for fireAndRecycle.
-	// Only ackLoop uses them.
-	ackSums   []producerACK[T]
-	ackSumIdx map[*producer[T]]int
+	// ackPending and ackReady are reusable scratch space for fireAndRecycle:
+	// each producer's ACK count summed so far in the current pass, and the
+	// producers with ACKs in the pass, in the order they first appear. Only
+	// ackLoop uses them.
+	ackPending map[*producer[T]]int
+	ackReady   []*producer[T]
 
 	// notify wakes Get when new events arrive. It is also handed out by
 	// ReadyChan so a consumer can wait for events in a select instead.
@@ -127,13 +129,13 @@ func newQueue[T any](pool *Pool[T]) *Queue[T] {
 		tail:      -1,
 		notify:    make(chan struct{}, 1),
 		ackWake:   make(chan struct{}, 1),
-		ackSumIdx: make(map[*producer[T]]int),
 		closeCh:   make(chan struct{}),
 		doneCh:    make(chan struct{}),
 		producers: make(map[*producer[T]]struct{}),
 		debounce:  DefaultGetDebounce,
 	}
 	q.limCond = sync.NewCond(&q.limMu)
+	q.ackPending = make(map[*producer[T]]int)
 	go q.ackLoop()
 	return q
 }
