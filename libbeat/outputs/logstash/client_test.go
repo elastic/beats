@@ -20,11 +20,12 @@
 package logstash
 
 import (
-	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common/transport/transptest"
@@ -61,17 +62,12 @@ type testDriverCommand struct {
 	batch *outest.Batch
 }
 
-const testMaxWindowSize = 64
-
 func testSendZero(t *testing.T, factory clientFactory) {
-
-	server := transptest.NewMockServerTCP(t, 1*time.Second, "", nil)
+	server := transptest.NewMockServerTCP(t, time.Second, "", nil)
 	defer server.Close()
 
 	sock, transp, err := server.ConnectPair()
-	if err != nil {
-		t.Fatalf("Failed to connect server and client: %v", err)
-	}
+	require.NoError(t, err, "Failed to connect server and client")
 
 	client := factory(transp)
 	defer sock.Close()
@@ -82,26 +78,21 @@ func testSendZero(t *testing.T, factory clientFactory) {
 	client.Stop()
 	returns := client.Returns()
 
-	assert.Equal(t, 1, len(returns))
-	if len(returns) == 1 {
-		assert.Equal(t, outest.BatchACK, returns[0].batch.Signals[0].Tag)
-		assert.Nil(t, returns[0].err)
-	}
+	require.Len(t, returns, 1)
+	assert.Equal(t, []outest.BatchSignal{{Tag: outest.BatchACK}}, returns[0].batch.Signals)
+	assert.NoError(t, returns[0].err)
 }
 
 func testSimpleEvent(t *testing.T, factory clientFactory) {
-	mock := transptest.NewMockServerTCP(t, 1*time.Second, "", nil)
-	server, _ := v2.NewWithListener(mock.Listener)
-	defer server.Close()
+	mock, server := newLumberServer(t)
 
 	transp, err := mock.Connect()
-	if err != nil {
-		t.Fatalf("Failed to connect: %v", err)
-	}
+	require.NoError(t, err, "Failed to connect")
 	client := factory(transp)
 	defer transp.Close()
 	defer client.Stop()
 
+<<<<<<< HEAD
 	event := beat.Event{
 		Fields: mapstr.M{
 			"name": "me",
@@ -120,27 +111,28 @@ func testSimpleEvent(t *testing.T, factory clientFactory) {
 	msg := events[0].(map[string]interface{})
 	assert.Equal(t, "me", msg["name"])
 	assert.Equal(t, 10.0, msg["line"])
+=======
+	publishLine(t, client, server, 10)
+>>>>>>> 022887e (logstash: stop the TTL and status tests waiting 10s each (#55478))
 }
 
 func testSimpleEventWithTTL(t *testing.T, factory clientFactory) {
-	mock := transptest.NewMockServerTCP(t, 1*time.Second, "", nil)
-	server, _ := v2.NewWithListener(mock.Listener)
-	defer server.Close()
+	// Outside the synctest bubble: goroutines blocked on the network stop its fake clock.
+	mock, server := newLumberServer(t)
 
-	transp, err := mock.Connect()
-	if err != nil {
-		t.Fatalf("Failed to connect: %v", err)
-	}
-	client := factory(transp)
-	defer transp.Close()
-	defer client.Stop()
+	synctest.Test(t, func(t *testing.T) {
+		transp, err := mock.Connect()
+		require.NoError(t, err, "Failed to connect")
+		client := factory(transp)
+		defer transp.Close()
+		defer client.Stop()
 
-	event := beat.Event{
-		Timestamp: time.Now(),
-		Fields:    mapstr.M{"type": "test", "name": "me", "line": 10},
-	}
-	go client.Publish(outest.NewBatch(event))
+		firstConn := publishLine(t, client, server, 10)
+		// Twice the TTL configured by the client factory.
+		time.Sleep(10 * time.Second)
+		secondConn := publishLine(t, client, server, 11)
 
+<<<<<<< HEAD
 	// try to receive event from server
 	batch := server.Receive()
 	batch.ACK()
@@ -171,17 +163,17 @@ func testSimpleEventWithTTL(t *testing.T, factory clientFactory) {
 	msg = events[0].(map[string]interface{})
 	assert.Equal(t, "me", msg["name"])
 	assert.Equal(t, 11.0, msg["line"])
+=======
+		assert.NotEqual(t, firstConn, secondConn, "the client must reconnect once the TTL has expired")
+	})
+>>>>>>> 022887e (logstash: stop the TTL and status tests waiting 10s each (#55478))
 }
 
 func testStructuredEvent(t *testing.T, factory clientFactory) {
-	mock := transptest.NewMockServerTCP(t, 1*time.Second, "", nil)
-	server, _ := v2.NewWithListener(mock.Listener)
-	defer server.Close()
+	mock, server := newLumberServer(t)
 
 	transp, err := mock.Connect()
-	if err != nil {
-		t.Fatalf("Failed to connect: %v", err)
-	}
+	require.NoError(t, err, "Failed to connect")
 	client := factory(transp)
 	defer transp.Close()
 	defer client.Stop()
@@ -206,21 +198,24 @@ func testStructuredEvent(t *testing.T, factory clientFactory) {
 		},
 	}}
 	go client.Publish(outest.NewBatch(event))
-	defer client.Stop()
 
-	// try to receive event from server
 	batch := server.Receive()
 	batch.ACK()
 
-	events := batch.Events
-	assert.Equal(t, 1, len(events))
-	msg := events[0]
-	assert.Equal(t, "test", eventGet(msg, "name"))
-	assert.Equal(t, 1.0, eventGet(msg, "struct.field1"))
-	assert.Equal(t, true, eventGet(msg, "struct.field2"))
-	assert.Equal(t, 2.0, eventGet(msg, "struct.field5.sub1"))
+	require.Len(t, batch.Events, 1)
+	msg := batch.Events[0].(map[string]any)
+	assert.Equal(t, "test", msg["name"])
+	// Decoded from JSON: numbers are float64 and arrays are []any.
+	assert.Equal(t, map[string]any{
+		"field1": 1.0,
+		"field2": true,
+		"field3": []any{1.0, 2.0, 3.0},
+		"field4": []any{1.0, "test", map[string]any{"sub": "field"}},
+		"field5": map[string]any{"sub1": 2.0},
+	}, msg["struct"])
 }
 
+<<<<<<< HEAD
 func eventGet(event interface{}, path string) interface{} {
 	doc := event.(map[string]interface{})
 	elems := strings.Split(path, ".")
@@ -228,4 +223,33 @@ func eventGet(event interface{}, path string) interface{} {
 		doc = doc[elems[i]].(map[string]interface{})
 	}
 	return doc[elems[len(elems)-1]]
+=======
+// newLumberServer starts a lumberjack v2 server on a mock TCP listener.
+func newLumberServer(t *testing.T) (*transptest.MockServer, *v2.Server) {
+	t.Helper()
+	mock := transptest.NewMockServerTCP(t, time.Second, "", nil)
+	server, err := v2.NewWithListener(mock.Listener)
+	require.NoError(t, err, "Failed to start the lumberjack server")
+	t.Cleanup(func() { server.Close() })
+	return mock, server
+}
+
+// publishLine publishes an event carrying line, checks the server receives it
+// and returns the address of the connection it arrived on.
+func publishLine(t *testing.T, client testClientDriver, server *v2.Server, line int) string {
+	t.Helper()
+	go client.Publish(outest.NewBatch(beat.Event{
+		Timestamp: time.Now(),
+		Fields:    mapstr.M{"name": "me", "line": line},
+	}))
+
+	batch := server.Receive()
+	batch.ACK()
+
+	require.Len(t, batch.Events, 1)
+	msg := batch.Events[0].(map[string]any)
+	assert.Equal(t, "me", msg["name"])
+	assert.Equal(t, float64(line), msg["line"])
+	return batch.RemoteAddr
+>>>>>>> 022887e (logstash: stop the TTL and status tests waiting 10s each (#55478))
 }
