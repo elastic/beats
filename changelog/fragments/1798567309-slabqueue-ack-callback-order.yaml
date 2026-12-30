@@ -7,4 +7,4 @@ description: |
   already does with the memory queue. A gracefully closed queue now reports
   itself drained only after its last callback has returned.
 component: libbeat
-pr: https://github.com/elastic/beats/pull/55465
+pr: https://github.com/elastic/beats/pull/55543
