@@ -30,19 +30,19 @@ import (
 	"github.com/elastic/beats/v7/libbeat/publisher/queue"
 )
 
-// getBatches publishes n entries with p, then gets them back as n batches of
-// one entry each.
-func getBatches(t *testing.T, q *Queue[int], p queue.Producer[int], n int) []queue.Batch[int] {
+// publishOneEventBatches publishes batchCount events with producer, then gets
+// them back from testQueue as batchCount batches of one event each.
+func publishOneEventBatches(t *testing.T, testQueue *Queue[int], producer queue.Producer[int], batchCount int) []queue.Batch[int] {
 	t.Helper()
-	for i := range n {
-		_, ok := p.Publish(i)
-		require.True(t, ok, "publish %d must succeed", i)
+	for event := range batchCount {
+		_, ok := producer.Publish(event)
+		require.True(t, ok, "publish %d must succeed", event)
 	}
-	batches := make([]queue.Batch[int], n)
-	for i := range batches {
-		b, err := q.Get(1)
-		require.NoError(t, err, "Get %d must succeed", i)
-		batches[i] = b
+	batches := make([]queue.Batch[int], batchCount)
+	for batchIndex := range batches {
+		batch, err := testQueue.Get(1)
+		require.NoError(t, err, "Get %d must succeed", batchIndex)
+		batches[batchIndex] = batch
 	}
 	return batches
 }
@@ -53,174 +53,194 @@ func getBatches(t *testing.T, q *Queue[int], p queue.Producer[int], n int) []que
 // wait.
 func TestACKCallbacksRunOneAtATime(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		q := NewPool[int](Settings{Events: 4}, nil).Connect()
-		defer q.Close(true)
+		testQueue := NewPool[int](Settings{Events: 4}, nil).Connect()
+		defer testQueue.Close(true)
 
-		var calls []int
-		release := make(chan struct{})
-		p := q.Producer(queue.ProducerConfig{ACK: func(n int) {
-			calls = append(calls, n)
-			if len(calls) == 1 {
-				<-release // batch 1's callback stays running
+		// receivedCounts records the count each ACK callback receives. The
+		// first callback blocks until unblockFirstCallback is closed.
+		var receivedCounts []int
+		unblockFirstCallback := make(chan struct{})
+		producer := testQueue.Producer(queue.ProducerConfig{ACK: func(count int) {
+			receivedCounts = append(receivedCounts, count)
+			if len(receivedCounts) == 1 {
+				<-unblockFirstCallback
 			}
 		}})
-		batches := getBatches(t, q, p, 2)
+		batches := publishOneEventBatches(t, testQueue, producer, 2)
 
-		go batches[0].Done() // worker A runs batch 1's callback, which blocks
+		// Worker 1 completes batch 1. Its callback starts and blocks.
+		go batches[0].Done()
 		synctest.Wait()
-		require.Len(t, calls, 1, "batch 1's callback must be running")
+		require.Len(t, receivedCounts, 1, "batch 1's callback must be running")
 
-		done2 := make(chan struct{})
-		go func() { // worker B
+		// Worker 2 completes batch 2 while batch 1's callback is blocked.
+		secondDoneReturned := make(chan struct{})
+		go func() {
 			batches[1].Done()
-			close(done2)
+			close(secondDoneReturned)
 		}()
 		synctest.Wait()
 		select {
-		case <-done2:
+		case <-secondDoneReturned:
 		default:
 			t.Fatal("batch 2's Done must not wait for batch 1's callback")
 		}
-		assert.Len(t, calls, 1, "batch 2's callback must not run while batch 1's is running")
+		assert.Len(t, receivedCounts, 1, "batch 2's callback must not run while batch 1's is running")
 
-		close(release)
+		// Once batch 1's callback returns, batch 2's runs.
+		close(unblockFirstCallback)
 		synctest.Wait()
-		assert.Equal(t, []int{1, 1}, calls, "batch 2's callback must run once batch 1's returns")
+		assert.Equal(t, []int{1, 1}, receivedCounts, "batch 2's callback must run once batch 1's returns")
 	})
 }
 
-// TestACKCallbacksInPublishOrder completes batches from several producers on
-// several workers, in random order. Run it with the race detector. Each
-// producer's callbacks must never overlap and must report its ACK counts in
-// the order its batches left the queue. The queue may merge consecutive ACKs
-// for one producer into one callback. The callbacks append to a slice per
-// producer without a lock, so the race detector reports any overlap.
+// TestACKCallbacksInPublishOrder publishes from several producers and has
+// several workers complete the batches in random order. It checks that each
+// producer's ACK callbacks report its batches in the order the batches left
+// the queue, and never run at the same time. Run it with the race detector:
+// the callbacks append to a slice per producer without a lock, so the race
+// detector reports any overlap.
 func TestACKCallbacksInPublishOrder(t *testing.T) {
 	const (
-		producers   = 4
-		perProducer = 5_000
-		workers     = 4
+		producerCount     = 4
+		eventsPerProducer = 5_000
+		workerCount       = 4
 	)
-	q := NewPool[int](Settings{Events: 64}, nil).Connect()
-	defer q.Close(true)
+	testQueue := NewPool[int](Settings{Events: 64}, nil).Connect()
+	defer testQueue.Close(true)
 
-	got := make([][]int, producers)
-	prods := make([]queue.Producer[int], producers)
-	for i := range producers {
-		prods[i] = q.Producer(queue.ProducerConfig{ACK: func(n int) {
-			got[i] = append(got[i], n)
+	// Each event's value says which producer published it: producer p
+	// publishes p*eventsPerProducer through (p+1)*eventsPerProducer-1, so
+	// value/eventsPerProducer is the producer's index.
+	producerOf := func(event int) int { return event / eventsPerProducer }
+
+	// callbackCounts[p] records the count of each ACK callback for producer
+	// p, in the order the callbacks ran.
+	callbackCounts := make([][]int, producerCount)
+	producers := make([]queue.Producer[int], producerCount)
+	for producerIndex := range producerCount {
+		producers[producerIndex] = testQueue.Producer(queue.ProducerConfig{ACK: func(count int) {
+			callbackCounts[producerIndex] = append(callbackCounts[producerIndex], count)
 		}})
 	}
 
 	var publishers sync.WaitGroup
-	for i, p := range prods {
+	for producerIndex, producer := range producers {
 		publishers.Go(func() {
-			for n := range perProducer {
-				_, ok := p.Publish(i*perProducer + n)
-				assert.True(t, ok, "producer %d: publish %d must succeed", i, n)
+			for eventIndex := range eventsPerProducer {
+				_, ok := producer.Publish(producerIndex*eventsPerProducer + eventIndex)
+				assert.True(t, ok, "producer %d: publish %d must succeed", producerIndex, eventIndex)
 			}
 		})
 	}
 
-	// One reader records each batch's count per producer, in the order the
-	// batches leave the queue, and hands each batch to a worker. The workers
-	// complete batches in any order.
-	want := make([][]int, producers)
-	batches := make(chan queue.Batch[int])
-	var workersWG sync.WaitGroup
-	for w := range workers {
-		workersWG.Go(func() {
-			rng := rand.New(rand.NewPCG(uint64(w), 1)) //nolint:gosec // G115: small test index
-			for b := range batches {
-				if rng.IntN(4) == 0 {
-					time.Sleep(time.Duration(rng.IntN(50)) * time.Microsecond)
+	// The workers complete the batches they are handed, sometimes after a
+	// short random delay, so batches complete out of order.
+	batchesToComplete := make(chan queue.Batch[int])
+	var workers sync.WaitGroup
+	for workerIndex := range workerCount {
+		workers.Go(func() {
+			random := rand.New(rand.NewPCG(uint64(workerIndex), 1)) //nolint:gosec // G115: small test index
+			for batch := range batchesToComplete {
+				if random.IntN(4) == 0 {
+					time.Sleep(time.Duration(random.IntN(50)) * time.Microsecond)
 				}
-				b.Done()
+				batch.Done()
 			}
 		})
 	}
-	for read := 0; read < producers*perProducer; {
-		b, err := q.Get(rng16(read))
+
+	// One reader gets batches of 1 to 16 events and hands each to a worker.
+	// Before handing it over, it records how many events the batch holds for
+	// each producer: batchCounts[p] lists producer p's count in each batch,
+	// in the order the batches left the queue.
+	batchCounts := make([][]int, producerCount)
+	for eventsRead := 0; eventsRead < producerCount*eventsPerProducer; {
+		batch, err := testQueue.Get(eventsRead%16 + 1)
 		require.NoError(t, err, "Get must succeed")
-		counts := make([]int, producers)
-		for i := range b.Count() {
-			counts[b.Entry(i)/perProducer]++
+		eventsPerProducerInBatch := make([]int, producerCount)
+		for entryIndex := range batch.Count() {
+			eventsPerProducerInBatch[producerOf(batch.Entry(entryIndex))]++
 		}
-		for i, n := range counts {
-			if n > 0 {
-				want[i] = append(want[i], n)
+		for producerIndex, count := range eventsPerProducerInBatch {
+			if count > 0 {
+				batchCounts[producerIndex] = append(batchCounts[producerIndex], count)
 			}
 		}
-		read += b.Count()
-		batches <- b
+		eventsRead += batch.Count()
+		batchesToComplete <- batch
 	}
-	close(batches)
-	workersWG.Wait()
+	close(batchesToComplete)
+	workers.Wait()
 	publishers.Wait()
-	// The callbacks run on the queue's ackLoop. After a graceful close, Done
-	// is closed once the last callback has returned.
-	require.NoError(t, q.Close(false))
-	<-q.Done()
 
-	for i := range producers {
-		assertMergedInOrder(t, want[i], got[i], i)
+	// The callbacks run on the queue's ackLoop goroutine. After a graceful
+	// close, Done is closed once the last callback has returned.
+	require.NoError(t, testQueue.Close(false))
+	<-testQueue.Done()
+
+	for producerIndex := range producerCount {
+		assertMergedInOrder(t, batchCounts[producerIndex], callbackCounts[producerIndex], producerIndex)
 	}
 }
 
-// assertMergedInOrder checks that got equals want, except that runs of
-// consecutive counts may be added together. The queue may merge a producer's
-// ACKs, but must not reorder them.
-func assertMergedInOrder(t *testing.T, want, got []int, producer int) {
+// assertMergedInOrder checks that a producer's callbackCounts match its
+// batchCounts in order. The queue may merge a producer's ACKs for consecutive
+// batches into one callback, so each callback's count must equal the sum of
+// one or more of the next batch counts. For example, batch counts [2, 1, 3]
+// may arrive as callbacks [2, 1, 3], [3, 3] or [6], but not [1, 2, 3].
+func assertMergedInOrder(t *testing.T, batchCounts, callbackCounts []int, producerIndex int) {
 	t.Helper()
-	w := 0
-	for k, n := range got {
-		sum := 0
-		for sum < n && w < len(want) {
-			sum += want[w]
-			w++
+	nextBatch := 0
+	for callbackIndex, callbackCount := range callbackCounts {
+		// Add up the next batch counts until they reach this callback's
+		// count.
+		batchSum := 0
+		for batchSum < callbackCount && nextBatch < len(batchCounts) {
+			batchSum += batchCounts[nextBatch]
+			nextBatch++
 		}
-		if sum != n {
-			t.Errorf("producer %d: ACK %d is %d, not a sum of the next counts in the order its batches left the queue", producer, k, n)
+		if batchSum != callbackCount {
+			t.Errorf("producer %d: callback %d reported %d events, which is not the sum of the next batch counts in the order the batches left the queue",
+				producerIndex, callbackIndex, callbackCount)
 			return
 		}
 	}
-	assert.Equal(t, len(want), w, "producer %d: every batch must be acknowledged", producer)
+	assert.Equal(t, len(batchCounts), nextBatch, "producer %d: every batch must be acknowledged", producerIndex)
 }
-
-// rng16 varies the batch size between 1 and 16.
-func rng16(i int) int { return i%16 + 1 }
 
 // TestACKCallbackCompletesBatch checks that an ACK callback can complete
 // another batch on the same queue without deadlocking, and that the other
 // batch's callback runs after the current one returns.
 func TestACKCallbackCompletesBatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		q := NewPool[int](Settings{Events: 4}, nil).Connect()
-		defer q.Close(true)
+		testQueue := NewPool[int](Settings{Events: 4}, nil).Connect()
+		defer testQueue.Close(true)
 
+		// Batch 1's callback completes batch 2.
 		var batches []queue.Batch[int]
-		var calls []int
-		p := q.Producer(queue.ProducerConfig{ACK: func(n int) {
-			calls = append(calls, n)
-			if len(calls) == 1 {
+		var receivedCounts []int
+		producer := testQueue.Producer(queue.ProducerConfig{ACK: func(count int) {
+			receivedCounts = append(receivedCounts, count)
+			if len(receivedCounts) == 1 {
 				batches[1].Done()
-				assert.Len(t, calls, 1, "batch 2's callback must not run inside batch 1's")
+				assert.Len(t, receivedCounts, 1, "batch 2's callback must not run inside batch 1's")
 			}
 		}})
-		batches = getBatches(t, q, p, 2)
+		batches = publishOneEventBatches(t, testQueue, producer, 2)
 
-		done := make(chan struct{})
+		firstDoneReturned := make(chan struct{})
 		go func() {
 			batches[0].Done()
-			close(done)
+			close(firstDoneReturned)
 		}()
 		synctest.Wait()
 		select {
-		case <-done:
+		case <-firstDoneReturned:
 		default:
 			t.Fatal("a callback that completes a batch must not deadlock")
 		}
-		assert.Equal(t, []int{1, 1}, calls, "both callbacks must run, in order")
+		assert.Equal(t, []int{1, 1}, receivedCounts, "both callbacks must run, in order")
 	})
 }
 
@@ -229,25 +249,26 @@ func TestACKCallbackCompletesBatch(t *testing.T) {
 // when Done is closed.
 func TestCloseWaitsForACKCallbacks(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		q := NewPool[int](Settings{Events: 4}, nil).Connect()
+		testQueue := NewPool[int](Settings{Events: 4}, nil).Connect()
 
-		release := make(chan struct{})
-		p := q.Producer(queue.ProducerConfig{ACK: func(int) { <-release }})
-		batches := getBatches(t, q, p, 1)
-		require.NoError(t, q.Close(false), "a graceful Close must succeed")
+		unblockCallback := make(chan struct{})
+		producer := testQueue.Producer(queue.ProducerConfig{ACK: func(int) { <-unblockCallback }})
+		batches := publishOneEventBatches(t, testQueue, producer, 1)
+		require.NoError(t, testQueue.Close(false), "a graceful Close must succeed")
 
+		// Complete the last batch. Its callback starts and blocks.
 		go batches[0].Done()
 		synctest.Wait()
 		select {
-		case <-q.Done():
+		case <-testQueue.Done():
 			t.Fatal("the queue must not be done while an ACK callback is running")
 		default:
 		}
 
-		close(release)
+		close(unblockCallback)
 		synctest.Wait()
 		select {
-		case <-q.Done():
+		case <-testQueue.Done():
 		default:
 			t.Fatal("the queue must be done once its last ACK callback returned")
 		}
@@ -259,20 +280,20 @@ func TestCloseWaitsForACKCallbacks(t *testing.T) {
 // callback never delays an output worker.
 func TestDoneDoesNotRunACKCallbacks(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		q := NewPool[int](Settings{Events: 4}, nil).Connect()
-		defer q.Close(true)
+		testQueue := NewPool[int](Settings{Events: 4}, nil).Connect()
+		defer testQueue.Close(true)
 
-		entered := make(chan struct{})
-		release := make(chan struct{})
-		p := q.Producer(queue.ProducerConfig{ACK: func(int) {
-			close(entered)
-			<-release
+		callbackStarted := make(chan struct{})
+		unblockCallback := make(chan struct{})
+		producer := testQueue.Producer(queue.ProducerConfig{ACK: func(int) {
+			close(callbackStarted)
+			<-unblockCallback
 		}})
-		batches := getBatches(t, q, p, 1)
+		batches := publishOneEventBatches(t, testQueue, producer, 1)
 
 		batches[0].Done() // would never return if it ran the callback itself
-		<-entered
-		close(release)
+		<-callbackStarted
+		close(unblockCallback)
 	})
 }
 
@@ -282,16 +303,16 @@ func TestDoneDoesNotRunACKCallbacks(t *testing.T) {
 // the goroutine is still blocked at the end.
 func TestACKLoopExitsOnForceCloseAfterGracefulClose(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		q := NewPool[int](Settings{Events: 4}, nil).Connect()
-		p := q.Producer(queue.ProducerConfig{ACK: func(int) {}})
-		_, ok := p.Publish(1)
+		testQueue := NewPool[int](Settings{Events: 4}, nil).Connect()
+		producer := testQueue.Producer(queue.ProducerConfig{ACK: func(int) {}})
+		_, ok := producer.Publish(1)
 		require.True(t, ok, "publish must succeed")
-		_, err := q.Get(1) // in flight, never completed
+		_, err := testQueue.Get(1) // in flight, never completed
 		require.NoError(t, err)
 
-		require.NoError(t, q.Close(false))
+		require.NoError(t, testQueue.Close(false))
 		synctest.Wait()
-		require.NoError(t, q.Close(true))
-		<-q.Done()
+		require.NoError(t, testQueue.Close(true))
+		<-testQueue.Done()
 	})
 }
