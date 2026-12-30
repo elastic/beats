@@ -20274,11 +20274,11 @@ SOFTWARE.
 
 --------------------------------------------------------------------------------
 Dependency : github.com/insomniacslk/dhcp
-Version: v0.0.0-20251020182700-175e84fbb167
+Version: v0.0.0-20260719225207-c76316d4aa82
 Licence type (autodetected): BSD-3-Clause
 --------------------------------------------------------------------------------
 
-Contents of probable licence file $GOMODCACHE/github.com/insomniacslk/dhcp@v0.0.0-20251020182700-175e84fbb167/LICENSE:
+Contents of probable licence file $GOMODCACHE/github.com/insomniacslk/dhcp@v0.0.0-20260719225207-c76316d4aa82/LICENSE:
 
 BSD 3-Clause License
 
