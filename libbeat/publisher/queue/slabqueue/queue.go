@@ -78,8 +78,8 @@ type Queue[T any] struct {
 	// batches here and wake ackLoop; they never run callbacks themselves. So
 	// one producer's callbacks never run concurrently or out of order.
 	//
-	// acking is true while ackLoop is running callbacks without holding mu.
-	// ackWake wakes ackLoop.
+	// acking is true while ackLoop is running callbacks, which it does
+	// without holding mu. Guarded by mu. ackWake wakes ackLoop.
 	ackHead, ackTail *batch[T]
 	acking           bool
 	ackWake          chan struct{}
