@@ -130,7 +130,8 @@ func (p *producer[T]) Close() {
 }
 
 // ACKWaitChan returns the channel closed once the producer is closed and all
-// of its events have been acknowledged (or immediately on force-close).
+// of its events have been acknowledged. After a force-close it is closed once
+// the queue has run the callbacks of batches that were already ready.
 func (p *producer[T]) ACKWaitChan() <-chan struct{} { return p.ackWait }
 
 // ScheduleACK has the queue's ackLoop call the producer's ACK callback with
@@ -163,9 +164,9 @@ func (p *producer[T]) maybeCloseAckWait() {
 	}
 }
 
-// forceCloseAckWait closes ackWait unconditionally. Used by Queue.Close to
-// guarantee a waiter unblocks on queue teardown even though force-close
-// suppresses the per-event ACK callbacks that would otherwise close it.
+// forceCloseAckWait closes ackWait unconditionally. Used on force-close so a
+// waiter unblocks even though the abandoned events get no ACK callbacks that
+// would otherwise close it.
 func (p *producer[T]) forceCloseAckWait() {
 	p.ackOnce.Do(func() { close(p.ackWait) })
 }
