@@ -86,7 +86,6 @@ func Plugin(log *logp.Logger, store statestore.States) v2.Plugin {
 type input struct {
 	time           func() time.Time
 	tracerProvider *sdktrace.TracerProvider // if nil, created from env vars
-	actions        *actionRegistry          // if nil, actions are not served
 }
 
 // now is time.Now with a modifiable time source.
@@ -109,7 +108,7 @@ func (input) Test(src inputcursor.Source, _ v2.TestContext) error {
 
 // Run starts the input and blocks until it ends completes. It will return on
 // context cancellation or type invalidity errors, any other error will be retried.
-func (i input) Run(env v2.Context, src inputcursor.Source, crsr inputcursor.Cursor, pub inputcursor.Publisher) error {
+func (input) Run(env v2.Context, src inputcursor.Source, crsr inputcursor.Cursor, pub inputcursor.Publisher) error {
 	dataStreamName := src.(*source).cfg.DataStream //nolint:errcheck // If this assertion fails, the program is incorrect and should panic. datastreamName may be empty
 
 	var cursor map[string]any
@@ -128,7 +127,7 @@ func (i input) Run(env v2.Context, src inputcursor.Source, crsr inputcursor.Curs
 			parent: &env,
 		}
 	}
-	err := input{actions: i.actions}.run(env, src.(*source), cursor, pub, health) //nolint:errcheck // If this assertion fails, the program is incorrect and should panic.
+	err := input{}.run(env, src.(*source), cursor, pub, health) //nolint:errcheck // If this assertion fails, the program is incorrect and should panic.
 	if err != nil {
 		msg := "failed to run: " + err.Error()
 		if dataStreamName != "" {
@@ -201,13 +200,6 @@ func (i input) run(env v2.Context, src *source, cursor map[string]any, pub input
 		return err
 	}
 	defer otelMetrics.Shutdown(ctx)
-	if i.actions != nil && cfg.ActionRequests {
-		remove, err := i.actions.serve(ctx, cfg, log, env, otelTracerProvider)
-		if err != nil {
-			return err
-		}
-		defer remove()
-	}
 	metricsRecorder, err := newMetricsRecorder(metrics, otelMetrics)
 	if err != nil {
 		return err

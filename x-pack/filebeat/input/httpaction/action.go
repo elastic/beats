@@ -2,7 +2,7 @@
 // or more contributor license agreements. Licensed under the Elastic License;
 // you may not use this file except in compliance with the Elastic License.
 
-package cel
+package httpaction
 
 import (
 	"context"
@@ -18,70 +18,52 @@ import (
 	"sync"
 	"time"
 
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/management"
 	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
 )
 
 const (
-	actionTimeout          = 30 * time.Second
-	maxActionResponseBytes = 256 << 10
+	maxResponseBytes = 256 << 10
 
-	// requestAction is the action served when action_requests is enabled.
+	// requestAction is the only action the input serves.
 	requestAction = "request"
 )
 
-// actionTarget is a running cel input with action_requests enabled.
+// actionTarget is the API a running input sends requests to.
 type actionTarget struct {
-	log     *logp.Logger
-	client  *http.Client
-	base    *url.URL
-	headers http.Header
-	auth    authConfig
+	log       *logp.Logger
+	client    *http.Client
+	base      *url.URL
+	auth      authConfig
+	userAgent string
 }
 
-func newActionTarget(cfg config, client *http.Client, log *logp.Logger) *actionTarget {
+func newActionTarget(cfg config, userAgent string, log *logp.Logger) (*actionTarget, error) {
+	client, err := cfg.Resource.Transport.Client(
+		httpcommon.WithLogger(log),
+		httpcommon.WithAPMHTTPInstrumentation(),
+		httpcommon.WithKeepaliveSettings{Disable: true},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("creating HTTP client: %w", err)
+	}
 	// Redirects are returned to the caller rather than followed, so the caller
 	// can apply its own host checks to the next request.
-	noRedirects := *client
-	noRedirects.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &actionTarget{
-		log:     log,
-		client:  &noRedirects,
-		base:    cfg.Resource.URL.URL,
-		headers: cfg.Resource.Headers,
-		auth:    cfg.Auth,
-	}
-}
-
-// serve lets Elastic Agent send requests through the input until remove is
-// called.
-func (r *actionRegistry) serve(ctx context.Context, cfg config, log *logp.Logger, env v2.Context, tp *sdktrace.TracerProvider) (remove func(), err error) {
-	// Actions can have side effects, so a failed request is never retried,
-	// and request tracing is left to the polling client.
-	res := *cfg.Resource
-	once := 1
-	res.Retry.MaxAttempts = &once
-	res.Tracer = nil
-	actionCfg := cfg
-	actionCfg.Resource = &res
-	actionCfg.FailureDump = nil
-	client, _, otelMetrics, _, err := newClient(ctx, actionCfg, log, nil, env, tp)
-	if err != nil {
-		return nil, fmt.Errorf("creating action client: %w", err)
-	}
-	removeTarget := r.add(env.IDWithoutName, newActionTarget(cfg, client, log))
-	return func() {
-		removeTarget()
-		otelMetrics.Shutdown(ctx)
+		log:       log,
+		client:    client,
+		base:      cfg.Resource.URL.URL,
+		auth:      cfg.Auth,
+		userAgent: userAgent,
 	}, nil
 }
 
-// actionRegistry dispatches the "cel" action of one Filebeat instance to the
-// input that serves it. Inputs are keyed by their ID, which under Elastic
-// Agent is the ID of the stream they run.
+// actionRegistry dispatches the "http_action" action of one Filebeat instance
+// to the input that serves it. Inputs are keyed by their ID, which under
+// Elastic Agent is the ID of the stream they run.
 type actionRegistry struct {
 	mu      sync.Mutex
 	targets map[string]*actionTarget
@@ -112,10 +94,10 @@ func (r *actionRegistry) start(registrar v2.ActionRegistrar) (stop func()) {
 	}
 }
 
-// register registers the action on first use. Filebeat instances without an
-// input that serves actions never register it: under the OTel runtime each
-// receiver registers on its own, and a component with several registered
-// receivers is reported as ambiguous.
+// register registers the action on first use. Filebeat instances that run no
+// http_action input never register it: under the OTel runtime each receiver
+// registers on its own, and a component with several registered receivers is
+// reported as ambiguous.
 func (r *actionRegistry) register() {
 	r.registrarMu.Lock()
 	defer r.registrarMu.Unlock()
@@ -141,7 +123,7 @@ func (r *actionRegistry) add(id string, t *actionTarget) (remove func()) {
 
 func (*actionRegistry) Name() string { return inputName }
 
-// actionData is the data of a Fleet INPUT_ACTION for the cel input.
+// actionData is the data of a Fleet INPUT_ACTION for the http_action input.
 type actionData struct {
 	InputID string         `json:"input_id"`
 	Action  string         `json:"action"`
@@ -195,8 +177,6 @@ func (r *actionRegistry) execute(ctx context.Context, req map[string]any) (map[s
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, actionTimeout)
-	defer cancel()
 	return target.run(ctx, data.Params)
 }
 
@@ -216,12 +196,12 @@ func (r *actionRegistry) find(streamIDs []string) (*actionTarget, error) {
 			continue
 		}
 		if found != nil {
-			return nil, errors.New("more than one stream has action_requests enabled")
+			return nil, errors.New("the action matches more than one http_action stream")
 		}
 		found = t
 	}
 	if found == nil {
-		return nil, errors.New("no running stream has action_requests enabled")
+		return nil, errors.New("no running http_action stream for this action")
 	}
 	return found, nil
 }
@@ -274,7 +254,7 @@ func (t *actionTarget) newRequest(ctx context.Context, params map[string]any) (*
 	if err != nil {
 		return nil, err
 	}
-	maps.Copy(req.Header, t.headers)
+	req.Header.Set("User-Agent", t.userAgent)
 	for k, v := range p.Headers {
 		if strings.EqualFold(k, "Host") {
 			continue
@@ -292,7 +272,8 @@ func (t *actionTarget) newRequest(ctx context.Context, params map[string]any) (*
 func (t *actionTarget) checkURL(rawURL string) (*url.URL, error) {
 	target, err := url.Parse(rawURL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid url: %w", err)
+		// The parse error quotes the URL, which can carry credentials.
+		return nil, errors.New("invalid action url")
 	}
 	if target.Scheme != t.base.Scheme || target.Host != t.base.Host || target.User != nil {
 		return nil, errors.New("action url must use the scheme and host of resource.url")
@@ -317,13 +298,13 @@ func (t *actionTarget) do(req *http.Request) (map[string]any, error) {
 		return nil, fmt.Errorf("%s request failed: %w", req.Method, err)
 	}
 	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, maxActionResponseBytes+1))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("reading response: %w", err)
 	}
-	truncated := len(b) > maxActionResponseBytes
+	truncated := len(b) > maxResponseBytes
 	if truncated {
-		b = b[:maxActionResponseBytes]
+		b = b[:maxResponseBytes]
 	}
 	headers := make([]map[string]string, 0, len(resp.Header))
 	for k, v := range resp.Header {
@@ -338,6 +319,6 @@ func (t *actionTarget) do(req *http.Request) (map[string]any, error) {
 	// header names and JSON bodies would otherwise become fields, and their
 	// mappings would conflict across actions.
 	result := map[string]any{"status_code": resp.StatusCode, "headers": headers, "truncated": truncated, "body": string(b)}
-	t.log.Debugw("cel action request completed", "method", req.Method, "status_code", resp.StatusCode)
+	t.log.Debugw("action request completed", "method", req.Method, "status_code", resp.StatusCode)
 	return result, nil
 }

@@ -2,14 +2,13 @@
 // or more contributor license agreements. Licensed under the Elastic License;
 // you may not use this file except in compliance with the Elastic License.
 
-package cel
+package httpaction
 
 import (
 	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 
@@ -17,16 +16,17 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/libbeat/management"
+	conf "github.com/elastic/beats/v7/pkg/config"
 	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 const (
-	testInputID = "cel-github-pp1"
-	testUnitID  = "cel-default-" + testInputID
+	testInputID = "http_action-runner-pp1"
+	testUnitID  = "http_action-default-" + testInputID
 )
 
 type recordedRequest struct {
-	method, path, auth, body string
+	method, path, auth, cookie, userAgent, body string
 }
 
 func newActionServer(t *testing.T, status int, response string) (*httptest.Server, *recordedRequest) {
@@ -34,7 +34,14 @@ func newActionServer(t *testing.T, status int, response string) (*httptest.Serve
 	got := &recordedRequest{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		*got = recordedRequest{method: r.Method, path: r.URL.Path, auth: r.Header.Get("Authorization"), body: string(b)}
+		*got = recordedRequest{
+			method:    r.Method,
+			path:      r.URL.Path,
+			auth:      r.Header.Get("Authorization"),
+			cookie:    r.Header.Get("Cookie"),
+			userAgent: r.UserAgent(),
+			body:      string(b),
+		}
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(response))
 	}))
@@ -44,20 +51,21 @@ func newActionServer(t *testing.T, status int, response string) (*httptest.Serve
 
 func requestConfig(t *testing.T, base string) config {
 	t.Helper()
-	u, err := url.Parse(base)
-	require.NoError(t, err)
-	return config{
-		Resource:       &ResourceConfig{URL: &urlConfig{URL: u}},
-		ActionRequests: true,
-		Auth:           authConfig{Token: &tokenAuthConfig{Type: "Bearer", Value: "policy-token"}},
-	}
+	c := defaultConfig()
+	require.NoError(t, conf.MustNewConfigFrom(map[string]any{
+		"resource.url": base,
+		"auth.token":   map[string]any{"type": "Bearer", "value": "policy-token"},
+	}).Unpack(&c))
+	return c
 }
 
 func newTestRegistry(t *testing.T, targets map[string]config) *actionRegistry {
 	t.Helper()
 	r := newActionRegistry()
 	for id, cfg := range targets {
-		r.add(id, newActionTarget(cfg, http.DefaultClient, logp.NewNopLogger()))
+		target, err := newActionTarget(cfg, "test-agent", logp.NewNopLogger())
+		require.NoError(t, err)
+		r.add(id, target)
 	}
 	return r
 }
@@ -78,7 +86,7 @@ func unitContext(streamIDs ...string) context.Context {
 }
 
 func TestActionExecuteTruncatedResponse(t *testing.T) {
-	srv, _ := newActionServer(t, http.StatusOK, strings.Repeat("x", maxActionResponseBytes+10))
+	srv, _ := newActionServer(t, http.StatusOK, strings.Repeat("x", maxResponseBytes+10))
 	r := newTestRegistry(t, map[string]config{"stream": requestConfig(t, srv.URL)})
 
 	res, err := r.Execute(unitContext("stream"), actionRequest(requestAction, map[string]any{"method": "GET", "url": srv.URL + "/x"}))
@@ -86,7 +94,7 @@ func TestActionExecuteTruncatedResponse(t *testing.T) {
 	result, ok := res["result"].(map[string]any)
 	require.True(t, ok, "result missing: %v", res)
 	assert.Equal(t, true, result["truncated"])
-	assert.Len(t, result["body"], maxActionResponseBytes)
+	assert.Len(t, result["body"], maxResponseBytes)
 }
 
 func TestActionExecuteErrors(t *testing.T) {
@@ -103,12 +111,12 @@ func TestActionExecuteErrors(t *testing.T) {
 		req  map[string]any
 		want string
 	}{
-		{"ambiguous without target unit", context.Background(), valid, "more than one stream"},
-		{"ambiguous", unitContext("stream-a", "stream-b"), valid, "more than one stream"},
+		{"ambiguous without target unit", context.Background(), valid, "more than one http_action stream"},
+		{"ambiguous", unitContext("stream-a", "stream-b"), valid, "more than one http_action stream"},
 		{"no action name", unitContext("stream-a"), actionRequest("", nil), `unsupported action ""`},
 		{"unknown action", unitContext("stream-a"), actionRequest("unknown", nil), `unsupported action "unknown"`},
-		{"input of another unit", unitContext("stream-a"), map[string]any{"data": map[string]any{"input_id": "cel-other", "action": requestAction}}, "was delivered to unit"},
-		{"stream of another unit", unitContext("stream-c"), valid, "no running stream"},
+		{"input of another unit", unitContext("stream-a"), map[string]any{"data": map[string]any{"input_id": "http_action-other", "action": requestAction}}, "was delivered to unit"},
+		{"stream of another unit", unitContext("stream-c"), valid, "no running http_action stream"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -137,10 +145,11 @@ func TestActionRequest(t *testing.T) {
 	assert.Equal(t, http.StatusOK, result["status_code"])
 	assert.Equal(t, `{"items": []}`, result["body"]) //nolint:testifylint // The body must be passed on byte for byte.
 	assert.Equal(t, recordedRequest{
-		method: http.MethodPost,
-		path:   "/api/v1/applications/demo/sync",
-		auth:   "Bearer policy-token",
-		body:   `{"prune": true}`,
+		method:    http.MethodPost,
+		path:      "/api/v1/applications/demo/sync",
+		auth:      "Bearer policy-token",
+		userAgent: "test-agent",
+		body:      `{"prune": true}`,
 	}, *got)
 }
 
@@ -257,9 +266,9 @@ func TestActionRegisteredOnFirstUse(t *testing.T) {
 	assert.Empty(t, used.registered)
 	r.add("stream-a", &actionTarget{})
 	r.add("stream-b", &actionTarget{})
-	assert.Equal(t, []string{"cel"}, used.registered)
+	assert.Equal(t, []string{"http_action"}, used.registered)
 	stop()
-	assert.Equal(t, []string{"cel"}, used.unregistered)
+	assert.Equal(t, []string{"http_action"}, used.unregistered)
 }
 
 func TestActionRegistryRemove(t *testing.T) {
