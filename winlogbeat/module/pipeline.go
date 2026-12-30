@@ -28,7 +28,7 @@ import (
 	"strings"
 
 	"github.com/joeshaw/multierror"
-	"gopkg.in/yaml.v2"
+	"go.yaml.in/yaml/v2"
 
 	"github.com/elastic/beats/v7/filebeat/fileset"
 	"github.com/elastic/beats/v7/libbeat/beat"

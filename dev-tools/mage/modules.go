@@ -24,7 +24,7 @@ import (
 	"strings"
 
 	"github.com/joeshaw/multierror"
-	"gopkg.in/yaml.v2"
+	"go.yaml.in/yaml/v2"
 )
 
 var modulesDConfigTemplate = `
