@@ -72,11 +72,11 @@ type diskQueue struct {
 	// The API channel used by diskQueueProducer to write events.
 	producerWriteRequestChan chan producerWriteRequest
 
-	// producers holds the producers with an ACK callback whose ackWait is
+	// ackWaitProducers holds the producers with an ACK callback whose ackWait is
 	// still open, so shutdown can close them once the writer loop will run
-	// no more ACK callbacks. Guarded by producersMu.
-	producersMu sync.Mutex
-	producers   map[*diskQueueProducer]struct{}
+	// no more ACK callbacks. Guarded by ackWaitMu.
+	ackWaitMu        sync.Mutex
+	ackWaitProducers map[*diskQueueProducer]struct{}
 
 	// producerCancelChan receives the response channel of a request that a
 	// producer gave up waiting on. The core loop removes the request from
@@ -255,7 +255,7 @@ func NewQueue(
 
 		producerWriteRequestChan: make(chan producerWriteRequest),
 		producerCancelChan:       make(chan chan error),
-		producers:                make(map[*diskQueueProducer]struct{}),
+		ackWaitProducers:         make(map[*diskQueueProducer]struct{}),
 
 		close: make(chan struct{}),
 		done:  make(chan struct{}),
@@ -307,30 +307,30 @@ func (dq *diskQueue) Producer(cfg queue.ProducerConfig) queue.Producer[publisher
 		ackWait: make(chan struct{}),
 	}
 	if cfg.ACK != nil {
-		dq.producersMu.Lock()
-		dq.producers[producer] = struct{}{}
-		dq.producersMu.Unlock()
+		dq.ackWaitMu.Lock()
+		dq.ackWaitProducers[producer] = struct{}{}
+		dq.ackWaitMu.Unlock()
 	}
 	return producer
 }
 
-// removeProducer stops tracking a producer whose ackWait has closed.
-func (dq *diskQueue) removeProducer(producer *diskQueueProducer) {
-	dq.producersMu.Lock()
-	delete(dq.producers, producer)
-	dq.producersMu.Unlock()
+// unregisterAckWaitProducer stops tracking a producer whose ackWait has closed.
+func (dq *diskQueue) unregisterAckWaitProducer(producer *diskQueueProducer) {
+	dq.ackWaitMu.Lock()
+	delete(dq.ackWaitProducers, producer)
+	dq.ackWaitMu.Unlock()
 }
 
 // closeProducerAckWaits closes the ackWait of every producer still tracked.
 // It is called on shutdown once the writer loop has stopped, so no more ACK
 // callbacks will run, for example for events accepted but never written.
 func (dq *diskQueue) closeProducerAckWaits() {
-	dq.producersMu.Lock()
-	producers := make([]*diskQueueProducer, 0, len(dq.producers))
-	for producer := range dq.producers {
+	dq.ackWaitMu.Lock()
+	producers := make([]*diskQueueProducer, 0, len(dq.ackWaitProducers))
+	for producer := range dq.ackWaitProducers {
 		producers = append(producers, producer)
 	}
-	dq.producersMu.Unlock()
+	dq.ackWaitMu.Unlock()
 	// Outside the lock: forceCloseAckWait takes it to remove each producer.
 	for _, producer := range producers {
 		producer.forceCloseAckWait()

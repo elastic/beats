@@ -111,7 +111,9 @@ func (producer *diskQueueProducer) publish(
 	producer.published.Add(1)
 	err := producer.send(ctx, event, shouldBlock)
 	if err != nil {
-		producer.published.Add(^uint64(0)) // not accepted: take it back
+		// The queue didn't accept the event, so subtract the 1 added above.
+		// atomic.Uint64 has no Sub: adding ^uint64(0) (all bits set) is -1.
+		producer.published.Add(^uint64(0))
 		producer.maybeCloseAckWait()
 	}
 	return err
@@ -215,6 +217,6 @@ func (producer *diskQueueProducer) maybeCloseAckWait() {
 func (producer *diskQueueProducer) forceCloseAckWait() {
 	producer.ackOnce.Do(func() {
 		close(producer.ackWait)
-		producer.queue.removeProducer(producer)
+		producer.queue.unregisterAckWaitProducer(producer)
 	})
 }
