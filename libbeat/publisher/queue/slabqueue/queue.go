@@ -56,17 +56,17 @@ type Queue[T any] struct {
 	count   int
 	closing bool
 
-	// producers is the set of open producers publishing into this queue. It
-	// exists so a force-close can unblock every producer's ACKWaitChan: events
-	// abandoned by the force-close get no ACK callbacks, so the ack accounting
-	// alone would never close those channels. Producers add themselves in
-	// Producer and remove themselves in Close; guarded by mu.
+	// producers holds the producers whose ACKWaitChan is still open. A
+	// force-close needs them: events it abandons get no ACK callbacks, so
+	// their producers' ACKWaitChans would otherwise never close. Guarded by
+	// mu.
 	//
-	// Close(true) moves the set to forceClosedProducers. Their ACKWaitChans
-	// are closed by finishForceClose, after ackLoop has run the callbacks it
-	// already had: a client may be finalized as soon as its ACKWaitChan
-	// closes, and ACKs that reach it after that are lost. forceCloseFinishing
-	// is set by the one caller that does this. Both guarded by mu.
+	// forceClosedProducers holds the producers that were still open at
+	// Close(true), until their ACKWaitChans are closed. That waits until
+	// ackLoop has run the callbacks of batches that were already ready: a
+	// client may shut down as soon as its ACKWaitChan closes, and ACKs that
+	// arrive after that are dropped. forceCloseFinishing makes sure only one
+	// goroutine closes them. Both guarded by mu.
 	producers            map[*producer[T]]struct{}
 	forceClosedProducers []*producer[T]
 	forceCloseFinishing  bool
@@ -81,13 +81,13 @@ type Queue[T any] struct {
 	pendingHead, pendingTail *batch[T]
 
 	// ackHead/ackTail is the list of finished batches, in publish order,
-	// whose ACK callbacks have not run yet. Each queue runs its callbacks on
-	// its own goroutine, ackLoop, like memqueue does. Output workers only add
-	// batches here and wake ackLoop; they never run callbacks themselves. So
-	// one producer's callbacks never run concurrently or out of order.
+	// whose ACK callbacks have not run yet. One goroutine per queue, ackLoop,
+	// runs every callback, as in memqueue, so a producer's callbacks never
+	// run concurrently or out of order.
 	//
-	// acking is true while ackLoop is running callbacks, which it does
-	// without holding mu. Guarded by mu. ackWake wakes ackLoop.
+	// acking is true while ackLoop runs callbacks without holding mu, so the
+	// queue is not marked done while a callback is still running. Guarded by
+	// mu. ackWake wakes ackLoop.
 	ackHead, ackTail *batch[T]
 	acking           bool
 	ackWake          chan struct{}
@@ -102,16 +102,18 @@ type Queue[T any] struct {
 	// ReadyChan so a consumer can wait for events in a select instead.
 	notify chan struct{}
 
-	// Per-queue live-event cap. This bounds the events live (published but not
-	// yet acked) on this one queue, independently of and in addition to the
+	// Per-queue live-event cap. This bounds the live events on this one queue
+	// (see live below), independently of and in addition to the
 	// shared pool budget: a producer blocks when this queue reaches its limit
 	// even if the pool still has free slots. It is what lets several queues on
 	// one pool each enforce their own configured size while the pool is sized to
 	// the largest of them.
 	//
-	//   live:  events published to this queue but not yet released (FIFO +
-	//          in-flight). Maintained as an atomic so the reserve fast path is
-	//          lock-free, mirroring the pool free list.
+	//   live:  events published to this queue whose budget has not been
+	//          returned yet: queued, in flight at the output, or finished and
+	//          waiting for ackLoop. Counting the last group is what makes a
+	//          slow ACK callback block producers. Maintained as an atomic so
+	//          the reserve fast path is lock-free, mirroring the pool free list.
 	//   limit: this queue's cap (0 = unlimited, bounded only by the pool).
 	//   limWaiters/limMu/limCond: park point for producers blocked on the cap,
 	//          touched only on the blocking slow path.
@@ -248,8 +250,8 @@ func (q *Queue[T]) reserveSlow(ctx context.Context) error {
 	}
 }
 
-// releaseLive returns n units to this queue's live-event budget (called when
-// slots are released back to the pool) and wakes a producer parked on the cap.
+// releaseLive returns n units to this queue's live-event budget and wakes a
+// producer parked on the cap.
 func (q *Queue[T]) releaseLive(n int) {
 	if n <= 0 {
 		return
@@ -598,8 +600,9 @@ func (q *Queue[T]) finishForceClose() {
 	q.forceClosedProducers = nil
 	q.mu.Unlock()
 
-	// Without q.mu: a producer closing its own ackWait at the same time
-	// takes q.mu inside the same sync.Once.
+	// Call forceCloseAckWait without q.mu held. A producer that is closing
+	// its own ackWait at the same moment holds the same sync.Once while it
+	// waits for q.mu, so holding q.mu here would deadlock.
 	for _, p := range producers {
 		p.forceCloseAckWait()
 	}
