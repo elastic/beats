@@ -92,28 +92,7 @@ func testSimpleEvent(t *testing.T, factory clientFactory) {
 	defer transp.Close()
 	defer client.Stop()
 
-<<<<<<< HEAD
-	event := beat.Event{
-		Fields: mapstr.M{
-			"name": "me",
-			"line": 10,
-		},
-	}
-	go client.Publish(outest.NewBatch(event))
-
-	// try to receive event from server
-	batch := server.Receive()
-	batch.ACK()
-
-	// validate
-	events := batch.Events
-	assert.Equal(t, 1, len(events))
-	msg := events[0].(map[string]interface{})
-	assert.Equal(t, "me", msg["name"])
-	assert.Equal(t, 10.0, msg["line"])
-=======
 	publishLine(t, client, server, 10)
->>>>>>> 022887e (logstash: stop the TTL and status tests waiting 10s each (#55478))
 }
 
 func testSimpleEventWithTTL(t *testing.T, factory clientFactory) {
@@ -132,41 +111,8 @@ func testSimpleEventWithTTL(t *testing.T, factory clientFactory) {
 		time.Sleep(10 * time.Second)
 		secondConn := publishLine(t, client, server, 11)
 
-<<<<<<< HEAD
-	// try to receive event from server
-	batch := server.Receive()
-	batch.ACK()
-
-	// validate
-	events := batch.Events
-	assert.Equal(t, 1, len(events))
-	msg := events[0].(map[string]interface{})
-	assert.Equal(t, "me", msg["name"])
-	assert.Equal(t, 10.0, msg["line"])
-
-	//wait 10 seconds (ttl: 5 seconds) then send the event again
-	time.Sleep(10 * time.Second)
-
-	event = beat.Event{
-		Timestamp: time.Now(),
-		Fields:    mapstr.M{"type": "test", "name": "me", "line": 11},
-	}
-	go client.Publish(outest.NewBatch(event))
-
-	// try to receive event from server
-	batch = server.Receive()
-	batch.ACK()
-
-	// validate
-	events = batch.Events
-	assert.Equal(t, 1, len(events))
-	msg = events[0].(map[string]interface{})
-	assert.Equal(t, "me", msg["name"])
-	assert.Equal(t, 11.0, msg["line"])
-=======
 		assert.NotEqual(t, firstConn, secondConn, "the client must reconnect once the TTL has expired")
 	})
->>>>>>> 022887e (logstash: stop the TTL and status tests waiting 10s each (#55478))
 }
 
 func testStructuredEvent(t *testing.T, factory clientFactory) {
@@ -185,7 +131,7 @@ func testStructuredEvent(t *testing.T, factory clientFactory) {
 			"field1": 1,
 			"field2": true,
 			"field3": []int{1, 2, 3},
-			"field4": []interface{}{
+			"field4": []any{
 				1,
 				"test",
 				mapstr.M{
@@ -215,15 +161,6 @@ func testStructuredEvent(t *testing.T, factory clientFactory) {
 	}, msg["struct"])
 }
 
-<<<<<<< HEAD
-func eventGet(event interface{}, path string) interface{} {
-	doc := event.(map[string]interface{})
-	elems := strings.Split(path, ".")
-	for i := 0; i < len(elems)-1; i++ {
-		doc = doc[elems[i]].(map[string]interface{})
-	}
-	return doc[elems[len(elems)-1]]
-=======
 // newLumberServer starts a lumberjack v2 server on a mock TCP listener.
 func newLumberServer(t *testing.T) (*transptest.MockServer, *v2.Server) {
 	t.Helper()
@@ -251,5 +188,4 @@ func publishLine(t *testing.T, client testClientDriver, server *v2.Server, line 
 	assert.Equal(t, "me", msg["name"])
 	assert.Equal(t, float64(line), msg["line"])
 	return batch.RemoteAddr
->>>>>>> 022887e (logstash: stop the TTL and status tests waiting 10s each (#55478))
 }
