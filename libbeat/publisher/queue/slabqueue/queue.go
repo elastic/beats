@@ -83,12 +83,12 @@ type Queue[T any] struct {
 	ackHead, ackTail *batch[T]
 	acking           bool
 	ackWake          chan struct{}
-	// ackPending and ackReady are reusable scratch space for fireAndRecycle:
-	// each producer's ACK count summed so far in the current pass, and the
-	// producers with ACKs in the pass, in the order they first appear. Only
-	// ackLoop uses them.
-	ackPending map[*producer[T]]int
-	ackReady   []*producer[T]
+	// ackPending and readyForACKCallback are reusable scratch space for
+	// fireAndRecycle: each producer's ACK count summed so far in the current
+	// pass, and the producers whose ACK callback the pass will call, in the
+	// order they first appear. Only ackLoop uses them.
+	ackPending          map[*producer[T]]int
+	readyForACKCallback []*producer[T]
 
 	// notify wakes Get when new events arrive. It is also handed out by
 	// ReadyChan so a consumer can wait for events in a select instead.

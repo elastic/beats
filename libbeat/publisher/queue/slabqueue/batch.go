@@ -164,24 +164,27 @@ func (q *Queue[T]) fireAndRecycle(head *batch[T], forced bool) {
 		// its finished count so its ackWait can close. After a force-close
 		// this is skipped: callbacks are suppressed, and Queue.Close already
 		// closed every producer's ackWait.
-		ready := q.ackReady[:0]
+		readyForACKCallback := q.readyForACKCallback[:0]
 		for ab := head; ab != nil; ab = ab.next {
 			for producerIndex, pr := range ab.ackProducers {
 				if _, seen := q.ackPending[pr]; !seen {
-					ready = append(ready, pr)
+					// First ACK for pr in this pass: list it once, in the
+					// order producers first appear, so callbacks run in
+					// that order. Its count keeps adding up in ackPending.
+					readyForACKCallback = append(readyForACKCallback, pr)
 				}
 				q.ackPending[pr] += ab.ackCounts[producerIndex]
 			}
 		}
-		for _, pr := range ready {
+		for _, pr := range readyForACKCallback {
 			count := q.ackPending[pr]
 			if pr.cfg.ACK != nil {
 				pr.cfg.ACK(count)
 			}
 			pr.finishN(count)
 		}
-		clear(ready) // drop the producer references
-		q.ackReady = ready[:0]
+		clear(readyForACKCallback) // drop the producer references
+		q.readyForACKCallback = readyForACKCallback[:0]
 		clear(q.ackPending)
 	}
 	// Capture next before putBatch clears the .next field.
