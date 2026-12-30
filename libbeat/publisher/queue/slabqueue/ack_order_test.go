@@ -47,11 +47,11 @@ func publishOneEventBatches(t *testing.T, testQueue *Queue[int], producer queue.
 	return batches
 }
 
-// TestACKCallbacksRunOneAtATime checks that when two workers complete batches
-// at the same time, the second batch's ACK callback waits for the first to
-// return instead of running alongside it, and that the second Done doesn't
-// wait.
-func TestACKCallbacksRunOneAtATime(t *testing.T) {
+// TestACKCallbackWhileAnotherWorkerCallsDone: another worker completes batch
+// 2 while batch 1's ACK callback is running. Its Done must return at once,
+// and its callback must wait until batch 1's returns, never running alongside
+// it.
+func TestACKCallbackWhileAnotherWorkerCallsDone(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		testQueue := NewPool[int](Settings{Events: 4}, nil).Connect()
 		defer testQueue.Close(true)
@@ -209,10 +209,10 @@ func assertMergedInOrder(t *testing.T, batchCounts, callbackCounts []int, produc
 	assert.Equal(t, len(batchCounts), nextBatch, "producer %d: every batch must be acknowledged", producerIndex)
 }
 
-// TestACKCallbackCompletesBatch checks that an ACK callback can complete
-// another batch on the same queue without deadlocking, and that the other
-// batch's callback runs after the current one returns.
-func TestACKCallbackCompletesBatch(t *testing.T) {
+// TestACKCallbackCallsDone: batch 1's ACK callback completes batch 2 itself.
+// Callbacks run without holding the queue's mutex, so this must not deadlock,
+// and batch 2's callback must run after batch 1's returns, not inside it.
+func TestACKCallbackCallsDone(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		testQueue := NewPool[int](Settings{Events: 4}, nil).Connect()
 		defer testQueue.Close(true)
