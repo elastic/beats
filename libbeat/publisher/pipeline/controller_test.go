@@ -72,7 +72,18 @@ func TestOutputReload(t *testing.T) {
 				}
 
 				logger := logptest.NewTestingLogger(t, "")
+<<<<<<< HEAD:libbeat/publisher/pipeline/controller_test.go
 				pipeline, err := New(
+=======
+
+				// The default 10s flush timeout would stall each iteration's last batch.
+				queueFactory, _, err := queueFactoryForUserConfig(
+					"mem",
+					conf.MustNewConfigFrom(fmt.Sprintf("events: %v\nflush.timeout: 10ms", numEventsToPublish)),
+					nil)
+				require.NoError(t, err)
+				outputController, err := newProcessOutputController(
+>>>>>>> 3cda6e8 (pipeline: shorten TestOutputReload from 500s to 3s (#55474)):libbeat/publisher/pipeline/output_process_test.go
 					beat.Info{Logger: logger},
 					Monitors{Logger: logger},
 					queueConfig,
