@@ -328,9 +328,9 @@ func (b *broker[T]) unregisterProducer(p *ackProducer[T]) {
 }
 
 // closeProducerAckWaits closes the ackWait channel of every still-registered
-// producer. Called once ackLoop has returned and will deliver no further
-// acks, so a producer closed with unacknowledged events does not strand a
-// waiter. Snapshots under the lock and closes outside it.
+// producer. Called when the queue is shutting down and the ackLoop will
+// deliver no further acks, so a producer closed with unacknowledged events
+// does not strand a waiter. Snapshots under the lock and closes outside it.
 func (b *broker[T]) closeProducerAckWaits() {
 	b.ackWaitMu.Lock()
 	producers := b.ackWaitProducers
