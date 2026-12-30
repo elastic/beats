@@ -59,9 +59,7 @@ func (b *batch[T]) Entry(i int) T {
 // itself is not yet returned to the pool; that happens in Done.
 //
 // FreeEntries must not be called after Done or Release. The b.queue == nil
-// check only catches some of those calls: ackLoop recycles the batch some
-// time after Done returns, so a stale reference may still see the old queue
-// or a batch that has already been reused.
+// check below only catches some of those calls; see Done.
 func (b *batch[T]) FreeEntries() {
 	if b.freed || b.queue == nil {
 		return
@@ -74,15 +72,17 @@ func (b *batch[T]) FreeEntries() {
 }
 
 // Done acknowledges the batch. Slots are returned to the pool immediately so
-// new publishes can proceed, but producer ACK callbacks are deferred until
-// every earlier in-flight batch has also been Done()'d. This matches
-// memqueue's ackLoop semantics: ACK callbacks fire in publish order so order-
-// sensitive consumers (e.g. filestream's registry tracker) see counts that
-// map cleanly onto the events they were published for.
+// new publishes can proceed, but producer ACK callbacks wait until every
+// earlier batch is also done. As with memqueue, callbacks run in publish
+// order, so order-sensitive consumers such as filestream's registry see
+// counts that match the events they published.
+//
+// Call Done or Release exactly once per batch. Nothing enforces this: a
+// second call made before the batch is recycled would return its slots to
+// the pool twice, and two later events could then share a slot. The
+// b.queue == nil check below only catches some calls made after recycling,
+// because a recycled batch may already have been reused.
 func (b *batch[T]) Done() {
-	// Callers must call Done or Release exactly once. b.queue is cleared when
-	// ackLoop recycles the batch, which happens some time after Done returns,
-	// so this check only catches some repeat calls and can't be relied on.
 	if b.queue == nil {
 		return
 	}
@@ -121,11 +121,15 @@ func (b *batch[T]) Done() {
 		s.next = -1
 	}
 
-	// Return slots to the shared pool now, so producers on other queues are
-	// not held up by this queue's ACK callbacks. This queue's own live-event
-	// budget is returned later, when ackLoop picks the batch up (see
-	// fireAndRecycle), so a slow ACK callback makes this queue's producers
-	// wait, as with memqueue.
+	// Return the slots to the shared pool now. Every queue on the pool draws
+	// from the same slots, so other queues should not wait for this queue's
+	// ACK callbacks.
+	//
+	// This queue's own live-event budget is not returned here. ackLoop returns
+	// it when it takes the batch to run its callbacks (see fireAndRecycle).
+	// That way, if a callback is slow, finished batches waiting for ackLoop
+	// still count against this queue's limit, and its producers eventually
+	// block. memqueue gives the same backpressure.
 	pool.observer.RemoveEvents(len(b.indices), 0)
 	pool.releaseSlots(b.indices)
 
@@ -135,9 +139,9 @@ func (b *batch[T]) Done() {
 	q := b.queue
 	q.mu.Lock()
 	b.done = true
-	// After a force-close the pending list is gone and ACK callbacks are
-	// suppressed for batches that finish late, so this batch never reaches
-	// ackLoop. Return its budget here instead.
+	// A batch that finishes after a force-close gets no ACK callbacks, so it
+	// never goes to ackLoop, which would otherwise return its live-event
+	// budget. Return the budget here instead.
 	abandoned := q.forced.Load()
 	if !abandoned {
 		q.moveReadyLocked()
@@ -178,11 +182,18 @@ func (q *Queue[T]) fireAndRecycle(head *batch[T]) {
 		}
 	}
 
-	// Return the list's live-event budget before running callbacks, as
-	// memqueue frees space before running its callbacks. A callback that
-	// publishes to this queue then has room. While a slow callback runs,
-	// batches that finish behind it keep their budget, so this queue's
-	// producers wait instead of the ack list growing without bound.
+	// Return the live-event budget of every batch in the list before running
+	// any callback. memqueue also frees buffer space before its callbacks run.
+	//
+	// Returning it before rather than after matters when a callback publishes
+	// to this same queue. If the queue were full, that publish would wait for
+	// budget, and only this goroutine can return it, so it would wait forever.
+	//
+	// Budget is returned only for batches ackLoop has taken. While a slow
+	// callback runs, batches that finish behind it wait on the ack list and
+	// keep their budget. Once this queue reaches its limit, its producers
+	// block until the callback returns. Without that, finished batches would
+	// pile up on the ack list with no limit.
 	q.releaseLive(eventCount)
 
 	// Call each producer's callback and advance its finished count so its
@@ -226,7 +237,7 @@ func (q *Queue[T]) fireAndRecycle(head *batch[T]) {
 // in flight. In this repo Release is reached only on pipeline
 // shutdown, where that invariant holds.
 func (b *batch[T]) Release() {
-	// See the matching check in Done: it only catches some repeat calls.
+	// Only catches some repeat calls; see Done.
 	if b.queue == nil {
 		return
 	}
@@ -296,8 +307,8 @@ func (b *batch[T]) Release() {
 	}
 	b.next = nil
 	// Removing b may have unblocked finished batches behind it. Pass them to
-	// ackLoop, which runs their ACK callbacks in publish order (unless the
-	// queue was force-closed) and recycles them.
+	// ackLoop, which runs their ACK callbacks in publish order and recycles
+	// them.
 	q.moveReadyLocked()
 	q.mu.Unlock()
 
