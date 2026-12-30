@@ -131,16 +131,8 @@ func (c *client) publish(e beat.Event) bool {
 	return published
 }
 
-// PublishContext implements beat.ContextPublisher. If the client drops events
-// when the queue is full, it behaves like Publish, which never waits.
-//
-// Unlike Publish, it calls the listener's AddEvent only after the queue
-// accepts the event. That way a cancelled publish is never reported, and
-// listeners that match ACKs to events in order (acker.TrackingCounter,
-// acker.EventPrivateReporter) don't wait for an ACK that never comes.
-//
-// If the queue ACKs the event before then, the queue's ACK goroutine calls
-// AddEvent for it just before passing on the ACK (see listenerACKForwarder).
+// PublishContext implements beat.ContextPublisher. When the client drops events
+// on a full queue, it publishes like Publish.
 func (c *client) PublishContext(ctx context.Context, e beat.Event) error {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
@@ -350,11 +342,6 @@ func (c *client) disconnect() {
 	if c.disconnected.Swap(true) {
 		return
 	}
-	// The pipeline disconnects a client once its producer's ACKWaitChan has
-	// closed, or once the queue is done, so its ACK callbacks have finished
-	// and ClientClosed comes after every ACK. The exception is a shutdown
-	// that times out without force-closing the queue: ACKs may then still
-	// arrive after ClientClosed.
 	c.eventListener.ClientClosed()
 	c.logger.Debug("client: done closing acker")
 	c.onClosed()

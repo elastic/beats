@@ -96,10 +96,8 @@ type ContextPublisher interface {
 	// refuses while the client is open, including one dropped because the
 	// queue is full.
 	//
-	// With an EventListener, PublishContext calls AddEvent only after the
-	// queue accepts the event, so a cancelled publish is never reported to the
-	// listener. If the queue ACKs the event before then, AddEvent is called on
-	// the queue's goroutine for ACKs, just before the ACK (see EventListener).
+	// With an EventListener, AddEvent is called only once the queue accepts
+	// the event, so the listener never sees a cancelled publish.
 	PublishContext(ctx context.Context, e Event) error
 }
 
@@ -131,23 +129,14 @@ type ClientConfig struct {
 // The EventListener will be informed when events are added or dropped by the processors,
 // and when an event has been ACKed by the outputs.
 //
-// The listener's methods are called from different goroutines and must be
-// safe for concurrent use. AddEvent normally runs on the goroutine that
-// publishes. ACKEvents runs on the queue's goroutine for ACKs, one call at a
-// time and in order. ClientClosed runs on the goroutine that disconnects the
-// client.
+// Due to event publishing and ACKing are asynchronous operations, the
+// operations on EventListener are normally executed in different go routines. ACKers
+// are required to be multi-threading safe.
 //
-// AddEvent for an event always comes before the ACK for it. For an event
-// published with PublishContext, the queue may ACK the event before
-// PublishContext has called AddEvent. AddEvent then runs on the queue's
-// goroutine for ACKs, just before the ACKEvents call that covers the event.
-//
-// ACKEvents, and AddEvent when it runs on the queue's goroutine for ACKs,
-// must not wait for the publishing goroutine: it may be waiting for room in
-// the queue, which needs ACKs. For example, sending on a channel that only
-// the publishing goroutine reads can deadlock. ACKEvents must also not take
-// a mutex the input holds while it publishes. ACKEvents may call back into
-// the client.
+// If the queue ACKs an event published with PublishContext before
+// PublishContext returns, AddEvent for it runs on the goroutine that calls
+// ACKEvents, just before that call. AddEvent must then not wait for the
+// publishing goroutine.
 type EventListener interface {
 	// AddEvent informs the listener that a new event has been sent to the client.
 	// AddEvent is called after the processors have handled the event. If the
@@ -161,10 +150,10 @@ type EventListener interface {
 	ACKEvents(n int)
 
 	// ClientClosed informs the ACKer that the Client used to publish to the pipeline has been closed.
-	// No new events should be published anymore. It comes after the ACKs for every event the
-	// pipeline acknowledged before disconnecting the client. If the pipeline disconnects a client
-	// with events still pending, for example on a shutdown timeout, their ACKs may still arrive
-	// afterwards. The Close signal can be used to suppress any ACK event propagation if required.
+	// No new events should be published anymore. The ACKEvents method still will be called as long
+	// as there are pending events for the client in the pipeline. The Close signal can be used
+	// to suppress any ACK event propagation if required.
+	// Close might be called from another go-routine than AddEvent and ACKEvents.
 	ClientClosed()
 }
 

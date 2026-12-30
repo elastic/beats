@@ -141,15 +141,13 @@ type Producer[T any] interface {
 	// Closed AND every event it published has been acknowledged. Producers
 	// created without an ACK callback close it as soon as Close is called.
 	//
-	// The channel is also closed when the queue shuts down, so a caller waiting
-	// on it can never hang past queue teardown. It is never closed while the
-	// producer is still open, even if every event published so far has been
-	// acknowledged.
+	// The channel is also closed if the underlying queue is force-closed, so a
+	// caller waiting on it can never hang past queue teardown. It is never
+	// closed while the producer is still open, even if every event published so
+	// far has been acknowledged.
 	//
 	// Once the channel is closed, this producer's ACK callback is not running
-	// and will not be called again. A caller can rely on this to know that
-	// every ACK has been delivered, for example before telling an event
-	// listener that its client has closed.
+	// and will not be called again.
 	//
 	// The same channel instance is returned across calls. ACKWaitChan is safe to
 	// call concurrently with Publish, TryPublish and Close.

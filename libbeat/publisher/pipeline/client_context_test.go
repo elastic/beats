@@ -144,8 +144,8 @@ func TestClientPublishContextNewContext(t *testing.T) {
 	})
 }
 
-// TestClientPublishContextRefused checks the error PublishContext returns, and
-// that the event is counted as dropped, when the client is closed or the
+// TestClientPublishContextRefused checks the error PublishContext reports, and
+// that it counts the event as dropped, when the client is closed and when the
 // producer refuses the event, with and without an event listener.
 func TestClientPublishContextRefused(t *testing.T) {
 	tests := []struct {
