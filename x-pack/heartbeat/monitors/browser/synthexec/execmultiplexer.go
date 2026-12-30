@@ -11,6 +11,10 @@ type ExecMultiplexer struct {
 	eventCounter *atomic.Int64
 	synthEvents  chan *SynthEvent
 	done         chan struct{}
+	// stop is closed when nothing will read synthEvents any more, for example
+	// once the monitor has stopped. Writes give up then instead of blocking
+	// forever.
+	stop <-chan struct{}
 }
 
 func (e *ExecMultiplexer) Close() {
@@ -27,7 +31,10 @@ func (e *ExecMultiplexer) writeSynthEvent(se *SynthEvent) {
 	}
 	se.index = int(e.eventCounter.Add(1))
 
-	e.synthEvents <- se
+	select {
+	case e.synthEvents <- se:
+	case <-e.stop:
+	}
 }
 
 // SynthEvents returns a read only channel for synth events
@@ -45,12 +52,15 @@ func (e *ExecMultiplexer) Wait() {
 	<-e.done
 }
 
-func NewExecMultiplexer() *ExecMultiplexer {
+// NewExecMultiplexer returns a multiplexer whose writes give up once stop is
+// closed.
+func NewExecMultiplexer(stop <-chan struct{}) *ExecMultiplexer {
 	c := &atomic.Int64{}
 	c.Store(-1) // Start from -1 so first call to Inc returns 0
 	return &ExecMultiplexer{
 		eventCounter: c,
 		synthEvents:  make(chan *SynthEvent),
 		done:         make(chan struct{}),
+		stop:         stop,
 	}
 }
