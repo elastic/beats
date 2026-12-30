@@ -423,19 +423,20 @@ func (q *Queue[T]) buildBatchLocked(n int) *batch[T] {
 // every event that was delivered.
 //
 // With force=true any events still in the FIFO are released back to the
-// pool and Done() unblocks immediately. ACK callbacks are suppressed for
-// every event affected by the force-close: the released FIFO events get
-// no callback (they were abandoned), and in-flight batches still held by
-// workers will release their slots when batch.Done eventually runs but
-// will not invoke producer ACK callbacks. This matches memqueue's
-// force-close semantics — the caller explicitly gave up on these events
-// and consumers that depend on ACK ordering would be misled by partial
-// acks for an abandoned set.
+// pool without ACK callbacks, and batches still held by workers get no ACK
+// callbacks when their Done eventually runs: the caller gave up on these
+// events. Batches that were already done and ready for ackLoop still get
+// their callbacks, because their events were delivered. Done() unblocks
+// once ackLoop has finished those callbacks, so after Done() no callback
+// is running and none will start.
 func (q *Queue[T]) Close(force bool) error {
+	q.mu.Lock()
 	if force {
+		// Set under q.mu so that Done, which reads it under q.mu, either
+		// moves its batch to the ack list before the force-close or not at
+		// all.
 		q.forced.Store(true)
 	}
-	q.mu.Lock()
 	q.closing = true
 	// On force-close, snapshot and clear the producer set so we can fan out an
 	// unconditional ackWait close outside the lock — force-close suppresses the
@@ -445,6 +446,7 @@ func (q *Queue[T]) Close(force bool) error {
 	// force-close, e.g. on timeout, can still fan out to them).
 	var ackWaitProducers []*producer[T]
 	var releaseIndices []int
+	abandonedLive := 0
 	if force {
 		if len(q.producers) > 0 {
 			ackWaitProducers = make([]*producer[T], 0, len(q.producers))
@@ -465,13 +467,17 @@ func (q *Queue[T]) Close(force bool) error {
 			q.tail = -1
 			q.count = 0
 		}
-		// Drop the in-flight batch list. The batches themselves are still
-		// held by workers and will run their Done callback in the normal
-		// course; that path observes q.forced and suppresses ACK
-		// callbacks (see batch.Done). Clearing the list here ensures
-		// "force-closed queue holds no pending batches" as a state
-		// invariant — a reader inspecting Queue internals after Close
-		// won't see references that the queue logically abandoned.
+		// Drop the in-flight batch list. Batches still held by workers
+		// return their own budget when their Done runs, and get no ACK
+		// callbacks (see batch.Done). Batches that are done but waiting
+		// behind an unfinished one never reach ackLoop now, so return
+		// their budget here. Batches already on the ack list keep it until
+		// ackLoop runs their callbacks.
+		for pending := q.pendingHead; pending != nil; pending = pending.next {
+			if pending.done {
+				abandonedLive += len(pending.indices)
+			}
+		}
 		q.pendingHead = nil
 		q.pendingTail = nil
 	}
@@ -512,27 +518,24 @@ func (q *Queue[T]) Close(force bool) error {
 		// These FIFO events left circulation; return their per-queue budget.
 		q.releaseLive(len(releaseIndices))
 	}
+	q.releaseLive(abandonedLive)
 
-	if force {
-		// Force-close: abandon any in-flight batches and unblock Done()
-		// immediately. Their slots will still be returned when the consumer
-		// eventually calls batch.Done().
-		q.markDone()
-	} else {
-		// Graceful: signal Done only if the FIFO is empty and there are no
-		// in-flight batches left to ack.
-		q.mu.Lock()
-		q.maybeMarkDone()
-		q.mu.Unlock()
-	}
+	// Signal Done if nothing is left to do. After a force-close the FIFO and
+	// the pending list are empty, so this only waits for ackLoop to finish
+	// the callbacks of batches already on the ack list. Once Done is closed,
+	// no callback is running and none will start.
+	q.mu.Lock()
+	q.maybeMarkDone()
+	q.mu.Unlock()
 
 	q.pool.disconnect(q)
 	return nil
 }
 
 // Done returns a channel that is closed once the queue is fully shut down and
-// drained (with force=true: immediately; with force=false: when the last
-// in-flight batch is acked).
+// no ACK callback is running or left to run. With force=false that is when the
+// last in-flight batch is acked; with force=true it is when ackLoop finishes
+// the callbacks it already had (see Close).
 func (q *Queue[T]) Done() <-chan struct{} { return q.doneCh }
 
 // QueueType identifies the implementation.
@@ -607,7 +610,7 @@ func (q *Queue[T]) moveReadyLocked() {
 // ackLoop runs the ACK callbacks of the batches on the ack list, in publish
 // order. It runs them without holding q.mu, so a callback can publish to the
 // queue or complete a batch without deadlocking. It returns when the queue is
-// closing and fully drained, or force-closed.
+// closing and fully drained, or force-closed, and its callbacks have finished.
 //
 // A callback must not wait for this queue's Done: Done waits for the
 // callbacks to finish, so it would deadlock.
@@ -621,10 +624,8 @@ func (q *Queue[T]) ackLoop() {
 			head := q.ackHead
 			q.ackHead, q.ackTail = nil, nil
 			q.acking = true
-			// Read forced while holding q.mu, together with the list.
-			forced := q.forced.Load()
 			q.mu.Unlock()
-			q.fireAndRecycle(head, forced)
+			q.fireAndRecycle(head)
 			q.mu.Lock()
 		}
 		q.acking = false

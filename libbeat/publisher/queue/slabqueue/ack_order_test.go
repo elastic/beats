@@ -316,3 +316,105 @@ func TestACKLoopExitsOnForceCloseAfterGracefulClose(t *testing.T) {
 		<-testQueue.Done()
 	})
 }
+
+// TestForceCloseWaitsForACKCallbacksAlreadyReady checks that Close(true) does
+// not abandon batches that were done before it: their callbacks still run, and
+// the queue is not done until they have returned.
+func TestForceCloseWaitsForACKCallbacksAlreadyReady(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		testQueue := NewPool[int](Settings{Events: 4}, nil).Connect()
+
+		// Every callback blocks until unblockCallback is closed.
+		unblockCallback := make(chan struct{})
+		var callbackCounts []int
+		producer := testQueue.Producer(queue.ProducerConfig{ACK: func(count int) {
+			<-unblockCallback
+			callbackCounts = append(callbackCounts, count)
+		}})
+		batches := publishOneEventBatches(t, testQueue, producer, 2)
+
+		// Batch 1's callback starts and blocks. Batch 2 finishes while it is
+		// blocked, so it waits on the ack list.
+		batches[0].Done()
+		synctest.Wait()
+		batches[1].Done()
+
+		require.NoError(t, testQueue.Close(true))
+		synctest.Wait()
+		select {
+		case <-testQueue.Done():
+			t.Fatal("the queue must not be done while an ACK callback is running")
+		default:
+		}
+
+		close(unblockCallback)
+		<-testQueue.Done()
+		assert.Equal(t, []int{1, 1}, callbackCounts,
+			"both batches were done before the force-close, so both callbacks must run")
+	})
+}
+
+// TestBatchDoneAfterForceCloseRunsNoACKCallback checks that a batch completed
+// after Close(true) gets no callback: the caller gave up on its events.
+func TestBatchDoneAfterForceCloseRunsNoACKCallback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		testQueue := NewPool[int](Settings{Events: 4}, nil).Connect()
+		callbackCalled := false
+		producer := testQueue.Producer(queue.ProducerConfig{ACK: func(int) { callbackCalled = true }})
+		batches := publishOneEventBatches(t, testQueue, producer, 1)
+
+		require.NoError(t, testQueue.Close(true))
+		batches[0].Done()
+		<-testQueue.Done()
+		synctest.Wait()
+
+		assert.False(t, callbackCalled, "a batch done after a force-close must not run its callback")
+		assert.Zero(t, testQueue.live.Load(), "the abandoned batch must return its live-event budget")
+	})
+}
+
+// TestSlowACKCallbackBlocksProducers checks that a slow callback makes this
+// queue's producers wait, so finished batches cannot pile up behind it
+// without bound. Batches waiting for ackLoop keep their live-event budget.
+func TestSlowACKCallbackBlocksProducers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const liveEventLimit = 2
+		testQueue := NewPool[int](Settings{Events: liveEventLimit}, nil).Connect()
+		testQueue.SetTarget(liveEventLimit)
+
+		// Every callback blocks until unblockCallback is closed.
+		unblockCallback := make(chan struct{})
+		producer := testQueue.Producer(queue.ProducerConfig{ACK: func(int) { <-unblockCallback }})
+		batches := publishOneEventBatches(t, testQueue, producer, liveEventLimit)
+
+		// Batch 1's callback starts and blocks, after ackLoop returned batch
+		// 1's budget. Batch 2 waits on the ack list and keeps its budget.
+		batches[0].Done()
+		synctest.Wait()
+		batches[1].Done()
+
+		// One event fits in the budget batch 1 returned.
+		_, ok := producer.Publish(100)
+		require.True(t, ok, "publishing into the budget batch 1 returned must succeed")
+
+		// The next one must wait: batch 2 and the event above use the budget.
+		publishReturned := make(chan bool)
+		go func() {
+			_, ok := producer.Publish(101)
+			publishReturned <- ok
+		}()
+		synctest.Wait()
+		select {
+		case <-publishReturned:
+			t.Fatal("publish must wait while finished batches wait behind a slow ACK callback")
+		default:
+		}
+
+		// Once the callback returns, ackLoop returns batch 2's budget.
+		close(unblockCallback)
+		assert.True(t, <-publishReturned, "publish must succeed once the callback returned")
+
+		require.NoError(t, testQueue.Close(true))
+		<-testQueue.Done()
+	})
+}
