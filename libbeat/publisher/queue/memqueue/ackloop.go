@@ -17,8 +17,6 @@
 
 package memqueue
 
-import "github.com/elastic/beats/v7/libbeat/publisher/queue"
-
 // ackLoop implements the brokers asynchronous ACK worker.
 // Multiple concurrent ACKs from consecutive published batches will be batched up by the
 // worker, to reduce the number of signals to return to the producer and the
@@ -30,14 +28,10 @@ type ackLoop[T any] struct {
 	// A list of batches given to queue consumers,
 	// used to maintain sequencing of event acknowledgements.
 	pendingBatches batchList[T]
-
-	// scheduled holds the ACK callbacks producers asked for with
-	// ScheduleACK.
-	scheduled *queue.ScheduledACKs
 }
 
 func newACKLoop[T any](broker *broker[T]) *ackLoop[T] {
-	return &ackLoop[T]{broker: broker, scheduled: queue.NewScheduledACKs()}
+	return &ackLoop[T]{broker: broker}
 }
 
 func (l *ackLoop[T]) run() {
@@ -48,11 +42,7 @@ func (l *ackLoop[T]) run() {
 		select {
 		case <-b.ctx.Done():
 			// The queue is shutting down.
-			l.scheduled.Stop()
 			return
-
-		case <-l.scheduled.Wake():
-			l.scheduled.Run()
 
 		case chanList := <-b.consumedChan:
 			// New batches have been generated, add them to the pending list
@@ -158,8 +148,12 @@ func (l *ackLoop[T]) processACK(lst batchList[T], N int) {
 			entry.producer = nil
 		}
 	}
-	// Signal runLoop to delete the events
-	l.broker.deleteChan <- N
+	// Signal runLoop to delete the events. After a force-close runLoop may
+	// already have returned, so don't wait for it then.
+	select {
+	case l.broker.deleteChan <- N:
+	case <-l.broker.ctx.Done():
+	}
 
 	// The events have been removed; notify their listeners.
 	for _, f := range ackCallbacks {

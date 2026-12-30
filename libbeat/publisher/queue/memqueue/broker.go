@@ -53,6 +53,10 @@ type broker[T any] struct {
 	// wait group for queue workers (runLoop and ackLoop)
 	wg sync.WaitGroup
 
+	// done is closed once runLoop and ackLoop have both returned, so no ACK
+	// callback is running and none will be called again. Done returns it.
+	done chan struct{}
+
 	// ackWaitProducers tracks ack-tracking producers so their ACKWaitChan can
 	// be closed when the broker shuts down — after that the ackLoop delivers no
 	// further acks, so a producer closed with unacknowledged events would
@@ -196,6 +200,13 @@ func NewQueue[T any](
 		defer b.wg.Done()
 		b.ackLoop.run()
 	}()
+	go func() {
+		// Wait for ackLoop too, not just the shutdown signal: it may still be
+		// running ACK callbacks for events runLoop has already deleted.
+		b.wg.Wait()
+		b.closeProducerAckWaits()
+		close(b.done)
+	}()
 
 	return b
 }
@@ -255,6 +266,7 @@ func newQueue[T any](
 		closingChan:  make(chan struct{}),
 
 		ackWaitProducers: make(map[*ackProducer[T]]struct{}),
+		done:             make(chan struct{}),
 	}
 	b.ctx, b.ctxCancel = context.WithCancel(context.Background()) //nolint:gosec // G118 false positive: ctxCancel is stored on the broker and called during shutdown.
 
@@ -276,7 +288,7 @@ func (b *broker[T]) Close(force bool) error {
 }
 
 func (b *broker[T]) Done() <-chan struct{} {
-	return b.ctx.Done()
+	return b.done
 }
 
 func (b *broker[T]) QueueType() string {
@@ -316,9 +328,9 @@ func (b *broker[T]) unregisterProducer(p *ackProducer[T]) {
 }
 
 // closeProducerAckWaits closes the ackWait channel of every still-registered
-// producer. Called when the queue is shutting down and the ackLoop will
-// deliver no further acks, so a producer closed with unacknowledged events
-// does not strand a waiter. Snapshots under the lock and closes outside it.
+// producer. Called once ackLoop has returned and will deliver no further
+// acks, so a producer closed with unacknowledged events does not strand a
+// waiter. Snapshots under the lock and closes outside it.
 func (b *broker[T]) closeProducerAckWaits() {
 	b.ackWaitMu.Lock()
 	producers := b.ackWaitProducers

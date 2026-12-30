@@ -134,15 +134,6 @@ func (p *producer[T]) Close() {
 // the queue has run the callbacks of batches that were already ready.
 func (p *producer[T]) ACKWaitChan() <-chan struct{} { return p.ackWait }
 
-// ScheduleACK has the queue's ackLoop call the producer's ACK callback with
-// 0. See queue.Producer.
-func (p *producer[T]) ScheduleACK() bool {
-	if p.cfg.ACK == nil {
-		return false
-	}
-	return p.queue.scheduledACKs.Add(p.cfg.ACK)
-}
-
 // finishN advances this producer's finished count (events acked or abandoned)
 // and closes ackWait if the producer is now closed and fully drained. Called
 // from batch.Done (for acked events) and batch.Release (for both abandoned and

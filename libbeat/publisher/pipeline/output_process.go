@@ -345,6 +345,3 @@ func (emptyProducer) Close() {
 func (emptyProducer) ACKWaitChan() <-chan struct{} {
 	return closedChan
 }
-
-// ScheduleACK returns false: emptyProducer never calls an ACK callback.
-func (emptyProducer) ScheduleACK() bool { return false }
