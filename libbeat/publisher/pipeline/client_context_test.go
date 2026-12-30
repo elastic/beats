@@ -19,6 +19,7 @@ package pipeline
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -485,16 +486,61 @@ func TestClientPublishContextWithEventListener(t *testing.T) {
 	}
 }
 
+// fakeACKLoop runs a fake producer's ACK callbacks on one goroutine, as a
+// real queue does.
+type fakeACKLoop struct {
+	calls chan func()
+}
+
+func newFakeACKLoop(t testing.TB) *fakeACKLoop {
+	l := &fakeACKLoop{calls: make(chan func(), 1024)}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for f := range l.calls {
+			f()
+		}
+	}()
+	t.Cleanup(func() {
+		close(l.calls)
+		<-done
+	})
+	return l
+}
+
+// run queues f and returns without waiting for it.
+func (l *fakeACKLoop) run(f func()) { l.calls <- f }
+
+// runAndWait queues f and waits for it to finish.
+func (l *fakeACKLoop) runAndWait(f func()) {
+	done := make(chan struct{})
+	l.calls <- func() {
+		f()
+		close(done)
+	}
+	<-done
+}
+
+// wait returns once everything queued before it has run.
+func (l *fakeACKLoop) wait() { l.runAndWait(func() {}) }
+
 // instantACKProducer ACKs each event before its PublishContext returns. This
 // is the earliest a real queue could ACK an event.
 type instantACKProducer struct {
 	nopProducer
-	ack func(int)
 }
 
 func (p instantACKProducer) PublishContext(context.Context, publisher.Event) (queue.EntryID, error) {
-	p.ack(1)
+	p.acks.runAndWait(func() { p.ack(1) })
 	return 0, nil
+}
+
+// newInstantACKProducer returns a constructor for newContextTestClient whose
+// producer ACKs on acks.
+func newInstantACKProducer(acks *fakeACKLoop) func(queue.ProducerConfig) queue.Producer[publisher.Event] {
+	return func(cfg queue.ProducerConfig) queue.Producer[publisher.Event] {
+		return instantACKProducer{nopProducer{ack: cfg.ACK, acks: acks}}
+	}
 }
 
 // TestClientPublishContextACKBeforeAddEvent checks that an ACK sent before
@@ -504,12 +550,12 @@ func (p instantACKProducer) PublishContext(context.Context, publisher.Event) (qu
 func TestClientPublishContextACKBeforeAddEvent(t *testing.T) {
 	var acked int
 	el := acker.TrackingCounter(func(n, _ int) { acked += n })
-	c := newContextTestClient(func(cfg queue.ProducerConfig) queue.Producer[publisher.Event] {
-		return instantACKProducer{ack: cfg.ACK}
-	}, &mockClientListener{}, el)
+	acks := newFakeACKLoop(t)
+	c := newContextTestClient(newInstantACKProducer(acks), &mockClientListener{}, el)
 	for range 3 {
 		require.NoError(t, c.PublishContext(t.Context(), beat.Event{}), "the publish must succeed")
 	}
+	acks.wait()
 	assert.Equal(t, 3, acked, "every event must be ACKed")
 }
 
@@ -526,16 +572,15 @@ func (l *closingListener) ACKEvents(n int) {
 	l.once.Do(func() { _ = l.client.Close() })
 }
 
-// TestClientPublishContextEarlyACKCallsBackIntoClient checks that an early ACK
-// is forwarded only after PublishContext releases the client's lock.
-// Otherwise a listener that closes the client from its ACK callback would
-// deadlock.
+// TestClientPublishContextEarlyACKCallsBackIntoClient checks that a listener
+// can close its client from the callback for an early ACK. The ACK is
+// forwarded on the queue's ACK goroutine, which doesn't hold the client's
+// lock.
 func TestClientPublishContextEarlyACKCallsBackIntoClient(t *testing.T) {
 	var acked atomic.Int64
 	l := &closingListener{EventListener: acker.TrackingCounter(func(n, _ int) { acked.Add(int64(n)) })}
-	c := newContextTestClient(func(cfg queue.ProducerConfig) queue.Producer[publisher.Event] {
-		return instantACKProducer{ack: cfg.ACK}
-	}, &mockClientListener{}, l)
+	acks := newFakeACKLoop(t)
+	c := newContextTestClient(newInstantACKProducer(acks), &mockClientListener{}, l)
 	l.client = c
 
 	done := make(chan error, 1)
@@ -546,6 +591,7 @@ func TestClientPublishContextEarlyACKCallsBackIntoClient(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		require.FailNow(t, "PublishContext deadlocked: the listener's ACK callback ran with the client's lock held")
 	}
+	acks.wait()
 	assert.Equal(t, int64(1), acked.Load(), "the event must be ACKed")
 	assert.False(t, c.isOpen.Load(), "the listener must have closed the client")
 }
@@ -557,13 +603,13 @@ func TestClientPublishContextEarlyACKCallsBackIntoClient(t *testing.T) {
 func TestClientPublishAndPublishContextWithEventListener(t *testing.T) {
 	var reported []any
 	el := acker.EventPrivateReporter(func(_ int, data []any) { reported = append(reported, data...) })
-	c := newContextTestClient(func(cfg queue.ProducerConfig) queue.Producer[publisher.Event] {
-		return instantACKProducer{nopProducer: nopProducer{ack: cfg.ACK}, ack: cfg.ACK}
-	}, &mockClientListener{}, el)
+	acks := newFakeACKLoop(t)
+	c := newContextTestClient(newInstantACKProducer(acks), &mockClientListener{}, el)
 	c.Publish(beat.Event{Private: 1})
 	require.NoError(t, c.PublishContext(t.Context(), beat.Event{Private: 2}), "the publish must succeed")
 	c.Publish(beat.Event{Private: 3})
 	require.NoError(t, c.PublishContext(t.Context(), beat.Event{Private: 4}), "the publish must succeed")
+	acks.wait()
 	assert.Equal(t, []any{1, 2, 3, 4}, reported, "every event must be ACKed once, in order")
 }
 
@@ -571,7 +617,8 @@ func TestClientPublishAndPublishContextWithEventListener(t *testing.T) {
 // clients with listeners, cancelling publishes at random, while several
 // workers ACK batches. Run it with the race detector. Each listener must end
 // up with exactly its published events ACKed and no cancelled ones.
-// acker.TrackingCounter panics on an ACK for an unknown event.
+// acker.TrackingCounter panics on an ACK for an unknown event, so an ACK that
+// reaches a listener too early fails the test.
 func TestClientPublishContextWithEventListenerConcurrent(t *testing.T) {
 	const (
 		clients   = 8
@@ -725,16 +772,25 @@ func BenchmarkClientPublish(b *testing.B) {
 }
 
 // nopProducer accepts every event immediately. If ack is set, Publish ACKs
-// the event before returning, like instantACKProducer.PublishContext.
+// the event on acks before returning, like instantACKProducer.PublishContext.
 type nopProducer struct {
-	ack func(int)
+	ack  func(int)
+	acks *fakeACKLoop
 }
 
 func (p nopProducer) Publish(publisher.Event) (queue.EntryID, bool) {
 	if p.ack != nil {
-		p.ack(1)
+		p.acks.runAndWait(func() { p.ack(1) })
 	}
 	return 0, true
+}
+
+func (p nopProducer) ScheduleACK() bool {
+	if p.ack == nil {
+		return false
+	}
+	p.acks.run(func() { p.ack(0) })
+	return true
 }
 func (nopProducer) TryPublish(publisher.Event) (queue.EntryID, bool) { return 0, true }
 func (nopProducer) PublishContext(context.Context, publisher.Event) (queue.EntryID, error) {
@@ -742,3 +798,96 @@ func (nopProducer) PublishContext(context.Context, publisher.Event) (queue.Entry
 }
 func (nopProducer) Close()                       {}
 func (nopProducer) ACKWaitChan() <-chan struct{} { return closedChan }
+
+// lockedCallLog records listener calls with a lock, so the test can read
+// them while the queue's ACK goroutine adds to them.
+type lockedCallLog struct {
+	mu     sync.Mutex
+	acked  int
+	closed int
+	late   bool // an ACK arrived after ClientClosed
+}
+
+func (*lockedCallLog) AddEvent(beat.Event, bool) {}
+func (l *lockedCallLog) ACKEvents(n int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.acked += n
+	l.late = l.late || l.closed > 0
+}
+func (l *lockedCallLog) ClientClosed() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.closed++
+}
+func (l *lockedCallLog) get() (acked, closed int, late bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.acked, l.closed, l.late
+}
+
+// TestClientClosedAfterACKs checks, with real queues, that a disconnected
+// client's listener gets every ACK and then ClientClosed exactly once. The
+// queue's ACK goroutine sends ClientClosed while the queue runs; once the
+// queue has stopped, disconnect sends it.
+func TestClientClosedAfterACKs(t *testing.T) {
+	queues := map[string]func(t *testing.T) queue.Queue[publisher.Event]{
+		"memqueue": func(t *testing.T) queue.Queue[publisher.Event] {
+			return memqueue.NewQueue[publisher.Event](logp.NewNopLogger(), nil, memqueue.Settings{
+				Events: 8, MaxGetRequest: 2,
+			}, 0, nil)
+		},
+		"slabqueue": func(t *testing.T) queue.Queue[publisher.Event] {
+			pool := slabqueue.NewPool[publisher.Event](slabqueue.Settings{Events: 8}, nil)
+			t.Cleanup(pool.Shutdown)
+			return pool.Connect()
+		},
+	}
+	for name, newQueue := range queues {
+		for _, stopQueueFirst := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stopQueueFirst=%v", name, stopQueueFirst), func(t *testing.T) {
+				const events = 100
+				q := newQueue(t)
+				defer q.Close(true)
+				consumed := make(chan struct{})
+				go func() {
+					defer close(consumed)
+					for {
+						b, err := q.Get(2)
+						if err != nil {
+							return
+						}
+						b.Done()
+					}
+				}()
+
+				l := &lockedCallLog{}
+				c := newContextTestClient(q.Producer, &mockClientListener{}, l)
+				for range events {
+					require.NoError(t, c.PublishContext(t.Context(), beat.Event{}), "the publish must succeed")
+				}
+				require.Eventually(t, func() bool {
+					acked, _, _ := l.get()
+					return acked == events
+				}, 10*time.Second, time.Millisecond, "every event must be ACKed")
+
+				require.NoError(t, c.Close(), "the client must close")
+				if stopQueueFirst {
+					require.NoError(t, q.Close(false), "the queue must close")
+					<-q.Done()
+					<-consumed
+				}
+				c.disconnect()
+				require.Eventually(t, func() bool {
+					_, closed, _ := l.get()
+					return closed > 0
+				}, 10*time.Second, time.Millisecond, "the listener must get ClientClosed")
+
+				acked, closed, late := l.get()
+				assert.Equal(t, events, acked, "every event must be ACKed once")
+				assert.Equal(t, 1, closed, "ClientClosed must be sent once")
+				assert.False(t, late, "no ACK may come after ClientClosed")
+			})
+		}
+	}
+}

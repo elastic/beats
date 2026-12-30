@@ -445,3 +445,7 @@ func BenchmarkProducerThroughput(b *testing.B) {
 	cancel()
 	testQueue.Close(true)
 }
+
+func TestScheduleACK(t *testing.T) {
+	queuetest.TestScheduleACK(t, makeTestQueue(64, 1, 0))
+}

@@ -160,3 +160,12 @@ func (producer *diskQueueProducer) Close() {
 func (producer *diskQueueProducer) ACKWaitChan() <-chan struct{} {
 	return producer.ackWait
 }
+
+// ScheduleACK has the writer loop, which runs the producer's ACK callbacks,
+// call its ACK callback with 0. See queue.Producer.
+func (producer *diskQueueProducer) ScheduleACK() bool {
+	if producer.config.ACK == nil {
+		return false
+	}
+	return producer.queue.writerLoop.scheduledACKs.Add(producer.config.ACK)
+}

@@ -98,10 +98,8 @@ type ContextPublisher interface {
 	//
 	// With an EventListener, PublishContext calls AddEvent only after the
 	// queue accepts the event, so a cancelled publish is never reported to the
-	// listener. If the queue ACKs the event first, PublishContext forwards the
-	// ACK itself before returning. So the listener's ACKEvents and
-	// ClientClosed may run on the goroutine that called PublishContext. See
-	// EventListener.
+	// listener. If the queue ACKs the event first, the ACK is held back until
+	// AddEvent has been called.
 	PublishContext(ctx context.Context, e Event) error
 }
 
@@ -135,15 +133,17 @@ type ClientConfig struct {
 //
 // The listener's methods are called from different goroutines and must be
 // safe for concurrent use. AddEvent runs on the goroutine that publishes.
-// ACKEvents and ClientClosed never run at the same time as each other, and
-// arrive in order with ClientClosed last. They may run on the queue's
-// goroutine or on a goroutine calling the client's PublishContext (see
-// ContextPublisher).
+// ACKEvents and ClientClosed run on the queue's goroutine for ACKs, one at a
+// time and in order, with ClientClosed last. So ClientClosed may arrive
+// shortly after the pipeline has disconnected the client. If the queue has
+// already stopped, ClientClosed runs on the goroutine that disconnects the
+// client.
 //
-// So ACKEvents and ClientClosed must not wait for the publishing goroutine.
-// For example, taking a mutex the input holds while it publishes, or sending
-// on a channel that only the publishing goroutine reads, can deadlock. They
-// may call back into the client.
+// ACKEvents and ClientClosed must not wait for the publishing goroutine: it
+// may be waiting for room in the queue, which needs ACKs. For example, taking
+// a mutex the input holds while it publishes, or sending on a channel that
+// only the publishing goroutine reads, can deadlock. They may call back into
+// the client.
 type EventListener interface {
 	// AddEvent informs the listener that a new event has been sent to the client.
 	// AddEvent is called after the processors have handled the event. If the
