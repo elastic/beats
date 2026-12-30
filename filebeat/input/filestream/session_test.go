@@ -24,7 +24,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -79,9 +78,6 @@ func TestHarvestSession_Poll(t *testing.T) {
 	})
 
 	t.Run("removed file closes", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("removing an open file is not supported on Windows; covered by the fakeFile stat subtests")
-		}
 		closer := closerConfig{OnStateChange: stateChangeCloserConfig{Removed: true}}
 		s := newPollSession(t, closer, "hello\n")
 		require.NoError(t, os.Remove(s.src.newPath))
@@ -89,9 +85,6 @@ func TestHarvestSession_Poll(t *testing.T) {
 	})
 
 	t.Run("renamed file closes", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("renaming an open file is not supported on Windows; covered by the fakeFile stat subtests")
-		}
 		closer := closerConfig{OnStateChange: stateChangeCloserConfig{Renamed: true}}
 		s := newPollSession(t, closer, "hello\n")
 		require.NoError(t, os.Rename(s.src.newPath, s.src.newPath+".moved"))
