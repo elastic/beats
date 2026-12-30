@@ -428,6 +428,43 @@ paths:
 	}
 }
 
+// configureFilestream returns the harvester that configure builds from a
+// minimal filestream config plus extra.
+func configureFilestream(t *testing.T, extra string) *filestream {
+	t.Helper()
+	srcIdentifier, err := loginp.NewSourceIdentifier(pluginName, "test")
+	require.NoError(t, err)
+	cfg := conf.MustNewConfigFrom(fmt.Sprintf(`
+type: filestream
+id: test
+paths:
+  - /var/log/foo
+%s
+`, extra))
+	_, harvester, err := configure(cfg, logptest.NewTestingLogger(t, ""), srcIdentifier, nil)
+	require.NoError(t, err, "configure must accept the config")
+	fs, ok := harvester.(*filestream)
+	require.True(t, ok, "configure must return a *filestream")
+	return fs
+}
+
+func TestConfigure_FollowReplacements(t *testing.T) {
+	tests := map[string]struct {
+		extra string
+		want  bool
+	}{
+		// The close.on_state_change.removed default differs on Windows, so the rows set it.
+		"fingerprint identity":                {extra: "close.on_state_change.removed: false", want: true},
+		"native identity":                     {extra: "file_identity.native: ~\nclose.on_state_change.removed: false"},
+		"close.on_state_change.removed is on": {extra: "close.on_state_change.removed: true"},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, configureFilestream(t, tc.extra).followReplacements, "followReplacements")
+		})
+	}
+}
+
 // TestConfigure_SliceBudget asserts configure only bounds ReadSlice's duration
 // (filestream.sliceBudget, at close.on_state_change.check_interval) when
 // something depends on Poll running while a file stays continuously busy:
@@ -436,48 +473,28 @@ paths:
 // under its old name. Otherwise it's left unbounded to avoid the extra
 // pipeline-rebuild/stat overhead where nothing needs it.
 func TestConfigure_SliceBudget(t *testing.T) {
-	logger := logptest.NewTestingLogger(t, "")
-	srcIdentifier, err := loginp.NewSourceIdentifier(pluginName, "test")
-	require.NoError(t, err)
-
-	build := func(t *testing.T, extra string) *filestream {
-		t.Helper()
-		cfg := conf.MustNewConfigFrom(fmt.Sprintf(`
-type: filestream
-id: test
-paths:
-  - /var/log/foo
-%s
-`, extra))
-		_, harvester, err := configure(cfg, logger, srcIdentifier, nil)
-		require.NoError(t, err)
-		fs, ok := harvester.(*filestream)
-		require.True(t, ok)
-		return fs
-	}
-
 	t.Run("unset by default", func(t *testing.T) {
-		fs := build(t, "")
+		fs := configureFilestream(t, "")
 		assert.Zero(t, fs.sliceBudget, "no setting needs a bounded slice")
 	})
 
 	t.Run("set when harvester_limit is enabled", func(t *testing.T) {
-		fs := build(t, "harvester_limit: 5")
+		fs := configureFilestream(t, "harvester_limit: 5")
 		assert.Equal(t, fs.closerConfig.OnStateChange.CheckInterval, fs.sliceBudget)
 	})
 
 	t.Run("set when close.on_state_change.renamed is enabled", func(t *testing.T) {
-		fs := build(t, "close.on_state_change.renamed: true")
+		fs := configureFilestream(t, "close.on_state_change.renamed: true")
 		assert.Equal(t, fs.closerConfig.OnStateChange.CheckInterval, fs.sliceBudget)
 	})
 
 	t.Run("set when close.reader.after_interval is enabled", func(t *testing.T) {
-		fs := build(t, "close.reader.after_interval: 30s")
+		fs := configureFilestream(t, "close.reader.after_interval: 30s")
 		assert.Equal(t, fs.closerConfig.OnStateChange.CheckInterval, fs.sliceBudget)
 	})
 
 	t.Run("unaffected by settings that don't need it", func(t *testing.T) {
-		fs := build(t, "close.on_state_change.inactive: 1m\nclose.on_state_change.removed: true")
+		fs := configureFilestream(t, "close.on_state_change.inactive: 1m\nclose.on_state_change.removed: true")
 		assert.Zero(t, fs.sliceBudget)
 	})
 }

@@ -508,7 +508,9 @@ func (p *fileProspector) onFSEvent(
 	}
 
 	// Update the descriptor after any migration moves the table entry.
-	if event.Op != loginp.OpDelete {
+	if event.Op == loginp.OpDelete {
+		p.harvesterState.ForgetDeletedFile(src.Name(), event.OldPath)
+	} else {
 		if event.Descriptor.Fingerprint.Complete() {
 			event.Descriptor.Fingerprint.Raw = ""
 		}

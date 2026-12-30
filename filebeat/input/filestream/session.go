@@ -538,6 +538,22 @@ func (s *harvestSession) Poll() loginp.PollResult {
 		return loginp.PollResume
 	}
 
+	// A removed file whose identity the scanner reports in a larger file closes:
+	// the next scan continues there at the stored offset. Data that a writer
+	// appends to the removed file after this is not read.
+	if s.inp.followReplacements {
+		if path := s.harvesterState.OtherFileWithMoreData(s.readOffset); path != "" && file.IsRemoved(s.file.OSFile()) {
+			// A same-path replacement is routine (rsync, atomic saves); another path
+			// can also be a fingerprint collision, so it is logged at info.
+			if path == s.src.newPath {
+				s.log.Debugf("Closing removed file %s at its end because its replacement has more data", path)
+			} else {
+				s.log.Infof("Closing removed file %s at its end because %s has the same file identity and more data", s.src.newPath, path)
+			}
+			return s.closeOrFlush()
+		}
+	}
+
 	if closer.Inactive > 0 && time.Since(s.lastData) > closer.Inactive {
 		s.log.Debugf("File is inactive. Closing. Path='%s'", s.src.newPath)
 		if s.inp.deleterConfig.Enabled {

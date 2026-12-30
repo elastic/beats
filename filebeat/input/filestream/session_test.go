@@ -143,6 +143,72 @@ func TestHarvestSession_Poll(t *testing.T) {
 		s.file = &fakeFile{statErr: errors.New("boom")}
 		require.Equal(t, loginp.PollPark, s.Poll())
 	})
+
+	t.Run("a different file with the same identity", func(t *testing.T) {
+		tests := map[string]struct {
+			setup func(t *testing.T, s *harvestSession)
+			want  loginp.PollResult
+		}{
+			"closes when the open file is removed":            {setup: removeOpenFile, want: loginp.PollClose},
+			"stays parked when the open file is moved away":   {setup: moveOpenFile, want: loginp.PollPark},
+			"stays parked while the open file is at its path": {want: loginp.PollPark},
+			"waits for the open file's end": {setup: func(t *testing.T, s *harvestSession) {
+				removeOpenFile(t, s)
+				s.readOffset = 0
+			}, want: loginp.PollResume},
+			"waits for the lines of a slice cut by its budget": {setup: func(t *testing.T, s *harvestSession) {
+				removeOpenFile(t, s)
+				s.budgetCut = true
+			}, want: loginp.PollResume},
+			"stays parked when the scanned file was deleted": {setup: func(t *testing.T, s *harvestSession) {
+				removeOpenFile(t, s)
+				s.harvesterState.table.ForgetDeletedFile("id", s.harvesterState.desc.Filename)
+			}, want: loginp.PollPark},
+			"stays parked when following is off": {setup: func(t *testing.T, s *harvestSession) {
+				removeOpenFile(t, s)
+				s.inp.followReplacements = false
+			}, want: loginp.PollPark},
+		}
+		for name, tc := range tests {
+			t.Run(name, func(t *testing.T) {
+				s := newPollSession(t, closerConfig{}, "hello\n")
+				scanIdentityIn(t, s, "hello\nworld\n")
+				if tc.setup != nil {
+					tc.setup(t, s)
+				}
+
+				require.Equal(t, tc.want, s.Poll())
+			})
+		}
+	})
+}
+
+// continuationParsers joins each line that starts with whitespace to the previous line.
+const continuationParsers = `
+parsers:
+  - multiline:
+      type: pattern
+      pattern: '^[[:space:]]'
+      match: after`
+
+// scanIdentityIn makes the scanner report s's identity in a different file with content.
+func scanIdentityIn(t *testing.T, s *harvestSession, content string) {
+	t.Helper()
+	s.inp.followReplacements = true
+	s.harvesterState = publishHandle(newFileStateTable(), "id", tempFileSource(t, content).desc)
+	s.harvesterState.PinOSState(s.src.desc.Info.GetOSState())
+}
+
+// removeOpenFile unlinks the file s holds open, as a move or a replacement does.
+func removeOpenFile(t *testing.T, s *harvestSession) {
+	t.Helper()
+	require.NoError(t, os.Remove(s.src.newPath), "remove the open file")
+}
+
+// moveOpenFile renames the file s holds open, as rsync --backup does.
+func moveOpenFile(t *testing.T, s *harvestSession) {
+	t.Helper()
+	require.NoError(t, os.Rename(s.src.newPath, s.src.newPath+"~"), "move the open file")
 }
 
 // --- ReadSlice ----------------------------------------------------------
@@ -191,6 +257,27 @@ func TestHarvestSession_ReadSlice(t *testing.T) {
 		require.Equal(t, int64(len(content)), s.readOffset, "readOffset reaches EOF including the partial line")
 
 		require.Equal(t, loginp.PollPark, s.Poll(), "an unchanged file must park, not resume")
+	})
+
+	t.Run("a switch publishes a buffered multiline event first", func(t *testing.T) {
+		content := "event1\n  cont\nevent2\n  cont\n"
+		s := newReadSession(t, closerConfig{}, content, 0)
+		require.NoError(t, conf.MustNewConfigFrom(continuationParsers).Unpack(&s.inp.parsers), "parsers config must unpack")
+		scanIdentityIn(t, s, content+"event3\n")
+		removeOpenFile(t, s)
+		pub := &countingPublisher{}
+
+		verdict, err := s.ReadSlice(backgroundCtx(), pub)
+		require.NoError(t, err)
+		require.Equal(t, loginp.SliceYield, verdict)
+		require.Len(t, pub.events, 1, "the parser buffers event2")
+
+		require.Equal(t, loginp.PollResume, s.Poll(), "a buffered event must be published before the switch")
+		verdict, err = s.ReadSlice(backgroundCtx(), pub)
+		require.NoError(t, err)
+		assert.Equal(t, loginp.SliceDone, verdict, "the session ends after publishing the buffered event")
+		assert.Len(t, pub.events, 2, "event2 must be published")
+		assert.Equal(t, int64(len(content)), s.Offset(), "the next harvester must start after event2")
 	})
 
 	t.Run("reading filtered-out lines still counts as activity for close_inactive", func(t *testing.T) {
@@ -283,14 +370,6 @@ func TestHarvestSession_ReadSlice(t *testing.T) {
 
 	t.Run("a slice cut by its budget resumes on the next poll", func(t *testing.T) {
 		onEOF := closerConfig{Reader: readerCloserConfig{OnEOF: true}}
-		// Each event is complete only once the next one starts, so the parser
-		// buffers an event when the budget cuts the slice.
-		multiline := `
-parsers:
-  - multiline:
-      type: pattern
-      pattern: '^[[:space:]]'
-      match: after`
 		tests := []struct {
 			name         string
 			closer       closerConfig
@@ -321,9 +400,11 @@ parsers:
 				nextVerdict: loginp.SliceDone,
 			},
 			{
-				name:         "close on EOF with a multiline event buffered",
-				closer:       onEOF,
-				parsers:      multiline,
+				name:   "close on EOF with a multiline event buffered",
+				closer: onEOF,
+				// Each event is complete only once the next one starts, so the parser
+				// buffers an event when the budget cuts the slice.
+				parsers:      continuationParsers,
 				content:      strings.Repeat("event\n  continued\n", 50),
 				events:       50,
 				wantRetained: true,
@@ -627,7 +708,7 @@ func tempFileSource(t *testing.T, content string) fileSource {
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
 	fi, err := os.Stat(path)
 	require.NoError(t, err)
-	return fileSource{newPath: path, fileID: "id", desc: loginp.FileDescriptor{Info: file.ExtendFileInfo(fi)}}
+	return fileSource{newPath: path, fileID: "id", desc: loginp.FileDescriptor{Filename: path, Info: file.ExtendFileInfo(fi)}}
 }
 
 // newPollSession builds a harvestSession over a real file with its offset at the
