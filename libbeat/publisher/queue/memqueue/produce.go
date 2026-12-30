@@ -112,10 +112,12 @@ func newProducer[T any](b *broker[T], cb ackHandler, encoder queue.Encoder[T]) q
 		}
 		// Wrap the user callback so the producer's ack accounting advances on
 		// the ackLoop goroutine alongside delivery, without changing the
-		// callback the caller sees.
+		// callback the caller sees. Count the ACKs only once the callback has
+		// returned, so a Close during the callback can't close ackWait while
+		// it is still running.
 		p.state.cb = func(n int) {
-			p.ackedCount.Add(uint64(n)) //nolint:gosec // G115: n is an ack count, always a small positive value
 			cb(n)
+			p.ackedCount.Add(uint64(n)) //nolint:gosec // G115: n is an ack count, always a small positive value
 			p.maybeCloseAckWait()
 		}
 		// Register so the broker can close ackWait on shutdown if the producer
@@ -156,9 +158,6 @@ func (p *forgetfulProducer[T]) Close() {
 }
 
 func (p *forgetfulProducer[T]) ACKWaitChan() <-chan struct{} { return p.ackWait }
-
-// ScheduleACK returns false: a forgetful producer has no ACK callback.
-func (p *forgetfulProducer[T]) ScheduleACK() bool { return false }
 
 func (p *ackProducer[T]) makePushRequest(event T, id producerID) pushRequest[T] {
 	return pushRequest[T]{
@@ -223,12 +222,6 @@ func (p *ackProducer[T]) Close() {
 }
 
 func (p *ackProducer[T]) ACKWaitChan() <-chan struct{} { return p.ackWait }
-
-// ScheduleACK has the ackLoop call the producer's ACK callback with 0. See
-// queue.Producer.
-func (p *ackProducer[T]) ScheduleACK() bool {
-	return p.broker.ackLoop.scheduled.Add(p.state.cb)
-}
 
 // maybeCloseAckWait closes ackWait exactly once, when the producer has been
 // closed and every published event has been acknowledged, and unregisters the

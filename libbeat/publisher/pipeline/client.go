@@ -123,6 +123,7 @@ func (c *client) publish(e beat.Event) bool {
 	}
 
 	if published {
+		c.listenerACKs.eventQueued()
 		c.onPublished()
 	} else {
 		c.onDroppedOnPublish(e)
@@ -138,8 +139,8 @@ func (c *client) publish(e beat.Event) bool {
 // listeners that match ACKs to events in order (acker.TrackingCounter,
 // acker.EventPrivateReporter) don't wait for an ACK that never comes.
 //
-// If the queue ACKs the event before AddEvent is called, the ACK is held back
-// until AddEvent has been called (see listenerACKForwarder).
+// If the queue ACKs the event before then, the queue's ACK goroutine calls
+// AddEvent for it just before passing on the ACK (see listenerACKForwarder).
 func (c *client) PublishContext(ctx context.Context, e beat.Event) error {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
@@ -173,10 +174,16 @@ func (c *client) PublishContext(ctx context.Context, e beat.Event) error {
 	// producer then reports the client closed.
 	err := pctx.Err()
 	if err == nil {
+		c.listenerACKs.startPublish(e)
 		_, err = c.producer.PublishContext(pctx, publisher.Event{
 			Content: e,
 			Flags:   c.eventFlags,
 		})
+		if err == nil {
+			c.listenerACKs.publishAccepted()
+		} else {
+			c.listenerACKs.publishFailed()
+		}
 	}
 	if err != nil {
 		c.onDroppedOnPublish(e)
@@ -189,7 +196,6 @@ func (c *client) PublishContext(ctx context.Context, e beat.Event) error {
 		}
 		return err
 	}
-	c.addPublishedEvent(e)
 	c.onPublished()
 	return nil
 }
@@ -220,19 +226,6 @@ func (c *client) publishCtx(ctx context.Context) context.Context {
 	return c.merged
 }
 
-// addPublishedEvent tells the event listener that e is being published.
-// Publish calls it before queueing the event; PublishContext calls it after
-// the queue accepts the event (see listenerACKForwarder).
-func (c *client) addPublishedEvent(e beat.Event) {
-	c.eventListener.AddEvent(e, true)
-	if c.listenerACKs.eventAdded() {
-		// The event's ACK arrived first and is being held back. Have the
-		// queue's ACK goroutine forward it. If that goroutine has stopped,
-		// disconnect forwards it.
-		c.producer.ScheduleACK()
-	}
-}
-
 // addEventTiming says when a publish path calls the event listener's
 // AddEvent for an event that will be published.
 type addEventTiming int
@@ -241,20 +234,17 @@ const (
 	// addEventNow: prepare calls AddEvent before the event is queued. Used by
 	// Publish.
 	addEventNow addEventTiming = iota
-	// addEventDeferred: prepare leaves AddEvent to the caller, which calls
-	// addPublishedEvent after the queue accepts the event. Used by
-	// PublishContext, so a cancelled publish never reaches the listener. The
-	// event's ACK can then arrive first; listenerACKForwarder holds it back.
+	// addEventDeferred: prepare leaves AddEvent to listenerACKForwarder, which
+	// calls it once the queue accepts the event, or when the event's ACK
+	// arrives, whichever is first. Used by PublishContext, so a cancelled
+	// publish never reaches the listener.
 	addEventDeferred
 )
 
 // onQueueACK is the producer's ACK callback. The queue calls it on its ACK
-// goroutine when it has ACKed n of the client's events, or with n = 0 when the
-// client asked for a call with ScheduleACK.
+// goroutine when it has ACKed n of the client's events.
 func (c *client) onQueueACK(n int) {
-	if n > 0 {
-		c.observer.eventsACKed(n)
-	}
+	c.observer.eventsACKed(n)
 	c.listenerACKs.ack(n)
 }
 
@@ -299,7 +289,7 @@ func (c *client) prepare(e *beat.Event, timing addEventTiming) bool {
 		return false
 	}
 	if timing == addEventNow {
-		c.addPublishedEvent(*e)
+		c.eventListener.AddEvent(*e, true)
 	}
 	return true
 }
@@ -360,13 +350,12 @@ func (c *client) disconnect() {
 	if c.disconnected.Swap(true) {
 		return
 	}
-	// The queue's ACK goroutine calls ClientClosed, after the ACKs it has
-	// received. If that goroutine has stopped, no more ACKs can come, so
-	// call it here.
-	c.listenerACKs.close()
-	if !c.producer.ScheduleACK() {
-		c.listenerACKs.forward()
-	}
+	// The pipeline disconnects a client once its producer's ACKWaitChan has
+	// closed, or once the queue is done, so its ACK callbacks have finished
+	// and ClientClosed comes after every ACK. The exception is a shutdown
+	// that times out without force-closing the queue: ACKs may then still
+	// arrive after ClientClosed.
+	c.eventListener.ClientClosed()
 	c.logger.Debug("client: done closing acker")
 	c.onClosed()
 	if c.onRemove != nil {

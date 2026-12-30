@@ -543,10 +543,11 @@ func newInstantACKProducer(acks *fakeACKLoop) func(queue.ProducerConfig) queue.P
 	}
 }
 
-// TestClientPublishContextACKBeforeAddEvent checks that an ACK sent before
-// PublishContext calls AddEvent is held back until AddEvent has been called.
-// acker.TrackingCounter panics on an ACK for an unknown event, so the test
-// fails if the ACK reaches the listener first.
+// TestClientPublishContextACKBeforeAddEvent checks that when an event's ACK
+// arrives before PublishContext can call AddEvent, the listener still hears
+// of the event first: the ACK goroutine calls AddEvent for it. acker.
+// TrackingCounter panics on an ACK for an unknown event, so the test fails if
+// the ACK reaches the listener first.
 func TestClientPublishContextACKBeforeAddEvent(t *testing.T) {
 	var acked int
 	el := acker.TrackingCounter(func(n, _ int) { acked += n })
@@ -560,27 +561,55 @@ func TestClientPublishContextACKBeforeAddEvent(t *testing.T) {
 }
 
 // closingListener closes its client from its first ACK callback, like an
-// input that stops once its events are acknowledged.
+// input that stops once its events are acknowledged. It closes added when
+// AddEvent is first called.
 type closingListener struct {
 	beat.EventListener
-	client *client
-	once   sync.Once
+	client    *client
+	added     chan struct{}
+	addOnce   sync.Once
+	closeOnce sync.Once
+}
+
+func (l *closingListener) AddEvent(e beat.Event, published bool) {
+	l.EventListener.AddEvent(e, published)
+	l.addOnce.Do(func() { close(l.added) })
 }
 
 func (l *closingListener) ACKEvents(n int) {
 	l.EventListener.ACKEvents(n)
-	l.once.Do(func() { _ = l.client.Close() })
+	l.closeOnce.Do(func() { _ = l.client.Close() })
+}
+
+// earlyACKProducer ACKs each event on acks before PublishContext returns, and
+// returns once the listener has heard of the event. Unlike
+// instantACKProducer it doesn't wait for the listener's ACKEvents to return,
+// as no real queue waits for its ACK callbacks while publishing.
+type earlyACKProducer struct {
+	nopProducer
+	added <-chan struct{}
+}
+
+func (p earlyACKProducer) PublishContext(context.Context, publisher.Event) (queue.EntryID, error) {
+	p.acks.run(func() { p.ack(1) })
+	<-p.added
+	return 0, nil
 }
 
 // TestClientPublishContextEarlyACKCallsBackIntoClient checks that a listener
-// can close its client from the callback for an early ACK. The ACK is
-// forwarded on the queue's ACK goroutine, which doesn't hold the client's
-// lock.
+// can close its client from the callback for an early ACK, while the
+// publishing goroutine still holds the client's lock. The ACK goroutine calls
+// ACKEvents without holding any lock the publisher waits for.
 func TestClientPublishContextEarlyACKCallsBackIntoClient(t *testing.T) {
 	var acked atomic.Int64
-	l := &closingListener{EventListener: acker.TrackingCounter(func(n, _ int) { acked.Add(int64(n)) })}
+	l := &closingListener{
+		EventListener: acker.TrackingCounter(func(n, _ int) { acked.Add(int64(n)) }),
+		added:         make(chan struct{}),
+	}
 	acks := newFakeACKLoop(t)
-	c := newContextTestClient(newInstantACKProducer(acks), &mockClientListener{}, l)
+	c := newContextTestClient(func(cfg queue.ProducerConfig) queue.Producer[publisher.Event] {
+		return earlyACKProducer{ack: cfg.ACK, acks: acks, added: l.added}
+	}, &mockClientListener{}, l)
 	l.client = c
 
 	done := make(chan error, 1)
@@ -785,13 +814,6 @@ func (p nopProducer) Publish(publisher.Event) (queue.EntryID, bool) {
 	return 0, true
 }
 
-func (p nopProducer) ScheduleACK() bool {
-	if p.ack == nil {
-		return false
-	}
-	p.acks.run(func() { p.ack(0) })
-	return true
-}
 func (nopProducer) TryPublish(publisher.Event) (queue.EntryID, bool) { return 0, true }
 func (nopProducer) PublishContext(context.Context, publisher.Event) (queue.EntryID, error) {
 	return 0, nil
@@ -828,8 +850,9 @@ func (l *lockedCallLog) get() (acked, closed int, late bool) {
 
 // TestClientClosedAfterACKs checks, with real queues, that a disconnected
 // client's listener gets every ACK and then ClientClosed exactly once. The
-// queue's ACK goroutine sends ClientClosed while the queue runs; once the
-// queue has stopped, disconnect sends it.
+// pipeline disconnects a client either once its events are ACKed, or once
+// the queue is done. In the second case the queue is closed right after the
+// last publish, so its Done must wait for the last ACK callbacks.
 func TestClientClosedAfterACKs(t *testing.T) {
 	queues := map[string]func(t *testing.T) queue.Queue[publisher.Event]{
 		"memqueue": func(t *testing.T) queue.Queue[publisher.Event] {
@@ -866,22 +889,17 @@ func TestClientClosedAfterACKs(t *testing.T) {
 				for range events {
 					require.NoError(t, c.PublishContext(t.Context(), beat.Event{}), "the publish must succeed")
 				}
-				require.Eventually(t, func() bool {
-					acked, _, _ := l.get()
-					return acked == events
-				}, 10*time.Second, time.Millisecond, "every event must be ACKed")
-
 				require.NoError(t, c.Close(), "the client must close")
 				if stopQueueFirst {
+					// Like Pipeline.Disconnect: close the queue, wait for it.
 					require.NoError(t, q.Close(false), "the queue must close")
 					<-q.Done()
 					<-consumed
+				} else {
+					// Like the reaper: wait for the producer's ACKWaitChan.
+					<-c.producer.ACKWaitChan()
 				}
 				c.disconnect()
-				require.Eventually(t, func() bool {
-					_, closed, _ := l.get()
-					return closed > 0
-				}, 10*time.Second, time.Millisecond, "the listener must get ClientClosed")
 
 				acked, closed, late := l.get()
 				assert.Equal(t, events, acked, "every event must be ACKed once")

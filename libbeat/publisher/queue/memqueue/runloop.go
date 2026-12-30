@@ -133,10 +133,9 @@ func (l *runLoop[T]) runIteration() {
 			l.maybeUnblockGetRequest()
 		}
 		if force {
+			// ackLoop stops once its current callbacks return. The broker
+			// then closes any producer ack-wait channels still open.
 			l.broker.ctxCancel()
-			// The ackLoop will stop, so no further acks fire: unblock any
-			// producer ack-wait channels still open.
-			l.broker.closeProducerAckWaits()
 		}
 
 	case <-l.broker.ctx.Done():
@@ -167,11 +166,10 @@ func (l *runLoop[T]) runIteration() {
 	// Check for final shutdown (if we are closing and the event buffer is
 	// completely drained)
 	if l.closing && l.eventCount == 0 {
+		// Drained gracefully. Once ackLoop returns, the broker closes the
+		// ack-wait channels of producers closed with never-acked (e.g.
+		// dropped) events, so they can't strand a waiter.
 		l.broker.ctxCancel()
-		// Drained gracefully: events were acked so most ackWaits closed on
-		// their own, but unblock any producer closed with never-acked (e.g.
-		// dropped) events so it can't strand a waiter.
-		l.broker.closeProducerAckWaits()
 	}
 }
 

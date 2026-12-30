@@ -286,6 +286,9 @@ func (dq *diskQueue) handleShutdown() {
 		response := <-dq.writerLoop.responseChan
 		dq.handleWriterLoopResponse(response)
 	}
+	// The writer loop runs the producers' ACK callbacks and has now stopped,
+	// so close the ackWait of producers whose events will never be written.
+	dq.closeProducerAckWaits()
 
 	// We let the deleter loop finish its current request, but we don't send
 	// the abort signal yet, since we might want to do one last deletion

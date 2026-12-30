@@ -51,6 +51,6 @@ func TestSlabQueueConformance(t *testing.T) {
 	})
 }
 
-func TestScheduleACK(t *testing.T) {
-	queuetest.TestScheduleACK(t, makeTestQueue(64))
+func TestACKWaitChanAfterLastACK(t *testing.T) {
+	queuetest.TestACKWaitChanAfterLastACK(t, makeTestQueue(64))
 }

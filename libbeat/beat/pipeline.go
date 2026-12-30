@@ -98,8 +98,8 @@ type ContextPublisher interface {
 	//
 	// With an EventListener, PublishContext calls AddEvent only after the
 	// queue accepts the event, so a cancelled publish is never reported to the
-	// listener. If the queue ACKs the event first, the ACK is held back until
-	// AddEvent has been called.
+	// listener. If the queue ACKs the event before then, AddEvent is called on
+	// the queue's goroutine for ACKs, just before the ACK (see EventListener).
 	PublishContext(ctx context.Context, e Event) error
 }
 
@@ -132,17 +132,21 @@ type ClientConfig struct {
 // and when an event has been ACKed by the outputs.
 //
 // The listener's methods are called from different goroutines and must be
-// safe for concurrent use. AddEvent runs on the goroutine that publishes.
-// ACKEvents and ClientClosed run on the queue's goroutine for ACKs, one at a
-// time and in order, with ClientClosed last. So ClientClosed may arrive
-// shortly after the pipeline has disconnected the client. If the queue has
-// already stopped, ClientClosed runs on the goroutine that disconnects the
+// safe for concurrent use. AddEvent normally runs on the goroutine that
+// publishes. ACKEvents runs on the queue's goroutine for ACKs, one call at a
+// time and in order. ClientClosed runs on the goroutine that disconnects the
 // client.
 //
-// ACKEvents and ClientClosed must not wait for the publishing goroutine: it
-// may be waiting for room in the queue, which needs ACKs. For example, taking
-// a mutex the input holds while it publishes, or sending on a channel that
-// only the publishing goroutine reads, can deadlock. They may call back into
+// AddEvent for an event always comes before the ACK for it. For an event
+// published with PublishContext, the queue may ACK the event before
+// PublishContext has called AddEvent. AddEvent then runs on the queue's
+// goroutine for ACKs, just before the ACKEvents call that covers the event.
+//
+// ACKEvents, and AddEvent when it runs on the queue's goroutine for ACKs,
+// must not wait for the publishing goroutine: it may be waiting for room in
+// the queue, which needs ACKs. For example, sending on a channel that only
+// the publishing goroutine reads can deadlock. ACKEvents must also not take
+// a mutex the input holds while it publishes. ACKEvents may call back into
 // the client.
 type EventListener interface {
 	// AddEvent informs the listener that a new event has been sent to the client.

@@ -211,6 +211,6 @@ func makeDiskQueueTestEvent(msg string) publisher.Event {
 	})
 }
 
-func TestScheduleACK(t *testing.T) {
-	queuetest.TestScheduleACK(t, makeTestQueue())
+func TestACKWaitChanAfterLastACK(t *testing.T) {
+	queuetest.TestACKWaitChanAfterLastACK(t, makeTestQueue())
 }

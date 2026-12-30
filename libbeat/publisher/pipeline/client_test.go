@@ -212,9 +212,7 @@ func TestDisconnectIsIdempotent(t *testing.T) {
 		logger:         logp.NewNopLogger(),
 		observer:       nilObserver,
 		eventListener:  acker.Nil(),
-		listenerACKs:   listenerACKForwarder{listener: acker.Nil()},
 		clientListener: &mockClientListener{},
-		producer:       &testProducer{},
 		onRemove:       func() { removed++ },
 	}
 
@@ -348,7 +346,6 @@ func TestCloseSerializesWithInFlightPublish(t *testing.T) {
 		},
 		observer:       nilObserver,
 		eventListener:  acker.Nil(),
-		listenerACKs:   listenerACKForwarder{listener: acker.Nil()},
 		clientListener: &mockClientListener{},
 	}
 	c.isOpen.Store(true)
