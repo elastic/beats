@@ -217,6 +217,6 @@ func (producer *diskQueueProducer) maybeCloseAckWait() {
 func (producer *diskQueueProducer) forceCloseAckWait() {
 	producer.ackOnce.Do(func() {
 		close(producer.ackWait)
-		producer.queue.removeProducer(producer)
+		producer.queue.unregisterAckWaitProducer(producer)
 	})
 }
