@@ -33,6 +33,7 @@ import (
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/management/status"
+	pubtest "github.com/elastic/beats/v7/libbeat/publisher/testing"
 	"github.com/elastic/beats/v7/libbeat/tests/resources"
 	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
@@ -1492,6 +1493,46 @@ func TestHarvesterRunner_ReadUntilEOFLeavesStoppedSourceToItsReader(t *testing.T
 
 	assert.False(t, closedDuringRead.Load(), "the session was closed while ReadSlice was still running")
 	assert.False(t, g.hasID(id), "the source should be removed once its reader finishes it")
+	assert.True(t, h.lastSession().isClosed(), "the reader should close the session after its read returns")
+}
+
+// TestHarvesterRunner_ReadUntilEOFBoundsStoppedStuckReader asserts that
+// StopHarvesters does not wait in client.Close for a stopped source's stuck read.
+func TestHarvesterRunner_ReadUntilEOFBoundsStoppedStuckReader(t *testing.T) {
+	reading := make(chan struct{})
+	release := make(chan struct{})
+	h := &fakeHarvester{readFn: func(_ int, _ v2.Context) (SliceVerdict, error) {
+		close(reading)
+		<-release // ignores the cancel, like a blocked Publish
+		return SliceDone, nil
+	}}
+	g := testHarvesterRunnerEOF(t, h, 0, ReadUntilEOFConfig{Enabled: true, Timeout: 10 * time.Millisecond})
+	g.stuckGrace = 10 * time.Millisecond
+	// client.Close waits for the blocked Publish.
+	g.pipeline = pubtest.ConstClient(&pubtest.FakeClient{CloseFunc: func() error { <-release; return nil }})
+
+	goroutines := resources.NewGoroutinesChecker()
+	defer goroutines.WaitUntilOriginalCount()
+
+	g.start()
+	src := &testSource{name: "/path/to/test"}
+	id := g.identifier.ID(src)
+	g.Start(startContext(t), src)
+	<-reading
+
+	g.Stop(src)
+	stopped := make(chan error, 1)
+	go func() { stopped <- g.StopHarvesters() }()
+	select {
+	case err := <-stopped:
+		assert.ErrorContains(t, err, "timed out", "StopHarvesters should give up on the stuck reader")
+	case <-time.After(eventuallyTimeout):
+		t.Error("StopHarvesters hung on the stuck reader")
+	}
+
+	close(release)
+	requireEventually(t, func() bool { return !g.hasID(id) },
+		"the reader should tear the source down once its read returns")
 	assert.True(t, h.lastSession().isClosed(), "the reader should close the session after its read returns")
 }
 
