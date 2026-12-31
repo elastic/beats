@@ -1,0 +1,29 @@
+{
+    "@timestamp": "2017-10-12T08:05:34.853Z",
+    "event": {
+        "dataset": "linux.ipc",
+        "duration": 115000,
+        "module": "linux"
+    },
+    "linux": {
+        "ipc": {
+            "sem": {
+                "arrays": 3,
+                "limits": {
+                    "max_arrays": 32000,
+                    "max_ops_per_call": 500,
+                    "max_per_array": 32000,
+                    "max_system": 1024000000
+                },
+                "semaphores": 29
+            }
+        }
+    },
+    "metricset": {
+        "name": "ipc",
+        "period": 10000
+    },
+    "service": {
+        "type": "linux"
+    }
+}
