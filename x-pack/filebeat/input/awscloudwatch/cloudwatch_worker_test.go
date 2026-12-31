@@ -5,6 +5,11 @@
 package awscloudwatch
 
 import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,9 +17,169 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
+	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
+	"github.com/elastic/beats/v7/libbeat/beat"
+	publishertest "github.com/elastic/beats/v7/libbeat/publisher/testing"
 	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
+
+func TestLastSyncCheckpointAfterPageFailure(t *testing.T) {
+	t.Run("retry service unavailable", func(t *testing.T) {
+		testLastSyncCheckpointAfterPageFailure(t, true)
+	})
+	t.Run("stop on access denied", func(t *testing.T) {
+		testLastSyncCheckpointAfterPageFailure(t, false)
+	})
+}
+
+func testLastSyncCheckpointAfterPageFailure(t *testing.T, retryable bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	cfg := defaultConfig()
+	cfg.StartPosition = lastSync
+	cfg.LogGroupName = "test-group"
+	cfg.ScanFrequency = time.Millisecond
+	cfg.APISleep = 0
+	log := logptest.NewTestingLogger(t, "test")
+	store := createTestInputStore()
+	t.Cleanup(store.Close)
+	handler, err := newStateHandler(log, cfg, store, "test-input")
+	require.NoError(t, err, "create state handler")
+	t.Cleanup(handler.Close)
+
+	previousCheckpoint := time.UnixMilli(1000)
+	failedScanEnd := time.UnixMilli(2000)
+	require.NoError(t, handler.storeState(storableState{LastSyncEpoch: previousCheckpoint.UnixMilli()}), "seed the last successful scan")
+
+	retryStarted := make(chan struct{})
+	resumeRetry := make(chan struct{})
+	nextScanStarted := make(chan struct{})
+	requests := 0
+	svc := cloudwatchlogs.New(cloudwatchlogs.Options{
+		Region:      "us-east-1",
+		Credentials: awssdk.AnonymousCredentials{},
+		Retryer:     awssdk.NopRetryer{},
+		HTTPClient: cloudWatchHTTPClientFunc(func(req *http.Request) (*http.Response, error) {
+			requests++
+			var page struct {
+				StartTime int64  `json:"startTime"`
+				EndTime   int64  `json:"endTime"`
+				NextToken string `json:"nextToken"`
+			}
+			assert.NoError(t, json.NewDecoder(req.Body).Decode(&page), "decode the CloudWatch request")
+			code := http.StatusOK
+			var body string
+			switch requests {
+			case 1, 3:
+				assert.Equal(t, previousCheckpoint.UnixMilli(), page.StartTime, "scan must start at the last successful checkpoint")
+				assert.Equal(t, failedScanEnd.UnixMilli(), page.EndTime, "retry must use the original scan end")
+				assert.Empty(t, page.NextToken, "scan starts from the first page")
+				if requests == 3 {
+					close(retryStarted)
+					select {
+					case <-resumeRetry:
+					case <-req.Context().Done():
+						return nil, req.Context().Err()
+					}
+				}
+				body = `{"nextToken":"second-page","events":[{"eventId":"first-event","timestamp":1500,"ingestionTime":1500,"message":"first page","logStreamName":"test-stream"}]}`
+			case 2:
+				assert.Equal(t, "second-page", page.NextToken, "fail the second page of the original scan")
+				if retryable {
+					code = http.StatusServiceUnavailable
+					body = `{"__type":"ServiceUnavailableException","message":"test page failure"}`
+				} else {
+					code = http.StatusForbidden
+					body = `{"__type":"AccessDeniedException","message":"test page denied"}`
+				}
+			case 4:
+				assert.Equal(t, "second-page", page.NextToken, "read the missed page on retry")
+				body = `{"events":[{"eventId":"second-event","timestamp":1600,"ingestionTime":1600,"message":"second page","logStreamName":"test-stream"}]}`
+			default:
+				assert.Equal(t, failedScanEnd.UnixMilli(), page.StartTime, "the next scan must follow the recovered window")
+				close(nextScanStarted)
+				<-req.Context().Done()
+				return nil, req.Context().Err()
+			}
+			return &http.Response{StatusCode: code, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+		}),
+	})
+	pipeline := publishertest.FakeConnector{ConnectFunc: func(cfg beat.ClientConfig) (beat.Client, error) {
+		return &publishertest.FakeClient{PublishFunc: func(event beat.Event) {
+			cfg.EventListener.AddEvent(event, true)
+			cfg.EventListener.ACKEvents(1)
+		}}, nil
+	}}
+	poller := newCloudwatchPoller(log, nil, "us-east-1", cfg, handler, v2.Context{})
+	done := make(chan struct{})
+	var pollErr error
+	go func() {
+		defer close(done)
+		scanEnd := failedScanEnd
+		pollErr = poller.run(ctx, svc, pipeline, []string{cfg.LogGroupName}, func() time.Time {
+			now := scanEnd
+			scanEnd = scanEnd.Add(time.Minute)
+			return now
+		})
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	if !retryable {
+		select {
+		case <-done:
+		case <-retryStarted:
+			t.Fatal("worker retried after access was denied")
+		case <-ctx.Done():
+			t.Fatal("poller did not stop after access was denied")
+		}
+		require.ErrorContains(t, pollErr, "AccessDeniedException", "surface the permanent AWS error")
+		assert.Equal(t, 2, requests, "poller must stop after the failed second page")
+		assert.Equal(t, uint64(1), poller.metrics.cloudwatchEventsCreatedTotal.Get(), "the first page must have produced an event")
+		state, err := handler.GetState()
+		require.NoError(t, err, "read the checkpoint after the permanent failure")
+		assert.Equal(t, previousCheckpoint.UnixMilli(), state.LastSyncEpoch, "the incomplete scan must not advance the checkpoint")
+		return
+	}
+
+	select {
+	case <-retryStarted:
+	case <-ctx.Done():
+		t.Fatal("worker did not retry after the page failure")
+	}
+	require.Equal(t, uint64(1), poller.metrics.cloudwatchEventsCreatedTotal.Get(), "the first page must have produced an event")
+	// The state handler must finish any preceding checkpoint update before it can
+	// accept another registration.
+	handler.WorkRegister(failedScanEnd.Add(time.Hour).UnixMilli(), 1)
+	state, err := handler.GetState()
+	require.NoError(t, err, "read the persisted checkpoint used by lastSync")
+	require.Equal(t, previousCheckpoint.UnixMilli(), state.LastSyncEpoch, "lastSync must not skip the unread pages of a failed scan on restart")
+
+	close(resumeRetry)
+	select {
+	case <-nextScanStarted:
+	case <-ctx.Done():
+		t.Fatal("worker did not move on after recovering the failed scan")
+	}
+	assert.Equal(t, uint64(3), poller.metrics.cloudwatchEventsCreatedTotal.Get(), "retry must publish both the first page and the missed page")
+	handler.WorkRegister(failedScanEnd.Add(2*time.Hour).UnixMilli(), 1)
+	state, err = handler.GetState()
+	require.NoError(t, err, "read the checkpoint after the successful retry")
+	assert.Equal(t, failedScanEnd.UnixMilli(), state.LastSyncEpoch, "the recovered scan must advance the checkpoint")
+}
+
+type cloudWatchHTTPClientFunc func(*http.Request) (*http.Response, error)
+
+func (f cloudWatchHTTPClientFunc) Do(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
 
 func TestAckTracker(t *testing.T) {
 	t.Run("Simple run - increase and wait", func(t *testing.T) {

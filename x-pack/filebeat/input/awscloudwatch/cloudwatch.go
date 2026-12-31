@@ -69,7 +69,23 @@ func newCloudwatchPoller(log *logp.Logger, metrics *inputMetrics, awsRegion stri
 	}
 }
 
-func (p *cloudwatchPoller) startWorkers(ctx context.Context, svc *cloudwatchlogs.Client, pipeline beat.Pipeline) error {
+func (p *cloudwatchPoller) run(ctx context.Context, svc *cloudwatchlogs.Client, pipeline beat.Pipeline, logGroupIDs []string, clock func() time.Time) error {
+	pollCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+
+	if err := p.startWorkers(pollCtx, cancel, svc, pipeline); err != nil {
+		cancel(err)
+		p.workerWg.Wait()
+		return err
+	}
+	p.receive(pollCtx, logGroupIDs, clock)
+	if ctx.Err() != nil {
+		return nil
+	}
+	return context.Cause(pollCtx)
+}
+
+func (p *cloudwatchPoller) startWorkers(ctx context.Context, cancel context.CancelCauseFunc, svc *cloudwatchlogs.Client, pipeline beat.Pipeline) error {
 	for i := 0; i < p.config.NumberOfWorkers; i++ {
 		worker, err := newCWWorker(p.config, p.region, p.metrics, p.status, svc, pipeline, p.log)
 		if err != nil {
@@ -78,7 +94,9 @@ func (p *cloudwatchPoller) startWorkers(ctx context.Context, svc *cloudwatchlogs
 		p.workerWg.Add(1)
 		go func(wrk *cwWorker) {
 			defer p.workerWg.Done()
-			wrk.Start(ctx, p.workRequestChan, p.workResponseChan, p.stateHandler)
+			if err := wrk.Start(ctx, p.workRequestChan, p.workResponseChan, p.stateHandler); err != nil {
+				cancel(err)
+			}
 		}(worker)
 	}
 
