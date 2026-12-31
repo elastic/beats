@@ -36,6 +36,16 @@ type Observer interface {
 	AddEvent(byteCount int)
 	ConsumeEvents(eventCount int, byteCount int)
 	RemoveEvents(eventCount int, byteCount int)
+
+	// Early release, reported by queues that hand the slots of stalled in-flight
+	// batches back to a shared pool (slabqueue). Overflow reports a change in the
+	// number of events whose slots were released early and not yet acknowledged,
+	// so memory in use can exceed the configured size by that many events.
+	// EarlyReleasedBatch counts each release. BlockedQueues reports a change in
+	// the number of queues refused new events because their output is stuck.
+	Overflow(delta int)
+	EarlyReleasedBatch()
+	BlockedQueues(delta int)
 }
 
 type queueObserver struct {
@@ -52,6 +62,10 @@ type queueObserver struct {
 	filledEvents *monitoring.Uint  // gauge
 	filledBytes  *monitoring.Uint  // gauge
 	filledPct    *monitoring.Float // gauge
+
+	overflowEvents  *monitoring.Uint // gauge
+	releasedBatches *monitoring.Uint
+	blockedQueues   *monitoring.Uint // gauge
 
 	// backwards compatibility: the metric "acked" is the old name for
 	// "removed.events". Ideally we would like to define an alias in the
@@ -92,6 +106,10 @@ func NewQueueObserver(metrics *monitoring.Registry) Observer {
 		filledEvents: monitoring.NewUint(queueMetrics, "filled.events"), // gauge
 		filledBytes:  monitoring.NewUint(queueMetrics, "filled.bytes"),  // gauge
 		filledPct:    monitoring.NewFloat(queueMetrics, "filled.pct"),   // gauge
+
+		overflowEvents:  monitoring.NewUint(queueMetrics, "overflow.events"), // gauge
+		releasedBatches: monitoring.NewUint(queueMetrics, "overflow.released_batches"),
+		blockedQueues:   monitoring.NewUint(queueMetrics, "blocked_queues"), // gauge
 
 		// backwards compatibility: "acked" is an alias for "removed.events".
 		acked: monitoring.NewUint(queueMetrics, "acked"),
@@ -145,6 +163,20 @@ func (ob *queueObserver) RemoveEvents(eventCount int, byteCount int) {
 	ob.updateFilledPct()
 }
 
+func (ob *queueObserver) Overflow(delta int) { addSigned(ob.overflowEvents, delta) }
+
+func (ob *queueObserver) EarlyReleasedBatch() { ob.releasedBatches.Inc() }
+
+func (ob *queueObserver) BlockedQueues(delta int) { addSigned(ob.blockedQueues, delta) }
+
+func addSigned(g *monitoring.Uint, delta int) {
+	if delta >= 0 {
+		g.Add(uint64(delta))
+	} else {
+		g.Sub(uint64(-delta))
+	}
+}
+
 func (ob *queueObserver) updateFilledPct() {
 	if maxBytes := ob.maxBytes.Get(); maxBytes > 0 {
 		ob.filledPct.Set(float64(ob.filledBytes.Get()) / float64(maxBytes))
@@ -159,3 +191,6 @@ func (nilObserver) Restore(_ int, _ int)       {}
 func (nilObserver) AddEvent(_ int)             {}
 func (nilObserver) ConsumeEvents(_ int, _ int) {}
 func (nilObserver) RemoveEvents(_ int, _ int)  {}
+func (nilObserver) Overflow(_ int)             {}
+func (nilObserver) EarlyReleasedBatch()        {}
+func (nilObserver) BlockedQueues(_ int)        {}

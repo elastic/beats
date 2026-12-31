@@ -97,7 +97,7 @@ func TestRecycledBatchFieldsAreReset(t *testing.T) {
 	require.NoError(t, err)
 	bi, ok := b2.(*batch[int])
 	require.True(t, ok, "Get must return a *batch[int]")
-	assert.False(t, bi.freed, "freed must be reset")
+	assert.False(t, bi.freed.Load(), "freed must be reset")
 	assert.False(t, bi.done, "done must be reset")
 	assert.Nil(t, bi.next, "next must be reset")
 	assert.Empty(t, bi.ackProducers, "ackProducers must be length-zero on use")
