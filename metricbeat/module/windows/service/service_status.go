@@ -28,6 +28,7 @@ import (
 	"errors"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/svc"
 
 	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/gosigar"
@@ -45,15 +46,17 @@ const (
 	StartTypeManualTriggered
 )
 
+type ServiceStartType uint32
+
 var (
-	serviceStates = map[ServiceState]string{
-		ServiceContinuePending: "Continuing",
-		ServicePausePending:    "Pausing",
-		ServicePaused:          "Paused",
-		ServiceRunning:         "Running",
-		ServiceStartPending:    "Starting",
-		ServiceStopPending:     "Stopping",
-		ServiceStopped:         "Stopped",
+	serviceStates = map[uint32]string{
+		windows.SERVICE_CONTINUE_PENDING: "Continuing",
+		windows.SERVICE_PAUSE_PENDING:    "Pausing",
+		windows.SERVICE_PAUSED:           "Paused",
+		windows.SERVICE_RUNNING:          "Running",
+		windows.SERVICE_START_PENDING:    "Starting",
+		windows.SERVICE_STOP_PENDING:     "Stopping",
+		windows.SERVICE_STOPPED:          "Stopped",
 	}
 	serviceStartTypes = map[ServiceStartType]string{
 		StartTypeBoot:                      "Boot",
@@ -90,19 +93,12 @@ func (startType ServiceStartType) String() string {
 	return serviceStartTypes[startType]
 }
 
-func (state ServiceState) String() string {
-	if val, ok := serviceStates[state]; ok {
-		return val
-	}
-	return ""
-}
-
-func GetServiceStates(log *logp.Logger, handle windows.Handle, state uint32, protectedServices map[string]struct{}) ([]Status, error) {
+func GetServiceStates(log *logp.Logger, handle windows.Handle, state svc.State, protectedServices map[string]struct{}) ([]Status, error) {
 	var servicesReturned uint32
 	var bytesNeeded uint32
 
 	// fetch bytes needed
-	if err := windows.EnumServicesStatusEx(handle, windows.SC_ENUM_PROCESS_INFO, windows.SERVICE_WIN32, state, nil, 0, &bytesNeeded, nil, nil, nil); err != nil && err != windows.ERROR_MORE_DATA {
+	if err := windows.EnumServicesStatusEx(handle, windows.SC_ENUM_PROCESS_INFO, windows.SERVICE_WIN32, uint32(state), nil, 0, &bytesNeeded, nil, nil, nil); err != nil && err != windows.ERROR_MORE_DATA {
 		return nil, fmt.Errorf("error while calling the EnumServicesStatusEx api: %w", err)
 	}
 
@@ -113,7 +109,7 @@ func GetServiceStates(log *logp.Logger, handle windows.Handle, state uint32, pro
 		if len(buffer) > 0 {
 			bufPtr = &buffer[0]
 		}
-		if err := windows.EnumServicesStatusEx(handle, windows.SC_ENUM_PROCESS_INFO, windows.SERVICE_WIN32, state, bufPtr, uint32(len(buffer)), &bytesNeeded, &servicesReturned, nil, nil); err != nil {
+		if err := windows.EnumServicesStatusEx(handle, windows.SC_ENUM_PROCESS_INFO, windows.SERVICE_WIN32, uint32(state), bufPtr, uint32(len(buffer)), &bytesNeeded, &servicesReturned, nil, nil); err != nil {
 			if err == windows.ERROR_MORE_DATA {
 				// Increase buffer size and retry.
 				buffer = make([]byte, len(buffer)+int(bytesNeeded))
@@ -128,13 +124,12 @@ func GetServiceStates(log *logp.Logger, handle windows.Handle, state uint32, pro
 	processes := unsafe.Slice((*windows.ENUM_SERVICE_STATUS_PROCESS)(unsafe.Pointer(&buffer[0])), int(servicesReturned))
 
 	var services []Status
-	var sizeStatusProcess = (int)(unsafe.Sizeof(EnumServiceStatusProcess{}))
-	for i := 0; i < int(servicesReturned); i++ {
-		rawService := (*EnumServiceStatusProcess)(unsafe.Pointer(&servicesBuffer[i*sizeStatusProcess]))
+	for i := range processes {
+		rawService := &processes[i]
 
-		service, err := getRawServiceStatus(rawService, servicesBuffer)
+		service, err := getRawServiceStatus(rawService)
 		if err != nil {
-			log.Errorf("could not parse raw service information for PID %d: %v", rawService.ServiceStatusProcess.DwProcessId, err)
+			log.Errorf("could not parse raw service information for PID %d: %v", rawService.ServiceStatusProcess.ProcessId, err)
 			continue
 		}
 
@@ -150,7 +145,7 @@ func GetServiceStates(log *logp.Logger, handle windows.Handle, state uint32, pro
 	return services, nil
 }
 
-func getRawServiceStatus(rawService *EnumServiceStatusProcess, servicesBuffer []byte) (Status, error) {
+func getRawServiceStatus(rawService *windows.ENUM_SERVICE_STATUS_PROCESS) (Status, error) {
 	service := Status{
 		PID: rawService.ServiceStatusProcess.ProcessId,
 	}
@@ -161,11 +156,11 @@ func getRawServiceStatus(rawService *EnumServiceStatusProcess, servicesBuffer []
 	return service, nil
 }
 
-func getServiceHandleInformation(log *logp.Logger, service *Status, rawService *EnumServiceStatusProcess, handle Handle, protectedServices map[string]struct{}) error {
+func getServiceHandleInformation(log *logp.Logger, service *Status, rawService *windows.ENUM_SERVICE_STATUS_PROCESS, handle windows.Handle, protectedServices map[string]struct{}) error {
 
 	var state string
 
-	if stat, ok := serviceStates[ServiceState(rawService.ServiceStatusProcess.CurrentState)]; ok {
+	if stat, ok := serviceStates[rawService.ServiceStatusProcess.CurrentState]; ok {
 		state = stat
 	} else {
 		state = "Cannot determine state"
@@ -196,7 +191,7 @@ func getServiceHandleInformation(log *logp.Logger, service *Status, rawService *
 	}
 
 	//Get uptime for service
-	if ServiceState(rawService.ServiceStatusProcess.CurrentState) != ServiceStopped {
+	if rawService.ServiceStatusProcess.CurrentState != windows.SERVICE_STOPPED {
 		processUpTime, err := getServiceUptime(rawService.ServiceStatusProcess.ProcessId)
 		if err != nil {
 			if !errors.Is(err, os.ErrPermission) {
