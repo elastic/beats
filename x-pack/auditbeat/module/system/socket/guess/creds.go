@@ -21,11 +21,11 @@ import (
 
 type MqAttr struct {
 	_       structs.HostLayout
-	_       int    // mq_flags
+	_       int
 	Maxmsg  int
 	Msgsize int
-	_       int    // mq_curmsgs
-	_       [4]int // __reserved
+	_       int
+	_       [4]int
 }
 
 /*
