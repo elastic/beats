@@ -71,6 +71,7 @@ You can configure Filebeat to use the following inputs:
 * [filestream](/reference/filebeat/filebeat-input-filestream.md)
 * [GCP Pub/Sub](/reference/filebeat/filebeat-input-gcp-pubsub.md)
 * [Google Cloud Storage](/reference/filebeat/filebeat-input-gcs.md)
+* [HTTP Action](/reference/filebeat/filebeat-input-http_action.md)
 * [HTTP Endpoint](/reference/filebeat/filebeat-input-http_endpoint.md)
 * [HTTP JSON](/reference/filebeat/filebeat-input-httpjson.md)
 * [journald](/reference/filebeat/filebeat-input-journald.md)

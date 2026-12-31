@@ -5,9 +5,12 @@
 package management
 
 import (
+	"context"
 	"fmt"
+	"slices"
 	"sync"
 
+	lbmanagement "github.com/elastic/beats/v7/libbeat/management"
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/elastic-agent-client/v7/pkg/client"
@@ -156,7 +159,24 @@ func (u *agentUnit) RegisterAction(action client.Action) {
 		return
 	}
 
-	u.clientUnit.RegisterAction(action)
+	u.clientUnit.RegisterAction(unitAction{Action: action, unit: u})
+}
+
+// unitAction passes the unit an action was sent to on to the action handler,
+// since the Agent client registers the same handler on every input unit.
+type unitAction struct {
+	client.Action
+	unit *agentUnit
+}
+
+func (a unitAction) Execute(ctx context.Context, params map[string]any) (map[string]any, error) {
+	a.unit.mtx.Lock()
+	target := lbmanagement.ActionTarget{StreamIDs: slices.Clone(a.unit.streamIDs)}
+	if a.unit.clientUnit != nil {
+		target.UnitID = a.unit.clientUnit.ID()
+	}
+	a.unit.mtx.Unlock()
+	return a.Action.Execute(lbmanagement.WithActionTarget(ctx, target), params)
 }
 
 // UnregisterAction unregisters action handler with the client.

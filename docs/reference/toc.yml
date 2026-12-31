@@ -218,6 +218,7 @@ toc:
               - file: filebeat/filebeat-input-filestream.md
               - file: filebeat/filebeat-input-gcp-pubsub.md
               - file: filebeat/filebeat-input-gcs.md
+              - file: filebeat/filebeat-input-http_action.md
               - file: filebeat/filebeat-input-http_endpoint.md
               - file: filebeat/filebeat-input-httpjson.md
               - file: filebeat/filebeat-input-journald.md

@@ -30,6 +30,29 @@ type AgentInfo struct {
 	Tags         []string
 }
 
+// ActionTarget identifies the input unit an action was sent to.
+type ActionTarget struct {
+	// UnitID is the Elastic Agent unit ID.
+	UnitID string
+	// StreamIDs are the IDs of the unit's streams, which are the IDs of the
+	// inputs the Beat runs for that unit.
+	StreamIDs []string
+}
+
+type actionTargetKey struct{}
+
+// WithActionTarget returns a copy of ctx carrying the target unit of an action.
+func WithActionTarget(ctx context.Context, target ActionTarget) context.Context {
+	return context.WithValue(ctx, actionTargetKey{}, target)
+}
+
+// ActionTargetFromContext returns the unit an action was sent to, if the
+// manager recorded it.
+func ActionTargetFromContext(ctx context.Context) (ActionTarget, bool) {
+	target, ok := ctx.Value(actionTargetKey{}).(ActionTarget)
+	return target, ok
+}
+
 // Copy of Copy of github.com/elastic/elastic-agent-client/v7/pkg/proto.AgentManagedMode to avoid the ELv2 License
 // https://github.com/elastic/elastic-agent-client/blob/112583e0a933bebd719f48d78934b027d884b2b0/elastic-agent-client.proto#L110-L114
 type AgentManagedMode int

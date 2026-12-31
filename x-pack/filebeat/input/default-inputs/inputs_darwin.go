@@ -21,6 +21,7 @@ import (
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/gcs"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/http_endpoint"
+	"github.com/elastic/beats/v7/x-pack/filebeat/input/httpaction"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/httpjson"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/lumberjack"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/netflow"
@@ -40,6 +41,7 @@ func xpackInputs(info beat.Info, log *logp.Logger, store statestore.States) []v2
 		entityanalytics.Plugin(log, store, info.Paths),
 		gcs.Plugin(log, store),
 		http_endpoint.Plugin(log),
+		httpaction.Plugin(),
 		httpjson.Plugin(log, store),
 		o365audit.Plugin(log, store),
 		awss3.Plugin(log, store, info.Paths, schedule.Periodic),
