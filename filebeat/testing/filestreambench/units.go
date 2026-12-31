@@ -106,3 +106,12 @@ func FormatCount(n int) string {
 	}
 	return strconv.Itoa(n)
 }
+
+// HumanSize formats a byte count for people: MiB with one decimal below 1GiB,
+// GiB with two above.
+func HumanSize(b int64) string {
+	if b >= 1<<30 {
+		return strconv.FormatFloat(float64(b)/(1<<30), 'f', 2, 64) + "GiB"
+	}
+	return strconv.FormatFloat(float64(b)/(1<<20), 'f', 1, 64) + "MiB"
+}

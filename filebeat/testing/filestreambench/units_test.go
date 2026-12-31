@@ -134,3 +134,9 @@ func TestFormatCount(t *testing.T) {
 		})
 	}
 }
+
+func TestHumanSize(t *testing.T) {
+	assert.Equal(t, "108.3MiB", HumanSize(113553408), "below 1GiB")
+	assert.Equal(t, "2.68GiB", HumanSize(2877292544), "above 1GiB")
+	assert.Equal(t, "1.00GiB", HumanSize(1<<30), "exactly 1GiB")
+}
