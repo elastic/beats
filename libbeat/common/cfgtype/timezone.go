@@ -32,7 +32,11 @@ var fixedOffsetFormats = []string{"-07", "-0700", "-07:00"}
 // Timezone represents the collection of time offsets in use in a geographical
 // area. For many Locations the time offset varies depending on whether daylight
 // savings time is in use at the time instant.
-type Timezone time.Location
+type Timezone struct {
+	// loc may be shared with the rest of the process, such as time.Local, so
+	// Unpack replaces it and never writes to the Location it points to.
+	loc *time.Location
+}
 
 // NewTimezone returns a new timezone.
 func NewTimezone(tz string) (*Timezone, error) {
@@ -40,7 +44,7 @@ func NewTimezone(tz string) (*Timezone, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse timezone %q: %w", tz, err)
 	}
-	return (*Timezone)(loc), nil
+	return &Timezone{loc: loc}, nil
 }
 
 // MustNewTimezone returns a new timezone. If tz is invalid it panics.
@@ -52,12 +56,13 @@ func MustNewTimezone(tz string) *Timezone {
 	return timestamp
 }
 
-// Location returns a *time.Location. If timezone is nil it returns *time.UTC.
+// Location returns a *time.Location. If timezone is nil or unset it returns
+// *time.UTC.
 func (tz *Timezone) Location() *time.Location {
-	if tz == nil {
+	if tz == nil || tz.loc == nil {
 		return time.UTC
 	}
-	return (*time.Location)(tz)
+	return tz.loc
 }
 
 // MarshalJSON implements json.Marshaler interface.

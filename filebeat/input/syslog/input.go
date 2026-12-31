@@ -125,7 +125,7 @@ func NewInput(
 		return nil, err
 	}
 
-	config := defaultConfig
+	config := defaultConfig()
 	if err = cfg.Unpack(&config); err != nil {
 		return nil, err
 	}
