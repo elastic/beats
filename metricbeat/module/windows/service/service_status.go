@@ -109,7 +109,11 @@ func GetServiceStates(log *logp.Logger, handle Handle, state ServiceEnumState, p
 	buffer := make([]byte, bytesNeeded)
 
 	for {
-		if err := windows.EnumServicesStatusEx(handle, windows.SC_ENUM_PROCESS_INFO, windows.SERVICE_WIN32, state, &buffer[0], uint32(len(buffer)), &bytesNeeded, &servicesReturned, nil, nil); err != nil {
+		var bufPtr *byte
+		if len(buffer) > 0 {
+			bufPtr = &buffer[0]
+		}
+		if err := windows.EnumServicesStatusEx(handle, windows.SC_ENUM_PROCESS_INFO, windows.SERVICE_WIN32, state, bufPtr, uint32(len(buffer)), &bytesNeeded, &servicesReturned, nil, nil); err != nil {
 			if err == windows.ERROR_MORE_DATA {
 				// Increase buffer size and retry.
 				buffer = make([]byte, len(buffer)+int(bytesNeeded))
@@ -221,7 +225,11 @@ func getAdditionalServiceInfo(serviceHandle windows.Handle, service *Status) err
 	buffer := make([]byte, bytesNeeded)
 
 	for {
-	    serviceQueryConfig := (*windows.QUERY_SERVICE_CONFIG)(unsafe.Pointer(&buffer[0]))
+		var bufPtr *byte
+		if len(buffer) > 0 {
+			bufPtr = &buffer[0]
+		}
+		serviceQueryConfig := (*windows.QUERY_SERVICE_CONFIG)(unsafe.Pointer(bufPtr))
 		if err := windows.QueryServiceConfig(serviceHandle, serviceQueryConfig, uint32(len(buffer)), &bytesNeeded); err != nil {
 			if err == windows.ERROR_INSUFFICIENT_BUFFER {
 				// Increase buffer size and retry.
@@ -291,7 +299,11 @@ func queryServiceConfig2(serviceHandle windows.Handle, infoLevel uint32) ([]byte
 	buffer := make([]byte, bytesNeeded)
 
 	for {
-		if err := windows.QueryServiceConfig2(serviceHandle, uint32(infoLevel), &buffer[0], uint32(len(buffer)), &bytesNeeded); err != nil {
+		var bufPtr *byte
+		if len(buffer) > 0 {
+			bufPtr = &buffer[0]
+		}
+		if err := windows.QueryServiceConfig2(serviceHandle, uint32(infoLevel), bufPtr, uint32(len(buffer)), &bytesNeeded); err != nil {
 			if err == windows.ERROR_INSUFFICIENT_BUFFER {
 				// Increase buffer size and retry.
 				buffer = make([]byte, len(buffer)+int(bytesNeeded))
