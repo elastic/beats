@@ -5,6 +5,7 @@
 package identityfederation
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -14,6 +15,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -406,4 +408,65 @@ func TestWIITokenSourcePicksUpRotatedCert(t *testing.T) {
 
 	_, err = source.GetIdentityToken()
 	require.Error(t, err, "a rotated (untrusted) cert must be presented on the next fetch")
+}
+
+func TestWIITokenSourceContextCancelsInFlightRequest(t *testing.T) {
+	pki := newWIITestPKI(t)
+	t.Setenv(WIISSLCAFileEnvVar, pki.caPEMPath)
+
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+	srv := newWIITestServer(t, pki, func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	})
+
+	t.Cleanup(func() { close(release) })
+	source, err := NewWIITokenSource(srv.URL, pki.certPath, pki.keyPath, "sts.amazonaws.com", logptest.NewTestingLogger(t, ""))
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := source.GetIdentityTokenContext(ctx)
+		errCh <- err
+	}()
+
+	<-started
+	cancel()
+	select {
+	case err := <-errCh:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("GetIdentityTokenContext did not return after its context was cancelled")
+	}
+}
+
+func TestWIITokenSourceContextCancelsRetryBackoff(t *testing.T) {
+	pki := newWIITestPKI(t)
+	t.Setenv(WIISSLCAFileEnvVar, pki.caPEMPath)
+
+	var requests atomic.Int32
+	srv := newWIITestServer(t, pki, func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+
+	source, err := NewWIITokenSource(srv.URL, pki.certPath, pki.keyPath, "sts.amazonaws.com", logptest.NewTestingLogger(t, ""))
+	require.NoError(t, err)
+
+	// An already-cancelled context must stop after the first attempt instead of
+	// retrying against the issuer.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = source.GetIdentityTokenContext(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+	require.LessOrEqual(t, requests.Load(), int32(1), "a cancelled context must not trigger retries")
 }

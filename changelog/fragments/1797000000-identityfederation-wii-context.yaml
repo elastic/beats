@@ -1,0 +1,3 @@
+kind: enhancement
+summary: Add a context-aware GetIdentityTokenContext to the identity federation token source.
+component: "all"
