@@ -295,13 +295,14 @@ func TestRunCmdStartFailure(t *testing.T) {
 func TestRunCmdStopsWhenNothingReads(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 
-	// Start a command that prints a line and keeps running.
-	cmd := exec.CommandContext(t.Context(), "sh", "-c", "echo started; sleep 60")
+	// Start a command that prints a line and exits, like the runner finishing
+	// a journey. Its output and the command status are left unread.
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", "echo started")
 	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), SynthexecTimeoutKey, time.Minute))
 	_, err := runCmd(ctx, logptest.NewTestingLogger(t, ""), &SynthCmd{cmd}, nil, nil, FilterJourneyConfig{}, stdfields.StdMonitorFields{}, "")
 	require.NoError(t, err, "the command must start")
 
-	// Stop without reading any events. This kills the command.
+	// Stop without reading any events, as a stopped monitor does.
 	cancel()
 
 	// goleak, deferred above, expects every goroutine runCmd started to exit.

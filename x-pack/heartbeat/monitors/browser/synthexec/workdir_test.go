@@ -9,6 +9,7 @@ package synthexec
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -150,19 +151,28 @@ func TestRunCmdWorkdirLifecycle(t *testing.T) {
 			assert.Equal(t, os.FileMode(0700), info.Mode().Perm(), "scratch artifacts must be private")
 			switch mode {
 			case "cancel":
+				// A cancelled context means the monitor stopped, so nothing reads
+				// the remaining events. runCmd must clean up without a reader.
 				cancel()
-			case "success", "failure":
-				require.NoError(t, os.WriteFile(filepath.Join(dir, "release"), nil, 0600), "release child after checking its artifacts")
-			}
-			events := drainWorkdirEvents(t, mpx)
-			statuses := eventsWithType(CmdStatus, events)
-			require.Len(t, statuses, 1, "publish one completion status")
-			if mode == "success" {
-				assert.Nil(t, statuses[0].Error, "successful child must remain successful")
-			} else {
-				require.NotNil(t, statuses[0].Error, "failed or interrupted child must report an error")
-				if mode == "timeout" {
-					assert.Equal(t, "CMD_TIMEOUT", statuses[0].Error.Code, "preserve timeout classification")
+				assert.Eventually(t, func() bool {
+					_, err := os.Stat(dir)
+					return errors.Is(err, os.ErrNotExist)
+				}, 10*time.Second, 10*time.Millisecond, "remove artifacts when nothing reads the events")
+				assert.Empty(t, drainWorkdirEvents(t, mpx), "drop the remaining events once the monitor stopped")
+			case "success", "failure", "timeout":
+				if mode != "timeout" {
+					require.NoError(t, os.WriteFile(filepath.Join(dir, "release"), nil, 0600), "release child after checking its artifacts")
+				}
+				events := drainWorkdirEvents(t, mpx)
+				statuses := eventsWithType(CmdStatus, events)
+				require.Len(t, statuses, 1, "publish one completion status")
+				if mode == "success" {
+					assert.Nil(t, statuses[0].Error, "successful child must remain successful")
+				} else {
+					require.NotNil(t, statuses[0].Error, "failed or interrupted child must report an error")
+					if mode == "timeout" {
+						assert.Equal(t, "CMD_TIMEOUT", statuses[0].Error.Code, "preserve timeout classification")
+					}
 				}
 			}
 			assert.NoDirExists(t, dir, "remove artifacts before closing the event stream")
