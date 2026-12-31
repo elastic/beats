@@ -27,6 +27,7 @@ func TestLeak(t *testing.T) {
 	config := Config{
 		Beatconfig: map[string]any{
 			"filebeat": map[string]any{
+				"shutdown_timeout": "100ms",
 				"inputs": []map[string]any{
 					{
 						"type":    "benchmark",
@@ -92,7 +93,7 @@ func startAndStopReceiver(t *testing.T, factory receiver.Factory, consumer consu
 			return observedLogs.FilterMessageSnippet("starting benchmark input thread").Len() >= 1
 		},
 		60*time.Second,
-		1*time.Second,
+		10*time.Millisecond,
 		"receiver not started") {
 		for _, logLine := range observedLogs.TakeAll() {
 			t.Log(logLine)
@@ -105,7 +106,7 @@ func startAndStopReceiver(t *testing.T, factory receiver.Factory, consumer consu
 			return observedLogs.FilterMessageSnippet("http: Server closed").Len() >= 1
 		},
 		60*time.Second,
-		1*time.Second,
+		10*time.Millisecond,
 		"receiver not stopped") {
 		for _, logLine := range observedLogs.TakeAll() {
 			t.Log(logLine)

@@ -279,11 +279,12 @@ func multiReceiverConfig(helper multiReceiverHelper) *Config {
 						},
 					},
 					{
-						"type":                 "filestream",
-						"enabled":              true,
-						"id":                   "must-be-unique",
-						"paths":                []string{helper.ingest},
-						"file_identity.native": nil,
+						"type":                              "filestream",
+						"enabled":                           true,
+						"id":                                "must-be-unique",
+						"paths":                             []string{helper.ingest},
+						"file_identity.native":              nil,
+						"prospector.scanner.check_interval": "100ms",
 					},
 				},
 			},
@@ -434,8 +435,10 @@ func TestRegistrarLazyStart(t *testing.T) {
 		}
 		if inputType == "filestream" {
 			input["file_identity.native"] = nil
+			input["prospector.scanner.check_interval"] = "100ms"
 		} else {
 			input["allow_deprecated_use"] = true
+			input["scan_frequency"] = "100ms"
 		}
 		return &Config{
 			Beatconfig: map[string]any{
@@ -824,6 +827,10 @@ func TestConsumeContract(t *testing.T) {
 								"fingerprint.enabled": false,
 								"check_interval":      "0.1s",
 							},
+						},
+						"backoff": map[string]any{
+							"init": "10ms",
+							"max":  "100ms",
 						},
 						"parsers": []map[string]any{
 							{
