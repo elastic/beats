@@ -18,6 +18,7 @@
 package pipeline
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -291,4 +292,35 @@ func TestQueueMetrics(t *testing.T) {
 	value, ok := entry.(*monitoring.Uint)
 	require.True(t, ok, "pipeline.queue.max_events must be a *monitoring.Uint")
 	assert.Equal(t, uint64(1000), value.Get(), "pipeline.queue.max_events should match the events configuration key")
+}
+
+// TestCloseQueueGivesUpOnStuckACKCallback checks that a force-close does not
+// hang shutdown when an ACK callback never returns.
+func TestCloseQueueGivesUpOnStuckACKCallback(t *testing.T) {
+	t.Parallel()
+	logger := logptest.NewTestingLogger(t, "")
+
+	// Set up a queue with one producer whose ACK callback hangs.
+	memQueue := memqueue.NewQueue[publisher.Event](logger, nil, memqueue.Settings{Events: 10}, 0, nil)
+	callback := newStuckACKCallback(t)
+	producer := memQueue.Producer(queue.ProducerConfig{ACK: callback.ack})
+
+	// Publish an event and acknowledge it, so the queue starts the callback.
+	_, published := producer.Publish(publisher.Event{})
+	require.True(t, published, "publishing to an open queue should succeed")
+	batch, err := memQueue.Get(1)
+	require.NoError(t, err, "getting the published event should succeed")
+	batch.Done()
+	callback.waitUntilRunning(t)
+
+	// Shut down with an expired context, so closeQueue force-closes the queue.
+	controller := &processOutputController{
+		logger:                logger,
+		queue:                 memQueue,
+		forceCloseGracePeriod: testForceCloseGracePeriod,
+	}
+	expiredContext, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	requireFinishesAfterGracePeriod(t, testForceCloseGracePeriod, func() { controller.closeQueue(expiredContext, true) })
 }

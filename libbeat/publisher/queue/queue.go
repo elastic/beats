@@ -55,7 +55,9 @@ type Queue[T any] interface {
 	// its events are persisted or acknowledged. Once it is closed, no
 	// producer's ACK callback is running, and none will be called again.
 	// This holds after a force-close too, so an ACK callback that never
-	// returns keeps Done open.
+	// returns keeps Done open. Callers that must not hang, such as shutdown,
+	// should stop waiting after a time limit. The stuck callback, and any
+	// callbacks queued after it, may then still run after the caller moves on.
 	Done() <-chan struct{}
 
 	QueueType() string
