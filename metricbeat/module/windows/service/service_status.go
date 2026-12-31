@@ -145,7 +145,7 @@ func GetServiceStates(log *logp.Logger, handle windows.Handle, state svc.Activit
 	return services, nil
 }
 
-func getRawServiceStatus(rawService *windows.ENUM_SERVICE_STATUS_PROCESS) (Status) {
+func getRawServiceStatus(rawService *windows.ENUM_SERVICE_STATUS_PROCESS) Status {
 	service := Status{
 		PID: rawService.ServiceStatusProcess.ProcessId,
 	}
