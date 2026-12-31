@@ -293,14 +293,13 @@ contains.a: b
 }
 
 func TestIfThenElseProcessorCloseNil(t *testing.T) {
-	// Use add_process_metadata processor which implements Closer, so we get a ClosingIfThenElseProcessor
+	cons, _ := newMockCloserConstructor()
+	RegisterPlugin("test-ifelse-close-nil", cons)
 	const cfg = `
 if:
   equals.test: value
 then:
-  - add_process_metadata:
-      match_pids:
-        - process.pid
+  - test-ifelse-close-nil: {}
 `
 	c, err := conf.NewConfigWithYAML([]byte(cfg), "if-then config")
 	require.NoError(t, err)
