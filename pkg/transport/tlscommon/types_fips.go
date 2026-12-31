@@ -45,7 +45,7 @@ func init() {
 	// isCertAllowedFIPS (tls_config_fips.go). Keep both in sync.
 	for name, curveType := range tlsCurveTypes {
 		switch tls.CurveID(curveType) {
-		case tls.CurveP256, tls.CurveP384, tls.CurveP521:
+		case tls.CurveP256, tls.CurveP384, tls.CurveP521, tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024, tls.MLKEM1024:
 			supportedCurveTypes[curveType] = name
 		}
 	}

@@ -104,11 +104,14 @@ func init() {
 var (
 	supportedCurveTypes = make(map[TLSCurveType]string, len(tlsCurveTypes))
 	tlsCurveTypes       = map[string]TLSCurveType{
-		"P-256":          TLSCurveType(tls.CurveP256),
-		"P-384":          TLSCurveType(tls.CurveP384),
-		"P-521":          TLSCurveType(tls.CurveP521),
-		"X25519":         TLSCurveType(tls.X25519),
-		"X25519MLKEM768": TLSCurveType(tls.X25519MLKEM768),
+		"P-256":              TLSCurveType(tls.CurveP256),
+		"P-384":              TLSCurveType(tls.CurveP384),
+		"P-521":              TLSCurveType(tls.CurveP521),
+		"X25519":             TLSCurveType(tls.X25519),
+		"X25519MLKEM768":     TLSCurveType(tls.X25519MLKEM768),
+		"SecP256r1MLKEM768":  TLSCurveType(tls.SecP256r1MLKEM768),
+		"SecP384r1MLKEM1024": TLSCurveType(tls.SecP384r1MLKEM1024),
+		"MLKEM1024":          TLSCurveType(tls.MLKEM1024),
 	}
 )
 
