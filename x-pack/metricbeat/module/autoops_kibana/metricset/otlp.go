@@ -14,6 +14,7 @@ import (
 
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_es/utils"
 )
 
 const serviceName = "kibana"
@@ -165,11 +166,17 @@ func appendPoint(m pmetric.Metric, p *Point, begin, end pcommon.Timestamp) pcomm
 
 // NewEvent wraps a payload of Build in the event the module reports. The
 // payload is base64 encoded with the standard alphabet, which is how the
-// Indexer decodes it.
+// Indexer decodes it. The event carries the resource ID that autoops_es of the
+// same process has. When that has none, the field is left out, so that one that
+// the entry of the module sets applies.
 func NewEvent(ts time.Time, payload []byte) mb.Event {
+	root := mapstr.M{"event": mapstr.M{"kind": "metric"}}
+	if id := utils.GetResourceID(); id != "" {
+		root["orchestrator"] = mapstr.M{"resource": mapstr.M{"id": id}}
+	}
 	return mb.Event{
 		Timestamp:    ts,
-		RootFields:   mapstr.M{"event": mapstr.M{"kind": "metric"}},
+		RootFields:   root,
 		ModuleFields: mapstr.M{"otlp": base64.StdEncoding.EncodeToString(payload)},
 	}
 }

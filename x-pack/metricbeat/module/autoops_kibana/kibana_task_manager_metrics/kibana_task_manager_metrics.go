@@ -16,6 +16,10 @@ import (
 
 const metricsPath = "/api/task_manager/metrics"
 
+// errorCountersSince is the first version that counts the errors of both the
+// claims and the runs, see bodyBefore815.
+var errorCountersSince = version.MustNew("8.15.0")
+
 func init() {
 	metricset.Register(metricset.Spec{
 		Name:        "kibana_task_manager_metrics",
@@ -29,10 +33,10 @@ func init() {
 // fetch makes one poll. reset=true makes Kibana count again from zero after it
 // answers, so each poll holds what happened since the one before, and the
 // module adds the polls of a window up.
-func fetch(ctx context.Context, m *metricset.MetricSet, _ metricset.InstanceInfo) ([]metricset.Point, metricset.Disposition, metricset.Reason) {
+func fetch(ctx context.Context, m *metricset.MetricSet, info metricset.InstanceInfo) ([]metricset.Point, metricset.Disposition, metricset.Reason) {
 	data, d, r := m.GetJSON(ctx, metricsPath, "reset=true")
 	if r != "" {
 		return nil, d, r
 	}
-	return points(m, data)
+	return points(m, data, info.Version.LessThanMajorMinor(errorCountersSince))
 }

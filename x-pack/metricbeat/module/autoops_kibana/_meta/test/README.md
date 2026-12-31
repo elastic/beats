@@ -162,6 +162,9 @@ return the same data (the same `timestamp`).
 
 The 8.10.4 body has no `task_overdue`, no `task_backpressure`, no `total_errors` on a claim and no error or timeout
 counters on a run. The `delay` histogram of `task_run` has 10 s buckets in seconds, the claim `duration` histogram 100 ms buckets in milliseconds.
+By the Kibana tags, a run has `not_timed_out` from 8.11, `user_errors` and `framework_errors` from 8.13 and `total_errors`
+from 8.14, and a claim has `total_errors` from 8.15. For a Kibana before 8.15 the module takes the errors of the claims and
+of the runs to be `total` less `success`, without an `error.type`.
 
 **Redaction.** On 9.6.0 a caller without the `monitor` cluster privilege (or `manage_taskManager`) gets 200 with the whole
 answer but `by_type` empty while `overall.total` is above 0 (`task_manager_metrics.redacted.9.6.0.json`). `capture.sh`'s

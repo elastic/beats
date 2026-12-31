@@ -130,23 +130,52 @@ func TestFixtures(t *testing.T) {
 	}
 }
 
-// TestBefore815IsIncomplete shows what the metricset reports for the answers of 8.10, which do not count
-// the errors of the claims, and for those of a ui process, which has no snapshot: an incomplete payload.
-func TestBefore815IsIncomplete(t *testing.T) {
-	for _, glob := range []string{"healthy.8.10.*", "background_tasks.8.10.*", "ui.*"} {
+// TestErrorsBefore815 checks the answers of 8.10, which count no errors: those of the claims and of the runs
+// of each task type are what did not succeed, and the runs have no error.type.
+func TestErrorsBefore815(t *testing.T) {
+	for _, glob := range []string{"healthy.8.10.*", "background_tasks.8.10.*"} {
 		auto_ops_testing.RunTestsForGlobFiles(t, kt.Fixtures+"task_manager_metrics."+glob+".json", func(t *testing.T, _ string, v string, body []byte) {
-			var requests atomic.Int32
-			routes := serve(v, kt.Response{Status: 200, Body: body})
-			metrics := routes[metricsPath]
-			metrics.Requests = &requests
-			routes[metricsPath] = metrics
+			// No capture has an error. The type of which every run failed has the not_timed_out that Kibana
+			// sends from 8.11, so that its errors are all that says it ran.
+			failed := kt.With(t, body, map[string]any{
+				"metrics.task_claim.value.total":                     11,
+				"metrics.task_run.value.by_type.reports:monitor":     map[string]any{"total": 7, "success": 4},
+				"metrics.task_run.value.by_type.dashboard_telemetry": map[string]any{"total": 2, "success": 0, "not_timed_out": 2},
+			})
 
-			e := reportOf(t, routes)
+			e := reportOf(t, serve(v, ok(failed)))
 
-			kt.RequireStatus(t, e, name, metricset.DispositionIncompletePayload, metricset.ReasonMissingCoreKey)
-			assert.EqualValues(t, 4, requests.Load(), "the endpoint is requested at every tick: three of the first boundary and one of the next")
+			requireSpecs(t, e)
+			points := kt.Decode(t, e)
+			assert.Equal(t, map[string]any{"success": int64(8), "error": int64(3)}, values(points, "kibana.task_manager.claim.count"))
+			runs := values(points, "kibana.task.execution.count")
+			assert.Equal(t, int64(4), runs["reports:monitor/success"])
+			assert.Equal(t, int64(3), runs["reports:monitor/error"])
+			assert.Equal(t, int64(0), runs["dashboard_telemetry/success"])
+			assert.Equal(t, int64(2), runs["dashboard_telemetry/error"])
+			assert.Equal(t, int64(0), runs["apm-source-map-migration-task/error"], "a type with no failed run")
+			for _, p := range points {
+				assert.NotContains(t, p.Attrs, "error.type", p.Attrs)
+			}
 		})
 	}
+}
+
+// TestUIIsIncomplete shows what the metricset reports for the answers of a ui process, which has no snapshot:
+// an incomplete payload.
+func TestUIIsIncomplete(t *testing.T) {
+	auto_ops_testing.RunTestsForGlobFiles(t, kt.Fixtures+"task_manager_metrics.ui.*.json", func(t *testing.T, _ string, v string, body []byte) {
+		var requests atomic.Int32
+		routes := serve(v, kt.Response{Status: 200, Body: body})
+		metrics := routes[metricsPath]
+		metrics.Requests = &requests
+		routes[metricsPath] = metrics
+
+		e := reportOf(t, routes)
+
+		kt.RequireStatus(t, e, name, metricset.DispositionIncompletePayload, metricset.ReasonMissingCoreKey)
+		assert.EqualValues(t, 4, requests.Load(), "the endpoint is requested at every tick: three of the first boundary and one of the next")
+	})
 }
 
 func TestUnauthorizedFixtures(t *testing.T) {

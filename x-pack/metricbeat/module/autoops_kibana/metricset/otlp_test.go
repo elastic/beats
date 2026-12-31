@@ -19,6 +19,7 @@ import (
 
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_es/utils"
 )
 
 var (
@@ -258,7 +259,8 @@ func TestNewEvent(t *testing.T) {
 	assert.Equal(t, payload, decoded)
 
 	// What reaches the output: the framework adds its own fields, and the module
-	// adds nothing else, in particular no organization, orchestrator or error.
+	// adds nothing else, in particular no organization or error, and without a
+	// resource ID no orchestrator.
 	beatEvent := e.BeatEvent("autoops_kibana", "kibana_stats", mb.AddMetricSetInfo)
 	assert.Equal(t, testTime, beatEvent.Timestamp)
 	assert.Equal(t, mapstr.M{
@@ -269,4 +271,30 @@ func TestNewEvent(t *testing.T) {
 		"service":        mapstr.M{"type": "autoops_kibana"},
 		"autoops_kibana": mapstr.M{"otlp": "+//+"},
 	}, beatEvent.Fields)
+}
+
+func TestNewEventResourceID(t *testing.T) {
+	event := mapstr.M{"kind": "metric"}
+	for _, tc := range []struct {
+		name string
+		env  string
+		want mapstr.M
+	}{
+		{"set by the environment", "resource-id", mapstr.M{"event": event, "orchestrator": mapstr.M{"resource": mapstr.M{"id": "resource-id"}}}},
+		{"none", "", mapstr.M{"event": event}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("AUTOOPS_DEPLOYMENT_ID", "")
+			t.Setenv("AUTOOPS_PROJECT_ID", "")
+			t.Setenv("AUTOOPS_RESOURCE_ID", tc.env)
+			utils.ClearResourceID()
+			t.Cleanup(utils.ClearResourceID)
+			// autoops_es of the same process reads it when it creates its metricsets.
+			utils.GetAndSetResourceID()
+
+			e := NewEvent(testTime, nil)
+
+			assert.Equal(t, tc.want, e.RootFields)
+		})
+	}
 }

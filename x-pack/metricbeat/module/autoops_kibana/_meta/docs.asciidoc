@@ -2,6 +2,11 @@ This module collects metrics from Kibana. Every 30 seconds each metricset report
 `autoops_kibana.otlp` field holds the metrics as an OTLP export request, or, when the metricset could
 not collect, a status metric that says why.
 
+The event also has `orchestrator.resource.id` when the AutoOps Elasticsearch module of the same process
+has a resource ID: one set in the `AUTOOPS_DEPLOYMENT_ID`, `AUTOOPS_PROJECT_ID` or `AUTOOPS_RESOURCE_ID`
+environment variable, or one it got by registering the cluster through Cloud Connect. Otherwise the module
+does not set the field, and the `fields` of the entry can.
+
 [float]
 === Compatibility
 

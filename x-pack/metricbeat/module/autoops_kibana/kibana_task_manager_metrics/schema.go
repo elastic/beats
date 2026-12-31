@@ -44,10 +44,9 @@ var (
 
 // body holds what the metricset reads of the answer at the level of the process.
 // The keys that are Required are core: an answer without them, such as that of
-// a ui process, which runs no tasks, or of a Kibana before 8.15, which does not
-// count the claim errors, is incomplete. The group task_overdue is not core,
-// because Kibana sends it from 8.11 only. The counters of a task type are read one
-// by one, and a missing one is zero.
+// a ui process, which runs no tasks, is incomplete. The group task_overdue is not
+// core, because Kibana sends it from 8.11 only. The counters of a task type are
+// read one by one, and a missing one is zero.
 var body = s.Schema{
 	"claimStamp":    c.Str("metrics.task_claim.timestamp", s.Required),
 	"claimSuccess":  c.Float("metrics.task_claim.value.success", s.Required),
@@ -61,13 +60,28 @@ var body = s.Schema{
 	"overdueBounds": c.Ifc("metrics.task_overdue.value.overall.overdue_by.values"),
 }
 
+// bodyBefore815 is body for a Kibana before 8.15, which counts no claim errors:
+// the core key in their place is the total of the claims, and the errors are
+// those that did not succeed. The errors of its runs are derived in the same way
+// and have no error.type, also on 8.13 and 8.14, which count them by type.
+var bodyBefore815 = func() s.Schema {
+	old := maps.Clone(body)
+	delete(old, "claimErrors")
+	old["claimTotal"] = c.Float("metrics.task_claim.value.total", s.Required)
+	return old
+}()
+
 // points returns the points of one poll: the claim and overdue points at the
-// level of the process, and the five points of each task type that ran. A group
+// level of the process, and the points of each task type that ran. A group
 // of the answer that has not changed since the last poll, because no task event
 // has replaced the snapshot Kibana serves, adds no counts: it would count the
 // same ones twice.
-func points(m *metricset.MetricSet, data map[string]any) ([]metricset.Point, metricset.Disposition, metricset.Reason) {
-	v, err := body.Apply(data, s.FailOnRequired)
+func points(m *metricset.MetricSet, data map[string]any, before815 bool) ([]metricset.Point, metricset.Disposition, metricset.Reason) {
+	schema := body
+	if before815 {
+		schema = bodyBefore815
+	}
+	v, err := schema.Apply(data, s.FailOnRequired)
 	if err != nil {
 		return nil, metricset.DispositionIncompletePayload, metricset.ApplyReason(err)
 	}
@@ -83,6 +97,10 @@ func points(m *metricset.MetricSet, data map[string]any) ([]metricset.Point, met
 	if stamp, _ := v["claimStamp"].(string); m.Changed("task_claim", stamp) {
 		claimed, _ = v["claimSuccess"].(float64)
 		claimErrors, _ = v["claimErrors"].(float64)
+		if before815 {
+			total, _ := v["claimTotal"].(float64)
+			claimErrors = total - claimed
+		}
 		bounds, counts = buckets(v["claimCounts"], v["claimBounds"])
 	}
 	overdue, maxDelay := overdue(v["overdueCounts"], v["overdueBounds"])
@@ -96,16 +114,18 @@ func points(m *metricset.MetricSet, data map[string]any) ([]metricset.Point, met
 
 	if stamp, _ := v["runStamp"].(string); m.Changed("task_run", stamp) {
 		for _, key := range slices.Sorted(maps.Keys(byType)) {
-			pts = append(pts, taskPoints(key, byType[key])...)
+			pts = append(pts, taskPoints(key, byType[key], before815)...)
 		}
 	}
 	return pts, "", ""
 }
 
-// taskPoints returns the five points of a task type, or none when it did not run.
+// taskPoints returns the points of a task type, or none when it did not run: the
+// successes, the errors, by error.type from 8.15, the timeouts and the
+// rescheduled failures.
 // Kibana adds the rollups of the alerting and actions types to the types, which
 // the sum of the types makes redundant, and writes a `.` of a task type as `__`.
-func taskPoints(key string, counters any) []metricset.Point {
+func taskPoints(key string, counters any, before815 bool) []metricset.Point {
 	if key == "alerting" || key == "actions" {
 		return nil
 	}
@@ -115,7 +135,11 @@ func taskPoints(key string, counters any) []metricset.Point {
 	}
 	success, user, framework := count("success"), count("user_errors"), count("framework_errors")
 	timedOut, rescheduled := count("total")-count("not_timed_out"), count("rescheduled_failures")
-	if success+user+framework+timedOut+rescheduled == 0 {
+	var untyped float64 // the errors of a Kibana before 8.15
+	if before815 {
+		untyped = count("total") - success
+	}
+	if success+user+framework+untyped+timedOut+rescheduled == 0 {
 		return nil
 	}
 
@@ -124,13 +148,17 @@ func taskPoints(key string, counters any) []metricset.Point {
 	if prefix, _, _ := strings.Cut(taskType, ":"); prefix == "alerting" || prefix == "actions" {
 		group = prefix
 	}
-	return []metricset.Point{
-		{Spec: execution, Attrs: []string{taskType, group, "success", ""}, Value: success},
-		{Spec: execution, Attrs: []string{taskType, group, "error", "user"}, Value: user},
-		{Spec: execution, Attrs: []string{taskType, group, "error", "framework"}, Value: framework},
-		{Spec: executionTimeout, Attrs: []string{taskType, group}, Value: timedOut},
-		{Spec: executionRescheduled, Attrs: []string{taskType, group}, Value: rescheduled},
+	pts := []metricset.Point{{Spec: execution, Attrs: []string{taskType, group, "success", ""}, Value: success}}
+	if before815 {
+		pts = append(pts, metricset.Point{Spec: execution, Attrs: []string{taskType, group, "error", ""}, Value: untyped})
+	} else {
+		pts = append(pts,
+			metricset.Point{Spec: execution, Attrs: []string{taskType, group, "error", "user"}, Value: user},
+			metricset.Point{Spec: execution, Attrs: []string{taskType, group, "error", "framework"}, Value: framework})
 	}
+	return append(pts,
+		metricset.Point{Spec: executionTimeout, Attrs: []string{taskType, group}, Value: timedOut},
+		metricset.Point{Spec: executionRescheduled, Attrs: []string{taskType, group}, Value: rescheduled})
 }
 
 // buckets returns the bounds, in seconds, and the counts of the histogram of the

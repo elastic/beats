@@ -6,3 +6,5 @@ period. A process that the `role` setting or `ece.component` marks as `ui` runs 
 is not asked: it is reported as not applicable. A process whose role is not set is asked like a single
 one. Kibana sends the data of each task type only to a user with the `monitor` cluster privilege or the
 `manage_taskManager` Kibana privilege, from 9.6; for any other user the metricset reports `unauthorized`.
+The failed runs are reported by `error.type`, `user` or `framework`, from 8.15. For 8.10 to 8.14 the
+errors of the claims and of the runs are those that did not succeed, and have no `error.type`.
