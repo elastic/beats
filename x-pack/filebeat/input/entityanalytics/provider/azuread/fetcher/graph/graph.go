@@ -535,12 +535,12 @@ func (f *graph) fetchSignInActivityPage(ctx context.Context, fetchURL string, re
 // doRequest makes a GET request for url to the Graph API, with a token from
 // the authenticator attached to this fetcher, and returns the body of the
 // response. It retries a request that fails with a network error, a server
-// error or a 429 (Too Many Requests) response, waiting for the time a
-// Retry-After header gives, up to maxRetryAfter, or else for longer after
-// each attempt. After a 401 (Unauthorized) response, it gets a new token
-// and tries once more. Retries are limited by budget, if it is not nil. If
-// the API no longer accepts a delta link in url, the error wraps
-// fetcher.ErrDeltaExpired.
+// error other than 501 (Not Implemented) or a 429 (Too Many Requests)
+// response, waiting for the time a Retry-After header gives, up to
+// maxRetryAfter, or else for longer after each attempt. After a 401
+// (Unauthorized) response, it gets a new token and tries once more. Retries
+// are limited by budget, if it is not nil. If the API no longer accepts a
+// delta link in url, the error wraps fetcher.ErrDeltaExpired.
 func (f *graph) doRequest(ctx context.Context, url string, budget *retryBudget) (io.ReadCloser, error) {
 	var (
 		err     error
@@ -625,7 +625,11 @@ func (f *graph) request(ctx context.Context, url string, attempt int) (_ io.Read
 		return nil, true, 0, fmt.Errorf("%w: %w", errUnauthorized, err)
 	case deltaExpired(res.StatusCode, bodyData):
 		return nil, false, 0, fmt.Errorf("%w: %w", fetcher.ErrDeltaExpired, err)
-	case res.StatusCode >= http.StatusInternalServerError:
+	case res.StatusCode >= http.StatusInternalServerError && res.StatusCode != http.StatusNotImplemented:
+		// 501 (Not Implemented) says the server does not support the
+		// request, so trying again would get the same answer. This
+		// matches retryablehttp.DefaultRetryPolicy, which the other
+		// legacy providers use.
 		return nil, true, wait, err
 	default:
 		return nil, false, 0, err
