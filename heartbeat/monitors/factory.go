@@ -359,10 +359,25 @@ func preProcessors(info beat.Info, location *config.LocationWithID, settings pub
 		if err != nil {
 			return nil, err
 		}
+		if stdfields.IsSyntheticsType(monitorType) {
+			proc = syntheticsIndexProcessor{proc}
+		}
 		procs.AddProcessor(proc)
 	}
 
 	return procs, nil
+}
+
+type syntheticsIndexProcessor struct {
+	beat.Processor
+}
+
+func (p syntheticsIndexProcessor) Run(event *beat.Event) (*beat.Event, error) {
+	// Keep the destination that add_data_stream selected for this event.
+	if _, ok := event.Meta[add_data_stream.FieldMetaCustomDataset]; ok {
+		return event, nil
+	}
+	return p.Processor.Run(event)
 }
 
 func indexProcessor(index *fmtstr.EventFormatString, info beat.Info) (beat.Processor, error) {
