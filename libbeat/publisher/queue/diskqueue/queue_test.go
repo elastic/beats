@@ -210,3 +210,7 @@ func makeDiskQueueTestEvent(msg string) publisher.Event {
 		"payload": strings.Repeat("x", 2048),
 	})
 }
+
+func TestACKWaitChanAfterLastACK(t *testing.T) {
+	queuetest.TestACKWaitChanAfterLastACK(t, makeTestQueue())
+}

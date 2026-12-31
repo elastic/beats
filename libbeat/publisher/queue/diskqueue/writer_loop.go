@@ -92,6 +92,13 @@ type writerLoop struct {
 	// changes, this handle is closed and a new one is created.
 	outputFile *segmentWriter
 
+	// currentSegmentFrames counts the frames written to currentSegment's
+	// file, which starts empty. The writer loop keeps its own count instead
+	// of reading currentSegment.frameCount, which the core loop updates: on
+	// shutdown the core loop can update it while the writer loop finalizes
+	// the file.
+	currentSegmentFrames uint32
+
 	currentRetryInterval time.Duration
 
 	// buffer Used to gather write information so there is only one write syscall
@@ -124,7 +131,7 @@ func (wl *writerLoop) run() {
 			// The request channel is closed, we are done. If there is an active
 			// segment file, finalize its frame count and close it.
 			if wl.outputFile != nil {
-				_ = wl.outputFile.UpdateCount(wl.currentSegment.frameCount)
+				_ = wl.outputFile.UpdateCount(wl.currentSegmentFrames)
 				_ = wl.outputFile.Sync()
 				wl.outputFile.Close()
 				wl.outputFile = nil
@@ -168,7 +175,7 @@ outerLoop:
 			if wl.outputFile != nil {
 				// Update the header with the frame count (including the ones we
 				// just wrote), try to sync to disk, then close the file.
-				_ = wl.outputFile.UpdateCount(wl.currentSegment.frameCount + curSegmentResponse.framesWritten)
+				_ = wl.outputFile.UpdateCount(wl.currentSegmentFrames)
 				_ = wl.outputFile.Sync()
 				wl.outputFile.Close()
 				wl.outputFile = nil
@@ -178,6 +185,7 @@ outerLoop:
 				curSegmentResponse = writerLoopSegmentResponse{}
 			}
 			wl.currentSegment = frameRequest.segment
+			wl.currentSegmentFrames = 0
 			file, err := wl.currentSegment.getWriterWithRetry(
 				wl.settings, wl.paths, wl.retryCallback)
 			if err != nil {
@@ -224,6 +232,7 @@ outerLoop:
 		// more controlled recovery after a bad shutdown.)
 		curSegmentResponse.framesWritten++
 		curSegmentResponse.bytesWritten += uint64(frameSize)
+		wl.currentSegmentFrames++
 
 		// Update the ACKs that will be sent at the end of the request.
 		totalACKCount++
@@ -243,7 +252,7 @@ outerLoop:
 
 	// Notify any producers with ACK listeners that their frames were written.
 	for producer, ackCount := range producerACKCounts {
-		producer.config.ACK(ackCount)
+		producer.onWritten(ackCount)
 	}
 
 	// Add the final segment to the response and return it.

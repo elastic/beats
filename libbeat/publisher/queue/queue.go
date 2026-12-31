@@ -52,7 +52,12 @@ type Queue[T any] interface {
 	Close(force bool) error
 
 	// Done returns a channel that unblocks when the queue is closed and all
-	// its events are persisted or acknowledged.
+	// its events are persisted or acknowledged. Once it is closed, no
+	// producer's ACK callback is running, and none will be called again.
+	// This holds after a force-close too, so an ACK callback that never
+	// returns keeps Done open. Callers that must not hang, such as shutdown,
+	// should stop waiting after a time limit. The stuck callback, and any
+	// callbacks queued after it, may then still run after the caller moves on.
 	Done() <-chan struct{}
 
 	QueueType() string
@@ -137,15 +142,16 @@ type Producer[T any] interface {
 	Close()
 
 	// ACKWaitChan returns a channel that is closed once this producer has been
-	// Closed AND every event it published has been acknowledged. Producers that
-	// do not track in-memory acknowledgments (the disk queue, where events are
-	// durably persisted, or producers created without an ACK callback) close it
-	// as soon as Close is called.
+	// Closed AND every event it published has been acknowledged. Producers
+	// created without an ACK callback close it as soon as Close is called.
 	//
 	// The channel is also closed if the underlying queue is force-closed, so a
 	// caller waiting on it can never hang past queue teardown. It is never
 	// closed while the producer is still open, even if every event published so
 	// far has been acknowledged.
+	//
+	// Once the channel is closed, this producer's ACK callback is not running
+	// and will not be called again.
 	//
 	// The same channel instance is returned across calls. ACKWaitChan is safe to
 	// call concurrently with Publish, TryPublish and Close.

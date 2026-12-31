@@ -72,6 +72,12 @@ type diskQueue struct {
 	// The API channel used by diskQueueProducer to write events.
 	producerWriteRequestChan chan producerWriteRequest
 
+	// ackWaitProducers holds the producers with an ACK callback whose ackWait is
+	// still open, so shutdown can close them once the writer loop will run
+	// no more ACK callbacks. Guarded by ackWaitMu.
+	ackWaitMu        sync.Mutex
+	ackWaitProducers map[*diskQueueProducer]struct{}
+
 	// producerCancelChan receives the response channel of a request that a
 	// producer gave up waiting on. The core loop removes the request from
 	// blockedProducers, if it is still there, and answers it with errCancelled.
@@ -249,6 +255,7 @@ func NewQueue(
 
 		producerWriteRequestChan: make(chan producerWriteRequest),
 		producerCancelChan:       make(chan chan error),
+		ackWaitProducers:         make(map[*diskQueueProducer]struct{}),
 
 		close: make(chan struct{}),
 		done:  make(chan struct{}),
@@ -292,11 +299,40 @@ func (dq *diskQueue) BufferConfig() queue.BufferConfig {
 }
 
 func (dq *diskQueue) Producer(cfg queue.ProducerConfig) queue.Producer[publisher.Event] {
-	return &diskQueueProducer{
+	producer := &diskQueueProducer{
 		queue:   dq,
 		config:  cfg,
 		encoder: newEventEncoder(SerializationCBOR),
 		done:    make(chan struct{}),
 		ackWait: make(chan struct{}),
+	}
+	if cfg.ACK != nil {
+		dq.ackWaitMu.Lock()
+		dq.ackWaitProducers[producer] = struct{}{}
+		dq.ackWaitMu.Unlock()
+	}
+	return producer
+}
+
+// unregisterAckWaitProducer stops tracking a producer whose ackWait has closed.
+func (dq *diskQueue) unregisterAckWaitProducer(producer *diskQueueProducer) {
+	dq.ackWaitMu.Lock()
+	delete(dq.ackWaitProducers, producer)
+	dq.ackWaitMu.Unlock()
+}
+
+// closeProducerAckWaits closes the ackWait of every producer still tracked.
+// It is called on shutdown once the writer loop has stopped, so no more ACK
+// callbacks will run, for example for events accepted but never written.
+func (dq *diskQueue) closeProducerAckWaits() {
+	dq.ackWaitMu.Lock()
+	producers := make([]*diskQueueProducer, 0, len(dq.ackWaitProducers))
+	for producer := range dq.ackWaitProducers {
+		producers = append(producers, producer)
+	}
+	dq.ackWaitMu.Unlock()
+	// Outside the lock: forceCloseAckWait takes it to remove each producer.
+	for _, producer := range producers {
+		producer.forceCloseAckWait()
 	}
 }

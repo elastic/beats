@@ -445,3 +445,7 @@ func BenchmarkProducerThroughput(b *testing.B) {
 	cancel()
 	testQueue.Close(true)
 }
+
+func TestACKWaitChanAfterLastACK(t *testing.T) {
+	queuetest.TestACKWaitChanAfterLastACK(t, makeTestQueue(64, 1, 0))
+}

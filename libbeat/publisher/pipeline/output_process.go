@@ -20,6 +20,7 @@ package pipeline
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common/reload"
@@ -87,6 +88,10 @@ type processOutputController struct {
 	// configuration reloading which doesn't have access to this
 	// setting.
 	inputQueueSize int
+
+	// forceCloseGracePeriod is how long closeQueue waits for the queue to
+	// finish after force-closing it. Tests set it lower so they run faster.
+	forceCloseGracePeriod time.Duration
 }
 
 type producerRequest struct {
@@ -115,6 +120,8 @@ func newProcessOutputController(
 		workerChan:     make(chan publisher.Batch),
 		consumer:       newEventConsumer(monitors.Logger, retryObserver),
 		inputQueueSize: inputQueueSize,
+
+		forceCloseGracePeriod: defaultForceCloseGracePeriod,
 	}
 
 	return controller, nil
@@ -222,7 +229,7 @@ func (c *processOutputController) closeQueue(ctx context.Context, force bool) {
 			c.logger.Infof("Continue shutdown: Time out waiting for events to be published.")
 			if force {
 				c.queue.Close(force)
-				<-c.queue.Done()
+				waitForForceClosedQueue(c.logger, c.queue.Done(), c.forceCloseGracePeriod)
 			}
 		}
 	}

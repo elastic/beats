@@ -112,10 +112,12 @@ func newProducer[T any](b *broker[T], cb ackHandler, encoder queue.Encoder[T]) q
 		}
 		// Wrap the user callback so the producer's ack accounting advances on
 		// the ackLoop goroutine alongside delivery, without changing the
-		// callback the caller sees.
+		// callback the caller sees. Count the ACKs only once the callback has
+		// returned, so a Close during the callback can't close ackWait while
+		// it is still running.
 		p.state.cb = func(n int) {
-			p.ackedCount.Add(uint64(n)) //nolint:gosec // G115: n is an ack count, always a small positive value
 			cb(n)
+			p.ackedCount.Add(uint64(n)) //nolint:gosec // G115: n is an ack count, always a small positive value
 			p.maybeCloseAckWait()
 		}
 		// Register so the broker can close ackWait on shutdown if the producer

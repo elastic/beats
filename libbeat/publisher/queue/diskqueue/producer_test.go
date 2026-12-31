@@ -36,10 +36,9 @@ import (
 	"github.com/elastic/beats/v7/pkg/paths"
 )
 
-// TestACKWaitClosesOnClose verifies the disk queue producer's ack-wait channel
-// is open until Close and closed afterward. The disk queue persists events
-// durably and does not track in-memory acknowledgments, so Close is the only
-// signal to wait for, and repeated Close calls must remain safe.
+// TestACKWaitClosesOnClose verifies the ack-wait channel of a disk queue
+// producer without an ACK callback is open until Close and closed afterward,
+// and repeated Close calls must remain safe.
 func TestACKWaitClosesOnClose(t *testing.T) {
 	p := &diskQueueProducer{
 		done:    make(chan struct{}),

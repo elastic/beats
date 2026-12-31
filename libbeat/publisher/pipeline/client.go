@@ -50,11 +50,8 @@ type client struct {
 	logger     *logp.Logger
 	processors beat.Processor
 	producer   queue.Producer[publisher.Event]
-	// ctxProducer is producer when PublishContext may cancel a publish to it,
-	// else nil (see cancellableProducer).
-	ctxProducer queue.Producer[publisher.Event]
 	// closeCtx is cancelled by Close to release a PublishContext waiting for
-	// room in the queue. Set only when ctxProducer is non-nil.
+	// room in the queue.
 	closeCtx    context.Context
 	closeCancel context.CancelFunc
 	mutex       sync.Mutex
@@ -84,6 +81,10 @@ type client struct {
 	observer       observer
 	eventListener  beat.EventListener
 	clientListener beat.ClientListener
+
+	// listenerACKs forwards the queue's ACKs to eventListener (see
+	// listenerACKForwarder).
+	listenerACKs listenerACKForwarder
 }
 
 func (c *client) PublishAll(events []beat.Event) {
@@ -105,7 +106,7 @@ func (c *client) Publish(e beat.Event) {
 // publish publishes e and reports whether it was queued or filtered out; false
 // means the event was dropped.
 func (c *client) publish(e beat.Event) bool {
-	if !c.prepare(&e) {
+	if !c.prepare(&e, addEventNow) {
 		return c.isOpen.Load()
 	}
 
@@ -122,6 +123,7 @@ func (c *client) publish(e beat.Event) bool {
 	}
 
 	if published {
+		c.listenerACKs.eventQueued()
 		c.onPublished()
 	} else {
 		c.onDroppedOnPublish(e)
@@ -129,14 +131,13 @@ func (c *client) publish(e beat.Event) bool {
 	return published
 }
 
-// PublishContext implements beat.ContextPublisher. When the publish cannot be
-// cancelled (see cancellableProducer), or the client drops events on a full
-// queue, it publishes like Publish.
+// PublishContext implements beat.ContextPublisher. When the client drops events
+// on a full queue, it publishes like Publish.
 func (c *client) PublishContext(ctx context.Context, e beat.Event) error {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 
-	if c.canDrop || c.ctxProducer == nil {
+	if c.canDrop {
 		switch {
 		case c.publish(e):
 			return nil
@@ -151,7 +152,7 @@ func (c *client) PublishContext(ctx context.Context, e beat.Event) error {
 		}
 	}
 
-	if !c.prepare(&e) {
+	if !c.prepare(&e, addEventDeferred) {
 		if !c.isOpen.Load() {
 			return beat.ErrClientClosed
 		}
@@ -165,10 +166,16 @@ func (c *client) PublishContext(ctx context.Context, e beat.Event) error {
 	// producer then reports the client closed.
 	err := pctx.Err()
 	if err == nil {
-		_, err = c.ctxProducer.PublishContext(pctx, publisher.Event{
+		c.listenerACKs.startPublish(e)
+		_, err = c.producer.PublishContext(pctx, publisher.Event{
 			Content: e,
 			Flags:   c.eventFlags,
 		})
+		if err == nil {
+			c.listenerACKs.publishAccepted()
+		} else {
+			c.listenerACKs.publishFailed()
+		}
 	}
 	if err != nil {
 		c.onDroppedOnPublish(e)
@@ -211,22 +218,34 @@ func (c *client) publishCtx(ctx context.Context) context.Context {
 	return c.merged
 }
 
-// cancellableProducer returns p if a publish to it may be cancelled, else nil.
-// A client with an event listener cannot cancel: the listener has already seen
-// the event in AddEvent, and listeners that count events in order
-// (acker.TrackingCounter, EventPrivateReporter) would then wait for an ACK
-// that never comes.
-func cancellableProducer(p queue.Producer[publisher.Event], l beat.EventListener) queue.Producer[publisher.Event] {
-	if l != nil {
-		return nil
-	}
-	return p
+// addEventTiming says when a publish path calls the event listener's
+// AddEvent for an event that will be published.
+type addEventTiming int
+
+const (
+	// addEventNow: prepare calls AddEvent before the event is queued. Used by
+	// Publish.
+	addEventNow addEventTiming = iota
+	// addEventDeferred: prepare leaves AddEvent to listenerACKForwarder, which
+	// calls it once the queue accepts the event, or when the event's ACK
+	// arrives, whichever is first. Used by PublishContext, so a cancelled
+	// publish never reaches the listener.
+	addEventDeferred
+)
+
+// onQueueACK is the producer's ACK callback. The queue calls it on its ACK
+// goroutine when it has ACKed n of the client's events.
+func (c *client) onQueueACK(n int) {
+	c.observer.eventsACKed(n)
+	c.listenerACKs.ack(n)
 }
 
 // prepare does the bookkeeping and processing shared by every publish path,
 // leaving the processed event in e. It returns false, having reported the
 // event, if the client is closed or the processors filtered the event out.
-func (c *client) prepare(e *beat.Event) bool {
+// timing says whether prepare calls AddEvent for an event that will be
+// published, or leaves it to the caller (see addEventTiming).
+func (c *client) prepare(e *beat.Event, timing addEventTiming) bool {
 	var (
 		event   = e
 		publish = true
@@ -256,10 +275,13 @@ func (c *client) prepare(e *beat.Event) bool {
 		*e = *event
 	}
 
-	c.eventListener.AddEvent(*e, publish)
 	if !publish {
+		c.eventListener.AddEvent(*e, false)
 		c.onFilteredOut()
 		return false
+	}
+	if timing == addEventNow {
+		c.eventListener.AddEvent(*e, true)
 	}
 	return true
 }

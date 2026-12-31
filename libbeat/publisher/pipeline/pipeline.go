@@ -384,31 +384,20 @@ func (p *Pipeline) ConnectWith(cfg beat.ClientConfig) (beat.Client, error) {
 	client.isOpen.Store(true)
 
 	ackHandler := cfg.EventListener
-
-	producerCfg := queue.ProducerConfig{
-		ACK: func(count int) {
-			client.observer.eventsACKed(count)
-			if ackHandler != nil {
-				ackHandler.ACKEvents(count)
-			}
-		},
-	}
-
 	if ackHandler == nil {
 		ackHandler = acker.Nil()
 	}
-
 	client.eventListener = ackHandler
+	client.listenerACKs.listener = ackHandler
+
+	producerCfg := queue.ProducerConfig{ACK: client.onQueueACK}
 	client.producer = p.outputController.queueProducer(producerCfg)
 	if client.producer == nil {
 		// This can only happen if the pipeline was shut down while clients
 		// were still waiting to connect.
 		return nil, fmt.Errorf("client failed to connect because the pipeline is shutting down")
 	}
-	client.ctxProducer = cancellableProducer(client.producer, cfg.EventListener)
-	if client.ctxProducer != nil {
-		client.closeCtx, client.closeCancel = context.WithCancel(context.Background())
-	}
+	client.closeCtx, client.closeCancel = context.WithCancel(context.Background())
 
 	// Register the client so the Pipeline can finalize it (stage two of
 	// shutdown) when the pipeline disconnects. The client removes itself from

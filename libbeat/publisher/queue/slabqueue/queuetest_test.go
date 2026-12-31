@@ -50,3 +50,7 @@ func TestSlabQueueConformance(t *testing.T) {
 		queuetest.TestSingleProducerConsumer(t, events, batchSize, makeTestQueue(bufferSize))
 	})
 }
+
+func TestACKWaitChanAfterLastACK(t *testing.T) {
+	queuetest.TestACKWaitChanAfterLastACK(t, makeTestQueue(64))
+}

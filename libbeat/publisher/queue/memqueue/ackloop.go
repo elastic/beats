@@ -148,8 +148,12 @@ func (l *ackLoop[T]) processACK(lst batchList[T], N int) {
 			entry.producer = nil
 		}
 	}
-	// Signal runLoop to delete the events
-	l.broker.deleteChan <- N
+	// Signal runLoop to delete the events. After a force-close runLoop may
+	// already have returned, so don't wait for it then.
+	select {
+	case l.broker.deleteChan <- N:
+	case <-l.broker.ctx.Done():
+	}
 
 	// The events have been removed; notify their listeners.
 	for _, f := range ackCallbacks {

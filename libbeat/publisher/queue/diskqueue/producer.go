@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"github.com/elastic/beats/v7/libbeat/publisher"
 	"github.com/elastic/beats/v7/libbeat/publisher/queue"
@@ -43,11 +44,21 @@ type diskQueueProducer struct {
 	cancelled bool
 	done      chan struct{}
 
-	// ackWait is closed when Close is called. The disk queue persists events
-	// durably and does not track per-producer in-memory acknowledgments, so
-	// there is nothing to wait for beyond Close itself.
-	ackWait chan struct{}
-	ackOnce sync.Once
+	// ackWait is closed once the producer is closed and the writer loop has
+	// run its ACK callback for every event it published, or when the queue
+	// shuts down. A producer's events are ACKed once they are written to
+	// disk, not once they are read, so this waits for pending writes only.
+	// A producer without an ACK callback closes it on Close.
+	//
+	// published counts events the queue accepted (counted before the
+	// request is sent, and taken back if it is refused), acked counts events
+	// whose ACK callback has returned, and closed is set by Close. The writer
+	// loop reads them, so they are atomic.
+	ackWait   chan struct{}
+	ackOnce   sync.Once
+	published atomic.Uint64
+	acked     atomic.Uint64
+	closed    atomic.Bool
 }
 
 var _ queue.Producer[publisher.Event] = (*diskQueueProducer)(nil)
@@ -95,6 +106,24 @@ func (producer *diskQueueProducer) publish(
 	if producer.cancelled {
 		return queue.ErrClosed
 	}
+	// Count the event before sending it, so a concurrent ACK can't make the
+	// producer look fully ACKed while the event is still being written.
+	producer.published.Add(1)
+	err := producer.send(ctx, event, shouldBlock)
+	if err != nil {
+		// The queue didn't accept the event, so subtract the 1 added above.
+		// atomic.Uint64 has no Sub: adding ^uint64(0) (all bits set) is -1.
+		producer.published.Add(^uint64(0))
+		producer.maybeCloseAckWait()
+	}
+	return err
+}
+
+// send encodes event and hands it to the core loop. It returns nil once the
+// queue has accepted the event.
+func (producer *diskQueueProducer) send(
+	ctx context.Context, event publisher.Event, shouldBlock bool,
+) error {
 	serialized, err := producer.encoder.encode(event)
 	if err != nil {
 		producer.queue.logger.Errorf(
@@ -147,9 +176,13 @@ func (producer *diskQueueProducer) publish(
 }
 
 func (producer *diskQueueProducer) Close() {
-	// Resolve ackWait immediately rather than waiting for the queue to drain.
-	// The disk queue is durable and can hold a very large (multi-GB) backlog.
-	producer.ackOnce.Do(func() { close(producer.ackWait) })
+	producer.closed.Store(true)
+	if producer.config.ACK == nil {
+		// No ACK callback to wait for.
+		producer.ackOnce.Do(func() { close(producer.ackWait) })
+	} else {
+		producer.maybeCloseAckWait()
+	}
 	if producer.cancelled {
 		return
 	}
@@ -159,4 +192,31 @@ func (producer *diskQueueProducer) Close() {
 
 func (producer *diskQueueProducer) ACKWaitChan() <-chan struct{} {
 	return producer.ackWait
+}
+
+// onWritten runs the producer's ACK callback for n events the writer loop
+// has written, then closes ackWait if those were the last ones. Only the
+// writer loop calls it.
+func (producer *diskQueueProducer) onWritten(n int) {
+	producer.config.ACK(n)
+	producer.acked.Add(uint64(n)) //nolint:gosec // G115: n is a frame count, never negative
+	producer.maybeCloseAckWait()
+}
+
+// maybeCloseAckWait closes ackWait once the producer is closed and every
+// event it published has been ACKed.
+func (producer *diskQueueProducer) maybeCloseAckWait() {
+	if producer.closed.Load() && producer.acked.Load() >= producer.published.Load() {
+		producer.forceCloseAckWait()
+	}
+}
+
+// forceCloseAckWait closes ackWait and stops tracking the producer. The
+// queue calls it on shutdown, once the writer loop will run no more ACK
+// callbacks.
+func (producer *diskQueueProducer) forceCloseAckWait() {
+	producer.ackOnce.Do(func() {
+		close(producer.ackWait)
+		producer.queue.unregisterAckWaitProducer(producer)
+	})
 }

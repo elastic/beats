@@ -92,12 +92,12 @@ type ContextPublisher interface {
 	// If ctx is already done, an event that fits without waiting may still be
 	// queued, and PublishContext returns nil.
 	//
-	// Cancellation applies only to clients connected with no EventListener
-	// (ACK handling); setting one, even acker.Nil(), turns it off, and
-	// PublishContext then ignores ctx and Close, and blocks like Publish. With
-	// DropIfFull it never blocks and returns nil for any event the queue
+	// With DropIfFull it never blocks and returns nil for any event the queue
 	// refuses while the client is open, including one dropped because the
 	// queue is full.
+	//
+	// With an EventListener, AddEvent is called only once the queue accepts
+	// the event, so the listener never sees a cancelled publish.
 	PublishContext(ctx context.Context, e Event) error
 }
 
@@ -132,6 +132,11 @@ type ClientConfig struct {
 // Due to event publishing and ACKing are asynchronous operations, the
 // operations on EventListener are normally executed in different go routines. ACKers
 // are required to be multi-threading safe.
+//
+// If the queue ACKs an event published with PublishContext before
+// PublishContext returns, AddEvent for it runs on the goroutine that calls
+// ACKEvents, just before that call. AddEvent must then not wait for the
+// publishing goroutine.
 type EventListener interface {
 	// AddEvent informs the listener that a new event has been sent to the client.
 	// AddEvent is called after the processors have handled the event. If the
