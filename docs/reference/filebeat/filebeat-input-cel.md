@@ -1452,7 +1452,7 @@ The API endpoint may be accessed via unix socket and Windows named pipes by addi
 ### `resource.headers` [_resource_headers]
 
 ```{applies_to}
-stack: ga 8.18.1
+stack: ga 8.19.0
 ```
 
 Headers to be added to all requests. Headers are added before authentication headers, so any collision between headers in this configuration and authentication headers will result in the colliding headers here not being included in requests. Header values must be provided as an array.
@@ -1576,7 +1576,7 @@ The maximum number of redirects to follow for a request. Default: `10`.
 ### `resource.max_body_size` [_resource_max_body_size]
 
 ```{applies_to}
-stack: ga 8.18.1
+stack: ga 8.19.0
 ```
 
 The maximum size of a response body that will be accepted by the client if non-zero. Bodies that are too large will result in an error, "response body too big". Default: `0`.
@@ -1592,7 +1592,7 @@ The value of the response that specifies the maximum overall resource request ra
 The maximum burst size. Burst is the maximum number of resource requests that can be made above the overall rate limit.
 
 
-### `resource.tracer.enable` [_resource_tracer_enable]
+### `resource.tracer.enabled` [_resource_tracer_enable]
 
 It is possible to log HTTP requests and responses in a CEL program to a local file-system for debugging configurations. This option is enabled by setting `resource.tracer.enabled` to true and setting the `resource.tracer.filename` value. Additional options are available to tune log rotation behavior. To delete existing logs, set `resource.tracer.enabled` to false without unsetting the filename option.
 
@@ -1625,7 +1625,7 @@ The tracer does not know values that the program fetches while it runs.
 
 To differentiate the trace files generated from different input instances, a placeholder `*` can be added to the filename and will be replaced with the input instance id. For Example, `http-request-trace-*.ndjson`. The path must point to a target in the cel directory in the [Filebeat logs directory](https://www.elastic.co/docs/reference/beats/filebeat/directory-layout).
 
-Setting `resource.tracer.filename` with `resource.tracer.enable` set to false will cause any existing trace logs matching the filename option to be deleted.
+Setting `resource.tracer.filename` with `resource.tracer.enabled` set to false will cause any existing trace logs matching the filename option to be deleted.
 
 
 ### `resource.tracer.maxsize` [_resource_tracer_maxsize]
