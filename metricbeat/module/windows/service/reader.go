@@ -43,7 +43,7 @@ var (
 
 type Reader struct {
 	handle            windows.Handle
-	state             svc.State
+	state             svc.ActivityStatus
 	guid              string            // Host's MachineGuid value (a unique ID for the host).
 	ids               map[string]string // Cache of service IDs.
 	protectedServices map[string]struct{}

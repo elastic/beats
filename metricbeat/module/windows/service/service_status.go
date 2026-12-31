@@ -93,7 +93,7 @@ func (startType ServiceStartType) String() string {
 	return serviceStartTypes[startType]
 }
 
-func GetServiceStates(log *logp.Logger, handle windows.Handle, state svc.State, protectedServices map[string]struct{}) ([]Status, error) {
+func GetServiceStates(log *logp.Logger, handle windows.Handle, state svc.ActivityStatus, protectedServices map[string]struct{}) ([]Status, error) {
 	var servicesReturned uint32
 	var bytesNeeded uint32
 
@@ -127,13 +127,9 @@ func GetServiceStates(log *logp.Logger, handle windows.Handle, state svc.State, 
 	for i := range processes {
 		rawService := &processes[i]
 
-		service, err := getRawServiceStatus(rawService)
-		if err != nil {
-			log.Errorf("could not parse raw service information for PID %d: %v", rawService.ServiceStatusProcess.ProcessId, err)
-			continue
-		}
+		service := getRawServiceStatus(rawService)
 
-		err = getServiceHandleInformation(log, &service, rawService, handle, protectedServices)
+		err := getServiceHandleInformation(log, &service, rawService, handle, protectedServices)
 		if err != nil {
 			log.Errorf("could not get information for the service (name: %s, pid: %d): %v", service.DisplayName, service.PID, err)
 			continue
@@ -145,7 +141,7 @@ func GetServiceStates(log *logp.Logger, handle windows.Handle, state svc.State, 
 	return services, nil
 }
 
-func getRawServiceStatus(rawService *windows.ENUM_SERVICE_STATUS_PROCESS) (Status, error) {
+func getRawServiceStatus(rawService *windows.ENUM_SERVICE_STATUS_PROCESS) (Status) {
 	service := Status{
 		PID: rawService.ServiceStatusProcess.ProcessId,
 	}
@@ -153,7 +149,7 @@ func getRawServiceStatus(rawService *windows.ENUM_SERVICE_STATUS_PROCESS) (Statu
 	service.DisplayName = windows.UTF16PtrToString(rawService.DisplayName)
 	service.ServiceName = windows.UTF16PtrToString(rawService.ServiceName)
 
-	return service, nil
+	return service
 }
 
 func getServiceHandleInformation(log *logp.Logger, service *Status, rawService *windows.ENUM_SERVICE_STATUS_PROCESS, handle windows.Handle, protectedServices map[string]struct{}) error {
@@ -298,7 +294,7 @@ func queryServiceConfig2(serviceHandle windows.Handle, infoLevel uint32) ([]byte
 		if len(buffer) > 0 {
 			bufPtr = &buffer[0]
 		}
-		if err := windows.QueryServiceConfig2(serviceHandle, uint32(infoLevel), bufPtr, uint32(len(buffer)), &bytesNeeded); err != nil {
+		if err := windows.QueryServiceConfig2(serviceHandle, infoLevel, bufPtr, uint32(len(buffer)), &bytesNeeded); err != nil {
 			if err == windows.ERROR_INSUFFICIENT_BUFFER {
 				// Increase buffer size and retry.
 				buffer = make([]byte, len(buffer)+int(bytesNeeded))

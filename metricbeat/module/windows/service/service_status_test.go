@@ -31,9 +31,8 @@ import (
 func TestGetServiceStates(t *testing.T) {
 	handle, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_ENUMERATE_SERVICE|windows.SC_MANAGER_CONNECT)
 	assert.NoError(t, err)
-	assert.NotEqual(t, handle, windows.InvalidHandle)
 	services, err := GetServiceStates(logptest.NewTestingLogger(t, ""), handle, windows.SERVICE_STATE_ALL, map[string]struct{}{})
 	assert.NoError(t, err)
 	assert.True(t, len(services) > 0)
-	windows.CloseServiceHandle(handle)
+	assert.NoError(t, windows.CloseServiceHandle(handle))
 }
