@@ -202,7 +202,11 @@ func runCmd(
 	}()
 	cmd.Args = append(cmd.Args, "--workdir", workdir)
 
-	mpx := NewExecMultiplexer()
+	// ctx is cancelled when the monitor stops. Its job then stops reading
+	// events, so writing them must stop too. The timeout context made below
+	// is not used for this: after a timeout the job still reads the event
+	// that reports it.
+	mpx := NewExecMultiplexer(ctx.Done())
 	// Setup a pipe for JSON structured output
 	jsonReader, jsonWriter, err := os.Pipe()
 	if err != nil {

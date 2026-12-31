@@ -13,7 +13,7 @@ import (
 )
 
 func TestExecMultiplexer(t *testing.T) {
-	em := NewExecMultiplexer()
+	em := NewExecMultiplexer(nil)
 
 	// Generate three fake journeys with three fake steps
 	testEvents := make([]*SynthEvent, 0, 3)

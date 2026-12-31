@@ -288,6 +288,26 @@ func TestRunCmdStartFailure(t *testing.T) {
 	}
 }
 
+// TestRunCmdStopsWhenNothingReads checks that runCmd's goroutines exit when
+// its context is cancelled while nothing reads its events. This is what
+// happens when a monitor stops: the scheduler stops running the job that
+// reads the events.
+func TestRunCmdStopsWhenNothingReads(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+
+	// Start a command that prints a line and exits, like the runner finishing
+	// a journey. Its output and the command status are left unread.
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", "echo started")
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), SynthexecTimeoutKey, time.Minute))
+	_, err := runCmd(ctx, logptest.NewTestingLogger(t, ""), &SynthCmd{cmd}, nil, nil, FilterJourneyConfig{}, stdfields.StdMonitorFields{}, "")
+	require.NoError(t, err, "the command must start")
+
+	// Stop without reading any events, as a stopped monitor does.
+	cancel()
+
+	// goleak, deferred above, expects every goroutine runCmd started to exit.
+}
+
 // TestRunCmdLogsWithGivenLogger checks that runCmd logs the command and what
 // the runner prints with the logger it's given, which the monitor sets up to
 // remove the values of secret references.
