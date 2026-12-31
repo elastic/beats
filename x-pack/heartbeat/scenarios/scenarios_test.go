@@ -101,6 +101,8 @@ func init() {
 					"type":     "tcp",
 					"schedule": "@every 1m",
 					"hosts":    []string{parsedUrl.Host}, // Host includes host:port
+					// Nothing answers at this address, so don't wait out the 16s default timeout.
+					"timeout": "100ms",
 				}
 				return config, meta, nil, nil
 			},
