@@ -1,0 +1,11 @@
+kind: bug-fix
+summary: Fix loss of unread events when Windows archives a full event log, by reading the archive file. Add the read_archives option to turn this off.
+description: |
+  When an event log has the retention setting "Archive the log when full, do
+  not overwrite events", Windows renames the full log file to an archive file
+  and starts a new log. Events that were not read yet were only in the archive
+  file and were lost. The reader now reads them from the archive files when its
+  saved position is no longer in the channel. Set read_archives to false to
+  continue at the oldest event in the channel instead.
+component: winlogbeat, filebeat
+issue: https://github.com/elastic/beats/issues/53655

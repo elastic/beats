@@ -65,6 +65,7 @@ type config struct {
 	EventLanguage        uint32             `config:"language"`
 	IgnoreMissingChannel *bool              `config:"ignore_missing_channel"` // Ignore missing channels and continue reading.
 	StartPosition        StartPosition      `config:"start_position"`         // Where to start reading when no bookmark exists - beginning or end.
+	ReadArchives         *bool              `config:"read_archives"`          // Read archive files when the bookmark is gone from the channel. Not set means true.
 }
 
 // query contains parameters used to customize the event log data that is

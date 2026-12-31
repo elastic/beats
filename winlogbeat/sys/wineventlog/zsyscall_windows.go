@@ -74,6 +74,7 @@ var (
 	procEvtCreateBookmark               = modwevtapi.NewProc("EvtCreateBookmark")
 	procEvtCreateRenderContext          = modwevtapi.NewProc("EvtCreateRenderContext")
 	procEvtFormatMessage                = modwevtapi.NewProc("EvtFormatMessage")
+	procEvtGetChannelConfigProperty     = modwevtapi.NewProc("EvtGetChannelConfigProperty")
 	procEvtGetEventMetadataProperty     = modwevtapi.NewProc("EvtGetEventMetadataProperty")
 	procEvtGetObjectArrayProperty       = modwevtapi.NewProc("EvtGetObjectArrayProperty")
 	procEvtGetObjectArraySize           = modwevtapi.NewProc("EvtGetObjectArraySize")
@@ -82,6 +83,7 @@ var (
 	procEvtNextChannelPath              = modwevtapi.NewProc("EvtNextChannelPath")
 	procEvtNextEventMetadata            = modwevtapi.NewProc("EvtNextEventMetadata")
 	procEvtNextPublisherId              = modwevtapi.NewProc("EvtNextPublisherId")
+	procEvtOpenChannelConfig            = modwevtapi.NewProc("EvtOpenChannelConfig")
 	procEvtOpenChannelEnum              = modwevtapi.NewProc("EvtOpenChannelEnum")
 	procEvtOpenEventMetadataEnum        = modwevtapi.NewProc("EvtOpenEventMetadataEnum")
 	procEvtOpenLog                      = modwevtapi.NewProc("EvtOpenLog")
@@ -130,6 +132,14 @@ func _EvtCreateRenderContext(ValuePathsCount uint32, valuePaths **uint16, flags 
 
 func _EvtFormatMessage(publisherMetadata EvtHandle, event EvtHandle, messageID uint32, valueCount uint32, values *EvtVariant, flags EvtFormatMessageFlag, bufferSize uint32, buffer *byte, bufferUsed *uint32) (err error) {
 	r1, _, e1 := syscall.Syscall9(procEvtFormatMessage.Addr(), 9, uintptr(publisherMetadata), uintptr(event), uintptr(messageID), uintptr(valueCount), uintptr(unsafe.Pointer(values)), uintptr(flags), uintptr(bufferSize), uintptr(unsafe.Pointer(buffer)), uintptr(unsafe.Pointer(bufferUsed)))
+	if r1 == 0 {
+		err = errnoErr(e1)
+	}
+	return
+}
+
+func _EvtGetChannelConfigProperty(channelConfig EvtHandle, propertyID EvtChannelConfigPropertyID, flags uint32, bufferSize uint32, variant *EvtVariant, bufferUsed *uint32) (err error) {
+	r1, _, e1 := syscall.Syscall6(procEvtGetChannelConfigProperty.Addr(), 6, uintptr(channelConfig), uintptr(propertyID), uintptr(flags), uintptr(bufferSize), uintptr(unsafe.Pointer(variant)), uintptr(unsafe.Pointer(bufferUsed)))
 	if r1 == 0 {
 		err = errnoErr(e1)
 	}
@@ -196,6 +206,15 @@ func _EvtNextEventMetadata(enumerator EvtHandle, flags uint32) (handle EvtHandle
 func _EvtNextPublisherId(enumerator EvtHandle, bufferSize uint32, buffer *uint16, bufferUsed *uint32) (err error) {
 	r1, _, e1 := syscall.Syscall6(procEvtNextPublisherId.Addr(), 4, uintptr(enumerator), uintptr(bufferSize), uintptr(unsafe.Pointer(buffer)), uintptr(unsafe.Pointer(bufferUsed)), 0, 0)
 	if r1 == 0 {
+		err = errnoErr(e1)
+	}
+	return
+}
+
+func _EvtOpenChannelConfig(session EvtHandle, channelPath *uint16, flags uint32) (handle EvtHandle, err error) {
+	r0, _, e1 := syscall.Syscall(procEvtOpenChannelConfig.Addr(), 3, uintptr(session), uintptr(unsafe.Pointer(channelPath)), uintptr(flags))
+	handle = EvtHandle(r0)
+	if handle == 0 {
 		err = errnoErr(e1)
 	}
 	return

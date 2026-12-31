@@ -29,6 +29,7 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 
 	"github.com/elastic/beats/v7/libbeat/common"
 	"github.com/elastic/beats/v7/winlogbeat/sys"
@@ -100,6 +101,20 @@ loop:
 	}
 
 	return channels, nil
+}
+
+// ChannelLogFilePath returns the path of the file that backs the channel, as
+// the channel configuration gives it and with environment variables expanded.
+func ChannelLogFilePath(channel string) (string, error) {
+	v, err := EvtGetChannelConfigProperty(channel, EvtChannelLoggingConfigLogFilePath)
+	if err != nil {
+		return "", err
+	}
+	path, ok := v.(string)
+	if !ok || path == "" {
+		return "", fmt.Errorf("channel %q has no log file path (got %T)", channel, v)
+	}
+	return registry.ExpandString(path)
 }
 
 // EvtOpenLog gets a handle to a channel or log file that you can then use to

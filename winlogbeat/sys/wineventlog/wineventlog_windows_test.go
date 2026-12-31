@@ -215,6 +215,18 @@ func TestChannels(t *testing.T) {
 	}
 }
 
+func TestChannelLogFilePath(t *testing.T) {
+	path, err := ChannelLogFilePath("Application")
+	require.NoError(t, err, "the Application channel must have a log file path")
+	assert.True(t, strings.EqualFold("Application.evtx", filepath.Base(path)), "unexpected log file name in %q", path)
+	assert.NotContains(t, path, "%", "environment variables must be expanded")
+	_, err = os.Stat(path)
+	assert.NoError(t, err, "the log file of the Application channel must exist")
+
+	_, err = ChannelLogFilePath("WinlogbeatNoSuchChannel")
+	assert.ErrorIs(t, err, ERROR_EVT_CHANNEL_NOT_FOUND, "a channel that does not exist must give the channel-not-found error")
+}
+
 func TestPublishers(t *testing.T) {
 	publishers, err := Publishers()
 	if err != nil {

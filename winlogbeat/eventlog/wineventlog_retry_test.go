@@ -23,6 +23,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
 
 func TestRenderNoEventRetryCounter(t *testing.T) {
@@ -92,6 +95,11 @@ func TestShouldDetectGap(t *testing.T) {
 		assert.False(t, l.shouldDetectGap(prevRecordID, currentRecordID))
 	})
 
+	t.Run("archive file skips gap detection", func(t *testing.T) {
+		l := &winEventLog{config: config{Name: "Security"}, archive: &archiveRead{path: `C:\Archive-Security.evtx`}}
+		assert.False(t, l.shouldDetectGap(prevRecordID, currentRecordID), "a retry cannot fill a gap in an archive file")
+	})
+
 	t.Run("forwarded channel skips gap detection", func(t *testing.T) {
 		l := &winEventLog{config: config{Name: "ForwardedEvents"}}
 		assert.False(t, l.shouldDetectGap(prevRecordID, currentRecordID))
@@ -107,4 +115,24 @@ func TestShouldDetectGap(t *testing.T) {
 		l := &winEventLog{config: config{Name: "Application", XMLQuery: "<QueryList></QueryList>"}}
 		assert.False(t, l.shouldDetectGap(prevRecordID, currentRecordID), "filtered XML queries may omit record IDs; gaps are expected")
 	})
+}
+
+// TestDropPoisonEventWithoutBookmark checks that the record number is cleared
+// when an event is dropped and its bookmark is not known. With the old
+// number, the next record is reported as a gap and the reader is opened again
+// before the dropped event, without end.
+func TestDropPoisonEventWithoutBookmark(t *testing.T) {
+	l := &winEventLog{log: logptest.NewTestingLogger(t, ""), config: config{Name: "Security"}}
+	l.lastRead.RecordNumber = 100
+	l.lastRead.Bookmark = "bookmark-100"
+	poison := &renderNoEventError{cause: assert.AnError}
+
+	for i := range renderNoEventRetryLimit {
+		require.ErrorIs(t, l.handleProcessError(poison), errRenderNoEvent, "attempt %d must be retried", i+1)
+		assert.Equal(t, uint64(100), l.lastRead.RecordNumber, "a retry must not change the position")
+	}
+	require.NoError(t, l.handleProcessError(poison), "the event must be dropped after the retries")
+	assert.Zero(t, l.lastRead.RecordNumber, "the record number must be cleared")
+	assert.Equal(t, "bookmark-100", l.lastRead.Bookmark, "the bookmark of the last good event must be kept")
+	assert.False(t, l.shouldDetectGap(l.lastRead.RecordNumber, 102), "the record after the dropped event must not be reported as a gap")
 }

@@ -548,6 +548,55 @@ const (
 	EventMetadataEventTemplate
 )
 
+// EvtChannelConfigPropertyID identifies a configuration property of a
+// channel (EVT_CHANNEL_CONFIG_PROPERTY_ID).
+type EvtChannelConfigPropertyID uint32
+
+// EvtChannelLoggingConfigLogFilePath identifies the path of the file that
+// backs the channel. The variant type for this property is EvtVarTypeString.
+const EvtChannelLoggingConfigLogFilePath EvtChannelConfigPropertyID = 9
+
+// EvtGetChannelConfigProperty returns a configuration property of the channel.
+func EvtGetChannelConfigProperty(channel string, propertyID EvtChannelConfigPropertyID) (any, error) {
+	channelPtr, err := windows.UTF16PtrFromString(channel)
+	if err != nil {
+		return nil, err
+	}
+
+	h, err := _EvtOpenChannelConfig(NilHandle, channelPtr, 0)
+	if err != nil {
+		return nil, fmt.Errorf("failed in EvtOpenChannelConfig: %w", err)
+	}
+	defer h.Close()
+
+	var bufferUsed uint32
+	err = _EvtGetChannelConfigProperty(h, propertyID, 0, 0, nil, &bufferUsed)
+	if err != windows.ERROR_INSUFFICIENT_BUFFER { //nolint:errorlint // This is always errno or nil.
+		return nil, fmt.Errorf("expected ERROR_INSUFFICIENT_BUFFER but got %w", err)
+	}
+
+	if uintptr(bufferUsed) < sizeofEvtVariant {
+		return nil, fmt.Errorf("EvtGetChannelConfigProperty needs a buffer of %d bytes, which cannot hold a value", bufferUsed)
+	}
+	buf := make([]byte, bufferUsed)
+	pEvtVariant := (*EvtVariant)(unsafe.Pointer(&buf[0]))
+	err = _EvtGetChannelConfigProperty(h, propertyID, 0, bufferUsed, pEvtVariant, &bufferUsed)
+	if err != nil {
+		return nil, fmt.Errorf("failed in EvtGetChannelConfigProperty: %w", err)
+	}
+
+	// A property that is not set can have a string type and a null pointer.
+	// Data does not expect that and reads outside the buffer.
+	if typ := pEvtVariant.Type.Mask(); typ == EvtVarTypeString || typ == EvtVarTypeAnsiString {
+		start := uintptr(unsafe.Pointer(&buf[0]))
+		if ptr := pEvtVariant.ValueAsUintPtr(); ptr < start || ptr >= start+uintptr(len(buf)) {
+			return nil, nil
+		}
+	}
+
+	return pEvtVariant.Data(buf)
+}
+
 type EvtPublisherMetadataPropertyID uint32
 
 const (
@@ -696,6 +745,8 @@ func EvtClearLog(session EvtHandle, channelPath string, targetFilePath string) e
 //sys   _EvtSeek(resultSet EvtHandle, position int64, bookmark EvtHandle, timeout uint32, flags uint32) (success bool, err error) [!success] = wevtapi.EvtSeek
 //sys   _EvtNext(resultSet EvtHandle, eventArraySize uint32, eventArray *EvtHandle, timeout uint32, flags uint32, numReturned *uint32) (err error) = wevtapi.EvtNext
 //sys   _EvtOpenChannelEnum(session EvtHandle, flags uint32) (handle EvtHandle, err error) = wevtapi.EvtOpenChannelEnum
+//sys   _EvtOpenChannelConfig(session EvtHandle, channelPath *uint16, flags uint32) (handle EvtHandle, err error) = wevtapi.EvtOpenChannelConfig
+//sys   _EvtGetChannelConfigProperty(channelConfig EvtHandle, propertyID EvtChannelConfigPropertyID, flags uint32, bufferSize uint32, variant *EvtVariant, bufferUsed *uint32) (err error) = wevtapi.EvtGetChannelConfigProperty
 //sys   _EvtNextChannelPath(channelEnum EvtHandle, channelPathBufferSize uint32, channelPathBuffer *uint16, channelPathBufferUsed *uint32) (err error) = wevtapi.EvtNextChannelPath
 //sys   _EvtFormatMessage(publisherMetadata EvtHandle, event EvtHandle, messageID uint32, valueCount uint32, values *EvtVariant, flags EvtFormatMessageFlag, bufferSize uint32, buffer *byte, bufferUsed *uint32) (err error) = wevtapi.EvtFormatMessage
 //sys   _EvtOpenPublisherMetadata(session EvtHandle, publisherIdentity *uint16, logFilePath *uint16, locale uint32, flags uint32) (handle EvtHandle, err error) = wevtapi.EvtOpenPublisherMetadata
