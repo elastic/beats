@@ -98,7 +98,7 @@ func GetServiceStates(log *logp.Logger, handle windows.Handle, state svc.Activit
 	var bytesNeeded uint32
 
 	// fetch bytes needed
-	if err := windows.EnumServicesStatusEx(handle, windows.SC_ENUM_PROCESS_INFO, windows.SERVICE_WIN32, uint32(state), nil, 0, &bytesNeeded, nil, nil, nil); err != nil && err != windows.ERROR_MORE_DATA {
+	if err := windows.EnumServicesStatusEx(handle, windows.SC_ENUM_PROCESS_INFO, windows.SERVICE_WIN32, uint32(state), nil, 0, &bytesNeeded, &servicesReturned, nil, nil); err != nil && err != windows.ERROR_MORE_DATA {
 		return nil, fmt.Errorf("error while calling the EnumServicesStatusEx api: %w", err)
 	}
 
@@ -119,6 +119,10 @@ func GetServiceStates(log *logp.Logger, handle windows.Handle, state svc.Activit
 		}
 
 		break
+	}
+
+	if servicesReturned == 0 {
+		return nil, nil
 	}
 
 	processes := unsafe.Slice((*windows.ENUM_SERVICE_STATUS_PROCESS)(unsafe.Pointer(&buffer[0])), int(servicesReturned))
