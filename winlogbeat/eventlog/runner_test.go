@@ -207,7 +207,7 @@ func TestRunResetsReadBackoffAfterReadWithRecords(t *testing.T) {
 			api,
 			checkpoint.EventLogState{Name: "System"},
 			noOpPublisher{},
-			logptest.NewTestingLogger(t, "eventlog_runner_test"),
+			log,
 		)
 		require.NoError(t, err, "run must end cleanly at io.EOF")
 
