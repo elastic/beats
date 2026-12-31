@@ -9,6 +9,8 @@ package integration
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -207,5 +209,75 @@ func TestReceiverRestartsAfterOsqueryExit78(t *testing.T) {
 	for _, event := range host.GetEvents() {
 		assert.NotEqual(t, componentstatus.StatusPermanentError, event.Status(), "exit 78 must not permanently fail the receiver")
 		assert.NotEqual(t, componentstatus.StatusFatalError, event.Status(), "exit 78 must not fatally fail the receiver")
+	}
+}
+
+// A regular file in place of osqueryd's database directory makes the real
+// osqueryd exit before it fetches its configuration. Once the file is gone, the
+// receiver must recover without being restarted.
+func TestReceiverRecoversFromOsqueryStartupExit(t *testing.T) {
+	ensureOsquerydAvailable(t)
+	t.Cleanup(func() { oteltest.VerifyNoLeaks(t) })
+
+	home := receiverTestHome(t)
+	dbPath := filepath.Join(home, "data", "osquery", "osquery.db")
+	require.NoError(t, os.MkdirAll(filepath.Dir(dbPath), 0o750), "create the osquery data directory")
+	require.NoError(t, os.WriteFile(dbPath, []byte("not a database"), 0o600), "block the osquery database")
+
+	core, observed := observer.New(zapcore.DebugLevel)
+	host := &mockActionHost{MockHost: &oteltest.MockHost{}}
+	logConsumer, err := consumer.NewLogs(func(context.Context, plog.Logs) error { return nil })
+	require.NoError(t, err, "create consumer")
+	factory := osqreceiver.NewFactoryWithSettings(osqreceiver.Settings{Home: home})
+	cfg := &osqreceiver.Config{Beatconfig: map[string]any{
+		"path.home":               home,
+		"http.enabled":            false,
+		"management.otel.enabled": true,
+		"osquerybeat": map[string]any{"inputs": []any{
+			map[string]any{
+				"id": "startup-result", "type": "osquery",
+				"data_stream": map[string]any{"dataset": "osquery_manager.result"},
+			},
+		}},
+	}}
+	rec, err := factory.CreateLogs(t.Context(), makeReceiverSettings(factory, "startup", core), cfg, logConsumer)
+	require.NoError(t, err, "create receiver")
+	require.NoError(t, rec.Start(t.Context(), host), "start receiver")
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		assert.NoError(t, rec.Shutdown(ctx), "shut down the receiver")
+		if t.Failed() {
+			for _, entry := range observed.All() {
+				if entry.Level >= zapcore.WarnLevel || entry.Message == "Start osqueryd" {
+					t.Logf("[%s] %s", entry.Level, entry.Message)
+				}
+			}
+		}
+	})
+
+	require.Eventually(t, func() bool {
+		return observed.FilterMessageSnippet("Restart osqueryd after recoverable error").
+			FilterMessageSnippet("osqueryd exited before it was ready").Len() > 0
+	}, time.Minute, 50*time.Millisecond, "an exit before readiness must schedule a restart")
+	require.NoError(t, os.Remove(dbPath), "unblock the osquery database")
+
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		var degraded, recovered bool
+		for _, event := range host.GetEvents() {
+			switch event.Status() {
+			case componentstatus.StatusRecoverableError:
+				degraded = true
+			case componentstatus.StatusOK:
+				recovered = degraded
+			}
+		}
+		assert.True(c, degraded, "a startup exit must report recoverable health")
+		assert.True(c, recovered, "the replacement must restore healthy status")
+	}, time.Minute, 100*time.Millisecond, "the receiver must recover from the startup exit")
+
+	for _, event := range host.GetEvents() {
+		assert.NotEqual(t, componentstatus.StatusPermanentError, event.Status(), "a startup exit must not permanently fail the receiver")
+		assert.NotEqual(t, componentstatus.StatusFatalError, event.Status(), "a startup exit must not fatally fail the receiver")
 	}
 }

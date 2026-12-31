@@ -34,7 +34,8 @@ func TestOsqueryExit(t *testing.T) {
 	t.Run("competing_extension_error_exit_78", func(t *testing.T) { testOsqueryCompetingExtensionError(t, exit78) })
 	t.Run("competing_extension_error_other_exit", func(t *testing.T) { testOsqueryCompetingExtensionError(t, otherExit) })
 	t.Run("classification", func(t *testing.T) { testOsqueryExitClassification(t, exit78, otherExit) })
-	t.Run("runtime_exit_78_then_startup_failure", func(t *testing.T) { testOsqueryRunnerRuntimeExit78ThenStartupFailure(t, exit78) })
+	t.Run("startup_exit_then_ready", func(t *testing.T) { testOsqueryRunnerStartupExitThenReady(t, exit78) })
+	t.Run("startup_exits_exhaust_budget", func(t *testing.T) { testOsqueryRunnerStartupExitsExhaustBudget(t, exit78) })
 	t.Run("readiness_during_exit_cleanup", func(t *testing.T) { testOsqueryReadinessDuringExitCleanup(t, exit78) })
 	t.Run("kill_after_cancellation", func(t *testing.T) { testOsqueryKillAfterCancellation(t, osqueryKilledError(t), exit78) })
 }
@@ -51,7 +52,7 @@ func testOsqueryExitClassification(t *testing.T, exit78, otherExit error) {
 			name:        "startup_exit_78",
 			ready:       false,
 			err:         exit78,
-			recoverable: false,
+			recoverable: true,
 		},
 		{
 			name:        "runtime_exit_78",
@@ -66,7 +67,29 @@ func testOsqueryExitClassification(t *testing.T, exit78, otherExit error) {
 			recoverable: true,
 		},
 		{
-			name: "other_startup_exit", err: otherExit,
+			name:        "other_startup_exit",
+			ready:       false,
+			err:         otherExit,
+			recoverable: true,
+		},
+		{
+			name:        "clean_startup_exit",
+			ready:       false,
+			err:         nil,
+			recoverable: true,
+		},
+		{
+			name:        "cancelled_startup_exit",
+			ready:       false,
+			err:         errors.Join(context.Canceled, exit78),
+			recoverable: false,
+		},
+		{
+			// Not a process exit: osqd.Run could not start osqueryd at all.
+			name:        "startup_error_without_exit",
+			ready:       false,
+			err:         errors.New("extension path does not exist"),
+			recoverable: false,
 		},
 		{
 			name:        "other_runtime_exit",
@@ -102,55 +125,86 @@ func testOsqueryExitClassification(t *testing.T, exit78, otherExit error) {
 			if tc.err != nil {
 				assert.ErrorIs(t, err, tc.err, "preserve the original process error")
 			}
-			assert.Equal(t, tc.recoverable, isRecoverableOsqueryError(err), "only uncancelled runtime exits add recovery")
+			assert.Equal(t, tc.recoverable, isRecoverableOsqueryError(err), "only uncancelled process exits are recoverable")
 			state.ready()
 			assert.Equal(t, osqueryExited, state.state.Load(), "late config callback must not revive an exited process")
 		})
 	}
 }
 
-func testOsqueryRunnerRuntimeExit78ThenStartupFailure(t *testing.T, exit78 error) {
+func testOsqueryRunnerStartupExitThenReady(t *testing.T, exit78 error) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	var runs atomic.Int32
 	runner := newOsqueryRunner(logptest.NewTestingLogger(t, "runner"))
-	runner.maxRestarts = 8
 	runner.retryInitial = time.Millisecond
-	done := make(chan error, 1)
-	go func() {
-		done <- runner.Run(ctx, func(ctx context.Context, _ osqd.Flags, _ config.ExtensionsConfig, inputs <-chan []config.InputConfig) error {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-inputs:
-			}
-			var state osqueryRunState
-			// With maxRestarts at 8, the first six runs fail after readiness and
-			// all restart. The seventh fails before readiness, which is terminal.
-			if runs.Add(1) <= 6 {
-				state.ready()
-			}
-			return state.exit(exit78)
-		})
-	}()
-	require.NoError(t, runner.Update(ctx, []config.InputConfig{{Osquery: &config.OsqueryConfig{}}}), "start runner")
-	select {
-	case err := <-done:
-		assert.ErrorIs(t, err, exit78, "replacement startup failure must remain terminal")
-		assert.Equal(t, int32(7), runs.Load(), "runtime exit 78 must restart while the budget lasts")
-	case <-time.After(10 * time.Second):
-		t.Fatal("runner did not restart and return its startup failure")
+	var states []status.Status
+	var degraded []string
+	runner.reportStatus = func(state status.Status, message string) {
+		states = append(states, state)
+		switch state {
+		case status.Degraded:
+			degraded = append(degraded, message)
+		case status.Running:
+			cancel()
+		}
 	}
+	var runs atomic.Int32
+	require.NoError(t, runner.Update(ctx, []config.InputConfig{{}}), "start a policy")
+	err := runner.Run(ctx, func(ctx context.Context, _ osqd.Flags, _ config.ExtensionsConfig, _ <-chan []config.InputConfig) error {
+		var state osqueryRunState
+		if runs.Add(1) == 1 {
+			return state.exit(exit78)
+		}
+		state.ready()
+		notifyOsqueryReady(ctx)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	assert.ErrorIs(t, err, context.Canceled, "the runner must keep running until it is stopped")
+	assert.Equal(t, int32(2), runs.Load(), "one startup exit must cause one restart")
+	assert.Equal(t, []status.Status{status.Configuring, status.Degraded, status.Running}, states, "a startup exit must degrade, not fail, until osqueryd is ready")
+	require.Len(t, degraded, 1, "report the restart once")
+	assert.Contains(t, degraded[0], "Osqueryd restart 1/5", "the restart must count against the budget")
+	assert.Contains(t, degraded[0], "exit status 78", "the status must include the exit error")
+}
+
+// Startup and runtime exits use the same restart budget.
+func testOsqueryRunnerStartupExitsExhaustBudget(t *testing.T, exit78 error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	runner := newOsqueryRunner(logptest.NewTestingLogger(t, "runner"))
+	runner.retryInitial = time.Millisecond
+	var states []status.Status
+	runner.reportStatus = func(state status.Status, _ string) {
+		states = append(states, state)
+	}
+	var runs atomic.Int32
+	require.NoError(t, runner.Update(ctx, []config.InputConfig{{}}), "start a policy")
+	err := runner.Run(ctx, func(context.Context, osqd.Flags, config.ExtensionsConfig, <-chan []config.InputConfig) error {
+		var state osqueryRunState
+		if runs.Add(1) <= 2 {
+			state.ready()
+		}
+		return state.exit(exit78)
+	})
+	assert.ErrorIs(t, err, exit78, "exhaustion must preserve the exit error")
+	assert.ErrorContains(t, err, "exhausted 5 restart attempts", "startup exits must not restart without limit")
+	assert.Equal(t, int32(6), runs.Load(), "the first run plus five restarts")
+	require.NotEmpty(t, states, "the runner must report its status")
+	assert.Equal(t, status.Failed, states[len(states)-1], "exhaustion must report failed")
 }
 
 // A clean osqueryd exit after readiness is an unexpected runtime exit, so it
-// restarts with backoff; the same exit before readiness is a startup failure.
+// restarts with backoff. The same exit before readiness is a startup exit, which
+// here uses up the restart budget.
 func TestOsqueryCleanExitAfterReadinessRestarts(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	runner := newOsqueryRunner(logptest.NewTestingLogger(t, "clean_exit"))
 	runner.retryInitial = time.Millisecond
+	runner.maxRestarts = 1
 	var states []status.Status
 	runner.reportStatus = func(state status.Status, _ string) {
 		states = append(states, state)
@@ -165,7 +219,8 @@ func TestOsqueryCleanExitAfterReadinessRestarts(t *testing.T) {
 		// osqd.Run reports a clean exit as a nil error.
 		return state.run(ctx, &mockOsqueryd{}, nil)
 	})
-	assert.ErrorIs(t, err, ErrOsquerydExited, "a clean exit before readiness must fail startup")
+	assert.ErrorIs(t, err, ErrOsquerydExited, "a clean exit must be reported as such")
+	assert.ErrorIs(t, err, errOsqueryStartupExit, "a clean exit before readiness must be a startup exit")
 	assert.Equal(t, int32(2), attempts.Load(), "a clean exit after readiness must restart once")
 	assert.Contains(t, states, status.Degraded, "a clean runtime exit must report degraded while waiting to restart")
 }
@@ -217,7 +272,7 @@ func testOsqueryReadinessDuringExitCleanup(t *testing.T, exit78 error) {
 			select {
 			case err := <-done:
 				assert.ErrorIs(t, err, exit78, "preserve exit cause")
-				assert.Equal(t, initiallyReady, isRecoverableOsqueryError(err), "only readiness before child exit permits recovery")
+				assert.Equal(t, !initiallyReady, errors.Is(err, errOsqueryStartupExit), "readiness after the child exit must not count")
 			case <-time.After(5 * time.Second):
 				t.Fatal("Run did not finish cleanup")
 			}
@@ -288,14 +343,13 @@ func testOsqueryKillAfterCancellation(t *testing.T, killed, exit78 error) {
 	t.Helper()
 	extensionErr := errors.New("extension ping failed: timeout after 200ms")
 	for _, tc := range []struct {
-		name        string
-		exit        error
-		want        error
-		recoverable bool
+		name string
+		exit error
+		want error
 	}{
-		{name: "sibling_failure_before_ready", exit: killed, want: extensionErr, recoverable: true},
+		{name: "sibling_failure_before_ready", exit: killed, want: extensionErr},
 		// osqueryd may exit 78 on its own just after a sibling notices it is gone.
-		{name: "startup_exit_78_after_sibling_failure", exit: exit78, want: exit78, recoverable: false},
+		{name: "startup_exit_78_after_sibling_failure", exit: exit78, want: exit78},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var state osqueryRunState
@@ -304,7 +358,7 @@ func testOsqueryKillAfterCancellation(t *testing.T, killed, exit78 error) {
 			g.Go(func() error { return extensionErr })
 			err := state.result(t.Context(), g.Wait())
 			assert.ErrorIs(t, err, tc.want, "keep the cause of the shutdown")
-			assert.Equal(t, tc.recoverable, isRecoverableOsqueryError(err), "keep the cause's recoverability")
+			assert.True(t, isRecoverableOsqueryError(err), "either cause must restart osqueryd")
 		})
 	}
 	t.Run("intentional_restart_after_ready", func(t *testing.T) {
@@ -403,7 +457,8 @@ func testOsqueryCompetingExtensionError(t *testing.T, exit error) {
 				assert.ErrorIs(t, err, extensionErr, "runtime recovery keeps existing error selection")
 			default:
 				assert.ErrorIs(t, err, exit, "startup exit must override the competing extension error")
-				assert.False(t, isRecoverableOsqueryError(err), "startup failure must not restart")
+				assert.ErrorIs(t, err, errOsqueryStartupExit, "an exit before readiness must be reported as a startup exit")
+				assert.True(t, isRecoverableOsqueryError(err), "a startup exit must restart osqueryd")
 			}
 		})
 	}
