@@ -23,16 +23,17 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"golang.org/x/sys/windows"
 
 	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
 
 func TestGetServiceStates(t *testing.T) {
-	handle, err := openSCManager("", "", ScManagerEnumerateService|ScManagerConnect)
+	handle, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_ENUMERATE_SERVICE|windows.SC_MANAGER_CONNECT)
 	assert.NoError(t, err)
-	assert.NotEqual(t, handle, InvalidDatabaseHandle)
-	services, err := GetServiceStates(logptest.NewTestingLogger(t, ""), handle, ServiceStateAll, map[string]struct{}{})
+	assert.NotEqual(t, handle, windows.InvalidHandle)
+	services, err := GetServiceStates(logptest.NewTestingLogger(t, ""), handle, windows.SERVICE_STATE_ALL, map[string]struct{}{})
 	assert.NoError(t, err)
 	assert.True(t, len(services) > 0)
-	closeHandle(handle) //nolint:errcheck //safe to ignore
+	windows.CloseServiceHandle(handle)
 }
