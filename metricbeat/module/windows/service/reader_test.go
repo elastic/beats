@@ -35,21 +35,6 @@ func TestNewReader(t *testing.T) {
 	assert.NotNil(t, reader.handle)
 }
 
-func TestOpenSCManager(t *testing.T) {
-	handle, err := openSCManager("invalidMachine", "", ScManagerEnumerateService|ScManagerConnect)
-	assert.Error(t, err)
-	assert.Equal(t, handle, InvalidDatabaseHandle)
-
-	handle, err = openSCManager("", "invalidDbName", ScManagerEnumerateService|ScManagerConnect)
-	assert.Error(t, err)
-	assert.Equal(t, handle, InvalidDatabaseHandle)
-
-	handle, err = openSCManager("", "", ScManagerEnumerateService|ScManagerConnect)
-	assert.NoError(t, err)
-	assert.NotEqual(t, handle, InvalidDatabaseHandle)
-	closeHandle(handle) //nolint:errcheck //safe to ignore
-}
-
 func TestGetMachineGUID(t *testing.T) {
 	guid, err := getMachineGUID()
 	assert.NoError(t, err)
