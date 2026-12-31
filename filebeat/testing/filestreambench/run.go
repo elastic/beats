@@ -69,8 +69,6 @@ type RunOptions struct {
 	SinkDir  string // each run creates a directory here for the sink; filebeat's home when empty
 	OutDir   string // receives results.json and diagnostics
 	KeepHome bool   // keep the run's directories after the run
-	// ColdCache evicts the corpus from the page cache before filebeat starts.
-	ColdCache bool
 
 	// Zero values mean the defaults above; tests shorten them.
 	settle, stopTimeout, pollInterval time.Duration
@@ -130,7 +128,11 @@ func (o *RunOptions) validate() error {
 	if o.OutDir == "" {
 		return errors.New("an output dir is required")
 	}
-	// First, so that results.json can record why the run was refused.
+	// First, so that results.json can record why the run was refused. Files
+	// of an earlier run with the same ID would pass for this run's.
+	if err := os.RemoveAll(o.OutDir); err != nil {
+		return fmt.Errorf("clear output dir: %w", err)
+	}
 	if err := os.MkdirAll(o.OutDir, 0o755); err != nil {
 		return fmt.Errorf("create output dir: %w", err)
 	}
@@ -151,6 +153,9 @@ func (o *RunOptions) validate() error {
 		return fmt.Errorf("hold must not be negative, got %s", o.Config.Hold)
 	case o.Config.CPUs < 0:
 		return fmt.Errorf("CPUs must not be negative, got %d", o.Config.CPUs)
+	case o.Config.ProfileEvery != 0 && o.Config.ProfileEvery < Duration(time.Minute):
+		// Periodic profiles are named by the minute.
+		return fmt.Errorf("profile interval must be at least 1m, got %s", o.Config.ProfileEvery)
 	}
 	// filebeat runs in its home, so the paths it is given must be absolute.
 	var err error
@@ -256,7 +261,7 @@ func (r *Runner) run(ctx context.Context, o RunOptions, res *Result) error {
 		return err
 	}
 	r.log.Infow("Corpus ready", "dir", corpus.Dir, "files", spec.Files, "lines", spec.TotalLines(), "took", time.Since(began))
-	if o.ColdCache {
+	if !o.Config.WarmCache {
 		if err := dropCorpusCache(corpus); err != nil {
 			r.log.Warnw("Corpus may be in the page cache", "error", err)
 		} else {
@@ -279,7 +284,7 @@ func (r *Runner) run(ctx context.Context, o RunOptions, res *Result) error {
 		return fmt.Errorf("find a free port: %w", err)
 	}
 	port := int(p)
-	cfg, err := renderBeatConfig(beatConfig{CorpusGlob: corpus.Glob(), SinkDir: sink, SinkBytes: spec.TotalBytes(), HTTPPort: port})
+	cfg, err := renderBeatConfig(beatConfig{CorpusGlob: corpus.Glob(), SinkDir: sink, SinkBytes: spec.TotalBytes(), HTTPPort: port, ProfileRates: o.Config.ProfileEvery > 0})
 	if err != nil {
 		return err
 	}
@@ -480,10 +485,34 @@ func (r *Runner) observe(ctx context.Context, o RunOptions, cmd *exec.Cmd, limit
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
 	watcher.Start(o.pollInterval)
-	mon := startMonitor(pid, proc, start, fmt.Sprintf("http://localhost:%d/stats", port), func() int64 { u, _, _ := watcher.Progress(); return u })
+	base := fmt.Sprintf("http://localhost:%d", port)
+	diag := diagnostics{
+		statsURL: base + "/stats", statsEvery: statsInterval(spec.Files), files: spec.Files,
+		profiler: newProfiler(base, filepath.Join(o.OutDir, "profiles"), limits.MemoryMax), log: r.log,
+		profileEvery: time.Duration(o.Config.ProfileEvery),
+	}
+	if o.Config.NoStats {
+		diag.statsEvery = 0
+	}
+	mon := startMonitor(pid, proc, start, diag, func() int64 { u, _, _ := watcher.Progress(); return u })
 	stopProgress := r.logProgress(watcher, proc, spec.TotalLines())
 
 	end := r.wait(ctx, o, watcher, mon, exited, start, limits.CPUs)
+	switch unique, _, _ := watcher.Progress(); {
+	case end.exited || end.err != nil:
+	case unique < spec.TotalLines():
+		mon.snapshot(timeoutProfiles)
+	default:
+		mon.markStopping()
+		mon.snapshot(endProfiles)
+	}
+	if !end.exited {
+		select { // filebeat may have exited on its own while profiles were saved
+		case err := <-exited:
+			end.exited, end.exitedAt, end.err = true, time.Now(), errors.Join(end.err, unexpectedExit(err))
+		default:
+		}
+	}
 	if !end.exited {
 		var stopErr error
 		end.shutdown, end.killed, stopErr = stopFilebeat(cmd, exited, o.stopTimeout)
@@ -517,14 +546,18 @@ func (r *Runner) observe(ctx context.Context, o RunOptions, cmd *exec.Cmd, limit
 		res.DeliverySeconds = last.Sub(start).Seconds()
 	}
 	res.Memory = MemoryResult{
-		PeakWorkingSetBytes: m.peak.WorkingSet,
-		PeakAnonBytes:       m.peak.Anon,
-		PeakAnonKernelBytes: m.peak.AnonKernel,
-		CgroupPeakBytes:     cgPeak,
-		RSSMaxBytes:         m.rssMax,
-		PeakHeapAllocBytes:  m.heapAllocMax,
+		PeakWorkingSetBytes:    m.peak.WorkingSet,
+		PeakWorkingSetAtTBytes: m.workingSetAtT,
+		PeakAnonBytes:          m.peak.Anon,
+		AnonAtStopBytes:        m.anonAtStop,
+		PeakAnonKernelBytes:    m.peak.AnonKernel,
+		CgroupPeakBytes:        cgPeak,
+		RSSMaxBytes:            m.rssMax,
+		PeakHeapAllocBytes:     m.heapAllocMax,
 	}
 	res.OpenFilesMax = m.openFilesMax
+	res.HarvestersStartedSeconds = m.allStartedAt.Seconds()
+	res.Profiles = m.profiles
 	res.ShutdownSeconds, res.ShutdownKilled = end.shutdown.Seconds(), end.killed
 	res.RunSeconds = end.exitedAt.Sub(start).Seconds()
 	if ps := cmd.ProcessState; ps != nil {
@@ -537,6 +570,7 @@ func (r *Runner) observe(ctx context.Context, o RunOptions, cmd *exec.Cmd, limit
 		if wall > 0 {
 			res.CPU.AvgPercent = busy / wall * 100
 		}
+		res.CPU.AfterDeliveryPercent = end.cpuAfterDelivery
 		if steal0 >= 0 && steal >= steal0 {
 			res.CPU.StealSeconds = new(steal - steal0)
 		}
@@ -552,6 +586,7 @@ func (r *Runner) observe(ctx context.Context, o RunOptions, cmd *exec.Cmd, limit
 		return err
 	}
 	res.Reason = outcome{
+		timedOut:    end.timedOut,
 		oomKilled:   oom == oomAtCap,
 		exitedEarly: end.exited,
 		delivery:    time.Duration(res.DeliverySeconds * float64(time.Second)),
@@ -574,6 +609,7 @@ func (r *Runner) observe(ctx context.Context, o RunOptions, cmd *exec.Cmd, limit
 // runEnd is how the wait for delivery ended.
 type runEnd struct {
 	exited   bool // filebeat exited on its own
+	timedOut bool // the time limit passed first
 	exitedAt time.Time
 	shutdown time.Duration // from the stop signal to exit
 	killed   bool          // filebeat ignored the stop signal
@@ -581,6 +617,8 @@ type runEnd struct {
 	// cpuAtDelivery and stealAtDelivery are filebeat's CPU seconds and its
 	// CPUs' steal seconds when the last line arrived.
 	cpuAtDelivery, stealAtDelivery float64
+	// cpuAfterDelivery is filebeat's CPU use from then until the stop, in percent.
+	cpuAfterDelivery float64
 }
 
 // wait returns when delivery completed and settled, filebeat exited, the
@@ -591,13 +629,18 @@ func (r *Runner) wait(ctx context.Context, o RunOptions, w *SinkWatcher, mon *mo
 	select {
 	case <-w.Complete():
 		cpu, steal := mon.cpuSeconds(), stealSeconds(cpus)
+		mon.markDelivered()
 		after := max(o.settle, time.Duration(o.Config.Hold))
 		r.log.Infow("Every line delivered; watching for duplicates before stopping", "after", time.Since(start), "stop_in", after)
 		select {
 		case err := <-exited:
 			return runEnd{exited: true, exitedAt: time.Now(), err: unexpectedExit(err), cpuAtDelivery: cpu, stealAtDelivery: steal}
 		case <-time.After(after):
-			return runEnd{cpuAtDelivery: cpu, stealAtDelivery: steal}
+			end := runEnd{cpuAtDelivery: cpu, stealAtDelivery: steal}
+			if cpu > 0 {
+				end.cpuAfterDelivery = (mon.cpuSeconds() - cpu) / after.Seconds() * 100
+			}
+			return end
 		case <-ctx.Done():
 			return runEnd{err: ctx.Err(), cpuAtDelivery: cpu, stealAtDelivery: steal}
 		}
@@ -608,7 +651,7 @@ func (r *Runner) wait(ctx context.Context, o RunOptions, w *SinkWatcher, mon *mo
 	case <-ctx.Done():
 		return runEnd{err: ctx.Err()}
 	}
-	return runEnd{}
+	return runEnd{timedOut: true}
 }
 
 // unexpectedExit separates a filebeat that ran and exited, which is a
@@ -665,6 +708,9 @@ func (r *Runner) logProgress(w *SinkWatcher, proc confined, total int64) (stop f
 
 // outcome is what decides the verdict.
 type outcome struct {
+	// timedOut is a time limit that passed while filebeat ran; an OOM kill
+	// while the harness then saves profiles or stops filebeat does not count.
+	timedOut    bool
 	oomKilled   bool
 	exitedEarly bool // filebeat exited before the harness stopped it
 	completed   bool
@@ -677,6 +723,8 @@ type outcome struct {
 
 func (o outcome) reason() Reason {
 	switch {
+	case o.timedOut && (!o.completed || o.delivery > o.limit):
+		return ReasonTimeout
 	case o.oomKilled:
 		return ReasonOOMKilled
 	case o.exitedEarly:

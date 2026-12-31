@@ -18,12 +18,10 @@
 package filestreambench
 
 import (
-	"context"
 	"encoding/csv"
-	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -37,11 +35,9 @@ const sampleInterval = 250 * time.Millisecond
 
 const (
 	seriesEvery = 4 // samples per row of samples.csv
-	// probeInterval paces the probes that can take long, on their own
-	// goroutine so that they never delay a memory sample: counting a
-	// million open files, and filebeat's /stats under load.
-	probeInterval  = time.Second
-	openFilesEvery = 5 // probes per count of open files
+	// openFilesInterval paces counting filebeat's descriptors. Probes run on
+	// goroutines of their own, so that they never delay a memory sample.
+	openFilesInterval = 5 * time.Second
 )
 
 // seriesRow is one row of samples.csv.
@@ -51,17 +47,23 @@ type seriesRow struct {
 	RSS        int64
 	CPUPercent float64
 	Delivered  int64
-	OpenFiles  int   // the latest count, -1 before the first
-	HeapAlloc  int64 // the latest Go heap in use, -1 before the first
-	HeapNextGC int64 // the latest heap size that triggers the next GC
+	OpenFiles  int       // the latest count, -1 before the first
+	Stats      beatStats // the latest from filebeat's /stats
 }
 
 // monitorResult is what a monitor measured.
 type monitorResult struct {
-	peak         memSample // each field's own maximum
-	rssMax       int64
-	openFilesMax int
-	heapAllocMax int64
+	peak memSample // each field's own maximum
+	// workingSetAtT is the working set peak when the last line arrived, and
+	// anonAtStop anon memory before SIGTERM; zero when delivery did not complete.
+	workingSetAtT, anonAtStop int64
+	rssMax                    int64
+	openFilesMax              int
+	heapAllocMax              int64
+	// allStartedAt is when filebeat had started a harvester for every file,
+	// zero when not observed.
+	allStartedAt time.Duration
+	profiles     []ProfileInfo
 	series       []seriesRow
 	err          error // the first failure to read the cgroup
 }
@@ -73,46 +75,69 @@ type monitor struct {
 	proc      *process.Process // nil when gopsutil cannot follow the process
 	cgroup    confined
 	delivered func() int64
-	statsURL  string // filebeat's /stats; empty to skip
+	diag      diagnostics
+	batchAt   int // minute of the last periodic batch; only the periodic goroutine uses it
 
-	mu         sync.Mutex
-	res        monitorResult
-	openFiles  int
-	heapAlloc  int64
-	heapNextGC int64
-	lastCPU    float64
-	lastCPUAt  time.Time
-	n          int
+	mu        sync.Mutex
+	res       monitorResult
+	last      memSample // the latest sample
+	openFiles int
+	stats     beatStats
+	lastCPU   float64
+	lastCPUAt time.Time
+	n         int
 
 	stop chan struct{}
 	wg   sync.WaitGroup
 }
 
-func startMonitor(pid int, cg confined, start time.Time, statsURL string, delivered func() int64) *monitor {
+func startMonitor(pid int, cg confined, start time.Time, diag diagnostics, delivered func() int64) *monitor {
 	m := &monitor{
-		start: start, pid: pid, cgroup: cg, delivered: delivered, statsURL: statsURL,
-		openFiles: -1, heapAlloc: -1, heapNextGC: -1, lastCPUAt: start, stop: make(chan struct{}),
+		start: start, pid: pid, cgroup: cg, delivered: delivered, diag: diag,
+		openFiles: -1, stats: unknownStats, lastCPUAt: start, stop: make(chan struct{}),
 	}
 	if p, err := process.NewProcess(int32(pid)); err == nil { //nolint:gosec // pids fit in int32
 		m.proc = p
 	}
 	m.sample()
-	m.every(sampleInterval, func(int) { m.sample() })
-	m.every(probeInterval, m.probe)
+	m.every(sampleInterval, m.sample)
+	m.every(openFilesInterval, m.countOpenFiles)
+	if diag.statsURL != "" && diag.statsEvery > 0 {
+		m.every(diag.statsEvery, m.readStats)
+	}
+	if diag.profileEvery > 0 {
+		m.every(diag.profileEvery, m.periodicProfiles)
+	}
 	return m
 }
 
-// every calls f with a tick count until the monitor stops.
-func (m *monitor) every(d time.Duration, f func(n int)) {
+// periodicProfiles show where filebeat spends CPU and where it waits: a CPU
+// profile cannot show time blocked on a lock or the disk.
+func (m *monitor) periodicProfiles() {
+	// A slow batch can start the next one late, at a minute already used.
+	at := max(int(time.Since(m.start).Truncate(time.Minute).Minutes()), m.batchAt+1)
+	m.batchAt = at
+	// The heap goes first: the batch records memory as it was when it began.
+	m.snapshot([]profileJob{
+		{path: heapPath, file: fmt.Sprintf("heap-%03dm.pb.gz", at)},
+		{path: "/debug/pprof/profile?seconds=20", file: fmt.Sprintf("cpu-%03dm.pb.gz", at)},
+		{path: goroutinePath, file: fmt.Sprintf("goroutines-%03dm.txt", at)},
+		{path: "/debug/pprof/mutex", file: fmt.Sprintf("mutex-%03dm.pb.gz", at)},
+		{path: "/debug/pprof/block", file: fmt.Sprintf("block-%03dm.pb.gz", at)},
+	})
+}
+
+// every calls f every d until the monitor stops.
+func (m *monitor) every(d time.Duration, f func()) {
 	m.wg.Go(func() {
 		t := time.NewTicker(d)
 		defer t.Stop()
-		for n := 0; ; n++ {
+		for {
 			select {
 			case <-m.stop:
 				return
 			case <-t.C:
-				f(n)
+				f()
 			}
 		}
 	})
@@ -130,10 +155,29 @@ func (m *monitor) cpuSeconds() float64 {
 	return t.User + t.System
 }
 
+// markDelivered keeps the peaks so far as the peaks of ingestion.
+func (m *monitor) markDelivered() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.res.workingSetAtT = m.res.peak.WorkingSet
+}
+
+// markStopping reads the memory filebeat holds before it stops.
+func (m *monitor) markStopping() {
+	mem, ok, _ := m.cgroup.memory()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !ok {
+		mem = m.last
+	}
+	m.res.anonAtStop = mem.Anon
+}
+
 // finish stops sampling, takes a last sample and returns what was measured.
 func (m *monitor) finish() monitorResult {
 	close(m.stop)
 	m.wg.Wait()
+	m.diag.profiler = nil // filebeat has exited
 	m.sample()
 	return m.res
 }
@@ -149,6 +193,7 @@ func (m *monitor) sample() {
 	}
 	cpu := m.cpuSeconds()
 
+	m.profile(now, mem)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.n++
@@ -156,6 +201,7 @@ func (m *monitor) sample() {
 		m.res.err = err
 	}
 	if ok {
+		m.last = mem
 		p := &m.res.peak
 		p.Anon, p.AnonKernel, p.WorkingSet = max(p.Anon, mem.Anon), max(p.AnonKernel, mem.AnonKernel), max(p.WorkingSet, mem.WorkingSet)
 	}
@@ -163,7 +209,7 @@ func (m *monitor) sample() {
 	if m.n%seriesEvery != 1 {
 		return
 	}
-	row := seriesRow{Elapsed: now.Sub(m.start), Mem: mem, RSS: rss, OpenFiles: m.openFiles, HeapAlloc: m.heapAlloc, HeapNextGC: m.heapNextGC}
+	row := seriesRow{Elapsed: now.Sub(m.start), Mem: mem, RSS: rss, OpenFiles: m.openFiles, Stats: m.stats}
 	if !ok {
 		row.Mem = memSample{Current: -1, Anon: -1, AnonKernel: -1, WorkingSet: -1}
 	}
@@ -179,54 +225,93 @@ func (m *monitor) sample() {
 	m.res.series = append(m.res.series, row)
 }
 
-func (m *monitor) probe(n int) {
-	files, counted := -1, false
-	if n%openFilesEvery == 0 {
-		files, counted = openFiles(m.pid)
+func (m *monitor) countOpenFiles() {
+	files, ok := openFiles(m.pid)
+	if !ok {
+		return
 	}
-	alloc, next, ok := readHeap(m.statsURL)
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if counted {
-		m.openFiles = files
-		m.res.openFilesMax = max(m.res.openFilesMax, files)
+	m.openFiles = files
+	m.res.openFilesMax = max(m.res.openFilesMax, files)
+}
+
+func (m *monitor) readStats() {
+	stats, ok := readStats(m.diag.statsURL, m.diag.statsEvery)
+	if !ok {
+		return
 	}
-	if ok {
-		m.heapAlloc, m.heapNextGC = alloc, next
-		m.res.heapAllocMax = max(m.res.heapAllocMax, alloc)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.stats = stats
+	m.res.heapAllocMax = max(m.res.heapAllocMax, stats.HeapAlloc)
+	// A closed harvester may have been restarted, which started counts again.
+	if m.res.allStartedAt == 0 && stats.HarvestersStarted >= int64(m.diag.files) && stats.HarvestersClosed == 0 {
+		m.res.allStartedAt = time.Since(m.start)
 	}
 }
 
-// readHeap reads the Go heap in use and the next GC target from filebeat's
-// /stats. It fails until filebeat's HTTP endpoint is up.
-func readHeap(url string) (alloc, nextGC int64, ok bool) {
-	if url == "" {
-		return 0, 0, false
+// timeoutProfiles show whether a run that ran out of time was stuck or slow.
+var timeoutProfiles = []profileJob{
+	{path: goroutinePath, file: "goroutines-timeout.txt"},
+	{path: heapPath, file: "heap-timeout.pb.gz"},
+}
+
+// endProfiles show what filebeat keeps once delivery is over; with a hold
+// past close.on_state_change.inactive, for files it has closed. No forced GC:
+// filebeat must stop as it would have without the profile.
+var endProfiles = []profileJob{
+	{path: heapPath, file: "heap-end.pb.gz"},
+}
+
+// snapshot saves jobs now, alongside any capture in progress.
+func (m *monitor) snapshot(jobs []profileJob) {
+	if m.diag.profiler == nil {
+		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), probeInterval)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return 0, 0, false
+	m.mu.Lock()
+	mem, heap := m.last, m.stats.HeapAlloc
+	m.mu.Unlock()
+	now := time.Now()
+	for _, job := range jobs {
+		if err := m.diag.profiler.capture(job); err != nil {
+			m.diag.log.Warnw("Cannot save profile", "file", job.file, "error", err)
+			continue
+		}
+		m.addProfile(job.file, now, mem, heap)
 	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return 0, 0, false
+}
+
+// addProfile records a saved profile with the memory when it was taken.
+func (m *monitor) addProfile(file string, at time.Time, mem memSample, heap int64) {
+	info := ProfileInfo{
+		File: file, ElapsedSeconds: at.Sub(m.start).Seconds(),
+		WorkingSetBytes: mem.WorkingSet, AnonKernelBytes: mem.AnonKernel, HeapAllocBytes: heap,
 	}
-	defer resp.Body.Close()
-	var stats struct {
-		Beat struct {
-			Memstats struct {
-				Alloc  int64 `json:"memory_alloc"`
-				NextGC int64 `json:"gc_next"`
-			} `json:"memstats"`
-		} `json:"beat"`
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.res.profiles = slices.DeleteFunc(m.res.profiles, func(p ProfileInfo) bool { return p.File == file })
+	m.res.profiles = append(m.res.profiles, info)
+}
+
+// profile starts a heap profile on a goroutine of its own when one is due.
+func (m *monitor) profile(now time.Time, mem memSample) {
+	m.mu.Lock()
+	heap := m.stats.HeapAlloc
+	m.mu.Unlock()
+	job, ok := m.diag.profiler.due(now, mem.AnonKernel, heap)
+	if !ok {
+		return
 	}
-	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&stats) != nil {
-		return 0, 0, false
-	}
-	return stats.Beat.Memstats.Alloc, stats.Beat.Memstats.NextGC, true
+	m.wg.Go(func() {
+		err := m.diag.profiler.capture(job)
+		m.diag.profiler.done(job, err)
+		if err != nil {
+			m.diag.log.Warnw("Cannot save heap profile", "file", job.file, "error", err)
+			return
+		}
+		m.addProfile(job.file, now, mem, heap)
+	})
 }
 
 // writeSeriesCSV writes the sampled series for plotting. Memory is in MiB;
@@ -244,18 +329,22 @@ func writeSeriesCSV(path string, rows []seriesRow) error {
 		}
 		return strconv.FormatFloat(float64(b)/(1<<20), 'f', 1, 64)
 	}
+	num := func(v int64) string { return strconv.FormatInt(v, 10) }
 	_ = w.Write([]string{
 		"elapsed_s", "working_set_mib", "anon_mib", "anon_kernel_mib", "cgroup_current_mib", "rss_mib",
 		"heap_alloc_mib", "heap_next_gc_mib", "cpu_percent", "lines_delivered", "open_files",
+		"goroutines", "harvesters_running", "harvesters_started", "harvesters_closed", "events_active", "queue_filled_pct",
 	})
 	for _, r := range rows {
 		_ = w.Write([]string{
 			strconv.FormatFloat(r.Elapsed.Seconds(), 'f', 1, 64),
 			mib(r.Mem.WorkingSet), mib(r.Mem.Anon), mib(r.Mem.AnonKernel), mib(r.Mem.Current), mib(r.RSS),
-			mib(r.HeapAlloc), mib(r.HeapNextGC),
+			mib(r.Stats.HeapAlloc), mib(r.Stats.HeapNextGC),
 			strconv.FormatFloat(r.CPUPercent, 'f', 1, 64),
-			strconv.FormatInt(r.Delivered, 10),
+			num(r.Delivered),
 			strconv.Itoa(r.OpenFiles),
+			num(r.Stats.Goroutines), num(r.Stats.HarvestersRunning), num(r.Stats.HarvestersStarted), num(r.Stats.HarvestersClosed),
+			num(r.Stats.EventsActive), strconv.FormatFloat(r.Stats.QueueFilledPct, 'f', 1, 64),
 		})
 	}
 	w.Flush()

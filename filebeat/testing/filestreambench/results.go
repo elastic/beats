@@ -70,7 +70,9 @@ const (
 	GOMEMLIMITCap = "cap" // GOMEMLIMIT equals the memory cap
 )
 
-// RunConfig identifies a run. Runs with the same Key are comparable.
+// RunConfig identifies a run. Runs with the same Key are comparable: it holds
+// what changes the measurements, not the time limit, so that a trend survives
+// a new limit.
 type RunConfig struct {
 	Files      int      `json:"files"`
 	CPUs       int      `json:"cpus"`             // 0: unlimited
@@ -79,8 +81,18 @@ type RunConfig struct {
 	TimeLimit  Duration `json:"time_limit"`
 	// Hold keeps filebeat running after delivery, so that memory is also
 	// measured while idle files are closed.
-	Hold       Duration `json:"hold,omitempty"`
-	Repetition int      `json:"repetition"`
+	Hold Duration `json:"hold,omitempty"`
+	// WarmCache leaves the corpus in the page cache.
+	WarmCache bool `json:"warm_cache,omitempty"`
+	// NoStats skips reading filebeat's /stats, to measure what reading it costs.
+	NoStats bool `json:"no_stats,omitempty"`
+	// ProfileEvery takes CPU, mutex and block profiles and a goroutine dump
+	// at this interval. Mutex and block profiling cost filebeat some speed.
+	ProfileEvery Duration `json:"profile_every,omitempty"`
+	// Goal marks a run against a goal not met yet: its failure is expected
+	// and reported as a warning.
+	Goal       bool `json:"goal,omitempty"`
+	Repetition int  `json:"repetition"`
 }
 
 // Key names the configuration without the repetition.
@@ -93,9 +105,18 @@ func (c RunConfig) Key() string {
 	if c.CPUs > 0 {
 		cpus = strconv.Itoa(c.CPUs)
 	}
-	key := fmt.Sprintf("%s-files_mem-%s_time-%s_cpus-%s_gomemlimit-%s", FormatCount(c.Files), mem, c.TimeLimit, cpus, c.GOMEMLIMIT)
+	key := fmt.Sprintf("%s-files_mem-%s_cpus-%s_gomemlimit-%s", FormatCount(c.Files), mem, cpus, c.GOMEMLIMIT)
 	if c.Hold > 0 {
 		key += "_hold-" + c.Hold.String()
+	}
+	if c.WarmCache {
+		key += "_warm-cache"
+	}
+	if c.NoStats {
+		key += "_no-stats"
+	}
+	if c.ProfileEvery > 0 {
+		key += "_profile-every-" + c.ProfileEvery.String()
 	}
 	return key
 }
@@ -123,8 +144,11 @@ type Result struct {
 	// RunSeconds is from filebeat's start to its exit: when a failed run ended.
 	RunSeconds float64 `json:"run_seconds"`
 	// FirstLineSeconds is from filebeat's start to the arrival of the first line.
-	FirstLineSeconds float64        `json:"first_line_seconds"`
-	Delivery         DeliveryReport `json:"delivery"`
+	FirstLineSeconds float64 `json:"first_line_seconds"`
+	// HarvestersStartedSeconds is from filebeat's start until it had started
+	// a harvester for every file; absent when not observed.
+	HarvestersStartedSeconds float64        `json:"harvesters_started_seconds,omitempty"`
+	Delivery                 DeliveryReport `json:"delivery"`
 
 	Memory           MemoryResult `json:"memory"`
 	CPU              CPUResult    `json:"cpu"`
@@ -136,6 +160,8 @@ type Result struct {
 	ShutdownKilled bool `json:"shutdown_killed"`
 	// OpenFilesMax is the most file descriptors filebeat held in a sample.
 	OpenFilesMax int `json:"open_files_max"`
+	// Profiles are the heap profiles saved under profiles/.
+	Profiles []ProfileInfo `json:"profiles,omitempty"`
 
 	Limits    Limits      `json:"limits"`
 	Host      HostInfo    `json:"host"`
@@ -153,20 +179,24 @@ type Outcome int
 
 const (
 	OutcomePass         Outcome = iota
+	OutcomeGoalMissed           // a --goal run exceeded its memory cap or time limit, as expected until the goal is met
 	OutcomeFailed               // the benchmark failed
 	OutcomeHarnessError         // the harness could not run or measure
 )
 
 // ExitCode is the CLI exit code of an outcome.
-func (o Outcome) ExitCode() int { return [...]int{0, 1, 2}[o] }
+func (o Outcome) ExitCode() int { return [...]int{0, 3, 1, 2}[o] }
 
 // Outcome grades the run.
 func (r *Result) Outcome() Outcome {
-	switch r.Reason {
-	case ReasonPass:
+	switch {
+	case r.Reason == ReasonPass:
 		return OutcomePass
-	case ReasonHarnessError, "":
+	case r.Reason == ReasonHarnessError || r.Reason == "":
 		return OutcomeHarnessError
+	case r.Config.Goal && (r.Reason == ReasonOOMKilled || r.Reason == ReasonTimeout) && r.Delivery.Duplicates == 0:
+		// Duplicates fail the run even when it also missed the goal.
+		return OutcomeGoalMissed
 	default:
 		return OutcomeFailed
 	}
@@ -177,8 +207,14 @@ func (r *Result) Outcome() Outcome {
 type MemoryResult struct {
 	// PeakWorkingSetBytes is memory.current minus inactive_file.
 	PeakWorkingSetBytes int64 `json:"peak_working_set_bytes"`
+	// PeakWorkingSetAtTBytes is the working set peak from the start until T,
+	// absent when delivery did not complete. Above it is growth in the hold.
+	PeakWorkingSetAtTBytes int64 `json:"peak_working_set_at_t_bytes,omitempty"`
 	// PeakAnonBytes is anonymous memory: mostly the Go heap and stacks.
 	PeakAnonBytes int64 `json:"peak_anon_bytes"`
+	// AnonAtStopBytes is anonymous memory just before SIGTERM, absent when
+	// delivery did not complete.
+	AnonAtStopBytes int64 `json:"anon_at_stop_bytes,omitempty"`
 	// PeakAnonKernelBytes adds kernel memory the cgroup cannot reclaim:
 	// page tables, kernel stacks, socket buffers and unreclaimable slab.
 	PeakAnonKernelBytes int64 `json:"peak_anon_kernel_bytes"`
@@ -186,8 +222,8 @@ type MemoryResult struct {
 	CgroupPeakBytes int64 `json:"cgroup_peak_bytes"`
 	RSSMaxBytes     int64 `json:"rss_max_bytes"`
 	// PeakHeapAllocBytes is the Go heap in use as filebeat's /stats reports
-	// it, sampled every second.
-	PeakHeapAllocBytes int64 `json:"peak_heap_alloc_bytes"`
+	// it; absent when /stats was never read.
+	PeakHeapAllocBytes int64 `json:"peak_heap_alloc_bytes,omitempty"`
 }
 
 // CPUResult is filebeat's CPU use over its whole run.
@@ -199,6 +235,9 @@ type CPUResult struct {
 	// StealSeconds is the time the hypervisor gave filebeat's CPUs to other
 	// guests over the same span as AvgPercent; absent when unknown.
 	StealSeconds *float64 `json:"steal_seconds,omitempty"`
+	// AfterDeliveryPercent is CPU use from T until the stop, while filebeat
+	// has nothing left to read; absent when delivery did not complete.
+	AfterDeliveryPercent float64 `json:"after_delivery_avg_percent,omitempty"`
 }
 
 // Limits records what was applied to filebeat, which may differ from what was asked.
@@ -250,6 +289,16 @@ type HarnessInfo struct {
 	Revision string `json:"revision,omitempty"`
 	Modified bool   `json:"modified,omitempty"`
 	BuildURL string `json:"build_url,omitempty"`
+}
+
+// ProfileInfo is a heap profile and the memory when it was taken. The heap
+// is the latest /stats reading, which can be seconds old.
+type ProfileInfo struct {
+	File            string  `json:"file"`
+	ElapsedSeconds  float64 `json:"elapsed_seconds"`
+	WorkingSetBytes int64   `json:"working_set_bytes"`
+	AnonKernelBytes int64   `json:"anon_kernel_bytes"`
+	HeapAllocBytes  int64   `json:"heap_alloc_bytes"`
 }
 
 // BinaryInfo identifies the filebeat under test.
