@@ -174,6 +174,9 @@ type harvesterRunner struct {
 	mu     *sync.Mutex
 	states map[string]*sourceState
 	closed bool
+	// closedCh is closed with closed, so Restart stops waiting on a teardown
+	// that only finishRemaining may do.
+	closedCh chan struct{}
 	// draining is set during a read_until_eof shutdown: while it is true a reader
 	// that catches up to EOF tears its source down instead of parking it.
 	draining bool
@@ -235,6 +238,7 @@ func newHarvesterRunner(
 		harvesterLimit:     harvesterLimit,
 		ctx:                ctx,
 		states:             map[string]*sourceState{},
+		closedCh:           make(chan struct{}),
 	}
 
 	if reg := ctx.MetricsRegistry; reg != nil {
@@ -329,9 +333,13 @@ func (g *harvesterRunner) readOnce(state *sourceState) {
 	}
 
 	for {
-		before := state.session.Offset()
+		beforePublished, beforeRead := state.session.Offset(), state.session.ReadOffset()
 		verdict, err := state.session.ReadSlice(state.ctx, state.publisher)
-		after := state.session.Offset()
+		afterPublished, afterRead := state.session.Offset(), state.session.ReadOffset()
+		// Bytes buffered by a stateful parser (e.g. multiline) advance the read
+		// offset without advancing the published one; the source is still
+		// active, so that counts as progress.
+		progressed := afterPublished > beforePublished || afterRead > beforeRead
 
 		g.mu.Lock()
 		if state.status == statusClosing || state.finished {
@@ -364,16 +372,22 @@ func (g *harvesterRunner) readOnce(state *sourceState) {
 		}
 
 		// SliceYield: caught up to EOF. During a read_until_eof shutdown the source
-		// has now been drained, so tear it down instead of parking it.
+		// has now been drained, so publish whatever a stateful parser still
+		// buffers (it would otherwise be lost: nothing more is coming) and tear
+		// the source down instead of parking it. Flush runs outside g.mu, as it
+		// publishes; the cancel drainAndStop issues on timeout unblocks it.
 		if g.draining {
 			g.mu.Unlock()
+			if err := state.session.Flush(state.ctx, state.publisher); err != nil {
+				state.ctx.Logger.Debugf("Harvester flush stopped with error: %v", err)
+			}
 			g.finish(state)
 			return
 		}
 
 		// Park for the waker and exit the goroutine. A slice that made progress resets
 		// the backoff; one that read nothing grows it.
-		if after > before {
+		if progressed {
 			g.park(state, g.backoff.Init)
 		} else {
 			g.park(state, growBackoff(state.backoff, g.backoff.Init, g.backoff.Max))
@@ -606,6 +620,14 @@ func (g *harvesterRunner) park(state *sourceState, backoff time.Duration) {
 	if state.nextStateCheck.Before(due) {
 		due = state.nextStateCheck
 	}
+	// Parser state buffered across slices (e.g. a multiline event) must be
+	// flushed when its deadline elapses, however far the backoff has grown. A
+	// deadline already in the past makes the source due immediately.
+	if state.session != nil {
+		if deadline := state.session.PendingDeadline(); !deadline.IsZero() && deadline.Before(due) {
+			due = deadline
+		}
+	}
 	state.nextCheck = due
 	g.setStatus(state, statusParked)
 	heap.Push(&g.engine.parked, &parkedEntry{state: state, due: due})
@@ -688,8 +710,7 @@ func (g *harvesterRunner) pollParked(state *sourceState) {
 		return
 	}
 	if state.status != statusPolling {
-		// Claimed by another actor (e.g. a drain reader during shutdown) while we
-		// were polling; leave it to that actor.
+		// Claimed by another actor while we were polling; leave it to that actor.
 		g.mu.Unlock()
 		return
 	}
@@ -745,23 +766,22 @@ func (g *harvesterRunner) Stop(src Source) {
 	}
 }
 
-// stopAndWait stops a source and blocks until it has been fully torn down. Used
-// by Restart so the new harvester does not race the old one's resource lock.
+// stopAndWait stops a source and blocks until it has been fully torn down, or
+// until the runner closes.
 func (g *harvesterRunner) stopAndWait(state *sourceState) {
+	defer g.waitDone(state.done)
+
 	g.mu.Lock()
 	if state.finished {
 		// A finish is already in flight; wait for it to fully tear down (done is
 		// closed last, after the source is removed) so a following enqueue does
 		// not see the dying source and skip the restart.
-		done := state.done
 		g.mu.Unlock()
-		<-done
 		return
 	}
 	prev := state.status
 	g.setStatus(state, statusClosing)
 	cancel := state.cancel
-	done := state.done
 	g.mu.Unlock()
 
 	if cancel != nil {
@@ -771,9 +791,15 @@ func (g *harvesterRunner) stopAndWait(state *sourceState) {
 	// it, so tear it down here; otherwise wait for the holder to do it.
 	if prev.noReader() {
 		g.finish(state)
-		return
 	}
-	<-done
+}
+
+// waitDone waits for a source's teardown, or for the runner to close.
+func (g *harvesterRunner) waitDone(done <-chan struct{}) {
+	select {
+	case <-done:
+	case <-g.closedCh:
+	}
 }
 
 // finish tears down a source's resources exactly once and removes it from the
@@ -986,6 +1012,7 @@ func (g *harvesterRunner) StopHarvesters() error {
 // draining. The caller holds g.mu; stopNow releases it.
 func (g *harvesterRunner) stopNow() error {
 	g.closed = true
+	close(g.closedCh)
 	for _, state := range g.states {
 		if state != nil {
 			g.setStatus(state, statusClosing)
@@ -1012,15 +1039,13 @@ func (g *harvesterRunner) stopNow() error {
 // g.mu; drainAndStop releases it.
 func (g *harvesterRunner) drainAndStop() error {
 	g.closed = true
+	close(g.closedCh)
 	g.draining = true
-	// Running sources are already draining themselves; spawn a reader for the rest
-	// so they read any remaining data to EOF. Sources the waker is currently
-	// polling are handled by that poll (pollParked re-spawns a reader on resume).
+	// Drain only parked sources. Other sources are read or torn down by their
+	// holder, or were never opened; finishRemaining tears down anything left.
 	toDrain := make([]*sourceState, 0, len(g.states))
 	for _, state := range g.states {
-		// Queued sources were never opened; shutdown should not open new files to
-		// drain them. finishRemaining tears them down.
-		if state != nil && state.status != statusRunning && state.status != statusPolling && state.status != statusWaiting {
+		if state != nil && state.status == statusParked {
 			toDrain = append(toDrain, state)
 		}
 	}

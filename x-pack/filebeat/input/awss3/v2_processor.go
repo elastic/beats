@@ -158,6 +158,16 @@ func (op *objectProcessorV2) ProcessObject(ctx context.Context, log *logp.Logger
 		}
 	}
 
+	// An object read to its end after the input stopped is cancelled, not
+	// processed. On a plain input stop every event published here is still
+	// accepted and ACKed. But when the Beat shuts down, its queue closes and
+	// drops events without Publish saying so, so reaching the end of the
+	// object does not prove every event was published. Treating it as
+	// cancelled means it is read again rather than possibly lost.
+	if err := ctx.Err(); err != nil {
+		return eventCount, err
+	}
+
 	op.metrics.s3ObjectSizeInBytes.Update(mReader.totalBytesReadCurrent)
 	return eventCount, nil
 }
@@ -330,6 +340,7 @@ func (op *objectProcessorV2) readFile(bld *eventBuilderV2, pub func(beat.Event),
 	rd = readfile.NewStripNewline(rd, rc.LineTerminator)
 	rd = rc.Parsers.Create(rd, log)
 	rd = readfile.NewLimitReader(rd, int(rc.MaxBytes))
+	defer rd.Close() // release to pool
 
 	var offset int64
 	for {

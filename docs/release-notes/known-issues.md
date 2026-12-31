@@ -21,6 +21,22 @@ Known issues are significant defects or limitations that may impact your impleme
 
 % :::
 
+:::{dropdown} Filestream input can split multiline events that are still being written
+**Applies to**: Filebeat 9.6.0+
+
+**Details**
+When a `filestream` input with a `multiline` parser reaches the end of a file while an
+event is still being written, Filebeat publishes the lines it has read so far as a
+separate event. For example, an event written one line per second can be split into
+two or more events. The `multiline.timeout` setting (default 5s) does not prevent the
+split. The `pattern`, `count`, and `while_pattern` multiline types are all affected.
+No lines are lost or duplicated.
+
+Filebeat 9.5 and earlier are not affected.
+
+**Tracking**: [Issue #54599](https://github.com/elastic/beats/issues/54599)
+:::
+
 :::{dropdown} Disk queue filled metrics can underflow after blocked publishes
 **Applies to**: Beats versions 8.15.0+, 8.16.0+, 8.17.0+, 8.18.0+, 8.19.0-8.19.20, 9.0.0+, 9.1.0+, 9.2.0+, 9.3.0+, 9.4.0-9.4.5, 9.5.0-9.5.2
 

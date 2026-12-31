@@ -36,7 +36,6 @@ import (
 	"github.com/elastic/beats/v7/libbeat/common"
 	"github.com/elastic/beats/v7/libbeat/otel/otelmap"
 	"github.com/elastic/beats/v7/libbeat/processors"
-	"github.com/elastic/beats/v7/libbeat/processors/actions"
 	"github.com/elastic/beats/v7/pkg/autodiscover/docker"
 	conf "github.com/elastic/beats/v7/pkg/config"
 	"github.com/elastic/beats/v7/pkg/logp"
@@ -68,10 +67,11 @@ func init() {
 var _ processors.PdataProcessor = (*addDockerMetadata)(nil)
 
 type addDockerMetadata struct {
-	log             *logp.Logger
-	watcher         docker.Watcher
-	fields          []string
-	sourceProcessor beat.Processor
+	log         *logp.Logger
+	watcher     docker.Watcher
+	fields      []string
+	matchSource bool // If true, look for a container id in log.file.path.
+	sourceIndex int  // Segment of log.file.path that holds the container id.
 
 	pidFields       []string                     // Field names that contain PIDs.
 	cgroups         atomic.Pointer[common.Cache] // Cache of PID (int) to container ids (string).
@@ -81,7 +81,6 @@ type addDockerMetadata struct {
 	closeRetry      chan struct{}                // Channel to signal the connection retry goroutine to stop
 	waitRetry       sync.WaitGroup
 	closeOnce       sync.Once
-	closeErr        error
 	closed          atomic.Bool // Set by Close so a late cgroupCache skips starting the janitor.
 	cgreader        processors.CGReader
 	retryPeriod     time.Duration // Period to wait when reconnecting to Docker
@@ -101,21 +100,9 @@ func buildDockerMetadataProcessor(log *logp.Logger, cfg *conf.C, watcherConstruc
 	if err := cfg.Unpack(&config); err != nil {
 		return nil, fmt.Errorf("fail to unpack the %v configuration: %w", processorName, err)
 	}
-
-	// Use extract_field processor to get container ID from source file path.
-	var sourceProcessor beat.Processor
-	var err error
-	if config.MatchSource {
-		var procConf, _ = conf.NewConfigFrom(map[string]any{
-			"field":     "log.file.path",
-			"separator": string(os.PathSeparator),
-			"index":     config.SourceIndex,
-			"target":    dockerContainerIDKey,
-		})
-		sourceProcessor, err = actions.NewExtractField(procConf, log)
-		if err != nil {
-			return nil, err
-		}
+	// Warn instead of failing Validate so existing configs that set it keep loading.
+	if config.MatchSource && config.SourceIndex < 0 {
+		log.Warnf("match_source_index is %d, so events with log.file.path get no container metadata; set it to 0 or greater, or set match_source: false", config.SourceIndex)
 	}
 
 	reader, err := initCgroupPaths(resolve.NewTestResolver(config.HostFS), false)
@@ -128,7 +115,8 @@ func buildDockerMetadataProcessor(log *logp.Logger, cfg *conf.C, watcherConstruc
 	dm := addDockerMetadata{
 		log:             log,
 		fields:          config.Fields,
-		sourceProcessor: sourceProcessor,
+		matchSource:     config.MatchSource,
+		sourceIndex:     config.SourceIndex,
 		pidFields:       config.MatchPIDs,
 		dedot:           config.DeDot,
 		cgreader:        reader,
@@ -171,9 +159,6 @@ func buildDockerMetadataProcessor(log *logp.Logger, cfg *conf.C, watcherConstruc
 		if dm.retryIsBlocking {
 			connected, _, lastErr := dm.retryConnectToDocker(connectToDocker, retryStart)
 			if !connected {
-				if err := processors.Close(dm.sourceProcessor); err != nil {
-					dm.log.Debugf("error closing source processor after docker connection timeout: %v", err)
-				}
 				if lastErr == nil {
 					lastErr = err
 				}
@@ -271,19 +256,15 @@ func (d *addDockerMetadata) Run(event *beat.Event) (*beat.Event, error) {
 	var cid string
 
 	// Extract CID from the filepath contained in the "log.file.path" field.
-	if d.sourceProcessor != nil {
-		lfp, _ := event.Fields.GetValue("log.file.path")
-		if lfp != nil {
-			id, err := d.resolveCIDFromSourcePath(lfp)
-			if err != nil {
-				d.log.Debugf("Error while extracting container ID from source path: %v", err)
+	if d.matchSource {
+		if lfp, _ := event.Fields.GetValue("log.file.path"); lfp != nil {
+			path, _ := lfp.(string)
+			id, ok := d.resolveCIDFromSourcePath(path)
+			if !ok {
 				return event, nil
 			}
-
-			if id != "" {
-				cid = id
-				_, _ = event.PutValue(dockerContainerIDKey, cid)
-			}
+			cid = id
+			_, _ = event.PutValue(dockerContainerIDKey, cid)
 		}
 	}
 
@@ -350,20 +331,17 @@ func (d *addDockerMetadata) RunPdata(body pcommon.Map) (bool, error) {
 
 // resolveCIDFromPdata extracts the container ID from a pcommon.Map
 func (d *addDockerMetadata) resolveCIDFromPdata(body pcommon.Map) (string, error) {
-	// Extract CID from log.file.path via sourceProcessor.
-	if d.sourceProcessor != nil {
+	// Extract CID from log.file.path.
+	if d.matchSource {
 		if lfpVal, ok := otelmap.GetAtPath("log.file.path", body); ok && lfpVal.Type() == pcommon.ValueTypeStr {
-			id, err := d.resolveCIDFromSourcePath(lfpVal.Str())
-			if err != nil {
-				d.log.Debugf("Error while extracting container ID from source path: %v", err)
+			id, ok := d.resolveCIDFromSourcePath(lfpVal.Str())
+			if !ok {
 				return "", nil
 			}
-			if id != "" {
-				if err := otelmap.PutAtPath(dockerContainerIDKey, id, body); err != nil {
-					return "", err
-				}
-				return id, nil
+			if err := otelmap.PutAtPath(dockerContainerIDKey, id, body); err != nil {
+				return "", err
 			}
+			return id, nil
 		}
 	}
 
@@ -399,23 +377,29 @@ func (d *addDockerMetadata) resolveCIDFromPdata(body pcommon.Map) (string, error
 	return cid, nil
 }
 
-// resolveCIDFromSourcePath runs the configured source processor against a
-// synthetic event carrying only the log.file.path value, returning the
-// container ID
-func (d *addDockerMetadata) resolveCIDFromSourcePath(logFilePath any) (string, error) {
-	miniEvent := &beat.Event{Fields: mapstr.M{"log": mapstr.M{"file": mapstr.M{"path": logFilePath}}}}
-	result, err := d.sourceProcessor.Run(miniEvent)
-	if err != nil {
-		return "", err
+// resolveCIDFromSourcePath returns the container ID held by the
+// match_source_index segment of a log.file.path value.
+func (d *addDockerMetadata) resolveCIDFromSourcePath(path string) (string, bool) {
+	cid, ok := nthPathSegment(path, string(os.PathSeparator), d.sourceIndex)
+	if !ok {
+		d.log.Debug("No container ID in log.file.path at match_source_index")
 	}
-	if result == nil {
-		return "", nil
+	return cid, ok
+}
+
+// nthPathSegment returns the n-th (0-based) non-empty segment of path, so a
+// leading or repeated separator does not shift the index.
+func nthPathSegment(path, sep string, n int) (string, bool) {
+	for segment := range strings.SplitSeq(path, sep) {
+		if segment == "" {
+			continue
+		}
+		if n == 0 {
+			return segment, true
+		}
+		n--
 	}
-	if v, err := result.GetValue(dockerContainerIDKey); err == nil {
-		cid, _ := v.(string)
-		return cid, nil
-	}
-	return "", nil
+	return "", false
 }
 
 // matchFieldCID returns the value of the first field in fields for which get
@@ -464,13 +448,8 @@ func (d *addDockerMetadata) Close() error {
 		if d.dockerAvailable.Load() && d.watcher != nil {
 			d.watcher.Stop()
 		}
-
-		err := processors.Close(d.sourceProcessor)
-		if err != nil {
-			d.closeErr = fmt.Errorf("closing source processor of add_docker_metadata: %w", err)
-		}
 	})
-	return d.closeErr
+	return nil
 }
 
 func (d *addDockerMetadata) String() string {

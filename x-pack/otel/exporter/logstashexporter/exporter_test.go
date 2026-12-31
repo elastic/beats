@@ -599,22 +599,33 @@ func (m *mockClientWorker) Close() error {
 func TestStatusReporting(t *testing.T) {
 
 	t.Run("test recoverable error status on connectivity issue", func(t *testing.T) {
-		exp := newExporterWithDefaults(t)
-		clientCtx := newTestBeatsClientContext(t.Context())
+		// The failed connection is reported only after the reconnect backoff.
+		exp := newExporterWithDefaultsWith(t, map[string]any{
+			"backoff": map[string]any{"init": "10ms"},
+		})
+		clientCtx, cancel := context.WithCancel(newTestBeatsClientContext(t.Context()))
+		defer cancel()
 		statusChan := make(chan *componentstatus.Event, 1)
 		require.NoError(t, exp.Start(t.Context(), &testReporter{statusChan: statusChan}))
 
-		_, err := runWithTimeout(clientCtx, func(timeoutCtx context.Context) error {
-			return exp.ConsumeLogs(timeoutCtx, newTestLogs())
-		})
+		consumeErr := make(chan error, 1)
+		go func() { consumeErr <- exp.ConsumeLogs(clientCtx, newTestLogs()) }()
 
-		require.Error(t, err)
 		select {
 		case event := <-statusChan:
-			require.Equal(t, componentstatus.StatusRecoverableError, event.Status())
-			require.Contains(t, event.Err().Error(), "logstash request failed")
-		default:
+			assert.Equal(t, componentstatus.StatusRecoverableError, event.Status())
+			assert.ErrorContains(t, event.Err(), "logstash request failed")
+		case <-time.After(exporterTestDefaultTimeout):
 			t.Errorf("did not receive component status, expected degraded health")
+		}
+
+		// ConsumeLogs keeps requeueing the batch while the host is unreachable.
+		cancel()
+		select {
+		case err := <-consumeErr:
+			assert.ErrorIs(t, err, context.Canceled, "ConsumeLogs must fail once its context is cancelled")
+		case <-time.After(exporterTestDefaultTimeout):
+			t.Errorf("ConsumeLogs did not return after its context was cancelled")
 		}
 
 		require.NoError(t, exp.Shutdown(t.Context()))
@@ -659,7 +670,11 @@ type testReporter struct {
 }
 
 func (t *testReporter) Report(event *componentstatus.Event) {
-	t.statusChan <- event
+	// The exporter reports on every retry; never block it on a full channel.
+	select {
+	case t.statusChan <- event:
+	default:
+	}
 }
 
 func (t *testReporter) GetExtensions() map[component.ID]component.Component {

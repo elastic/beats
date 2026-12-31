@@ -1,0 +1,7 @@
+The `kibana_stats` metricset reports the status levels, memory, event loop, CPU load and HTTP
+request statistics of a Kibana process. It reads `GET /api/stats?extended=true&exclude_usage=true`
+and the status levels of the `GET /api/status` request that every metricset of the module shares.
+
+The request count, the abort count and the mean and maximum response time cover the last metrics
+collection interval of Kibana (`collection_interval_ms` in the answer, 5 seconds by default), not
+the time since the previous poll, as in the `kibana` module.

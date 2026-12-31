@@ -21,10 +21,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
 
@@ -120,10 +123,54 @@ func TestScanner(t *testing.T) {
 
 		assert.Len(t, events, 7)
 	})
+
+	t.Run("stops across paths when done is closed", func(t *testing.T) {
+		dir1 := setupTestDir(t)
+		dir2 := setupTestDir(t)
+		dir3 := setupTestDir(t)
+
+		c := config
+		c.Paths = []string{dir1, dir2, dir3}
+
+		reader, err := NewFileSystemScanner(
+			c,
+			nil,
+			logp.NewNopLogger(),
+		)
+		require.NoError(t, err, "creating file system scanner must succeed")
+
+		done := make(chan struct{})
+		eventC, err := reader.Start(done)
+		require.NoError(t, err, "starting file system scanner must succeed")
+
+		first, ok := <-eventC
+		require.True(t, ok, "scanner must emit first event before cancellation")
+		assert.True(
+			t,
+			strings.HasPrefix(first.Path, dir1),
+			"first event must come from the first configured path",
+		)
+
+		close(done)
+
+		for event := range eventC {
+			assert.False(
+				t,
+				strings.HasPrefix(event.Path, dir2) ||
+					strings.HasPrefix(event.Path, dir3),
+				"scanner must not scan subsequent configured paths after done is closed, got %q",
+				event.Path,
+			)
+		}
+	})
 }
 
 func setupTestDir(t *testing.T) string {
-	dir := t.TempDir()
+	// Resolve symlinks and 8.3 short paths (macOS /var -> /private/var, Windows TMP) to match scanner.scan().
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err, "resolving test dir symlinks must succeed")
+	dir, err = filepath.Abs(dir)
+	require.NoError(t, err, "resolving test dir absolute path must succeed")
 
 	if err := os.WriteFile(filepath.Join(dir, "a"), []byte("file a"), 0o600); err != nil {
 		t.Fatal(err)

@@ -1,0 +1,4 @@
+The `kibana_node_rules_actions` metricset reports how many times a Kibana process ran rules and
+actions, how many of those runs failed and how many timed out, counted since the process started.
+It reads `GET /api/monitoring_collection/node_rules` and `/node_actions` one after the other, and
+reports both or neither.

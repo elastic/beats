@@ -41,7 +41,7 @@ To grant the required privileges:
     | Cluster | `read_ilm` | Read the ILM policy when connecting to clusters that support ILM.Not needed when `setup.ilm.check_exists` is `false`. |
     | Cluster | `read_pipeline` | Check for ingest pipelines used by modules. Needed when using modules except when `setup.pipelines.enabled` is `false`. {applies_to}`stack: ga 9.6` |
     | Index | `create_doc` on `filebeat-*` indices | Write events into {{es}} |
-    | Index | `auto_configure` on `filebeat-*` indices | Update the datastream mapping. Consider either disabling entirely or adding therule `-{{beat_default_index_prefix}}-*` to the cluster settings[action.auto_create_index](https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-create)to prevent unwanted indices creations from the agents. |
+    | Index | `auto_configure` on `filebeat-*` indices | Update the datastream mapping. Consider either disabling entirely or adding therule `-{{beat_default_index_prefix}}-*` to the cluster settings[action.auto_create_index](https://www.elastic.co/docs/api/elasticsearch/operation/operation-create)to prevent unwanted indices creations from the agents. |
 
     Omit any privileges that aren’t relevant in your environment.
 

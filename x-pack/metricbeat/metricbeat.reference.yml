@@ -236,6 +236,14 @@ metricbeat.modules:
   enabled: true
   hosts: ["http://localhost:9200"]
 
+#---------------------------- AutoOps Kibana Module ----------------------------
+- module: autoops_kibana
+  metricsets:
+    - kibana_stats
+  period: 10s
+  enabled: true
+  hosts: ["http://localhost:5601"]
+
 #--------------------------------- AWS Module ---------------------------------
 - module: aws
   period: 300s

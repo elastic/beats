@@ -11,6 +11,10 @@ import (
 	"github.com/elastic/beats/v7/libbeat/common/acker"
 )
 
+// ackChanSize is the buffer of awsACKHandler.ackChan. Once that many ACK
+// notifications are waiting, the queue's ACK loop blocks until run reads them.
+const ackChanSize = 10
+
 type awsACKHandler struct {
 	pending    *queue.Queue[pendingACK]
 	ackedCount int
@@ -44,7 +48,7 @@ func newAWSACKHandler() *awsACKHandler {
 		// receives fewer messages than pendingChan by a factor of ~thousands,
 		// so in practice it's still low-impact.)
 		pendingChan: make(chan pendingACK, 10),
-		ackChan:     make(chan int, 10),
+		ackChan:     make(chan int, ackChanSize),
 	}
 	go handler.run()
 	return handler

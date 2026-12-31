@@ -19,6 +19,7 @@ package filter
 
 import (
 	"context"
+	"errors"
 	"io"
 	"time"
 
@@ -46,6 +47,10 @@ type FilterParser struct {
 	logger   *logp.Logger
 	r        reader.Reader
 	matchers []match.Matcher
+
+	// discardedOffset accounts for the bytes of discarded messages across
+	// ErrWouldBlock calls until the next matching message or FlushPending.
+	discardedOffset int
 }
 
 func NewParser(r reader.Reader, c *Config, logger *logp.Logger) *FilterParser {
@@ -59,32 +64,67 @@ func NewParser(r reader.Reader, c *Config, logger *logp.Logger) *FilterParser {
 	}
 }
 
-func (p *FilterParser) Next() (message reader.Message, err error) {
-	// discardedOffset accounts for the bytes of discarded messages. The inputs
-	// need to correctly track the file offset, therefore if only the matching
-	// message size is returned, the offset cannot be correctly updated.
-	var discardedOffset int
-	defer func() {
-		message.Offset = discardedOffset
-	}()
-
+func (p *FilterParser) Next() (reader.Message, error) {
 	for p.ctx.Err() == nil {
-		message, err = p.r.Next()
+		message, err := p.r.Next()
 		if err != nil {
+			if errors.Is(err, reader.ErrWouldBlock) {
+				return reader.Message{}, err
+			}
+			message.Offset += p.discardedOffset
+			p.discardedOffset = 0
 			return message, err
 		}
-		if p.matchAny(string(message.Content)) {
-			return message, err
+		if p.matchAny(message.Content) {
+			message.Offset += p.discardedOffset
+			p.discardedOffset = 0
+			return message, nil
 		}
-		discardedOffset += message.Bytes
-		p.logger.Debug("dropping message because it does not match any of the provided patterns [%v]: %s", p.matchers, string(message.Content))
+		p.discardedOffset += message.Bytes + message.Offset
+		if p.logger.IsDebug() {
+			p.logger.Debugf("dropping message because it does not match any of the provided patterns [%v]: %s", p.matchers, message.Content)
+		}
 	}
 	return reader.Message{}, io.EOF
 }
 
-func (p *FilterParser) matchAny(text string) bool {
+var _ reader.BufferedFlusher = (*FilterParser)(nil)
+
+// PendingDeadline implements reader.BufferedFlusher by delegating to the
+// wrapped reader.
+func (p *FilterParser) PendingDeadline() (bool, time.Time) {
+	return reader.PendingDeadline(p.r)
+}
+
+// FlushPending implements reader.BufferedFlusher. A message flushed from the
+// wrapped reader is filtered like one returned by Next. If it does not match,
+// it is dropped: ok stays true and an empty message (Bytes == 0, so
+// Message.IsEmpty reports true) carrying the dropped bytes in Offset is
+// returned. The caller advances its offset by Bytes+Offset before skipping
+// empty messages, so the dropped bytes are accounted for without publishing.
+func (p *FilterParser) FlushPending(timedOut bool) (reader.Message, bool, error) {
+	message, ok, err := reader.FlushPending(p.r, timedOut)
+	if !ok || err != nil {
+		return message, ok, err
+	}
+
+	discarded := p.discardedOffset
+	p.discardedOffset = 0
+
+	if p.matchAny(message.Content) {
+		message.Offset += discarded
+		return message, true, nil
+	}
+
+	if p.logger.IsDebug() {
+		p.logger.Debugf("dropping message because it does not match any of the provided patterns [%v]: %s", p.matchers, message.Content)
+	}
+	return reader.Message{Offset: discarded + message.Bytes + message.Offset}, true, nil
+}
+
+func (p *FilterParser) matchAny(text []byte) bool {
 	for _, m := range p.matchers {
-		if m.MatchString(text) {
+		if m.Match(text) {
 			return true
 		}
 	}

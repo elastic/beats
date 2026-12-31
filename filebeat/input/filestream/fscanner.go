@@ -131,7 +131,9 @@ type fileScanner struct {
 	log              *logp.Logger
 	compression      string
 	// completedFingerprints holds paths already complete on the previous watch scan
-	// (growing mode), so attachBridgingRaw can skip re-encoding their bridging header.
+	// (growing mode). They need no bridging header (see needsBridgingRaw), so
+	// attachBridgingRaw skips re-encoding it and toFileDescriptor may reuse an open
+	// harvester's fingerprint for them.
 	// Only fileWatcher.watch advances it, so prospector enumeration can't wrongly suppress it.
 	completedFingerprints map[string]struct{}
 
@@ -153,6 +155,10 @@ type fileScanner struct {
 	dirCache       *dirCache
 	dirCacheMaxAge time.Duration
 
+	// harvesterState holds open harvesters' descriptors for fingerprint reuse;
+	// nil disables reuse.
+	harvesterState *fileStateTable
+
 	// Everything below exists only to avoid per-file allocations
 
 	hasher       hash.Hash
@@ -164,13 +170,13 @@ type fileScanner struct {
 }
 
 func newFileScanner(logger *logp.Logger, paths []string, config fileScannerConfig, compression string) (*fileScanner, error) {
-	return newFileScannerWithCache(logger, paths, config, compression, nil, 0)
+	return newFileScannerWithCache(logger, paths, config, compression, nil, 0, nil)
 }
 
 // newFileScannerWithCache is like newFileScanner but accepts a shared dirCache
 // and the per-call maxAge (typically min(check_interval, maxDirCacheAge)).
 // dc=nil means directory reads go directly to the OS without caching.
-func newFileScannerWithCache(logger *logp.Logger, paths []string, config fileScannerConfig, compression string, dc *dirCache, maxAge time.Duration) (*fileScanner, error) {
+func newFileScannerWithCache(logger *logp.Logger, paths []string, config fileScannerConfig, compression string, dc *dirCache, maxAge time.Duration, harvesterState *fileStateTable) (*fileScanner, error) {
 	s := fileScanner{
 		paths:          paths,
 		cfg:            config,
@@ -179,6 +185,7 @@ func newFileScannerWithCache(logger *logp.Logger, paths []string, config fileSca
 		compression:    compression,
 		dirCache:       dc,
 		dirCacheMaxAge: maxAge,
+		harvesterState: harvesterState,
 	}
 
 	if s.cfg.Fingerprint.Enabled {
@@ -953,11 +960,48 @@ func (s *fileScanner) getIngestTarget(filename string) (it ingestTarget, err err
 	return it, nil
 }
 
+// cachedFingerprint returns a reusable descriptor for the open file at
+// it.filename. The file at the path and the cached descriptor must both have the
+// device and inode the harvester opened, the fingerprint must be complete, and
+// size, modification time, and change time must match.
+func (s *fileScanner) cachedFingerprint(it *ingestTarget) (loginp.FileDescriptor, bool) {
+	// On most file systems a writer can restore mtime but not ctime, so reuse
+	// needs a ctime. A same-size rewrite within the timestamps' precision, or on
+	// a file system that derives ctime from mtime, keeps the old fingerprint
+	// until the file changes again; filestream does not support editing file
+	// contents in place.
+	ctime := changeTime(it.info)
+	if ctime == 0 {
+		return loginp.FileDescriptor{}, false
+	}
+	// attachBridgingRaw encodes the header from readBuffer, which only a fresh
+	// read of this file fills.
+	if s.needsBridgingRaw(it.filename) {
+		return loginp.FileDescriptor{}, false
+	}
+
+	cached, pin, ok := s.harvesterState.PinnedDescriptor(it.filename)
+	// The harvester opens its file after the scan that produced the cached
+	// descriptor, so the two can describe different files. The package
+	// GetOSState, unlike the method, does not write the shared Info's cache.
+	if !ok || cached.Info == nil || !cached.Fingerprint.Complete() ||
+		!pin.IsSame(commonfile.GetOSState(it.info)) ||
+		!pin.IsSame(commonfile.GetOSState(cached.Info)) ||
+		cached.Info.Size() != it.info.Size() ||
+		!cached.Info.ModTime().Equal(it.info.ModTime()) ||
+		changeTime(cached.Info) != ctime {
+		return loginp.FileDescriptor{}, false
+	}
+	return cached, true
+}
+
 // toFileDescriptor builds a FileDescriptor for the given ingest target.
 // With fingerprinting enabled, it computes the file's identity according to
 // the threshold rules:
 //
 //   - !Enabled: no fingerprint; FileID falls back to OS state.
+//   - an open harvester holds the same unchanged file: reuse its complete
+//     fingerprint without reading (see cachedFingerprint).
 //   - dataSize <= offset: file is too small to read anything from offset;
 //     return errFileTooSmall.
 //   - dataSize >= offset+length: read bytes[offset:offset+length] and hash
@@ -975,6 +1019,14 @@ func (s *fileScanner) toFileDescriptor(it *ingestTarget) (fd loginp.FileDescript
 	fd.Info = it.info
 
 	if !s.cfg.Fingerprint.Enabled {
+		return fd, nil
+	}
+
+	if cached, ok := s.cachedFingerprint(it); ok {
+		// Drop any Raw the harvester's descriptor kept: this path needs no
+		// bridging header, and a fresh read would not carry one either.
+		fd.Fingerprint = loginp.FingerprintID{Sum: cached.Fingerprint.Sum}
+		fd.GZIP = cached.GZIP
 		return fd, nil
 	}
 
@@ -1121,15 +1173,23 @@ func (s *fileScanner) checkFingerprintSize(it *ingestTarget) error {
 	return nil
 }
 
-// attachBridgingRaw sets a complete descriptor's raw header.
+// attachBridgingRaw sets a complete descriptor's raw header. It must run right
+// after toFileDescriptor read fd's file, while readBuffer still holds its header.
 func (s *fileScanner) attachBridgingRaw(fd *loginp.FileDescriptor) {
-	if !s.cfg.Fingerprint.Growing || !fd.Fingerprint.Complete() {
-		return
-	}
-	if _, done := s.completedFingerprints[fd.Filename]; done {
+	if !fd.Fingerprint.Complete() || !s.needsBridgingRaw(fd.Filename) {
 		return
 	}
 	fd.Fingerprint.Raw = s.rawHex(s.readBuffer[:s.cfg.Fingerprint.Length])
+}
+
+// needsBridgingRaw reports whether a complete descriptor for path carries the
+// raw header, so the watcher and prospector can match it to a growing entry.
+func (s *fileScanner) needsBridgingRaw(path string) bool {
+	if !s.cfg.Fingerprint.Growing {
+		return false
+	}
+	_, done := s.completedFingerprints[path]
+	return !done
 }
 
 func (s *fileScanner) isFileExcluded(file string) bool {

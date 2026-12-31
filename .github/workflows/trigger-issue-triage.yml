@@ -45,7 +45,6 @@ jobs:
            - @elastic/sec-windows-platform → Team:Security-Windows-Platform (or closest match)
            - @elastic/sec-linux-platform → Team:Security-Linux Platform
            - @elastic/security-service-integrations → Team:Service-Integrations
-           - @elastic/integration-experience → Team:Integrations (or closest match)
            - @elastic/stack-monitoring → Team:Integrations (or closest match)
            - For other teams, find the closest matching Team: label by comparing the team name to available labels
 

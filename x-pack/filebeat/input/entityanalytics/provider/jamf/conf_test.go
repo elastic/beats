@@ -51,6 +51,24 @@ var validateTests = []struct {
 		wantErr: errSyncBeforeUpdate,
 	},
 	{
+		name: "negative_page_size",
+		cfg: conf{
+			SyncInterval:   24 * time.Hour,
+			UpdateInterval: 15 * time.Minute,
+			PageSize:       -1,
+		},
+		wantErr: errInvalidPageSize,
+	},
+	{
+		name: "negative_token_grace_period",
+		cfg: conf{
+			SyncInterval:   24 * time.Hour,
+			UpdateInterval: 15 * time.Minute,
+			TokenGrace:     -time.Minute,
+		},
+		wantErr: errInvalidTokenGrace,
+	},
+	{
 		name: "tracer_disabled",
 		cfg: conf{
 			SyncInterval: 24 * time.Hour, UpdateInterval: 15 * time.Minute,

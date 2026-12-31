@@ -180,7 +180,7 @@ func Test(t *testing.T) {
 
 	var times []time.Time
 	t.Run("full", func(t *testing.T) {
-		users, err := GetDetails("(&(objectCategory=person)(objectClass=user))", url, user, pass, base, time.Time{}, nil, nil, 0, nil, nil, "user")
+		users, err := GetDetails(t.Context(), "(&(objectCategory=person)(objectClass=user))", url, user, pass, base, time.Time{}, nil, nil, 0, nil, nil, "user")
 		if err != nil {
 			t.Fatalf("unexpected error from GetDetails: %v", err)
 		}
@@ -226,7 +226,7 @@ func Test(t *testing.T) {
 				want++
 			}
 		}
-		users, err := GetDetails("(&(objectCategory=person)(objectClass=user))", url, user, pass, base, since, nil, nil, 0, nil, nil, "user")
+		users, err := GetDetails(t.Context(), "(&(objectCategory=person)(objectClass=user))", url, user, pass, base, since, nil, nil, 0, nil, nil, "user")
 		if err != nil {
 			t.Fatalf("unexpected error from GetDetails: %v", err)
 		}
@@ -246,7 +246,7 @@ func Test(t *testing.T) {
 	})
 
 	t.Run("empty_groups", func(t *testing.T) {
-		groups, err := GetEmptyGroups(url, user, pass, base, time.Time{}, nil, 0, nil, nil)
+		groups, err := GetEmptyGroups(t.Context(), url, user, pass, base, time.Time{}, nil, 0, nil, nil)
 		if err != nil {
 			t.Fatalf("unexpected error from GetEmptyGroups: %v", err)
 		}
@@ -279,7 +279,7 @@ func TestGetDetailsInvalidEntTyp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to parse DN: %v", err)
 	}
-	_, err = GetDetails("(objectClass=*)", "ldap://localhost", "", "", base, time.Time{}, nil, nil, 0, nil, nil, "bogus")
+	_, err = GetDetails(t.Context(), "(objectClass=*)", "ldap://localhost", "", "", base, time.Time{}, nil, nil, 0, nil, nil, "bogus")
 	if err == nil {
 		t.Fatal("expected error for invalid entTyp")
 	}

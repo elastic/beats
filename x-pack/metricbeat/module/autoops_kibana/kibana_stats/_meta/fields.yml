@@ -1,0 +1,8 @@
+- name: kibana_stats
+  type: group
+  release: beta
+  version:
+    beta: 9.6.1
+  description: >
+    Status, memory, event loop, CPU load, and HTTP request statistics for a Kibana instance, reported in `autoops_kibana.otlp`.
+  fields: []

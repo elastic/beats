@@ -6,6 +6,7 @@ package activedirectory
 
 import (
 	"errors"
+	"maps"
 	"testing"
 	"time"
 
@@ -138,4 +139,38 @@ func TestWantEmptyGroups(t *testing.T) {
 			t.Error("expected wantEmptyGroups to be true when IncludeEmptyGroups is set")
 		}
 	})
+}
+
+// TestConfPreserveGroupMemberList checks that preserve_group_member_list is
+// unpacked, and is false by default.
+func TestConfPreserveGroupMemberList(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		cfg  map[string]any
+		want bool
+	}{
+		{name: "default", want: false},
+		{name: "set", cfg: map[string]any{"preserve_group_member_list": true}, want: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			settings := map[string]any{
+				"ad_url":      "ldaps://ad.example.com",
+				"ad_base_dn":  "DC=example,DC=com",
+				"ad_user":     "cn=admin,dc=example,dc=com",
+				"ad_password": "pass",
+			}
+			maps.Copy(settings, test.cfg)
+			c, err := config.NewConfigFrom(settings)
+			if err != nil {
+				t.Fatalf("make config: %v", err)
+			}
+			cfg := defaultConfig()
+			if err := c.Unpack(&cfg); err != nil {
+				t.Fatalf("unpack: %v", err)
+			}
+			if cfg.PreserveGroupMemberList != test.want {
+				t.Errorf("PreserveGroupMemberList = %t; want %t", cfg.PreserveGroupMemberList, test.want)
+			}
+		})
+	}
 }

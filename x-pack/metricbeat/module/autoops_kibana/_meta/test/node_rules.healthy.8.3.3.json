@@ -1,0 +1,1 @@
+{"node_rules":{"failures":0,"executions":0,"timeouts":0},"cluster_uuid":"ZP8_qiipRjelBb5Ip1E8pg","kibana":{"uuid":"0910fb16-64b6-46e5-b9c8-654e11f83c6d","name":"c6f1193ffb4f","index":".kibana","host":"0.0.0.0","locale":"en","transport_address":"0.0.0.0:5601","version":"8.3.3","snapshot":false,"status":"green"}}

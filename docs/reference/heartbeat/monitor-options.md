@@ -185,6 +185,8 @@ If a reference can't be resolved, for example because Vault is unavailable or th
 
 References in the `source.inline.script` setting of browser monitors are not resolved. Pass secrets to scripts with `params` instead.
 
+{applies_to}`stack: preview 9.6.1+` A browser monitor reads its `params` at runtime, so a `params` entry whose secret can't be read, for example because Vault is unavailable or the field doesn't exist, doesn't make the monitor fail. Heartbeat leaves the entry out, so the journey sees it as undefined, and logs a warning with the name of the entry and the connection on every run. A malformed reference or an unknown connection name still makes the monitor fail, even in `params`, and so does a secret that can't be read for any other setting.
+
 If a monitor with several URLs or hosts starts while Vault is unavailable, or if the resolved values change its number of URLs or hosts, it reports an error until you change its configuration or restart Heartbeat.
 
 ::::{note}
