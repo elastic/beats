@@ -40,12 +40,13 @@ import (
 // Select Docker API version
 const (
 	shortIDLen                         = 12
-	dockerRequestTimeout               = 10 * time.Second
 	dockerEventsWatchPityTimerInterval = 10 * time.Second
 	dockerEventsWatchPityTimerTimeout  = 10 * time.Minute
 	dockerEventsRetryBackoffInitial    = 1 * time.Second
 	dockerEventsRetryBackoffMax        = 60 * time.Second
 )
+
+var dockerRequestTimeout = 10 * time.Second
 
 // Watcher reads docker events and keeps a list of known containers
 type Watcher interface {
@@ -149,7 +150,9 @@ func NewWatcher(log *logp.Logger, host string, tls *TLSConfig, storeShortID bool
 	}
 
 	// Extra check to confirm that Docker is available
-	_, err = client.Info(context.Background(), dockerclient.InfoOptions{})
+	ctx, cancel := context.WithTimeout(context.Background(), dockerRequestTimeout)
+	_, err = client.Info(ctx, dockerclient.InfoOptions{})
+	cancel()
 	if err != nil {
 		client.Close()
 		return nil, err

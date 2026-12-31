@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/go-cmp/cmp"
 	"github.com/icholy/digest"
 	"go.opentelemetry.io/otel/attribute"
@@ -39,6 +40,7 @@ import (
 	"github.com/elastic/beats/v7/pkg/monitoring"
 	"github.com/elastic/beats/v7/pkg/paths"
 	"github.com/elastic/beats/v7/pkg/useragent"
+	"github.com/elastic/beats/v7/x-pack/filebeat/input/internal/jwtauth"
 )
 
 var runRemote = flag.Bool("run_remote", false, "run tests using remote endpoints")
@@ -60,6 +62,7 @@ var inputTests = []struct {
 	wantFile            string
 	wantNoFile          string
 	wantTraceNotContain []string
+	wantTraceContain    []string
 }{
 	// Autonomous tests (no FS or net dependency).
 	{
@@ -774,6 +777,128 @@ var inputTests = []struct {
 			{"line": "baz qux"},
 		},
 	},
+	{
+		name: "decode_json_stream_lazy_bzip2",
+		config: map[string]any{
+			"interval": 1,
+			"program": `
+	base64_decode(
+		// base64 encoded bzip2 compressed:
+		//  {"id":"a"}
+		//  {"id":"b"}
+		"QlpoOTFBWSZTWXDyMnQAAAlZgAAQEAAAEDQgAAogADEGTEBVTQ02pHnUZmEUinxdyRThQkHDyMnQ"
+	).stream_bzip2().decode_json_stream_lazy().map(e, e).as(events,
+		{"events": events}
+	)
+	`,
+			"state": nil,
+			"resource": map[string]any{
+				"url": "",
+			},
+		},
+		want: []map[string]any{
+			{"id": "a"},
+			{"id": "b"},
+		},
+	},
+	{
+		// An archive like the hourly feed of a service that provides a
+		// .tar.bz2 of bzip2 compressed NDJSON files.
+		name: "stream_tar_bzip2_all_entries",
+		config: map[string]any{
+			"interval": 1,
+			"program": `
+	base64_decode(
+		// base64 encoded bzip2 compressed tar archive holding a directory
+		// and two bzip2 compressed NDJSON files:
+		//  d/m1.ndjson.bz2: {"id":"a"} {"id":"b"}
+		//  d/m2.ndjson.bz2: {"id":"c"}
+		"QlpoOTFBWSZTWVG1EEEAAJh//8/2RABjAf+gdBYqM3VT3jRMEAIQJAAARAxiRCAwABQIMADWsDUpk0DQAAAAGgBk0ZA0GEaZpqDSiemhNNAxGgyAAAAGgAAAA0VPU0PUyADIZAAAANAAAAA0GGQ3+EUvCIHJQgA280HxEAmENYQdlwXQvDBMpGRJUQSSQAMEZhQwGEEhaoYQBTu9wklUsjOTwmeVwWswaiYyXDBAiBxhWIiODN1zB4wNZGwWkvqqYTKSuso6gc4ySgkdFPXCckbygwObNsWURHAK8QsrCRDLsYBhMigLPfzCBgJDoGRHDY1qkaDhNyBGiPuB40gthwq6H3a6rivQPAx7MBZgMaIQD+LuSKcKEgo2oggg"
+	).stream_bzip2().stream_tar().stream_bzip2().decode_json_stream_lazy().map(e, e).as(events,
+		{"events": events}
+	)
+	`,
+			"state": nil,
+			"resource": map[string]any{
+				"url": "",
+			},
+		},
+		want: []map[string]any{
+			{"id": "a"},
+			{"id": "b"},
+			{"id": "c"},
+		},
+	},
+	{
+		// Indexes count only regular files, so index 1 is the second file
+		// and not the first file after the directory entry.
+		name: "stream_tar_bzip2_entry_by_index",
+		config: map[string]any{
+			"interval": 1,
+			"program": `
+	base64_decode(
+		// The archive in stream_tar_bzip2_all_entries.
+		"QlpoOTFBWSZTWVG1EEEAAJh//8/2RABjAf+gdBYqM3VT3jRMEAIQJAAARAxiRCAwABQIMADWsDUpk0DQAAAAGgBk0ZA0GEaZpqDSiemhNNAxGgyAAAAGgAAAA0VPU0PUyADIZAAAANAAAAA0GGQ3+EUvCIHJQgA280HxEAmENYQdlwXQvDBMpGRJUQSSQAMEZhQwGEEhaoYQBTu9wklUsjOTwmeVwWswaiYyXDBAiBxhWIiODN1zB4wNZGwWkvqqYTKSuso6gc4ySgkdFPXCckbygwObNsWURHAK8QsrCRDLsYBhMigLPfzCBgJDoGRHDY1qkaDhNyBGiPuB40gthwq6H3a6rivQPAx7MBZgMaIQD+LuSKcKEgo2oggg"
+	).stream_bzip2().stream_tar(1).stream_bzip2().decode_json_stream_lazy().map(e, e).as(events,
+		{"events": events}
+	)
+	`,
+			"state": nil,
+			"resource": map[string]any{
+				"url": "",
+			},
+		},
+		want: []map[string]any{
+			{"id": "c"},
+		},
+	},
+	{
+		name: "mime_bzip2",
+		config: map[string]any{
+			"interval": 1,
+			"program": `
+	base64_decode(
+		// The data in decode_json_stream_lazy_bzip2.
+		"QlpoOTFBWSZTWXDyMnQAAAlZgAAQEAAAEDQgAAogADEGTEBVTQ02pHnUZmEUinxdyRThQkHDyMnQ"
+	).mime("application/x-bzip2").as(text,
+		{"events": [{"text": string(text)}]}
+	)
+	`,
+			"state": nil,
+			"resource": map[string]any{
+				"url": "",
+			},
+		},
+		want: []map[string]any{
+			{"text": "{\"id\":\"a\"}\n{\"id\":\"b\"}\n"},
+		},
+	},
+	{
+		name: "mime_tar",
+		config: map[string]any{
+			"interval": 1,
+			"program": `
+	base64_decode(
+		// base64 encoded bzip2 compressed tar archive holding a directory
+		// and the files a.txt and b.txt:
+		"QlpoOTFBWSZTWUGac1wAAG9bgMmQQAH/gAAhdgGewAQoIAB0G1U09IQ9QNpG2lA8oJJQNGhoAAA4J4PKF88ZDkkMyRLbC0jpFXGMnpwgYFrWR6IlHqRWggVE+YG6Ydau0FRcMssEyzUFjAN6GELX+Ts0yxdXGsrnMkC/i7kinChIIM05rgA="
+	).mime("application/x-bzip2").mime("application/x-tar").File.map(f,
+		{"name": f.Name, "type": f.Type, "data": string(f.Data)}
+	).as(files,
+		{"events": files}
+	)
+	`,
+			"state": nil,
+			"resource": map[string]any{
+				"url": "",
+			},
+		},
+		want: []map[string]any{
+			{"name": "d/", "type": "5", "data": ""},
+			{"name": "d/a.txt", "type": "0", "data": "one\n"},
+			{"name": "d/b.txt", "type": "0", "data": "two\n"},
+		},
+	},
 
 	// FS-based tests.
 	{
@@ -1097,6 +1222,38 @@ var inputTests = []struct {
 				w.Header().Set("Content-Length", "2")
 				w.WriteHeader(http.StatusFound)
 				_, _ = w.Write([]byte("{}"))
+				return
+			}
+			_, _ = w.Write([]byte("hello"))
+		},
+		want: []map[string]any{
+			{
+				"message": "hello",
+			},
+		},
+	},
+	{
+		// The Location is longer than the 1024-byte limit for header values
+		// in span attributes, as with some pre-signed download URLs.
+		name:   "GET_redirect_follow_long_location",
+		server: newTestServer(httptest.NewServer),
+		config: map[string]any{
+			"interval": 1,
+			"program": `
+	get(state.url).Body.as(body, {
+		"events": [{"message": string(body)}]
+	})
+	`,
+		},
+		handler: func(w http.ResponseWriter, r *http.Request) {
+			token := strings.Repeat("a", 1100)
+			if r.URL.Path == "/" {
+				w.Header().Set("Location", "/file?token="+token)
+				w.WriteHeader(http.StatusFound)
+				return
+			}
+			if r.URL.Query().Get("token") != token {
+				http.Error(w, "token was cut", http.StatusForbidden)
 				return
 			}
 			_, _ = w.Write([]byte("hello"))
@@ -2249,6 +2406,98 @@ var inputTests = []struct {
 	},
 
 	{
+		name: "JWT direct",
+		server: func(t *testing.T, h http.HandlerFunc, config map[string]any) {
+			s := httptest.NewServer(h)
+			config["resource.url"] = s.URL
+			t.Cleanup(s.Close)
+		},
+		config: map[string]any{
+			"interval":             1,
+			"auth.jwt.mode":        "direct",
+			"auth.jwt.key_id":      "k1",
+			"auth.jwt.lifetime":    "10m",
+			"auth.jwt.private_key": testBoxPEMForConfig,
+			"auth.jwt.claims": map[string]any{
+				"iss": "ACCT.USER.%{public_key_sha256}",
+				"sub": "ACCT.USER",
+			},
+			"program": `
+	bytes(post(state.url, '', '').Body).as(body, {
+		"events": body.decode_json()
+	})
+	`,
+		},
+		handler: func(w http.ResponseWriter, r *http.Request) {
+			jwtHandler(w, r, "ACCT.USER.")
+		},
+		want: []map[string]any{
+			{"hello": "world"},
+		},
+	},
+	{
+		name: "JWT grant",
+		server: func(t *testing.T, h http.HandlerFunc, config map[string]any) {
+			s := httptest.NewServer(h)
+			config["resource.url"] = s.URL
+			config["auth.jwt.token_url"] = s.URL + "/token"
+			t.Cleanup(s.Close)
+		},
+		config: map[string]any{
+			"interval":             1,
+			"auth.jwt.mode":        "grant",
+			"auth.jwt.private_key": testBoxPEMForConfig,
+			"auth.jwt.claims": map[string]any{
+				"iss":   "integration_key",
+				"sub":   "user_guid",
+				"aud":   "account.example.com",
+				"scope": "signature impersonation",
+			},
+			"auth.jwt.endpoint_params": map[string]any{
+				"param1": "v1",
+			},
+			"program": `
+	bytes(post(state.url, '', '').Body).as(body, {
+		"events": body.decode_json()
+	})
+	`,
+		},
+		handler: jwtGrantHandler,
+		want: []map[string]any{
+			{"hello": "world"},
+		},
+	},
+
+	{
+		name: "JWT client_assertion",
+		server: func(t *testing.T, h http.HandlerFunc, config map[string]any) {
+			s := httptest.NewServer(h)
+			config["resource.url"] = s.URL
+			config["auth.jwt.token_url"] = s.URL + "/token"
+			t.Cleanup(s.Close)
+		},
+		config: map[string]any{
+			"interval":             1,
+			"auth.jwt.mode":        "client_assertion",
+			"auth.jwt.private_key": testBoxPEMForConfig,
+			"auth.jwt.client.id":   "a_client_id",
+			"auth.jwt.scopes":      []string{"scope1", "scope2"},
+			"auth.jwt.claims": map[string]any{
+				"iss": "a_client_id",
+				"sub": "a_client_id",
+			},
+			"program": `
+	bytes(post(state.url, '', '').Body).as(body, {
+		"events": body.decode_json()
+	})
+	`,
+		},
+		handler: jwtClientAssertionHandler,
+		want: []map[string]any{
+			{"hello": "world"},
+		},
+	},
+	{
 		name: "Auth AWS V4 Signer",
 		server: func(t *testing.T, h http.HandlerFunc, config map[string]any) {
 			s := httptest.NewServer(h)
@@ -2327,7 +2576,8 @@ var inputTests = []struct {
 			},
 		},
 		wantFile:            filepath.Join("cel", "logs", "http-request-trace-test_id_trace_sanitize_basic_auth.ndjson"),
-		wantTraceNotContain: []string{"Authorization"},
+		wantTraceNotContain: []string{base64.StdEncoding.EncodeToString([]byte("test_client:secret_password")), "secret_password"},
+		wantTraceContain:    []string{"REDACTED"},
 	},
 	{
 		name: "trace_sanitize_token_auth",
@@ -2369,7 +2619,8 @@ var inputTests = []struct {
 			},
 		},
 		wantFile:            filepath.Join("cel", "logs", "http-request-trace-test_id_trace_sanitize_token_auth.ndjson"),
-		wantTraceNotContain: []string{"Authorization"},
+		wantTraceNotContain: []string{"sssh_super_secret_token"},
+		wantTraceContain:    []string{"REDACTED"},
 	},
 	{
 		name: "trace_sanitize_oauth2",
@@ -2407,7 +2658,81 @@ var inputTests = []struct {
 			{"hello": "world"},
 		},
 		wantFile:            filepath.Join("cel", "logs", "http-request-trace-test_id_trace_sanitize_oauth2.ndjson"),
-		wantTraceNotContain: []string{"Authorization"},
+		wantTraceNotContain: []string{"a_client_secret", "Bearer abcd"},
+		wantTraceContain:    []string{"REDACTED"},
+	},
+	{
+		name: "trace_secret_value_in_body",
+		server: func(t *testing.T, h http.HandlerFunc, config map[string]any) {
+			s := httptest.NewServer(h)
+			config["resource.url"] = s.URL
+			t.Cleanup(s.Close)
+		},
+		config: map[string]any{ //nolint:gosec // fake credential in a test
+			"interval":                 1,
+			"auth.basic.user":          "test_client",
+			"auth.basic.password":      "a_long_basic_password",
+			"resource.tracer.enabled":  true,
+			"resource.tracer.filename": "cel/logs/http-request-trace-*.ndjson",
+			"program": `
+	get(state.url).Body.as(body, {
+		"events": [body.decode_json()]
+	})
+	`,
+		},
+		handler: func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"echo":"a_long_basic_password","other":"visible"}`))
+		},
+		want: []map[string]any{
+			{"echo": "a_long_basic_password", "other": "visible"},
+		},
+		wantFile:            filepath.Join("cel", "logs", "http-request-trace-test_id_trace_secret_value_in_body.ndjson"),
+		wantTraceNotContain: []string{"a_long_basic_password"},
+		wantTraceContain:    []string{"visible", "REDACTED"},
+	},
+
+	{
+		name: "trace_secret_in_state",
+		server: func(t *testing.T, h http.HandlerFunc, config map[string]any) {
+			s := httptest.NewServer(h)
+			config["resource.url"] = s.URL
+			t.Cleanup(s.Close)
+		},
+		config: map[string]any{
+			"interval":                 1,
+			"state":                    map[string]any{"auth_token": "a_long_state_token_value"},
+			"redact.fields":            []string{"auth_token"},
+			"resource.tracer.enabled":  true,
+			"resource.tracer.filename": "cel/logs/http-request-trace-*.ndjson",
+			"program": `
+	get_request(state.url).with({
+		"Header": {
+			"SEC": [state.auth_token]
+		}
+	}).do_request().Body.as(body, {
+		"events": [body.decode_json()]
+	})
+	`,
+		},
+		handler: func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("SEC") != "a_long_state_token_value" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			defaultHandler(http.MethodGet, "")(w, r)
+		},
+		want: []map[string]any{
+			{
+				"hello": []any{
+					map[string]any{"world": "moon"},
+					map[string]any{"space": []any{map[string]any{"cake": "pumpkin"}}},
+				},
+			},
+		},
+		wantFile:            filepath.Join("cel", "logs", "http-request-trace-test_id_trace_secret_in_state.ndjson"),
+		wantTraceNotContain: []string{"a_long_state_token_value"},
+		wantTraceContain:    []string{"SEC", "REDACTED"},
 	},
 
 	// Multi-step requests.
@@ -2873,7 +3198,7 @@ func TestInput(t *testing.T) {
 					t.Errorf("unexpected files found: %v", paths)
 				}
 			}
-			if len(test.wantTraceNotContain) > 0 && test.wantFile != "" {
+			if (len(test.wantTraceNotContain) > 0 || len(test.wantTraceContain) > 0) && test.wantFile != "" {
 				traceData, err := os.ReadFile(filepath.Join(tempDir, test.wantFile))
 				if err != nil {
 					t.Fatalf("failed to read trace file for content check: %v", err)
@@ -2881,6 +3206,11 @@ func TestInput(t *testing.T) {
 				for _, s := range test.wantTraceNotContain {
 					if bytes.Contains(traceData, []byte(s)) {
 						t.Errorf("trace log must not contain %q", s)
+					}
+				}
+				for _, s := range test.wantTraceContain {
+					if !bytes.Contains(traceData, []byte(s)) {
+						t.Errorf("trace log must contain %q", s)
 					}
 				}
 			}
@@ -3163,6 +3493,123 @@ func oauth2Handler(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"error":"wrong bearer"}`))
 	default:
 		w.Write([]byte(`{"hello":"world"}`))
+	}
+}
+
+// jwtHandler checks that the request is authenticated with a Bearer JWT signed
+// with the test key, whose iss claim starts with issPrefix, and that the
+// fingerprint in the iss claim matches the test key.
+//
+//nolint:errcheck // No point checking errors in test server.
+func jwtHandler(w http.ResponseWriter, r *http.Request, issPrefix string) {
+	w.Header().Set("content-type", "application/json")
+	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		w.WriteHeader(http.StatusUnauthorized)
+		w.Write([]byte(`{"error":"no bearer"}`))
+		return
+	}
+	claims, tok, err := parseTestJWT(raw)
+	if err != nil {
+		w.WriteHeader(http.StatusUnauthorized)
+		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		return
+	}
+	const fp = testBoxPEMFingerprint
+	switch {
+	case claims["iss"] != issPrefix+fp:
+		w.WriteHeader(http.StatusUnauthorized)
+		json.NewEncoder(w).Encode(map[string]any{"error": "wrong iss", "iss": claims["iss"]})
+	case claims["sub"] != "ACCT.USER":
+		w.WriteHeader(http.StatusUnauthorized)
+		w.Write([]byte(`{"error":"wrong sub"}`))
+	case tok.Header["kid"] != "k1":
+		w.WriteHeader(http.StatusUnauthorized)
+		w.Write([]byte(`{"error":"wrong kid"}`))
+	default:
+		w.Write([]byte(`{"hello":"world"}`))
+	}
+}
+
+func parseTestJWT(raw string) (jwt.MapClaims, *jwt.Token, error) {
+	key, err := jwtauth.ParsePrivateKey([]byte(testBoxPEMForConfig), "")
+	if err != nil {
+		return nil, nil, err
+	}
+	claims := jwt.MapClaims{}
+	tok, err := jwt.ParseWithClaims(raw, claims, func(*jwt.Token) (any, error) {
+		return key.Public(), nil
+	}, jwt.WithValidMethods([]string{"RS256"}), jwt.WithExpirationRequired(), jwt.WithIssuedAt())
+	return claims, tok, err
+}
+
+// jwtGrantHandler is a token endpoint for the JWT bearer grant that issues the
+// token "abcd", and a resource that requires it.
+//
+//nolint:errcheck // No point checking errors in test server.
+func jwtGrantHandler(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/token" {
+		oauth2Handler(w, r)
+		return
+	}
+	w.Header().Set("content-type", "application/json")
+	r.ParseForm()
+	claims, _, err := parseTestJWT(r.FormValue("assertion"))
+	switch {
+	case r.FormValue("grant_type") != "urn:ietf:params:oauth:grant-type:jwt-bearer":
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"error":"wrong grant_type"}`))
+	case err != nil:
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": "invalid_grant", "error_description": err.Error()})
+	case claims["iss"] != "integration_key" || claims["sub"] != "user_guid" || claims["aud"] != "account.example.com" || claims["scope"] != "signature impersonation":
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"error":"wrong claims"}`))
+	case r.FormValue("param1") != "v1":
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"error":"wrong param1"}`))
+	default:
+		w.Write([]byte(`{"token_type": "Bearer", "expires_in": "60", "access_token": "abcd"}`))
+	}
+}
+
+// jwtClientAssertionHandler is a token endpoint for the client credentials
+// grant with a JWT client assertion that issues the token "abcd", and a
+// resource that requires it.
+//
+//nolint:errcheck // No point checking errors in test server.
+func jwtClientAssertionHandler(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/token" {
+		oauth2Handler(w, r)
+		return
+	}
+	w.Header().Set("content-type", "application/json")
+	r.ParseForm()
+	claims, _, err := parseTestJWT(r.FormValue("client_assertion"))
+	switch {
+	case r.FormValue("grant_type") != "client_credentials":
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"error":"wrong grant_type"}`))
+	case r.FormValue("client_assertion_type") != "urn:ietf:params:oauth:client-assertion-type:jwt-bearer":
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"error":"wrong client_assertion_type"}`))
+	case err != nil:
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": "invalid_client", "error_description": err.Error()})
+	case claims["iss"] != "a_client_id" || claims["sub"] != "a_client_id":
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"error":"wrong claims"}`))
+	case !strings.HasPrefix(fmt.Sprint(claims["aud"]), "http://127.0.0.1:") || !strings.HasSuffix(fmt.Sprint(claims["aud"]), "/token"):
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"error":"aud is not the token url"}`))
+	case r.FormValue("client_id") != "a_client_id":
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"error":"wrong client_id"}`))
+	case r.FormValue("scope") != "scope1 scope2":
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"error":"wrong scope"}`))
+	default:
+		w.Write([]byte(`{"token_type": "Bearer", "expires_in": "60", "access_token": "abcd"}`))
 	}
 }
 

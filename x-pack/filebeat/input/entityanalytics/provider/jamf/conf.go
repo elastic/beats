@@ -162,6 +162,8 @@ var (
 	errInvalidSyncInterval   = errors.New("zero or negative sync_interval")
 	errInvalidUpdateInterval = errors.New("zero or negative update_interval")
 	errSyncBeforeUpdate      = errors.New("sync_interval not longer than update_interval")
+	errInvalidPageSize       = errors.New("negative page_size")
+	errInvalidTokenGrace     = errors.New("negative token_grace_period")
 )
 
 // Validate runs validation against the config.
@@ -173,6 +175,10 @@ func (c *conf) Validate() error {
 		return errInvalidUpdateInterval
 	case c.SyncInterval <= c.UpdateInterval:
 		return errSyncBeforeUpdate
+	case c.PageSize < 0:
+		return errInvalidPageSize
+	case c.TokenGrace < 0:
+		return errInvalidTokenGrace
 	}
 
 	if !c.Tracer.enabled() {

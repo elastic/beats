@@ -51,6 +51,28 @@ func TestExtractBrowserMonitorParams(t *testing.T) {
 		assert.Equal(t, "also-fine", got["plain"])
 	})
 
+	t.Run("extracts dotted params from api monitor", func(t *testing.T) {
+		beatconfig := map[string]any{
+			"heartbeat": map[string]any{
+				"monitors": []any{
+					map[string]any{
+						"type":   "api",
+						"id":     "test-api",
+						"params": map[string]any{"api.key": "x"},
+					},
+				},
+			},
+		}
+
+		extracted, err := extractBrowserMonitorParams(beatconfig)
+		require.NoError(t, err)
+		require.Len(t, extracted, 1)
+
+		var got map[string]any
+		require.NoError(t, extracted[0].Unpack(&got))
+		assert.Equal(t, "x", got["api.key"])
+	})
+
 	t.Run("does not touch non-browser monitors", func(t *testing.T) {
 		beatconfig := map[string]any{
 			"heartbeat": map[string]any{

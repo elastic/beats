@@ -17,6 +17,8 @@
 
 package backend
 
+import "context"
+
 // Registry provides access to stores managed by the backend storage.
 type Registry interface {
 	// Access opens a store. The store will be closed by the frontend, once all
@@ -68,6 +70,16 @@ type Store interface {
 	// is assumed to be invalidated once fn returns
 	// The loop shall return if fn returns an error or false.
 	Each(fn func(string, ValueDecoder) (bool, error)) error
+}
+
+// ReadyWaiter is implemented by a Store that cannot serve operations as soon
+// as it is opened. Its operations block until it is ready, without a way
+// to cancel them, so callers use WaitReady first.
+type ReadyWaiter interface {
+	// WaitReady blocks until the store is ready or ctx is done. It returns
+	// an error if ctx is done first, the store is closed first, or the
+	// store failed to become ready.
+	WaitReady(ctx context.Context) error
 }
 
 type WithESStateStoreExtension interface {

@@ -1,0 +1,9 @@
+# Module: autoops_kibana
+# Docs: https://www.elastic.co/guide/en/beats/metricbeat/current/metricbeat-module-autoops_kibana.html
+
+- module: autoops_kibana
+  metricsets:
+    - kibana_stats
+  period: 10s
+  enabled: true
+  hosts: ["http://localhost:5601"]

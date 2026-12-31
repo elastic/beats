@@ -48,7 +48,6 @@ import (
 	conf "github.com/elastic/beats/v7/pkg/config"
 	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/logp/logptest"
-	"github.com/elastic/beats/v7/pkg/monitoring"
 	"github.com/elastic/beats/v7/pkg/testing/fs"
 )
 
@@ -200,8 +199,22 @@ func TestUnderAnyPrefix(t *testing.T) {
 	}
 }
 
-func newTestMetrics() *loginp.Metrics {
-	return loginp.NewMetrics(monitoring.NewRegistry(), logp.NewNopLogger())
+// startTestWatcher runs fw in a background goroutine with test-scoped metrics
+// and registers cleanup to stop the watcher and wait for it to exit before
+// metrics cleanup and TempDir removal run.
+func startTestWatcher(t *testing.T, ctx context.Context, fw *testWatcher) <-chan struct{} {
+	ctx, cancel := context.WithCancel(ctx)
+	metrics := testMetrics(t)
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		fw.Run(ctx, metrics, 0, time.Time{})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-runDone
+	})
+	return runDone
 }
 
 func TestFileWatcher(t *testing.T) {
@@ -225,7 +238,7 @@ scanner:
 	logger := logptest.NewFileLogger(t, filepath.Join("..", "..", "build", "integration-tests"))
 	fw := createWatcherWithConfig(t, logger.Logger, paths, cfgStr)
 
-	go fw.Run(ctx, newTestMetrics(), 0, time.Time{})
+	startTestWatcher(t, ctx, fw)
 
 	t.Run("detects a new file", func(t *testing.T) {
 		basename := "created.log"
@@ -374,7 +387,7 @@ scanner:
 
 		logger := logptest.NewFileLogger(t, filepath.Join("../", "../", "build", "integration-tests"))
 		fw := createWatcherWithConfig(t, logger.Logger, paths, cfgStr)
-		go fw.Run(ctx, newTestMetrics(), 0, time.Time{})
+		startTestWatcher(t, ctx, fw)
 
 		basename := "created.log"
 		filename := filepath.Join(dir, basename)
@@ -409,7 +422,7 @@ scanner:
 
 		logger := logptest.NewFileLogger(t, filepath.Join("../", "../", "build", "integration-tests"))
 		fw := createWatcherWithConfig(t, logger.Logger, paths, cfgStr)
-		go fw.Run(ctx, newTestMetrics(), 0, time.Time{})
+		startTestWatcher(t, ctx, fw)
 
 		basename := "created.log"
 		filename := filepath.Join(dir, basename)
@@ -449,17 +462,7 @@ scanner:
 		defer cancel()
 
 		fw := createWatcherWithConfig(t, logptest.NewTestingLogger(t, ""), paths, cfgStr)
-		// Wait for the watcher goroutine to exit before the subtest returns.
-		// logptest.NewTestingLogger writes via t.Log, which is unsafe to call
-		// after the subtest finishes and triggers a data race in
-		// testing.(*common).destination. The deferred cancel above runs
-		// before t.Cleanup, so this only needs to wait for Run to return.
-		runDone := make(chan struct{})
-		go func() {
-			defer close(runDone)
-			fw.Run(ctx, newTestMetrics(), 0, time.Time{})
-		}()
-		t.Cleanup(func() { <-runDone })
+		startTestWatcher(t, ctx, fw)
 
 		basename := "created.log"
 		filename := filepath.Join(dir, basename)
@@ -498,7 +501,7 @@ scanner:
 
 		logger := logptest.NewFileLogger(t, filepath.Join("../", "../", "build", "integration-tests"))
 		fw := createWatcherWithConfig(t, logger.Logger, paths, cfgStr)
-		go fw.Run(ctx, newTestMetrics(), 0, time.Time{})
+		startTestWatcher(t, ctx, fw)
 
 		basename := "created.log"
 		filename := filepath.Join(dir, basename)
@@ -557,15 +560,11 @@ scanner:
 		inMemoryLog, buff := logp.NewInMemoryLocal("", logp.JSONEncoderConfig())
 		fw := createWatcherWithConfig(t, inMemoryLog, paths, cfgStr)
 
-		// Wrap Run so we can wait for the watcher goroutine to exit before
-		// inspecting the in-memory log buffer. The buffer returned by
-		// logp.NewInMemoryLocal is goroutine safe for writes only — reading
-		// it concurrently with watcher logging triggers the race detector.
-		runDone := make(chan struct{})
-		go func() {
-			defer close(runDone)
-			fw.Run(ctx, newTestMetrics(), 0, time.Time{})
-		}()
+		// Wait for the watcher goroutine to exit before inspecting the
+		// in-memory log buffer. The buffer returned by logp.NewInMemoryLocal
+		// is goroutine safe for writes only — reading it concurrently with
+		// watcher logging triggers the race detector.
+		runDone := startTestWatcher(t, ctx, fw)
 
 		expectedEvents := []loginp.FSEvent{
 			{
@@ -626,7 +625,7 @@ func TestFileWatcherCopyTruncateWithFingerprint(t *testing.T) {
 		// 1. A single file exists
 		initialContent := strings.Repeat("a", 96)
 		require.NoError(t, os.WriteFile(activePath, []byte(initialContent), 0o600), "failed to write initial active file")
-		w.watch(ctx, newTestMetrics(), 0, time.Time{})
+		w.watch(ctx, testMetrics(t), 0, time.Time{})
 
 		initialEvents := drainPendingFSEvents(w.events)
 		requireEventSignatures(t, initialEvents, []loginp.FSEvent{
@@ -641,7 +640,7 @@ func TestFileWatcherCopyTruncateWithFingerprint(t *testing.T) {
 		//   - truncate foo.log and add data (less than previously)
 		copyFile(t, activePath, rotatedPath)
 		require.NoError(t, os.WriteFile(activePath, []byte(strings.Repeat("b", 64)), 0o600), "failed to rewrite active file after rotation")
-		w.watch(ctx, newTestMetrics(), 0, time.Time{})
+		w.watch(ctx, testMetrics(t), 0, time.Time{})
 
 		events := drainPendingFSEvents(w.events)
 		requireEventSignatures(t, events, []loginp.FSEvent{
@@ -662,7 +661,7 @@ func TestFileWatcherCopyTruncateWithFingerprint(t *testing.T) {
 		// 1. A single file exists
 		initialContent := strings.Repeat("c", 96)
 		require.NoError(t, os.WriteFile(activePath, []byte(initialContent), 0o600), "failed to write initial active file")
-		w.watch(ctx, newTestMetrics(), 0, time.Time{})
+		w.watch(ctx, testMetrics(t), 0, time.Time{})
 
 		initialEvents := drainPendingFSEvents(w.events)
 		requireEventSignatures(t, initialEvents, []loginp.FSEvent{
@@ -674,7 +673,7 @@ func TestFileWatcherCopyTruncateWithFingerprint(t *testing.T) {
 
 		// 2. The file is copied: foo.log -> foo.log.1
 		copyFile(t, activePath, rotatedPath)
-		w.watch(ctx, newTestMetrics(), 0, time.Time{})
+		w.watch(ctx, testMetrics(t), 0, time.Time{})
 
 		// Expectation: no file events, because both files are considered the same
 		copyStepEvents := drainPendingFSEvents(w.events)
@@ -683,7 +682,7 @@ func TestFileWatcherCopyTruncateWithFingerprint(t *testing.T) {
 
 		// 3. foo.log is truncated & written to (less data than before).
 		require.NoError(t, os.WriteFile(activePath, []byte(strings.Repeat("d", 64)), 0o600), "failed to truncate and rewrite active file")
-		w.watch(ctx, newTestMetrics(), 0, time.Time{})
+		w.watch(ctx, testMetrics(t), 0, time.Time{})
 
 		// Expectation: 'foo.log' is considered new and 'foo.log.1' is considered a rename
 		truncateStepEvents := drainPendingFSEvents(w.events)
@@ -700,7 +699,7 @@ func TestFileWatcherCopyTruncateWithFingerprint(t *testing.T) {
 		// 1. A single file exists
 		initialContent := strings.Repeat("e", 96)
 		require.NoError(t, os.WriteFile(activePath, []byte(initialContent), 0o600), "failed to write initial active file")
-		w.watch(ctx, newTestMetrics(), 0, time.Time{})
+		w.watch(ctx, testMetrics(t), 0, time.Time{})
 
 		initialEvents := drainPendingFSEvents(w.events)
 		requireEventSignatures(t, initialEvents, []loginp.FSEvent{
@@ -712,7 +711,7 @@ func TestFileWatcherCopyTruncateWithFingerprint(t *testing.T) {
 
 		// 2. The file is copied: foo.log -> foo.log.1
 		copyFile(t, activePath, rotatedPath)
-		w.watch(ctx, newTestMetrics(), 0, time.Time{})
+		w.watch(ctx, testMetrics(t), 0, time.Time{})
 
 		// Expectation: no file events, because both files are considered the same
 		copyStepEvents := drainPendingFSEvents(w.events)
@@ -721,7 +720,7 @@ func TestFileWatcherCopyTruncateWithFingerprint(t *testing.T) {
 
 		// 3. foo.log is truncated (0 bytes)
 		require.NoError(t, os.WriteFile(activePath, nil, 0o600), "failed to truncate active file to empty")
-		w.watch(ctx, newTestMetrics(), 0, time.Time{})
+		w.watch(ctx, testMetrics(t), 0, time.Time{})
 
 		// Expectation: foo.log is considered renamed: foo.log -> foo.log.1
 		// the empty file foo.log is ignored because it is empty
@@ -732,7 +731,7 @@ func TestFileWatcherCopyTruncateWithFingerprint(t *testing.T) {
 
 		// 4. data is added to foo.log
 		require.NoError(t, os.WriteFile(activePath, []byte(strings.Repeat("f", 64)), 0o600), "failed to add new data to active file")
-		w.watch(ctx, newTestMetrics(), 0, time.Time{})
+		w.watch(ctx, testMetrics(t), 0, time.Time{})
 
 		// Expectation: foo.log is discovered as a new file
 		newDataStepEvents := drainPendingFSEvents(w.events)
@@ -1533,7 +1532,7 @@ func TestFileWatcherScanMetricsCountsIgnoredFiles(t *testing.T) {
 scanner:
   fingerprint.enabled: false
 `)
-	metrics := newTestMetrics()
+	metrics := testMetrics(t)
 	baseline := loginp.FileScanMetrics{
 		FilesMatched:        metrics.FilesMatched.Get(),
 		FilesUnique:         metrics.FilesUnique.Get(),
@@ -2281,7 +2280,7 @@ func TestFileWatcherHarvesterMetrics(t *testing.T) {
 	}
 	fw.scanner = &testFileScanner{files: paths}
 
-	metrics := loginp.NewMetrics(monitoring.NewRegistry(), logp.NewNopLogger())
+	metrics := testMetrics(t)
 	// Register some files/offsets, like a harvester would do.
 	completeOffset, cleanupCompleteOffset := metrics.RegisterHarvesterOffset(fw.getFileIdentity(paths["complete"]), 10)
 	nearOffset, _ := metrics.RegisterHarvesterOffset(fw.getFileIdentity(paths["near"]), 5)
@@ -2365,7 +2364,7 @@ func TestFileWatcherRunCleansHarvesterMetricsOnShutdown(t *testing.T) {
 		sourceIdentifier: mustSourceIdentifier("foo-id"),
 	})
 
-	metrics := loginp.NewMetrics(monitoring.NewRegistry(), logp.NewNopLogger())
+	metrics := testMetrics(t)
 	sourceID := fw.getFileIdentity(fd)
 	_, _ = metrics.RegisterHarvesterOffset(sourceID, 100)
 
@@ -2444,7 +2443,7 @@ func TestFileWatcherThrottlesPostponedWarning(t *testing.T) {
 	inMemoryLog, buff := logp.NewInMemoryLocal("", logp.JSONEncoderConfig())
 	w := newStubWatcher(s)
 	w.log = inMemoryLog
-	m := newTestMetrics()
+	m := testMetrics(t)
 	for range s.scans {
 		w.watch(t.Context(), m, 0, time.Time{})
 		drainPendingFSEvents(w.events)
@@ -2473,7 +2472,7 @@ func TestFileWatcherDoesNotWarnForVanishedPaths(t *testing.T) {
 	inMemoryLog, buff := logp.NewInMemoryLocal("", logp.JSONEncoderConfig())
 	w := newStubWatcher(s)
 	w.log = inMemoryLog
-	m := newTestMetrics()
+	m := testMetrics(t)
 	baseline := m.ScanErrors.Get()
 
 	w.watch(t.Context(), m, 0, time.Time{})
@@ -2526,7 +2525,7 @@ func TestFileWatcherPostponesDeletesUnderUnobservablePaths(t *testing.T) {
 			{files: map[string]loginp.FileDescriptor{a: desc(a, 5), b: desc(b, 5)}},                // healthy again
 		}}
 		w := newStubWatcher(s)
-		m := newTestMetrics()
+		m := testMetrics(t)
 		// scan_errors is a shared gauge, so compare against a baseline.
 		base := m.ScanErrors.Get()
 
@@ -2567,7 +2566,7 @@ func TestFileWatcherPostponesDeletesUnderUnobservablePaths(t *testing.T) {
 			{files: map[string]loginp.FileDescriptor{newPath: descFP(newPath)}, unobservable: []string{oldDir}}, // scan2: renamed; old dir unobservable
 		}}
 		w := newStubWatcher(s)
-		m := newTestMetrics()
+		m := testMetrics(t)
 
 		run(w, m) // scan1: create old
 		ev2 := run(w, m)
@@ -2609,7 +2608,7 @@ func TestFileWatcherPostponesDeletesUnderUnobservablePaths(t *testing.T) {
 		}}
 		w := newStubWatcher(s)
 		w.growingFingerprint = true
-		m := newTestMetrics()
+		m := testMetrics(t)
 
 		run(w, m) // scan1: create old (still growing)
 		ev2 := run(w, m)
@@ -2630,7 +2629,7 @@ func TestFileWatcherPostponesDeletesUnderUnobservablePaths(t *testing.T) {
 			{files: map[string]loginp.FileDescriptor{a: desc(a, 5)}}, // B gone, nothing unobservable
 		}}
 		w := newStubWatcher(s)
-		m := newTestMetrics()
+		m := testMetrics(t)
 		run(w, m)
 		ev2 := run(w, m)
 		assert.True(t, has(ev2, loginp.OpDelete, b, ""), "B must be deleted when nothing is unobservable")
@@ -2642,7 +2641,7 @@ func TestFileWatcherPostponesDeletesUnderUnobservablePaths(t *testing.T) {
 			{files: map[string]loginp.FileDescriptor{a: desc(a, 5)}, unobservable: []string{subB}}, // B unobservable, C really gone
 		}}
 		w := newStubWatcher(s)
-		m := newTestMetrics()
+		m := testMetrics(t)
 		run(w, m)
 		ev2 := run(w, m)
 		assert.False(t, has(ev2, loginp.OpDelete, b, ""), "B under an unobservable dir must not be deleted")
@@ -2661,7 +2660,7 @@ func TestFileWatcherPostponesDeletesUnderUnobservablePaths(t *testing.T) {
 			{files: map[string]loginp.FileDescriptor{a: desc(a, 5)}}, // dir readable again, still nothing under it
 		}}
 		w := newStubWatcher(s)
-		m := newTestMetrics()
+		m := testMetrics(t)
 		base := m.ScanErrors.Get()
 
 		ev1 := run(w, m)
@@ -2731,7 +2730,7 @@ func BenchmarkGetFiles(b *testing.B) {
 	s, err := newFileScanner(logp.NewNopLogger(), paths, cfg, CompressionNone)
 	require.NoError(b, err)
 
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		files := s.GetFiles(loginp.FileScanOptions{}).Files
 		require.Len(b, files, benchmarkFileCount)
 	}
@@ -2750,7 +2749,7 @@ func BenchmarkGetFilesWithFingerprint(b *testing.B) {
 	s, err := newFileScanner(logp.NewNopLogger(), paths, cfg, CompressionNone)
 	require.NoError(b, err)
 
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		files := s.GetFiles(loginp.FileScanOptions{}).Files
 		require.Len(b, files, benchmarkFileCount)
 	}
@@ -2881,7 +2880,7 @@ func BenchmarkWatchIdle(b *testing.B) {
 						}
 					}()
 
-					metrics := newTestMetrics()
+					metrics := testMetrics(b)
 					// Prime w.prev so the benchmarked scans are pure steady state.
 					fw.watch(ctx, metrics, st.ignoreOlder, time.Time{})
 
@@ -3593,7 +3592,7 @@ func TestFileWatcherScanOnceSuppressesBridgingRawWithoutGrowingEntries(t *testin
 	require.NoError(t, os.WriteFile(filename, []byte(strings.Repeat("b", 1500)), 0o644))
 
 	w := growingFileWatcher(t, []string{filename})
-	m := newTestMetrics()
+	m := testMetrics(t)
 	w.watch(t.Context(), m, 0, time.Time{})
 	events := drainPendingFSEvents(w.events)
 	require.Len(t, events, 1, "first scan must emit one create")
@@ -3613,7 +3612,7 @@ func TestFileWatcherScanOnceAttachesBridgingRawWhenNeeded(t *testing.T) {
 		dir := t.TempDir()
 		filename := filepath.Join(dir, "growing.log")
 		w := growingFileWatcher(t, []string{filename})
-		m := newTestMetrics()
+		m := testMetrics(t)
 
 		require.NoError(t, os.WriteFile(filename, []byte(strings.Repeat("c", 200)), 0o644))
 		w.watch(t.Context(), m, 0, time.Time{})
@@ -3639,7 +3638,7 @@ func TestFileWatcherScanOnceAttachesBridgingRawWhenNeeded(t *testing.T) {
 
 		w := growingFileWatcher(t, []string{filename})
 		w.hasGrowingEntries = func() bool { return true }
-		m := newTestMetrics()
+		m := testMetrics(t)
 		w.watch(t.Context(), m, 0, time.Time{})
 		events := drainPendingFSEvents(w.events)
 		require.Len(t, events, 1)
@@ -3648,4 +3647,229 @@ func TestFileWatcherScanOnceAttachesBridgingRawWhenNeeded(t *testing.T) {
 		assert.NotEmpty(t, events[0].Descriptor.Fingerprint.Raw,
 			"create must carry bridging raw when short fingerprint entries exist in the registry")
 	})
+}
+
+// cachedSentinelSum marks a fingerprint taken from an open harvester's
+// descriptor instead of read from the file.
+const cachedSentinelSum = "cached-sentinel-sum"
+
+// TestFileScannerReusesPinnedHarvesterFingerprint tests reuse from an open harvester.
+func TestFileScannerReusesPinnedHarvesterFingerprint(t *testing.T) {
+	cfg := fileScannerConfig{
+		Fingerprint: fingerprintConfig{Enabled: true, Offset: 0, Length: 64},
+	}
+
+	scanSum := func(t *testing.T, path string, tbl *fileStateTable) string {
+		t.Helper()
+		s, err := newFileScanner(logptest.NewTestingLogger(t, ""), []string{path}, cfg, CompressionNone)
+		require.NoError(t, err, "newFileScanner")
+		s.harvesterState = tbl
+		fd, ok := s.GetFiles(loginp.FileScanOptions{}).Files[path]
+		require.True(t, ok, "scan must find the file")
+		return fd.Fingerprint.Sum
+	}
+
+	// seedFunc lists the harvester's handle for the file at path, whose stat is info.
+	type seedFunc func(t *testing.T, tbl *fileStateTable, path string, info file.ExtendedFileInfo)
+	pinned := func(fp loginp.FingerprintID) seedFunc {
+		return func(_ *testing.T, tbl *fileStateTable, path string, info file.ExtendedFileInfo) {
+			pinnedHandle(tbl, "id", loginp.FileDescriptor{Filename: path, Info: info, Fingerprint: fp})
+		}
+	}
+
+	changeUntilCtimeMoves := func(t *testing.T, path string, before file.ExtendedFileInfo, change func() error) {
+		t.Helper()
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			assert.NoError(c, change(), "change the file")
+			fi, err := os.Stat(path)
+			if assert.NoError(c, err, "stat test file") {
+				assert.NotEqual(c, changeTime(before), changeTime(fi), "ctime must move")
+			}
+		}, 5*time.Second, 10*time.Millisecond, "the change must move the file's ctime")
+	}
+
+	tests := []struct {
+		name string
+		seed seedFunc
+		// change modifies the file after the harvester cached its descriptor.
+		change    func(t *testing.T, path string, info file.ExtendedFileInfo)
+		wantReuse bool
+	}{
+		{
+			name:      "reuses the cached fingerprint for an unchanged pinned file",
+			seed:      pinned(completeFP(cachedSentinelSum)),
+			wantReuse: true,
+		},
+		{
+			name: "re-reads when the file changed since the cached descriptor",
+			seed: pinned(completeFP(cachedSentinelSum)),
+			change: func(t *testing.T, path string, _ file.ExtendedFileInfo) {
+				future := time.Now().Add(time.Hour)
+				require.NoError(t, os.Chtimes(path, future, future), "move the file's timestamps")
+			},
+		},
+		{
+			name: "re-reads when only the ctime changed",
+			seed: pinned(completeFP(cachedSentinelSum)),
+			change: func(t *testing.T, path string, info file.ExtendedFileInfo) {
+				// chmod changes ctime without changing the size or mtime.
+				mode := os.FileMode(0o600)
+				changeUntilCtimeMoves(t, path, info, func() error {
+					mode ^= 0o040
+					return os.Chmod(path, mode)
+				})
+			},
+		},
+		{
+			name: "re-reads an in-place rewrite that restores mtime",
+			seed: pinned(completeFP(cachedSentinelSum)),
+			change: func(t *testing.T, path string, info file.ExtendedFileInfo) {
+				// Only ctime identifies this rewrite.
+				changeUntilCtimeMoves(t, path, info, func() error {
+					if err := os.WriteFile(path, []byte(strings.Repeat("B", 128)), 0o600); err != nil {
+						return err
+					}
+					return os.Chtimes(path, info.ModTime(), info.ModTime())
+				})
+				fi, err := os.Stat(path)
+				require.NoError(t, err, "stat test file")
+				require.Equal(t, info.Size(), fi.Size(), "the rewrite must keep the size")
+				require.True(t, info.ModTime().Equal(fi.ModTime()), "the rewrite must restore mtime")
+			},
+		},
+		{
+			name: "re-reads when the cached fingerprint is still growing",
+			seed: pinned(loginp.FingerprintID{Raw: "deadbeef"}),
+		},
+		{
+			name: "re-reads when the cached descriptor has no file info",
+			seed: func(_ *testing.T, tbl *fileStateTable, path string, info file.ExtendedFileInfo) {
+				h := publishHandle(tbl, "id", loginp.FileDescriptor{Filename: path, Fingerprint: completeFP(cachedSentinelSum)})
+				h.PinOSState(info.GetOSState())
+			},
+		},
+		{
+			name: "re-reads when the file is not pinned",
+			seed: func(_ *testing.T, tbl *fileStateTable, path string, info file.ExtendedFileInfo) {
+				publishHandle(tbl, "id", loginp.FileDescriptor{Filename: path, Info: info, Fingerprint: completeFP(cachedSentinelSum)})
+			},
+		},
+		{
+			name: "re-reads when a different inode is pinned",
+			seed: func(t *testing.T, tbl *fileStateTable, path string, info file.ExtendedFileInfo) {
+				h := publishHandle(tbl, "id", loginp.FileDescriptor{Filename: path, Info: info, Fingerprint: completeFP(cachedSentinelSum)})
+				h.PinOSState(nonZeroOSState(t))
+			},
+		},
+		{
+			name: "re-reads when the harvester was last seen at another path",
+			seed: func(t *testing.T, tbl *fileStateTable, path string, info file.ExtendedFileInfo) {
+				pinned(completeFP(cachedSentinelSum))(t, tbl, filepath.Join(filepath.Dir(path), "old.log"), info)
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			src := tempFileSource(t, strings.Repeat("A", 128))
+			path, info := src.newPath, src.desc.Info
+			if changeTime(info) == 0 {
+				t.Skip("no ctime on this platform: fingerprints are never reused")
+			}
+			tbl := newFileStateTable()
+			tc.seed(t, tbl, path, info)
+			if tc.change != nil {
+				tc.change(t, path, info)
+			}
+
+			want := scanSum(t, path, nil)
+			if tc.wantReuse {
+				want = cachedSentinelSum
+			}
+			assert.Equal(t, want, scanSum(t, path, tbl), "the cached fingerprint, or the one read from the file")
+		})
+	}
+}
+
+// TestFileScannerReuseKeepsGZIP checks that a reused fingerprint keeps the GZIP
+// flag the harvester's reader depends on.
+func TestFileScannerReuseKeepsGZIP(t *testing.T) {
+	tests := []struct {
+		name        string
+		compression string
+		content     []byte
+		wantGZIP    bool
+	}{
+		{name: "auto with a gzip file", compression: CompressionAuto, content: newGzippedDataSource(t), wantGZIP: true},
+		{name: "auto with a plain file", compression: CompressionAuto, content: plainContent},
+		{name: "gzip", compression: CompressionGZIP, content: newGzippedDataSource(t), wantGZIP: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "app.log")
+			require.NoError(t, os.WriteFile(path, tc.content, 0o600), "write app.log")
+			cfg := fileScannerConfig{Fingerprint: fingerprintConfig{Enabled: true, Offset: 0, Length: 64}}
+			s, err := newFileScanner(logptest.NewTestingLogger(t, ""), []string{path}, cfg, tc.compression)
+			require.NoError(t, err, "newFileScanner")
+			scan := func() loginp.FileDescriptor {
+				fd, ok := s.GetFiles(loginp.FileScanOptions{}).Files[path]
+				require.True(t, ok, "scan must find app.log")
+				return fd
+			}
+
+			seed := scan()
+			require.Equal(t, tc.wantGZIP, seed.GZIP, "the scanner's GZIP detection")
+			if changeTime(seed.Info) == 0 {
+				t.Skip("no ctime on this platform: fingerprints are never reused")
+			}
+			pinned := seed
+			pinned.Fingerprint = completeFP(cachedSentinelSum)
+			tbl := newFileStateTable()
+			pinnedHandle(tbl, "id", pinned)
+			s.harvesterState = tbl
+
+			fd := scan()
+			assert.Equal(t, cachedSentinelSum, fd.Fingerprint.Sum, "the scan must reuse the cached fingerprint")
+			assert.Equal(t, tc.wantGZIP, fd.GZIP, "the reused descriptor's GZIP flag")
+		})
+	}
+}
+
+// BenchmarkGetFilesWithFingerprintPinned compares scans with and without open
+// harvesters. With growing fingerprints every file was complete on the previous
+// scan, as in the watch loop's steady state.
+func BenchmarkGetFilesWithFingerprintPinned(b *testing.B) {
+	for _, growing := range []bool{false, true} {
+		for _, pinned := range []bool{false, true} {
+			harvesters := "none"
+			if pinned {
+				harvesters = "all"
+			}
+			b.Run(fmt.Sprintf("growing=%t/harvesters=%s", growing, harvesters), func(b *testing.B) {
+				paths := writeBenchmarkFiles(b, b.TempDir(), benchmarkFileCount)
+				cfg := fileScannerConfig{
+					Fingerprint: fingerprintConfig{Enabled: true, Offset: 0, Length: 1024, Growing: growing},
+				}
+				s, err := newFileScanner(logp.NewNopLogger(), paths, cfg, CompressionNone)
+				require.NoError(b, err, "newFileScanner")
+
+				seed := s.GetFiles(loginp.FileScanOptions{}).Files
+				advanceCompletedFingerprints(s, seed)
+				if pinned {
+					tbl := newFileStateTable()
+					for _, fd := range seed {
+						if changeTime(fd.Info) == 0 {
+							b.Skip("no ctime on this platform: fingerprints are never reused")
+						}
+						pinnedHandle(tbl, fd.Filename, fd)
+					}
+					s.harvesterState = tbl
+				}
+
+				for b.Loop() {
+					files := s.GetFiles(loginp.FileScanOptions{}).Files
+					require.Len(b, files, benchmarkFileCount, "scan must return every file")
+				}
+			})
+		}
+	}
 }

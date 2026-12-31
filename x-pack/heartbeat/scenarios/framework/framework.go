@@ -11,12 +11,12 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/elastic/beats/v7/heartbeat/monitors/plugin"
 	"github.com/elastic/beats/v7/heartbeat/monitors/stdfields"
 	"github.com/elastic/beats/v7/heartbeat/monitors/wrappers/monitorstate"
 
-	"github.com/gofrs/uuid/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/pkg/config"
@@ -161,14 +161,8 @@ func (sdb *ScenarioDB) Init() {
 	sdb.initOnce.Do(func() {
 		var prunedList []Scenario
 		icmpCapable := os.Getenv("ELASTIC_ICMP_CAPABLE") == "true"
-		// apiJourney ships only in unreleased @elastic/synthetics, so api
-		// scenarios need an explicitly installed capable agent to run.
-		apiCapable := os.Getenv("ELASTIC_SYNTHETICS_API_CAPABLE") == "true"
 		for _, s := range sdb.All {
 			if s.Type == "icmp" && !icmpCapable {
-				continue
-			}
-			if s.Type == "api" && !apiCapable {
 				continue
 			}
 			prunedList = append(prunedList, s)
@@ -275,8 +269,8 @@ func runMonitorOnce(t *testing.T, monitorConfig mapstr.M, meta ScenarioRunMeta, 
 }
 
 func setupFactoryAndSched(t *testing.T, location *hbconfig.LocationWithID, stateLoader monitorstate.StateLoader) (factory *monitors.RunnerFactory, sched *scheduler.Scheduler, close func()) {
-	id, _ := uuid.NewV4()
-	eid, _ := uuid.NewV4()
+	id := uuid.NewV4()
+	eid := uuid.NewV4()
 	info := beat.Info{
 		Beat:            "heartbeat",
 		IndexPrefix:     "heartbeat",

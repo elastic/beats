@@ -1,0 +1,11 @@
+kind: enhancement
+summary: Log the Azure Monitor per-call cost message of the azure module at debug level
+description: |
+  The `azure` module's `monitor` metricset logged "Charges amounted to ... are
+  being applied while retrieving the metric values from the resource ..." at
+  warning level for every metrics call that reports a cost, which with the real
+  Azure Monitor API is every call. The message needs no action and filled the
+  log (about 14 MB per hour for 300 Function Apps at the default period). It is
+  now logged at debug level.
+component: metricbeat
+issue: https://github.com/elastic/beats/issues/55076

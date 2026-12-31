@@ -35,8 +35,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/gofrs/uuid/v5"
+	"uuid"
 )
 
 type Proxy struct {
@@ -209,7 +208,7 @@ func New(t *testing.T, optns ...Option) *Proxy {
 
 			w := &proxyResponseWriter{w: ww}
 
-			requestID := uuid.Must(uuid.NewV4()).String()
+			requestID := uuid.NewV4().String()
 			p.log.Info(fmt.Sprintf("STARTING - %s '%s' %s %s",
 				r.Method, r.URL, r.Proto, r.RemoteAddr))
 
@@ -276,6 +275,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.serveHTTP(w, r)
 }
 
+// Close waits for the ongoing requests to finish and shuts the proxy down.
+// An HTTPS (CONNECT) tunnel lasts until the client closes it, so close the
+// clients' idle connections first, e.g. with http.Client.CloseIdleConnections:
+// since Go 1.27 closing an unread response body can leave the connection idle
+// instead of closing it, and Close then blocks.
 func (p *Proxy) Close() {
 	// Sometimes, on CI obviously, the last log happens after the test
 	// finishes. See https://github.com/elastic/elastic-agent/issues/5869.

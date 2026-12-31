@@ -1,0 +1,8 @@
+- name: kibana_node_rules_actions
+  type: group
+  release: beta
+  version:
+    beta: 9.6.1
+  description: >
+    Rule and action runs on a Kibana instance, including failures and timeouts, reported in `autoops_kibana.otlp`.
+  fields: []

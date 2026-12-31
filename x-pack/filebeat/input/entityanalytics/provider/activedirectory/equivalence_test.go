@@ -76,6 +76,7 @@ func runLegacyFetch(t *testing.T, url string) (users, devices []json.RawMessage)
 		users:   make(map[string]*User),
 		devices: make(map[string]*User),
 		groups:  make(map[string]*User),
+		cursors: make(map[string]time.Time),
 	}
 
 	ctx := context.Background()
@@ -148,7 +149,7 @@ func TestMinimalFullSync_ConfiguredAttrs(t *testing.T) {
 	}
 
 	var cursor time.Time
-	if err := store.Get("ad.cursor.when_changed", &cursor); err != nil {
+	if err := store.Get("ad.cursor.user.when_changed", &cursor); err != nil {
 		t.Fatalf("cursor not written: %v", err)
 	}
 	if cursor.IsZero() {

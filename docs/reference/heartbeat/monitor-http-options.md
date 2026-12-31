@@ -56,6 +56,79 @@ You need to specify credentials when your `check.response` settings require it. 
 
 The password for authenticating with the server. This setting is optional.
 
+::::{note}
+Basic authentication (`username` and `password`), `kerberos`, and `ntlm` are mutually exclusive. If you configure more than one, the monitor fails validation with `only one authentication method may be configured: choose one of basic (username/password), kerberos, or ntlm`.
+::::
+
+
+### `kerberos` [monitor-http-kerberos]
+
+{applies_to}`stack: ga 9.6+` The Kerberos/SPNEGO settings used to authenticate with the server. This setting is optional. The monitor must be able to reach the KDC.
+
+Example configuration:
+
+```yaml
+- type: http
+  id: my-http-service
+  name: My HTTP Service
+  hosts: ["https://myhost:443"]
+  schedule: '@every 5s'
+  kerberos:
+    auth_type: password
+    realm: EXAMPLE.COM
+    config_path: /etc/krb5.conf
+    username: elastic
+    password: changeme
+```
+
+For a full description of the `kerberos` options, refer to [Kerberos](/reference/heartbeat/configuration-kerberos.md).
+
+::::{note}
+Kerberos is not available in FIPS builds.
+::::
+
+
+
+### `ntlm` [monitor-http-ntlm]
+
+{applies_to}`stack: ga 9.6+` The NTLM settings used to authenticate with the server. This setting is optional.
+
+Example configuration:
+
+```yaml
+- type: http
+  id: my-http-service
+  name: My HTTP Service
+  hosts: ["https://myhost:443"]
+  schedule: '@every 5s'
+  ntlm:
+    username: elastic
+    password: changeme
+    domain: EXAMPLE
+```
+
+You can specify the following options in the `ntlm` section:
+
+`enabled`
+:   Enables NTLM authentication. Defaults to `true`, so the section is active as soon as you add it. Set it to `false` to keep the block but turn it off.
+
+`username`
+:   The username to authenticate with. Required. It can already carry the domain, as `DOMAIN\user` or `user@domain`.
+
+`password`
+:   The password to authenticate with. Required.
+
+`domain`
+:   The NTLM domain. Optional, and only used when `username` contains neither `\` nor `@`, in which case the monitor sends `DOMAIN\user`.
+
+`workstation`
+:   The client name sent in the NTLM negotiate message. Optional.
+
+::::{note}
+NTLM is not available in FIPS builds because it relies on MD4 and RC4.
+::::
+
+
 
 ### `ssl` [monitor-http-tls-ssl]
 
@@ -86,7 +159,21 @@ On by default. Set `response.include_headers` to `false` to disable.
 
 ## `response` [monitor-http-response]
 
-Controls the indexing of the HTTP response body contents to the `http.response.body.contents` field.
+Controls the processing and ingestion of the HTTP response body contents to the `http.response.body.contents` field.
+
+### `check_body_max_bytes` [monitor-http-check-body-max-bytes]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+Sets the maximum number of response body bytes available to body and JSON checks. Set `response.check_body_max_bytes` to a positive integer. Defaults to 4194304 bytes (4 MiB).
+
+When `response.include_body` is `always` or `on_error`, a larger `response.include_body_max_bytes` also increases the number of bytes available to checks. Heartbeat still downloads and hashes the full response; this setting limits the buffered body used by checks. Checks that need content beyond this limit can fail, and truncated JSON can fail to parse.
+
+Before version 9.4, body checks use a fixed 100 MiB limit.
+
+### `include_body`
 
 Set `response.include_body` to one of the options listed below.
 
@@ -99,8 +186,14 @@ Set `response.include_body` to one of the options listed below.
 **`always`**
 :   Always include the body with checks.
 
-Set `response.include_body_max_bytes` to control the maximum size of the stored body contents. Defaults to 1024 bytes.
 
+### `include_body_max_bytes`
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+Set `response.include_body_max_bytes` to control the maximum size of the stored body contents. Defaults to 2048 bytes.
 
 ### `check` [monitor-http-check]
 
@@ -159,7 +252,7 @@ Under `check.response`, specify these options:
 :   The required response headers.
 
 **`body`**
-:   A list of regular expressions to match the body output. Only a single expression needs to match. HTTP response bodies of up to 100MiB are supported.
+:   A list of regular expressions to match the body output. Only a single expression needs to match. The body available to checks is limited by [`response.check_body_max_bytes`](#monitor-http-check-body-max-bytes).
 
 Example configuration: This monitor examines the response body for the strings `saved` or `Saved` and expects 200 or 201 status codes
 
@@ -182,7 +275,7 @@ Example configuration: This monitor examines the response body for the strings `
       - saved
 ```
 
-Under `check.response.body`, specify these options: **`positive`**:: This option has the same behavior as given a list of regular expressions under `check.response.body`. **`negative`**:: A list of regular expressions to match the the body output negatively. Return match failed if single expression matches. HTTP response bodies of up to 100MiB are supported.
+Under `check.response.body`, specify these options: **`positive`**:: This option has the same behavior as given a list of regular expressions under `check.response.body`. **`negative`**:: A list of regular expressions to match the the body output negatively. Return match failed if single expression matches. The body available to checks is limited by [`response.check_body_max_bytes`](#monitor-http-check-body-max-bytes).
 
 Example configuration: This monitor examines the response body for the strings *foo* or *Foo*
 
@@ -247,7 +340,7 @@ Example configuration: This monitor examines match successfully only when *foo* 
 ```
 
 **`json`**
-:   A list of expressions or [condition](/reference/heartbeat/defining-processors.md#conditions) statements (now deprecated) executed against the body when parsed as JSON. Body sizes must be less than or equal to 100 MiB.
+:   A list of expressions or [condition](/reference/heartbeat/defining-processors.md#conditions) statements (now deprecated) executed against the body when parsed as JSON. The JSON body must fit within the [response body check limit](#monitor-http-check-body-max-bytes).
 
 The following configuration shows how to check the response using [gval](https://github.com/PaesslerAG/gval/blob/master/README.md) expressions when the body contains JSON:
 

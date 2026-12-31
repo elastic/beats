@@ -11,7 +11,7 @@ import (
 	ucfg "github.com/elastic/go-ucfg"
 )
 
-// extractBrowserMonitorParams removes "params" from every browser monitor in
+// extractBrowserMonitorParams removes "params" from every browser or api monitor in
 // beatconfig and pre-parses each with PathSep("") to keep dotted keys literal.
 // Returns a map from monitor index to the pre-parsed params. It mutates beatconfig.
 func extractBrowserMonitorParams(beatconfig map[string]any) (map[int]*conf.C, error) {
@@ -23,7 +23,7 @@ func extractBrowserMonitorParams(beatconfig map[string]any) (map[int]*conf.C, er
 		if !ok {
 			continue
 		}
-		if kind, _ := monitor["type"].(string); kind != "browser" {
+		if kind, _ := monitor["type"].(string); kind != "browser" && kind != "api" {
 			continue
 		}
 		params, ok := monitor["params"].(map[string]any)

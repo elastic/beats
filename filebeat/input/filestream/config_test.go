@@ -316,6 +316,27 @@ buffer_size: %s
 			})
 		}
 	})
+
+	t.Run("close.on_state_change.check_interval must be positive", func(t *testing.T) {
+		tcs := map[string]string{
+			"zero":     `0`,
+			"negative": `-1s`,
+		}
+		for name, interval := range tcs {
+			t.Run(name, func(t *testing.T) {
+				c, err := conf.NewConfigFrom(fmt.Sprintf(`
+id: 'some id'
+paths: [/foo/bar*]
+close.on_state_change.check_interval: %s
+`, interval))
+				require.NoError(t, err, "could not create config from string")
+
+				got := defaultConfig()
+				err = c.Unpack(&got)
+				assert.ErrorContains(t, err, "accessing 'close.on_state_change.check_interval'")
+			})
+		}
+	})
 }
 
 func TestNormalizeConfig(t *testing.T) {

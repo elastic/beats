@@ -4,7 +4,12 @@
 
 package cluster_settings
 
-import "github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_es/metricset"
+import (
+	"github.com/elastic/beats/v7/metricbeat/mb"
+	"github.com/elastic/beats/v7/metricbeat/module/elasticsearch"
+	"github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_es/metricset"
+	"github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_es/utils"
+)
 
 const (
 	ClusterSettingsMetricSet = "cluster_settings"
@@ -22,5 +27,7 @@ const (
 // the MetricSet for each host defined in the module's configuration. After the
 // MetricSet has been created then Fetch will begin to be called periodically.
 func init() {
-	metricset.AddAutoOpsMetricSet(ClusterSettingsMetricSet, ClusterSettingsPath, eventsMapping)
+	metricset.AddNestedAutoOpsMetricSet(ClusterSettingsMetricSet, ClusterSettingsPath, func(m *elasticsearch.MetricSet, r mb.ReporterV2, info *utils.ClusterInfo, settings *map[string]any) error {
+		return eventsMapping(m.Logger(), r, info, settings)
+	})
 }

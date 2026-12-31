@@ -101,8 +101,6 @@ var (
 	versionQualified bool
 	versionQualifier string
 
-	caser = cases.Title(language.English, cases.NoLower)
-
 	FuncMap = map[string]any{
 		"beat_doc_branch":   BeatDocBranch,
 		"beat_version":      BeatQualifiedVersion,
@@ -112,11 +110,20 @@ var (
 		"elastic_beats_dir": ElasticBeatsDir,
 		"go_version":        GoVersion,
 		"repo":              GetProjectRepoInfo,
-		"title":             caser.String,
+		"title":             titleCase,
 		"tolower":           strings.ToLower,
 		"contains":          strings.Contains,
 	}
 )
+
+// titleCase upper-cases the first letter of each word in s.
+//
+// A cases.Caser is stateful and must not be shared between goroutines, and
+// templates are expanded in parallel when building packages, so a new Caser is
+// created for every call.
+func titleCase(s string) string {
+	return cases.Title(language.English, cases.NoLower).String(s)
+}
 
 func init() {
 	if GOOS == "windows" {
@@ -567,13 +574,18 @@ func (s *BuildVariableSources) GetDocBranch() (string, error) {
 	return s.DocBranchParser(data)
 }
 
-func parseBeatVersion(data []byte) (string, error) {
+// ParseBeatVersion extracts defaultBeatVersion from version.go file contents.
+func ParseBeatVersion(data []byte) (string, error) {
 	matches := beatVersionRegex.FindSubmatch(data)
 	if len(matches) == 2 {
 		return string(matches[1]), nil
 	}
 
 	return "", errors.New("failed to parse beat version file")
+}
+
+func parseBeatVersion(data []byte) (string, error) {
+	return ParseBeatVersion(data)
 }
 
 func parseGoVersion(data []byte) (string, error) {

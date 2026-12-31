@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/elastic/beats/v7/metricbeat/module/elasticsearch"
+	"github.com/elastic/beats/v7/pkg/logp"
 	libversion "github.com/elastic/beats/v7/pkg/version"
 	"github.com/elastic/beats/v7/x-pack/metricbeat/module/autoops_es/utils"
 )
@@ -17,7 +18,6 @@ import (
 const MinimumEsVersion = "7.17.0"
 
 var minVersion = libversion.MustNew(MinimumEsVersion)
-var isVersionChecked = false
 
 const (
 	CLUSTER_INFO_INITIAL_ERROR = 1
@@ -38,15 +38,8 @@ func GetInfo(m *elasticsearch.MetricSet) (*utils.ClusterInfo, error) {
 		return nil, &utils.ClusterInfoError{Message: "cluster ID is unset, which means the cluster is not ready"}
 	}
 
-	// because different metricsets can call this function, we need to check the version only once
-	if !isVersionChecked {
-		// for some reason log.Fatal() isn't working properly so we need to handle the error in a goroutine
-		errChan := make(chan error)
-		go handleFatalErrors(m.Logger(), errChan, CLUSTER_INFO_INITIAL_ERROR)
-
-		if err := checkEsVersion(info.Version.Number, errChan); err != nil {
-			return nil, err
-		}
+	if err := checkEsVersion(m.Logger(), info.Version.Number); err != nil {
+		return nil, err
 	}
 
 	return info, nil
@@ -56,25 +49,30 @@ func handleClusterInfoError(m *elasticsearch.MetricSet, err error, httpResponse 
 	if errors.As(err, &httpResponse) {
 		if slices.Contains(terminalHttpErrorStatusCodes, httpResponse.StatusCode) {
 			// in these error cases Autoops agent can't recover itself, hence stop the agent
-			errChan := make(chan error)
-			go handleFatalErrors(m.Logger(), errChan, CLUSTER_INFO_RUNTIME_ERROR)
 			customErr := fmt.Errorf("autoops agent can't fetch the metrics due to http error! Code: %d, Status: %s",
 				httpResponse.StatusCode, httpResponse.Status)
-			errChan <- customErr
+			requestAgentStop(m.Logger(), customErr, CLUSTER_INFO_RUNTIME_ERROR)
 		}
 	}
 }
 
-func checkEsVersion(esVersion *libversion.V, errChan chan error) error {
-	if esVersion.LessThan(minVersion) {
-		isVersionChecked = true
-		err := &utils.VersionMismatchError{
-			ExpectedVersion: minVersion.String(),
-			ActualVersion:   esVersion.String(),
-		}
-		errChan <- err
-		return err
+// checkEsVersion returns an error when the Elasticsearch version is not supported, and asks for the
+// agent to be stopped.
+//
+// This runs on every fetch of every metricset, so it must not leave anything behind when the version
+// is supported. The stop is only requested once there is an error to handle: starting its goroutine
+// up front leaked one goroutine per fetch.
+func checkEsVersion(logger *logp.Logger, esVersion *libversion.V) error {
+	if !esVersion.LessThan(minVersion) {
+		return nil
 	}
 
-	return nil
+	err := &utils.VersionMismatchError{
+		ExpectedVersion: minVersion.String(),
+		ActualVersion:   esVersion.String(),
+	}
+
+	requestAgentStop(logger, err, CLUSTER_INFO_INITIAL_ERROR)
+
+	return err
 }

@@ -99,6 +99,19 @@ func TestTransform_BrowserParamsDottedKeys(t *testing.T) {
 			},
 		},
 		{
+			name: "dotted param keys are preserved literally for api monitors",
+			streamFields: map[string]any{
+				"type":   "api",
+				"params": map[string]any{"api.key": "x"},
+			},
+			assert: func(t *testing.T, monitor map[string]any) {
+				params, ok := monitor["params"].(map[string]any)
+				require.True(t, ok, "expected api params map in monitor config")
+				assert.Equal(t, "x", params["api.key"], "expected dotted param key to be preserved literally")
+				assert.NotContains(t, params, "api", "param dotted key must not expand")
+			},
+		},
+		{
 			name: "dotted keys outside params still expand",
 			streamFields: map[string]any{
 				// A dotted key that is NOT a param must still expand to nested structure.

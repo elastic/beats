@@ -420,3 +420,86 @@ func rename(t *testing.T, oldPath, newPath string) {
 		t.Fatal(err)
 	}
 }
+
+func TestEventReaderStopsWhenEventChannelFull(t *testing.T) {
+	dir := t.TempDir()
+
+	config := defaultConfig
+	config.Paths = []string{dir}
+	r, err := NewEventReader(config, logp.NewNopLogger())
+	require.NoError(t, err, "creating event reader must succeed")
+
+	done := make(chan struct{})
+	events, err := r.Start(done)
+	require.NoError(t, err, "starting event reader must succeed")
+
+	for i := range 10 {
+		p := filepath.Join(dir, fmt.Sprintf("file-%d.txt", i))
+		require.NoError(
+			t,
+			os.WriteFile(p, []byte("hello"), 0o600),
+			"writing watched file must succeed",
+		)
+	}
+
+	require.Positive(
+		t,
+		cap(events),
+		"event channel must be buffered for this test",
+	)
+
+	// Wait until the buffer is full. Nothing reads from events, so the
+	// producer ends up blocked sending the next event (each file generates
+	// more than one event, so there is always another one pending).
+	require.Eventually(
+		t,
+		func() bool { return len(events) == cap(events) },
+		5*time.Second,
+		10*time.Millisecond,
+		"event channel buffer must fill before shutdown",
+	)
+
+	// The blocked send cannot be observed directly, give the producer time
+	// to pick the next event and block on the full channel.
+	time.Sleep(200 * time.Millisecond)
+	require.Len(
+		t,
+		events,
+		cap(events),
+		"event channel must still be full before shutdown",
+	)
+
+	close(done)
+
+	// The producer must give up the blocked send because of done, so no
+	// further event is pushed: exactly cap(events) buffered events remain
+	// and the channel is closed right after them.
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for i := range cap(events) {
+		select {
+		case _, ok := <-events:
+			require.True(
+				t,
+				ok,
+				"buffered event %d must be readable before close",
+				i,
+			)
+		case <-timer.C:
+			t.Fatal("timed out reading buffered events after done closed")
+		}
+	}
+
+	select {
+	case ev, ok := <-events:
+		assert.False(
+			t,
+			ok,
+			"event channel must be closed after draining its buffer, "+
+				"got extra event for %q",
+			ev.Path,
+		)
+	case <-timer.C:
+		t.Fatal("event reader did not close event channel after done closed")
+	}
+}

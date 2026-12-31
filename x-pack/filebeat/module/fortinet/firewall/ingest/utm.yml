@@ -254,6 +254,25 @@ processors:
     field: dns.resolved_ip
     separator: ', '
     ignore_missing: true
+# FortiGate truncates long answer lists with a trailing "+N more not shown" element.
+- foreach:
+    field: dns.resolved_ip
+    if: "ctx.dns?.resolved_ip instanceof List"
+    processor:
+      convert:
+        field: _ingest._value
+        type: ip
+        on_failure:
+        - remove:
+            field: _ingest._value
+- script:
+    lang: painless
+    if: "ctx.dns?.resolved_ip instanceof List"
+    source: |
+      ctx.dns.resolved_ip.removeIf(ip -> ip == null);
+      if (ctx.dns.resolved_ip.isEmpty()) {
+        ctx.dns.remove('resolved_ip');
+      }
 - rename:
     field: fortinet.firewall.level
     target_field: log.level

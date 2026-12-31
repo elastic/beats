@@ -81,6 +81,14 @@ func AddInt64OrNull(total *int64, increment *int64) *int64 {
 	return newTotal
 }
 
+func SubtractClampedInt64OrNull(total *int64, subset *int64) *int64 {
+	if total == nil || subset == nil {
+		return total
+	}
+
+	return new(max(*total-*subset, 0))
+}
+
 func FilterAndMap[T any, R any](items []R, supplier Supplier[*R, T], predicate Predicate[*R]) []T {
 	var list []T
 	for _, item := range items {

@@ -38,6 +38,10 @@ func growingDesc(raw string) loginp.FileDescriptor {
 	return loginp.FileDescriptor{Fingerprint: loginp.FingerprintID{Raw: raw}}
 }
 
+func completeDescAt(path, sum string) loginp.FileDescriptor {
+	return loginp.FileDescriptor{Filename: path, Fingerprint: completeFP(sum)}
+}
+
 // tempFileInfo returns the stat of a fresh temp file. Distinct calls yield
 // distinct OS identities on every platform.
 func tempFileInfo(t *testing.T) file.ExtendedFileInfo {
@@ -56,6 +60,14 @@ func nonZeroOSState(t *testing.T) file.StateOS {
 func publishHandle(tbl *fileStateTable, name string, desc loginp.FileDescriptor) *openFileState {
 	h := tbl.NewHandle()
 	h.Publish(name, desc)
+	return h
+}
+
+// pinnedHandle publishes desc and pins the identity of the file it describes,
+// like a harvester that opened desc's file.
+func pinnedHandle(tbl *fileStateTable, name string, desc loginp.FileDescriptor) *openFileState {
+	h := publishHandle(tbl, name, desc)
+	h.PinOSState(desc.Info.GetOSState())
 	return h
 }
 
@@ -232,6 +244,77 @@ func TestFileStateTable_NilSafety(t *testing.T) {
 	tbl.Deregister(realHandle) // nil table, real handle: still a no-op, no panic
 }
 
+func TestFileStateTable_PinnedDescriptor(t *testing.T) {
+	tbl := newFileStateTable()
+	pin := nonZeroOSState(t)
+
+	_, _, ok := tbl.PinnedDescriptor("/logs/a.log")
+	assert.False(t, ok, "PinnedDescriptor must fail before any Publish")
+
+	h := publishHandle(tbl, "id-1", completeDescAt("/logs/a.log", "sum-1"))
+	_, _, ok = tbl.PinnedDescriptor("/logs/a.log")
+	assert.False(t, ok, "PinnedDescriptor must fail before PinOSState")
+
+	// A zero StateOS is not a usable identity: still no candidate.
+	h.PinOSState(file.StateOS{})
+	_, _, ok = tbl.PinnedDescriptor("/logs/a.log")
+	assert.False(t, ok, "a zero pin must not make the handle a candidate")
+
+	h.PinOSState(pin)
+	got, gotPin, ok := tbl.PinnedDescriptor("/logs/a.log")
+	assert.True(t, ok, "PinnedDescriptor must resolve the pinned handle at its path")
+	assert.Equal(t, "sum-1", got.Fingerprint.Sum, "PinnedDescriptor must return the handle's descriptor")
+	assert.Equal(t, pin, gotPin, "PinnedDescriptor must return the handle's pin")
+
+	// The scanner reports the file at a new path (rename): the index follows.
+	tbl.UpdateDescriptor("id-1", completeDescAt("/logs/b.log", "sum-1"))
+	_, _, ok = tbl.PinnedDescriptor("/logs/a.log")
+	assert.False(t, ok, "the old path must no longer resolve after the descriptor moved")
+	got, _, ok = tbl.PinnedDescriptor("/logs/b.log")
+	assert.True(t, ok, "the new path must resolve after the descriptor moved")
+	assert.Equal(t, "sum-1", got.Fingerprint.Sum, "the moved entry must keep its descriptor")
+
+	tbl.Deregister(h)
+	_, _, ok = tbl.PinnedDescriptor("/logs/b.log")
+	assert.False(t, ok, "PinnedDescriptor must fail after Deregister clears the index")
+}
+
+// TestFileStateTable_PinnedDescriptorSharedPath covers two open handles at one
+// path, such as a file replaced at its path while the old harvester runs.
+func TestFileStateTable_PinnedDescriptorSharedPath(t *testing.T) {
+	const path = "/logs/a.log"
+	tests := []struct {
+		name string
+		// reclaim gives the first handle a new descriptor for the path after
+		// the second one took it.
+		reclaim bool
+		// deregister and wantOwner name handles by their fingerprint.
+		deregister string
+		wantOwner  string
+	}{
+		{name: "the newer handle keeps the path when the displaced one closes", deregister: "first", wantOwner: "second"},
+		{name: "a displaced handle reclaims the path with a new descriptor", reclaim: true, deregister: "second", wantOwner: "first"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tbl := newFileStateTable()
+			handles := map[string]*openFileState{}
+			for _, sum := range []string{"first", "second"} {
+				handles[sum] = publishHandle(tbl, "id-"+sum, completeDescAt(path, sum))
+				handles[sum].PinOSState(nonZeroOSState(t))
+			}
+			if tc.reclaim {
+				tbl.UpdateDescriptor("id-first", completeDescAt(path, "first"))
+			}
+			tbl.Deregister(handles[tc.deregister])
+
+			got, _, ok := tbl.PinnedDescriptor(path)
+			assert.True(t, ok, "the path must resolve to the handle that still owns it")
+			assert.Equal(t, tc.wantOwner, got.Fingerprint.Sum, "the handle the path resolves to")
+		})
+	}
+}
+
 // TestFileStateTable_ConcurrentAccess runs readers and writers concurrently.
 func TestFileStateTable_ConcurrentAccess(t *testing.T) {
 	tbl := newFileStateTable()
@@ -247,7 +330,7 @@ func TestFileStateTable_ConcurrentAccess(t *testing.T) {
 
 		wg.Go(func() {
 			for range ops {
-				h := publishHandle(tbl, key, growingDesc("dead"))
+				h := publishHandle(tbl, key, loginp.FileDescriptor{Filename: "/logs/" + key, Fingerprint: loginp.FingerprintID{Raw: "dead"}})
 				current.Store(h)
 				h.PinOSState(pinned)
 				_ = h.FingerprintSum()
@@ -257,8 +340,10 @@ func TestFileStateTable_ConcurrentAccess(t *testing.T) {
 
 		wg.Go(func() {
 			for range ops {
-				tbl.UpdateDescriptor(key, completeDesc("sum"))
+				tbl.UpdateDescriptor(key, completeDescAt("/logs/"+key+".1", "sum"))
 				_, _ = tbl.LookupOSState(key)
+				_, _, _ = tbl.PinnedDescriptor("/logs/" + key)
+				_, _, _ = tbl.PinnedDescriptor("/logs/" + key + ".1")
 			}
 		})
 

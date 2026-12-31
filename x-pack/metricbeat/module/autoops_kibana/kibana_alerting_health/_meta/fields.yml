@@ -1,0 +1,8 @@
+- name: kibana_alerting_health
+  type: group
+  release: beta
+  version:
+    beta: 9.6.1
+  description: >
+    Alerting framework health for a Kibana instance, reported in `autoops_kibana.otlp`.
+  fields: []

@@ -11,8 +11,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap/zapcore"
 
 	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 
 	"github.com/elastic/beats/v7/heartbeat/monitors/secretstores"
 	ucfg "github.com/elastic/go-ucfg"
@@ -235,4 +237,113 @@ func TestReplaceNamedConnections(t *testing.T) {
 	assert.ErrorContains(t, err, `no entry has the connection name of the reference, available names: "prod", "stg"`, "an unknown connection must fail")
 	assert.NotContains(t, err.Error(), "dev", "the error must not echo the reference, it may be a secret")
 	assert.NoError(t, s.Validate(cfg, scope), "named references must validate")
+}
+
+// TestReplaceBrowserParams checks that a browser monitor keeps running when a
+// param can't be resolved, because the journey may not use it.
+func TestReplaceBrowserParams(t *testing.T) {
+	const good = "vault://main@app/creds#token"
+	const missing = "vault://main@app/creds#nope"
+
+	tests := []struct {
+		name    string
+		cfg     map[string]any
+		want    map[string]any
+		warned  []string
+		wantErr string
+	}{
+		{
+			name:   "unresolvable param is left out",
+			cfg:    map[string]any{"type": "browser", "params": map[string]any{"ok": good, "bad": missing, "plain": "x"}},
+			want:   map[string]any{"type": "browser", "params": map[string]any{"ok": "s3cr3t", "plain": "x"}},
+			warned: []string{`"bad"`, `"main"`, `field "nope" not found`},
+		},
+		{
+			name:   "nested value with an unresolvable reference is left out as a whole",
+			cfg:    map[string]any{"type": "browser", "params": map[string]any{"creds": map[string]any{"a": good, "b": missing}, "ok": good}},
+			want:   map[string]any{"type": "browser", "params": map[string]any{"ok": "s3cr3t"}},
+			warned: []string{`"creds"`},
+		},
+		{
+			name:   "all params unresolvable",
+			cfg:    map[string]any{"type": "browser", "params": map[string]any{"bad": missing}},
+			want:   map[string]any{"type": "browser"},
+			warned: []string{`"bad"`},
+		},
+		{
+			name:    "other settings of a browser monitor still fail",
+			cfg:     map[string]any{"type": "browser", "playwright_options": map[string]any{"x": missing}, "params": map[string]any{"ok": good}},
+			wantErr: `field "nope" not found`,
+		},
+		{
+			name:    "params of other monitor types still fail",
+			cfg:     map[string]any{"type": "http", "params": map[string]any{"bad": missing}},
+			wantErr: `field "nope" not found`,
+		},
+		{
+			name:   "browser alias (synthetics/synthetic) leaves out unresolvable param",
+			cfg:    map[string]any{"type": "synthetics/synthetic", "params": map[string]any{"ok": good, "bad": missing}},
+			want:   map[string]any{"type": "synthetics/synthetic", "params": map[string]any{"ok": "s3cr3t"}},
+			warned: []string{`"bad"`, `"main"`, `field "nope" not found`},
+		},
+		{
+			name:   "api synthetics monitor leaves out unresolvable param",
+			cfg:    map[string]any{"type": "api", "params": map[string]any{"ok": good, "bad": missing}},
+			want:   map[string]any{"type": "api", "params": map[string]any{"ok": "s3cr3t"}},
+			warned: []string{`"bad"`, `"main"`, `field "nope" not found`},
+		},
+		{
+			name:    "invalid reference in params still fails",
+			cfg:     map[string]any{"type": "browser", "params": map[string]any{"bad": "vault://main@app#x#y", "ok": good}},
+			wantErr: "vault: invalid reference",
+		},
+		{
+			name:    "unknown connection reference in params still fails",
+			cfg:     map[string]any{"type": "browser", "params": map[string]any{"bad": "vault://other@app#x#y", "ok": good}},
+			wantErr: "vault: invalid reference",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fv := newFakeVault(t)
+			fv.secrets["app/creds"] = map[string]any{"token": "s3cr3t"}
+			logger, logs := logptest.NewTestingLoggerWithObserver(t, "")
+			s, _, _ := newTestStore(t, tokenEntry(fv.address), logger)
+
+			got, err := s.Replace(context.Background(), newMonitorConfig(t, tc.cfg), defaultScope)
+			if tc.wantErr != "" {
+				assert.ErrorContains(t, err, tc.wantErr, "replacement must fail")
+				return
+			}
+			require.NoError(t, err, "an unresolvable param must not fail the monitor")
+			var resolved map[string]any
+			require.NoError(t, got.Unpack(&resolved), "resolved config must unpack")
+			assert.Equal(t, tc.want, resolved, "unexpected resolved config")
+
+			warnings := logs.FilterLevelExact(zapcore.WarnLevel).All()
+			require.Len(t, warnings, 1, "dropping params must log one warning")
+			for _, w := range tc.warned {
+				assert.Contains(t, warnings[0].Message, w, "the warning must name the param, connection and cause")
+			}
+			assert.NotContains(t, warnings[0].Message, "s3cr3t", "the warning must not have secret values")
+		})
+	}
+}
+
+// TestReplaceBrowserParamsUnreachable checks the case of the bug report: the
+// Vault host is down, and a journey that uses no params keeps running.
+func TestReplaceBrowserParamsUnreachable(t *testing.T) {
+	s, _, _ := newTestStore(t, tokenEntry(unreachableAddress(t)), nil)
+	cfg := newMonitorConfig(t, map[string]any{"type": "browser", "params": map[string]any{"a": "vault://main@app/creds#token", "b": "plain"}})
+
+	got, err := s.Replace(context.Background(), cfg, defaultScope)
+	require.NoError(t, err, "an unreachable Vault must not fail a browser monitor")
+	var resolved map[string]any
+	require.NoError(t, got.Unpack(&resolved), "resolved config must unpack")
+	assert.Equal(t, map[string]any{"type": "browser", "params": map[string]any{"b": "plain"}}, resolved, "only the unresolvable param must be left out")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = s.Replace(ctx, cfg, defaultScope)
+	assert.Error(t, err, "a stopped monitor must not look like a monitor with a missing param")
 }

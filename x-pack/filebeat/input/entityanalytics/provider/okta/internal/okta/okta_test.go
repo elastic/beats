@@ -525,7 +525,7 @@ func TestRateLimitRetries(t *testing.T) {
 		query = make(url.Values)
 		query.Set("limit", "200")
 		_, _, err = GetUserDetails(context.Background(), ts.Client(), host, key, "", query, OmitNone, limiter, logger)
-		expectedErrMsg := "maximum retries (5) finished without success"
+		expectedErrMsg := "maximum retries (5) finished without success: 429 Too Many Requests"
 		if err == nil {
 			t.Errorf("expected the error '%s', but got no error", expectedErrMsg)
 		} else if err.Error() != expectedErrMsg {
@@ -533,4 +533,34 @@ func TestRateLimitRetries(t *testing.T) {
 		}
 
 	})
+}
+
+// TestRateLimitWait checks the wait after a 429 response: until the reset,
+// measured from the response's Date when it has one, up to maxWait, or a
+// doubling backoff when there is no reset time.
+func TestRateLimitWait(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	reset := func(d time.Duration) string { return fmt.Sprint(now.Add(d).Unix()) }
+	for _, test := range []struct {
+		name   string
+		header http.Header
+		retry  int
+		want   time.Duration
+	}{
+		{name: "reset", header: http.Header{"X-Rate-Limit-Reset": {reset(10 * time.Second)}}, retry: 1, want: 10 * time.Second},
+		{name: "reset_from_date", header: http.Header{"X-Rate-Limit-Reset": {reset(10 * time.Second)}, "Date": {now.Add(4 * time.Second).Format(http.TimeFormat)}}, retry: 1, want: 6 * time.Second},
+		{name: "reset_past", header: http.Header{"X-Rate-Limit-Reset": {reset(-time.Minute)}}, retry: 1, want: 0},
+		{name: "reset_far", header: http.Header{"X-Rate-Limit-Reset": {reset(time.Hour)}}, retry: 1, want: maxWait},
+		{name: "no_reset_first", header: http.Header{}, retry: 1, want: time.Second},
+		{name: "no_reset_third", header: http.Header{}, retry: 3, want: 4 * time.Second},
+		{name: "invalid_reset", header: http.Header{"X-Rate-Limit-Reset": {"soon"}}, retry: 2, want: 2 * time.Second},
+		{name: "no_reset_many", header: http.Header{}, retry: 20, want: maxWait},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got := rateLimitWait(test.header, test.retry, now)
+			if got != test.want {
+				t.Errorf("rateLimitWait(%v, %d) = %v; want %v", test.header, test.retry, got, test.want)
+			}
+		})
+	}
 }
