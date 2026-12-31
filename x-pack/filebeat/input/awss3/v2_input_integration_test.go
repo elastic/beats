@@ -44,7 +44,7 @@ func TestV2InputRunSQSOnEmulator(t *testing.T) {
 	// The test creates its own S3 bucket and SQS queue on the emulator, so
 	// the queue starts empty.
 	emulator := emulatorForTest(t)
-	bucketAndQueue := emulator.newBucketAndQueue(t, "v2-sqs")
+	bucketAndQueue := emulator.NewBucketAndQueue(t, "v2-sqs")
 	region := emulatorRegion
 	bucketName := bucketAndQueue.Bucket
 	queueURL := bucketAndQueue.QueueURL
@@ -129,7 +129,7 @@ func TestV2InputStopSQSOnEmulator(t *testing.T) {
 	// The test creates its own S3 bucket and SQS queue on the emulator, so
 	// the queue starts empty.
 	emulator := emulatorForTest(t)
-	bucketAndQueue := emulator.newBucketAndQueue(t, "v2-stop")
+	bucketAndQueue := emulator.NewBucketAndQueue(t, "v2-stop")
 	region := emulatorRegion
 	bucketName := bucketAndQueue.Bucket
 	queueURL := bucketAndQueue.QueueURL
@@ -220,7 +220,7 @@ func TestV2InputRunS3PollingOnEmulator(t *testing.T) {
 	logp.TestingSetup()
 
 	emulator := emulatorForTest(t)
-	bucketAndQueue := emulator.newBucketAndQueue(t, "v2-poll")
+	bucketAndQueue := emulator.NewBucketAndQueue(t, "v2-poll")
 	region := emulatorRegion
 	bucketName := bucketAndQueue.Bucket
 
