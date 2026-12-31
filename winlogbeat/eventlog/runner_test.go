@@ -232,9 +232,9 @@ type scriptedRead struct {
 
 // scriptedReadEventLog returns a fixed sequence of Read results.
 type scriptedReadEventLog struct {
-	reads   []scriptedRead
-	next    int
-	readAt  []time.Time
+	reads  []scriptedRead
+	next   int
+	readAt []time.Time
 }
 
 func (l *scriptedReadEventLog) Open(_ checkpoint.EventLogState, _ *monitoring.Registry) error {
