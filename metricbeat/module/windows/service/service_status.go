@@ -179,7 +179,7 @@ func getServiceHandleInformation(log *logp.Logger, service *Status, rawService *
 		return fmt.Errorf("error while opening service %s: %w", service.ServiceName, err)
 	}
 
-	defer windows.CloseHandle(serviceHandle)
+	defer windows.CloseServiceHandle(serviceHandle)
 
 	// Get detailed information
 	if err := getAdditionalServiceInfo(serviceHandle, service); err != nil {
