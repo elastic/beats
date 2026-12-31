@@ -12110,11 +12110,11 @@ Contents of probable licence file $GOMODCACHE/github.com/elastic/go-freelru@v0.1
 
 --------------------------------------------------------------------------------
 Dependency : github.com/elastic/go-libaudit/v2
-Version: v2.6.2
+Version: v2.6.3
 Licence type (autodetected): Apache-2.0
 --------------------------------------------------------------------------------
 
-Contents of probable licence file $GOMODCACHE/github.com/elastic/go-libaudit/v2@v2.6.2/LICENSE.txt:
+Contents of probable licence file $GOMODCACHE/github.com/elastic/go-libaudit/v2@v2.6.3/LICENSE.txt:
 
 
                                  Apache License
