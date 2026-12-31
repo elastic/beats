@@ -188,6 +188,115 @@ func TestGetPromEventsFromMetricFamily(t *testing.T) {
 			Family: &p.MetricFamily{
 				Name: new("http_request_duration_microseconds"),
 				Help: new("foo"),
+				Type: model.MetricTypeSummary,
+				Metric: []*p.OpenMetric{
+					{
+						Summary: &p.Summary{
+							SampleCount: proto.Float64(10),
+							Quantile: []*p.Quantile{
+								{
+									Quantile: new(0.99),
+									Value:    proto.Float64(10),
+								},
+							},
+						},
+					},
+				},
+			},
+			Event: []PromEvent{
+				{
+					Data: mapstr.M{
+						"metrics": mapstr.M{
+							"http_request_duration_microseconds_count": uint64(10),
+						},
+					},
+					Labels: mapstr.M{},
+				},
+				{
+					Data: mapstr.M{
+						"metrics": mapstr.M{
+							"http_request_duration_microseconds": float64(10),
+						},
+					},
+					Labels: mapstr.M{
+						"quantile": "0.99",
+					},
+				},
+			},
+		},
+		{
+			Family: &p.MetricFamily{
+				Name: new("http_request_duration_microseconds"),
+				Help: new("foo"),
+				Type: model.MetricTypeSummary,
+				Metric: []*p.OpenMetric{
+					{
+						Summary: &p.Summary{
+							Quantile: []*p.Quantile{
+								{
+									Quantile: new(0.99),
+									Value:    proto.Float64(10),
+								},
+							},
+						},
+					},
+				},
+			},
+			Event: []PromEvent{
+				{
+					Data: mapstr.M{
+						"metrics": mapstr.M{
+							"http_request_duration_microseconds": float64(10),
+						},
+					},
+					Labels: mapstr.M{
+						"quantile": "0.99",
+					},
+				},
+			},
+		},
+		{
+			Family: &p.MetricFamily{
+				Name: new("http_request_duration_microseconds"),
+				Help: new("foo"),
+				Type: model.MetricTypeHistogram,
+				Metric: []*p.OpenMetric{
+					{
+						Histogram: &p.Histogram{
+							SampleCount: proto.Float64(10),
+							Bucket: []*p.Bucket{
+								{
+									UpperBound:      new(0.99),
+									CumulativeCount: proto.Float64(10),
+								},
+							},
+						},
+					},
+				},
+			},
+			Event: []PromEvent{
+				{
+					Data: mapstr.M{
+						"metrics": mapstr.M{
+							"http_request_duration_microseconds_count": uint64(10),
+						},
+					},
+					Labels: mapstr.M{},
+				},
+				{
+					Data: mapstr.M{
+						"metrics": mapstr.M{
+							"http_request_duration_microseconds_bucket": uint64(10),
+						},
+					},
+					Labels: mapstr.M{"le": "0.99"},
+				},
+			},
+		},
+		{
+			Family: &p.MetricFamily{
+				Name: new("http_request_duration_microseconds"),
+				Help: new("foo"),
 				Type: model.MetricTypeUnknown,
 				Metric: []*p.OpenMetric{
 					{

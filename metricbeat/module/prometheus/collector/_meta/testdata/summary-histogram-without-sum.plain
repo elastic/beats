@@ -1,0 +1,11 @@
+# HELP rpc_duration_seconds RPC latency without a _sum sample.
+# TYPE rpc_duration_seconds summary
+rpc_duration_seconds{quantile="0.5"} 2
+rpc_duration_seconds{quantile="0.95"} 5
+rpc_duration_seconds_count 100
+rpc_duration_seconds_total 7
+# HELP http_request_duration_seconds Request latency without a _sum sample.
+# TYPE http_request_duration_seconds histogram
+http_request_duration_seconds_bucket{le="0.1"} 1
+http_request_duration_seconds_bucket{le="+Inf"} 3
+http_request_duration_seconds_count 3
