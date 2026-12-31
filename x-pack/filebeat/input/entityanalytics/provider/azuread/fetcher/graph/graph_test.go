@@ -7,7 +7,6 @@ package graph
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"net/http"
@@ -17,17 +16,18 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
 	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
-	"gopkg.in/natefinch/lumberjack.v2"
 
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/paths"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/internal/collections"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider/azuread/authenticator/mock"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider/azuread/fetcher"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/lumberjack"
 )
 
 var trace = flag.Bool("request_trace", false, "enable request tracing during tests")
@@ -78,15 +78,15 @@ var devicesResponse1 = apiDeviceResponse{
 			"displayName":            "DESKTOP-LK3PESR",
 			"operatingSystem":        "Windows",
 			"operatingSystemVersion": "10.0.19043.1237",
-			"physicalIds":            []interface{}{},
-			"extensionAttributes": map[string]interface{}{
+			"physicalIds":            []any{},
+			"extensionAttributes": map[string]any{
 				"extensionAttribute1": "BYOD-Device",
 				"extensionAttribute2": nil,
 				"extensionAttribute3": nil,
 				"extensionAttribute4": nil,
 			},
-			"alternativeSecurityIds": []interface{}{
-				map[string]interface{}{
+			"alternativeSecurityIds": []any{
+				map[string]any{
 					"type":             "2", // Rendered as string to avoid in-flight conversion to float.
 					"identityProvider": nil,
 					"key":              "WAA1ADAAOQA6AD...QBnAD0A",
@@ -105,15 +105,15 @@ var devicesResponse2 = apiDeviceResponse{
 			"displayName":            "DESKTOP-LETW452G",
 			"operatingSystem":        "Windows",
 			"operatingSystemVersion": "10.0.19043.1337",
-			"physicalIds":            []interface{}{},
-			"extensionAttributes": map[string]interface{}{
+			"physicalIds":            []any{},
+			"extensionAttributes": map[string]any{
 				"extensionAttribute1": "BYOD-Device",
 				"extensionAttribute2": nil,
 				"extensionAttribute3": nil,
 				"extensionAttribute4": nil,
 			},
-			"alternativeSecurityIds": []interface{}{
-				map[string]interface{}{
+			"alternativeSecurityIds": []any{
+				map[string]any{
 					"type":             "2", // Rendered as string to avoid in-flight conversion to float.
 					"identityProvider": nil,
 					"key":              "DGFSGHSGGTH345A...35DSFH0A",
@@ -175,14 +175,40 @@ var mfaResponse2 = apiMFAResponse{
 	},
 }
 
+var signInActivityResponse1 = apiSignInActivityResponse{
+	Users: []signInActivityAPI{
+		{
+			ID: "5ebc6a0f-05b7-4f42-9c8a-682bbc75d0fc",
+			SignInActivity: &signInActivityDetails{
+				LastSignInDateTime:               "2024-01-15T08:00:00Z",
+				LastSignInRequestId:              "req-id-1",
+				LastNonInteractiveSignInDateTime: "2024-01-15T08:30:00Z",
+			},
+		},
+	},
+}
+
+var signInActivityResponse2 = apiSignInActivityResponse{
+	Users: []signInActivityAPI{
+		{
+			ID: "d897d560-3d17-4dae-81b3-c898fe82bf84",
+			SignInActivity: &signInActivityDetails{
+				LastSignInDateTime:               "2024-01-14T10:00:00Z",
+				LastSignInRequestId:              "req-id-2",
+				LastNonInteractiveSignInDateTime: "2024-01-14T11:00:00Z",
+			},
+		},
+	},
+}
+
 var groupsResponse1 = apiGroupResponse{
 	Groups: []groupAPI{
 		{
-			ID:          uuid.Must(uuid.FromString("331676df-b8fd-4492-82ed-02b927f8dd80")),
+			ID:          uuid.MustParse("331676df-b8fd-4492-82ed-02b927f8dd80"),
 			DisplayName: "group1",
 			MembersDelta: []memberAPI{
 				{
-					ID:   uuid.Must(uuid.FromString("5ebc6a0f-05b7-4f42-9c8a-682bbc75d0fc")),
+					ID:   uuid.MustParse("5ebc6a0f-05b7-4f42-9c8a-682bbc75d0fc"),
 					Type: apiUserType,
 				},
 			},
@@ -193,15 +219,15 @@ var groupsResponse1 = apiGroupResponse{
 var groupsResponse2 = apiGroupResponse{
 	Groups: []groupAPI{
 		{
-			ID:          uuid.Must(uuid.FromString("d140978f-d641-4f01-802f-4ecc1acf8935")),
+			ID:          uuid.MustParse("d140978f-d641-4f01-802f-4ecc1acf8935"),
 			DisplayName: "group2",
 			MembersDelta: []memberAPI{
 				{
-					ID:   uuid.Must(uuid.FromString("331676df-b8fd-4492-82ed-02b927f8dd80")),
+					ID:   uuid.MustParse("331676df-b8fd-4492-82ed-02b927f8dd80"),
 					Type: apiGroupType,
 				},
 				{
-					ID:      uuid.Must(uuid.FromString("5ebc6a0f-05b7-4f42-9c8a-682bbc75d0fc")),
+					ID:      uuid.MustParse("5ebc6a0f-05b7-4f42-9c8a-682bbc75d0fc"),
 					Type:    apiGroupType,
 					Removed: &removed{Reason: "changed"},
 				},
@@ -307,6 +333,29 @@ func (s *testServer) setup(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	mux.HandleFunc("/users", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Content-Type", "application/json")
+
+		var data []byte
+		var err error
+
+		skipToken := r.URL.Query().Get("$skiptoken")
+		switch skipToken {
+		case "":
+			signInActivityResponse1.NextLink = "http://" + s.addr + "/users?$skiptoken=test"
+			data, err = json.Marshal(&signInActivityResponse1)
+		case "test":
+			signInActivityResponse2.NextLink = ""
+			data, err = json.Marshal(&signInActivityResponse2)
+		default:
+			err = fmt.Errorf("unknown skipToken value: %q", skipToken)
+		}
+		require.NoError(t, err)
+
+		_, err = w.Write(data)
+		require.NoError(t, err)
+	})
+
 	mux.HandleFunc("/reports/authenticationMethods/userRegistrationDetails", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Content-Type", "application/json")
 
@@ -346,25 +395,25 @@ func TestGraph_Groups(t *testing.T) {
 	wantDeltaLink := "http://" + testSrv.addr + "/groups/delta?$deltatoken=test"
 	wantGroups := []*fetcher.Group{
 		{
-			ID:   uuid.Must(uuid.FromString("331676df-b8fd-4492-82ed-02b927f8dd80")),
+			ID:   uuid.MustParse("331676df-b8fd-4492-82ed-02b927f8dd80"),
 			Name: "group1",
 			Members: []fetcher.Member{
 				{
-					ID:   uuid.Must(uuid.FromString("5ebc6a0f-05b7-4f42-9c8a-682bbc75d0fc")),
+					ID:   uuid.MustParse("5ebc6a0f-05b7-4f42-9c8a-682bbc75d0fc"),
 					Type: fetcher.MemberUser,
 				},
 			},
 		},
 		{
-			ID:   uuid.Must(uuid.FromString("d140978f-d641-4f01-802f-4ecc1acf8935")),
+			ID:   uuid.MustParse("d140978f-d641-4f01-802f-4ecc1acf8935"),
 			Name: "group2",
 			Members: []fetcher.Member{
 				{
-					ID:   uuid.Must(uuid.FromString("331676df-b8fd-4492-82ed-02b927f8dd80")),
+					ID:   uuid.MustParse("331676df-b8fd-4492-82ed-02b927f8dd80"),
 					Type: fetcher.MemberGroup,
 				},
 				{
-					ID:      uuid.Must(uuid.FromString("5ebc6a0f-05b7-4f42-9c8a-682bbc75d0fc")),
+					ID:      uuid.MustParse("5ebc6a0f-05b7-4f42-9c8a-682bbc75d0fc"),
 					Type:    fetcher.MemberGroup,
 					Deleted: true,
 				},
@@ -385,7 +434,7 @@ func TestGraph_Groups(t *testing.T) {
 	require.NoError(t, err)
 	auth := mock.New(mock.DefaultTokenValue)
 
-	f, err := New(context.Background(), t.Name(), c, logp.L(), auth)
+	f, err := New(context.Background(), t.Name(), c, logp.L(), auth, &paths.Path{Logs: t.TempDir()})
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -405,8 +454,8 @@ func TestGraph_Users(t *testing.T) {
 	wantDeltaLink := "http://" + testSrv.addr + "/users/delta?$deltatoken=test"
 	wantUsers := []*fetcher.User{
 		{
-			ID: uuid.Must(uuid.FromString("5ebc6a0f-05b7-4f42-9c8a-682bbc75d0fc")),
-			Fields: map[string]interface{}{
+			ID: uuid.MustParse("5ebc6a0f-05b7-4f42-9c8a-682bbc75d0fc"),
+			Fields: map[string]any{
 				"userPrincipalName": "user.one@example.com",
 				"mail":              "user.one@example.com",
 				"displayName":       "User One",
@@ -420,8 +469,8 @@ func TestGraph_Users(t *testing.T) {
 			},
 		},
 		{
-			ID: uuid.Must(uuid.FromString("d897d560-3d17-4dae-81b3-c898fe82bf84")),
-			Fields: map[string]interface{}{
+			ID: uuid.MustParse("d897d560-3d17-4dae-81b3-c898fe82bf84"),
+			Fields: map[string]any{
 				"userPrincipalName": "user.two@example.com",
 				"mail":              "user.two@example.com",
 				"displayName":       "User Two",
@@ -449,7 +498,7 @@ func TestGraph_Users(t *testing.T) {
 	require.NoError(t, err)
 	auth := mock.New(mock.DefaultTokenValue)
 
-	f, err := New(context.Background(), t.Name(), c, logp.L(), auth)
+	f, err := New(context.Background(), t.Name(), c, logp.L(), auth, &paths.Path{Logs: t.TempDir()})
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -469,22 +518,22 @@ func TestGraph_Devices(t *testing.T) {
 	wantDeltaLink := "http://" + testSrv.addr + "/devices/delta?$deltatoken=test"
 	wantDevices := []*fetcher.Device{
 		{
-			ID: uuid.Must(uuid.FromString("6a59ea83-02bd-468f-a40b-f2c3d1821983")),
-			Fields: map[string]interface{}{
+			ID: uuid.MustParse("6a59ea83-02bd-468f-a40b-f2c3d1821983"),
+			Fields: map[string]any{
 				"accountEnabled":         true,
 				"deviceId":               "eab73519-780d-4d43-be6d-a4a89af2a348",
 				"displayName":            "DESKTOP-LK3PESR",
 				"operatingSystem":        "Windows",
 				"operatingSystemVersion": "10.0.19043.1237",
-				"physicalIds":            []interface{}{},
-				"extensionAttributes": map[string]interface{}{
+				"physicalIds":            []any{},
+				"extensionAttributes": map[string]any{
 					"extensionAttribute1": "BYOD-Device",
 					"extensionAttribute2": nil,
 					"extensionAttribute3": nil,
 					"extensionAttribute4": nil,
 				},
-				"alternativeSecurityIds": []interface{}{
-					map[string]interface{}{
+				"alternativeSecurityIds": []any{
+					map[string]any{
 						"type":             "2", // Rendered as string to avoid in-flight conversion to float.
 						"identityProvider": nil,
 						"key":              "WAA1ADAAOQA6AD...QBnAD0A",
@@ -492,30 +541,31 @@ func TestGraph_Devices(t *testing.T) {
 				},
 			},
 			RegisteredOwners: collections.NewUUIDSet(
-				uuid.Must(uuid.FromString("5ebc6a0f-05b7-4f42-9c8a-682bbc75d0fc")),
+				uuid.MustParse("5ebc6a0f-05b7-4f42-9c8a-682bbc75d0fc"),
 			),
 			RegisteredUsers: collections.NewUUIDSet(
-				uuid.Must(uuid.FromString("5ebc6a0f-05b7-4f42-9c8a-682bbc75d0fc")),
-				uuid.Must(uuid.FromString("d897d560-3d17-4dae-81b3-c898fe82bf84")),
+				uuid.MustParse("5ebc6a0f-05b7-4f42-9c8a-682bbc75d0fc"),
+				uuid.MustParse("d897d560-3d17-4dae-81b3-c898fe82bf84"),
 			),
+			RegisteredFetched: true,
 		},
 		{
-			ID: uuid.Must(uuid.FromString("adbbe40a-0627-4328-89f1-88cac84dbc7f")),
-			Fields: map[string]interface{}{
+			ID: uuid.MustParse("adbbe40a-0627-4328-89f1-88cac84dbc7f"),
+			Fields: map[string]any{
 				"accountEnabled":         true,
 				"deviceId":               "2fbbb8f9-ff67-4a21-b867-a344d18a4198",
 				"displayName":            "DESKTOP-LETW452G",
 				"operatingSystem":        "Windows",
 				"operatingSystemVersion": "10.0.19043.1337",
-				"physicalIds":            []interface{}{},
-				"extensionAttributes": map[string]interface{}{
+				"physicalIds":            []any{},
+				"extensionAttributes": map[string]any{
 					"extensionAttribute1": "BYOD-Device",
 					"extensionAttribute2": nil,
 					"extensionAttribute3": nil,
 					"extensionAttribute4": nil,
 				},
-				"alternativeSecurityIds": []interface{}{
-					map[string]interface{}{
+				"alternativeSecurityIds": []any{
+					map[string]any{
 						"type":             "2", // Rendered as string to avoid in-flight conversion to float.
 						"identityProvider": nil,
 						"key":              "DGFSGHSGGTH345A...35DSFH0A",
@@ -523,11 +573,12 @@ func TestGraph_Devices(t *testing.T) {
 				},
 			},
 			RegisteredOwners: collections.NewUUIDSet(
-				uuid.Must(uuid.FromString("5ebc6a0f-05b7-4f42-9c8a-682bbc75d0fc")),
+				uuid.MustParse("5ebc6a0f-05b7-4f42-9c8a-682bbc75d0fc"),
 			),
 			RegisteredUsers: collections.NewUUIDSet(
-				uuid.Must(uuid.FromString("5ebc6a0f-05b7-4f42-9c8a-682bbc75d0fc")),
+				uuid.MustParse("5ebc6a0f-05b7-4f42-9c8a-682bbc75d0fc"),
 			),
+			RegisteredFetched: true,
 		},
 	}
 
@@ -559,7 +610,7 @@ func TestGraph_Devices(t *testing.T) {
 			require.NoError(t, err)
 			auth := mock.New(mock.DefaultTokenValue)
 
-			f, err := New(context.Background(), t.Name(), c, logp.L(), auth)
+			f, err := New(context.Background(), t.Name(), c, logp.L(), auth, &paths.Path{Logs: t.TempDir()})
 			require.NoError(t, err)
 
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -570,7 +621,7 @@ func TestGraph_Devices(t *testing.T) {
 			// Using go-cmp because testify is too weak for this comparison.
 			// reflect.DeepEqual works, but won't show a reasonable diff.
 			exporter := cmp.Exporter(func(t reflect.Type) bool {
-				return t == reflect.TypeOf(collections.UUIDSet{})
+				return t == reflect.TypeFor[collections.UUIDSet]()
 			})
 			if !cmp.Equal(wantDevices, gotDevices, exporter) {
 				t.Errorf("unexpected result:\n--- got\n--- want\n%s", cmp.Diff(wantDevices, gotDevices, exporter))
@@ -586,7 +637,7 @@ func TestGraph_UserMFADetails(t *testing.T) {
 	defer testSrv.srv.Close()
 
 	wantMFA := map[uuid.UUID]*fetcher.MFARegistrationDetails{
-		uuid.Must(uuid.FromString("5ebc6a0f-05b7-4f42-9c8a-682bbc75d0fc")): {
+		uuid.MustParse("5ebc6a0f-05b7-4f42-9c8a-682bbc75d0fc"): {
 			IsMFACapable:          true,
 			IsMFARegistered:       true,
 			IsPasswordlessCapable: false,
@@ -597,7 +648,7 @@ func TestGraph_UserMFADetails(t *testing.T) {
 			UserPreferredMethodForSecondaryAuthentication: "push",
 			UserType: "member",
 		},
-		uuid.Must(uuid.FromString("d897d560-3d17-4dae-81b3-c898fe82bf84")): {
+		uuid.MustParse("d897d560-3d17-4dae-81b3-c898fe82bf84"): {
 			IsMFACapable:          false,
 			IsMFARegistered:       false,
 			IsPasswordlessCapable: false,
@@ -622,7 +673,7 @@ func TestGraph_UserMFADetails(t *testing.T) {
 	require.NoError(t, err)
 	auth := mock.New(mock.DefaultTokenValue)
 
-	f, err := New(context.Background(), t.Name(), c, logp.L(), auth)
+	f, err := New(context.Background(), t.Name(), c, logp.L(), auth, &paths.Path{Logs: t.TempDir()})
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -631,6 +682,47 @@ func TestGraph_UserMFADetails(t *testing.T) {
 
 	require.NoError(t, gotErr)
 	require.Equal(t, wantMFA, gotMFA)
+}
+
+func TestGraph_UserSignInActivity(t *testing.T) {
+	var testSrv testServer
+	testSrv.setup(t)
+	defer testSrv.srv.Close()
+
+	wantSignInActivity := map[uuid.UUID]*fetcher.SignInActivityDetails{
+		uuid.MustParse("5ebc6a0f-05b7-4f42-9c8a-682bbc75d0fc"): {
+			LastSignInDateTime:               "2024-01-15T08:00:00Z",
+			LastSignInRequestId:              "req-id-1",
+			LastNonInteractiveSignInDateTime: "2024-01-15T08:30:00Z",
+		},
+		uuid.MustParse("d897d560-3d17-4dae-81b3-c898fe82bf84"): {
+			LastSignInDateTime:               "2024-01-14T10:00:00Z",
+			LastSignInRequestId:              "req-id-2",
+			LastNonInteractiveSignInDateTime: "2024-01-14T11:00:00Z",
+		},
+	}
+
+	rawConf := graphConf{
+		APIEndpoint: "http://" + testSrv.addr,
+	}
+	if *trace {
+		rawConf.Tracer = &tracerConfig{Logger: lumberjack.Logger{
+			Filename: "test_trace-*.ndjson",
+		}}
+	}
+	c, err := config.NewConfigFrom(&rawConf)
+	require.NoError(t, err)
+	auth := mock.New(mock.DefaultTokenValue)
+
+	f, err := New(context.Background(), t.Name(), c, logp.L(), auth, &paths.Path{Logs: t.TempDir()})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	gotSignInActivity, gotErr := f.UserSignInActivity(ctx)
+
+	require.NoError(t, gotErr)
+	require.Equal(t, wantSignInActivity, gotSignInActivity)
 }
 
 var formatQueryTests = []struct {
@@ -737,12 +829,11 @@ var validateConfigTests = []struct {
 		},
 	},
 	{
-		name: "invalid_path",
+		name: "invalid_path_accepted_at_config_time",
 		config: map[string]any{
 			"tracer.enabled":  true,
 			"tracer.filename": "/var/logs/path.log",
 		},
-		wantErr: errors.New(`request tracer path must be within "azure-ad" path accessing 'tracer'`),
 	},
 }
 

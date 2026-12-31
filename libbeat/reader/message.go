@@ -21,7 +21,7 @@ import (
 	"time"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 // Message represents a reader event with timestamp, content and actual number
@@ -36,7 +36,7 @@ type Message struct {
 	// Private is for input-specific data. The input that populates this field
 	// is fully responsible for its management. No guarantees are given about
 	// the content of this field as other components are able to modify it.
-	Private interface{}
+	Private any
 }
 
 // IsEmpty returns true in case the message is empty

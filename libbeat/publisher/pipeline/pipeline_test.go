@@ -18,7 +18,10 @@
 package pipeline
 
 import (
+	"context"
+	"maps"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -30,7 +33,7 @@ import (
 	"github.com/elastic/beats/v7/libbeat/publisher"
 	"github.com/elastic/beats/v7/libbeat/publisher/queue"
 	"github.com/elastic/beats/v7/libbeat/tests/resources"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestPipelineAcceptsAnyNumberOfClients(t *testing.T) {
@@ -39,11 +42,11 @@ func TestPipelineAcceptsAnyNumberOfClients(t *testing.T) {
 
 	pipeline := makePipeline(t, Settings{}, makeDiscardQueue())
 
-	defer pipeline.Close()
+	defer func() { _ = pipeline.Disconnect(t.Context()) }()
 
 	n := 66000
 	clients := []beat.Client{}
-	for i := 0; i < n; i++ {
+	for range n {
 		c, err := pipeline.ConnectWith(beat.ClientConfig{})
 		if err != nil {
 			t.Fatalf("Could not connect to pipeline: %s", err)
@@ -99,7 +102,7 @@ func TestPipelineWaitCloseThenForce(t *testing.T) {
 		WaitClose:     time.Millisecond,
 	}
 	pipeline := makePipeline(t, settings, mockQueue)
-	require.NoError(t, pipeline.Close())
+	require.NoError(t, pipeline.Disconnect(t.Context()))
 	<-closed
 	<-forceClosed
 }
@@ -154,6 +157,9 @@ type testQueue struct {
 type testProducer struct {
 	publish func(try bool, event publisher.Event) (queue.EntryID, bool)
 	cancel  func()
+	// ackWait, when non-nil, is returned by ACKWaitChan; otherwise a pre-closed
+	// channel is returned so callers selecting on it never block.
+	ackWait chan struct{}
 }
 
 func (q *testQueue) Close(force bool) error {
@@ -199,6 +205,15 @@ func (p *testProducer) Publish(event publisher.Event) (queue.EntryID, bool) {
 	return 0, false
 }
 
+// PublishContext ignores ctx and reports a refused event as queue.ErrRejected.
+func (p *testProducer) PublishContext(_ context.Context, event publisher.Event) (queue.EntryID, error) {
+	id, ok := p.Publish(event)
+	if !ok {
+		return 0, queue.ErrRejected
+	}
+	return id, nil
+}
+
 func (p *testProducer) TryPublish(event publisher.Event) (queue.EntryID, bool) {
 	if p.publish != nil {
 		return p.publish(true, event)
@@ -212,6 +227,13 @@ func (p *testProducer) Close() {
 	}
 }
 
+func (p *testProducer) ACKWaitChan() <-chan struct{} {
+	if p.ackWait != nil {
+		return p.ackWait
+	}
+	return closedChan
+}
+
 func makeTestQueue() queue.Queue[publisher.Event] {
 	var mux sync.Mutex
 	var wg sync.WaitGroup
@@ -219,11 +241,13 @@ func makeTestQueue() queue.Queue[publisher.Event] {
 
 	return &testQueue{
 		close: func(_ bool) error {
+			// Close the producers without holding mux: their Close takes it.
 			mux.Lock()
-			for producer := range producers {
+			open := slices.Collect(maps.Keys(producers))
+			mux.Unlock()
+			for _, producer := range open {
 				producer.Close()
 			}
-			mux.Unlock()
 
 			wg.Wait()
 			return nil
@@ -243,10 +267,17 @@ func makeTestQueue() queue.Queue[publisher.Event] {
 					}
 					return p.Publish(event)
 				},
+				// Like a memqueue producer, closing releases a blocked
+				// Publish. Both the client and the queue close it, so
+				// only the first Close counts.
 				cancel: func() {
 					mux.Lock()
 					defer mux.Unlock()
+					if _, ok := producers[producer]; !ok {
+						return
+					}
 					delete(producers, producer)
+					p.Close()
 					wg.Done()
 				},
 			}

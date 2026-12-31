@@ -33,10 +33,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/libbeat/esleg/eslegtest"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
-	"github.com/elastic/elastic-agent-libs/transport/httpcommon"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
 )
 
 func TestConnect(t *testing.T) {
@@ -70,7 +70,7 @@ func TestConnectWithProxy(t *testing.T) {
 	defer proxy.Close()
 
 	// Use connectTestEs instead of getTestingElasticsearch to make use of makeES
-	client, err := connectTestEs(t, map[string]interface{}{
+	client, err := connectTestEs(t, map[string]any{
 		"hosts":   "http://" + wrongPort.Addr().String(),
 		"timeout": 5, // seconds
 	})
@@ -79,7 +79,7 @@ func TestConnectWithProxy(t *testing.T) {
 	t.Cleanup(cancel)
 	assert.Error(t, client.Connect(ctx), "it should fail without proxy")
 
-	client, err = connectTestEs(t, map[string]interface{}{
+	client, err = connectTestEs(t, map[string]any{
 		"hosts":     "http://" + wrongPort.Addr().String(),
 		"proxy_url": proxy.URL,
 		"timeout":   5, // seconds
@@ -88,8 +88,8 @@ func TestConnectWithProxy(t *testing.T) {
 	assert.NoError(t, client.Connect(ctx))
 }
 
-func connectTestEs(t *testing.T, cfg interface{}) (*Connection, error) {
-	config, err := conf.NewConfigFrom(map[string]interface{}{
+func connectTestEs(t *testing.T, cfg any) (*Connection, error) {
+	config, err := conf.NewConfigFrom(map[string]any{
 		"username": eslegtest.GetUser(),
 		"password": eslegtest.GetPass(),
 	})

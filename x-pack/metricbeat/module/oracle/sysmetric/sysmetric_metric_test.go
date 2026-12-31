@@ -2,8 +2,6 @@
 // or more contributor license agreements. Licensed under the Elastic License;
 // you may not use this file except in compliance with the Elastic License.
 
-//go:build !requirefips
-
 package sysmetric
 
 import (
@@ -12,10 +10,10 @@ import (
 
 func TestSysmetricCollectorCalculateQuery(t *testing.T) {
 	type fields struct {
-		patterns []interface{}
+		patterns []any
 	}
 	strpatterns := []string{"foo%", "%bar", "%foobar%"}
-	patterns := make([]interface{}, len(strpatterns))
+	patterns := make([]any, len(strpatterns))
 	for i, v := range strpatterns {
 		patterns[i] = v
 	}

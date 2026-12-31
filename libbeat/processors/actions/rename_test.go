@@ -21,9 +21,9 @@ import (
 	"reflect"
 	"testing"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -458,8 +458,8 @@ func TestRenameField(t *testing.T) {
 // BenchmarkRenameSingleField benchmarks a single-field rename with different
 // top-level keys (e.g. message → event.original), the common agent pattern.
 func BenchmarkRenameSingleField(b *testing.B) {
-	c, err := conf.NewConfigFrom(map[string]interface{}{
-		"fields": []map[string]interface{}{
+	c, err := conf.NewConfigFrom(map[string]any{
+		"fields": []map[string]any{
 			{"from": "message", "to": "event.original"},
 		},
 		"fail_on_error": true,

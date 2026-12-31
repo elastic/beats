@@ -31,10 +31,10 @@ import (
 	"github.com/elastic/beats/v7/libbeat/publisher"
 	"github.com/elastic/beats/v7/libbeat/publisher/queue"
 	"github.com/elastic/beats/v7/libbeat/publisher/queue/memqueue"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 
 	//"github.com/elastic/beats/v7/libbeat/tests/resources"
 
@@ -68,9 +68,10 @@ func TestOutputReload(t *testing.T) {
 
 				logger := logptest.NewTestingLogger(t, "")
 
-				queueFactory, err := queueFactoryForUserConfig(
+				// The default 10s flush timeout would stall each iteration's last batch.
+				queueFactory, _, err := queueFactoryForUserConfig(
 					"mem",
-					conf.MustNewConfigFrom(fmt.Sprintf("events: %v", numEventsToPublish)),
+					conf.MustNewConfigFrom(fmt.Sprintf("events: %v\nflush.timeout: 10ms", numEventsToPublish)),
 					nil)
 				require.NoError(t, err)
 				outputController, err := newProcessOutputController(
@@ -82,21 +83,19 @@ func TestOutputReload(t *testing.T) {
 				)
 				require.NoError(t, err)
 				var wg sync.WaitGroup
-				wg.Add(1)
-				go func() {
+				wg.Go(func() {
 					// Our initial controller has no outputs set, so we need
 					// to create the client in a goroutine since any
 					// queueProducer calls will block until the pipeline has an
 					// output.
 					queueProducer := outputController.queueProducer(queue.ProducerConfig{})
 					defer queueProducer.Close()
-					for i := uint(0); i < numEventsToPublish; i++ {
+					for range numEventsToPublish {
 						queueProducer.Publish(publisher.Event{})
 					}
-					wg.Done()
-				}()
+				})
 
-				for i := uint(0); i < numOutputReloads; i++ {
+				for range numOutputReloads {
 					outputClient := ctor(countingPublishFn)
 					out := outputs.Group{
 						Clients: []outputs.Client{outputClient},
@@ -243,7 +242,7 @@ func TestQueueProducerBlocksUntilOutputIsSet(t *testing.T) {
 	const producerCount = 10
 	var remaining atomic.Int64
 	remaining.Store(producerCount)
-	for i := 0; i < producerCount; i++ {
+	for range producerCount {
 		go func() {
 			controller.queueProducer(queue.ProducerConfig{})
 			remaining.Add(-1)

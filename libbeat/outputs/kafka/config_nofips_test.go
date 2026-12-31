@@ -22,9 +22,9 @@ package kafka
 import (
 	"testing"
 
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestConfigAcceptValidKerberos(t *testing.T) {
@@ -54,7 +54,6 @@ func TestConfigAcceptValidKerberos(t *testing.T) {
 	}
 
 	for name, test := range tests {
-		test := test
 		t.Run(name, func(t *testing.T) {
 			c := config.MustNewConfigFrom(test)
 			if err := c.SetString("hosts", 0, "localhost"); err != nil {

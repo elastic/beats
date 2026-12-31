@@ -22,7 +22,7 @@ import (
 	"fmt"
 	"time"
 
-	c "github.com/elastic/elastic-agent-libs/config"
+	c "github.com/elastic/beats/v7/pkg/config"
 )
 
 const DefaultEvents = 3200
@@ -59,7 +59,7 @@ func SettingsForUserConfig(cfg *c.C) (Settings, error) {
 			return Settings{}, fmt.Errorf("couldn't unpack memory queue config: %w", err)
 		}
 	}
-	//nolint:gosimple // Actually want this conversion to be explicit since the types aren't definitionally equal.
+	//nolint:staticcheck // Actually want this conversion to be explicit since the types aren't definitionally equal.
 	return Settings{
 		Events:        config.Events,
 		MaxGetRequest: config.MaxGetRequest,

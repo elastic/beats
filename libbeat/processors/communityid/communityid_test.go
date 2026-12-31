@@ -23,10 +23,10 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
+	cfg "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/testing/testutils"
-	cfg "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
-	"github.com/elastic/elastic-agent-libs/mapstr"
 )
 
 func TestNewDefaults(t *testing.T) {
@@ -173,7 +173,7 @@ func TestRun(t *testing.T) {
 	})
 }
 
-func testProcessor(t testing.TB, seed uint16, fields mapstr.M, expectedHash interface{}) {
+func testProcessor(t testing.TB, seed uint16, fields mapstr.M, expectedHash any) {
 	t.Helper()
 
 	c := defaultConfig()

@@ -22,7 +22,7 @@ import (
 
 	"github.com/elastic/beats/v7/filebeat/inputsource"
 	"github.com/elastic/beats/v7/filebeat/inputsource/common/dgram"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 // Name is the human readable name and identifier.
@@ -68,6 +68,9 @@ func (u *Server) createConn() (net.PacketConn, error) {
 	}
 
 	u.localaddress = listener.LocalAddr().String()
+
+	// Log the bound address so an ephemeral (host ...:0) port can be discovered.
+	u.logger.Infof("Started listening for UDP connection on: %s", u.localaddress)
 
 	return listener, err
 }

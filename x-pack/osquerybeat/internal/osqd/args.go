@@ -6,8 +6,8 @@ package osqd
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
-	"strings"
 )
 
 const (
@@ -21,7 +21,7 @@ const (
 )
 
 type Args []string
-type Flags map[string]interface{}
+type Flags map[string]any
 
 func (f Flags) GetString(key string) string {
 	if f == nil {
@@ -108,9 +108,7 @@ var protectedFlags = Flags{
 func init() {
 	// Append platform specific flags
 	plArgs := platformArgs()
-	for k, v := range plArgs {
-		protectedFlags[k] = v
-	}
+	maps.Copy(protectedFlags, plArgs)
 }
 
 func convertToArgs(flags Flags) Args {
@@ -120,13 +118,10 @@ func convertToArgs(flags Flags) Args {
 
 	sz := len(flags)
 	args := make([]string, 0, sz)
+	// Values may contain spaces, such as paths under C:\Program Files. syscall
+	// passes each element as a single argument and quotes it on Windows.
 	for k, v := range flags {
-		sval := fmt.Sprint(v)
-		// Appending args, skipping the values that contain space
-		if !strings.ContainsRune(sval, ' ') {
-			s := fmt.Sprint("--", k, "=", v)
-			args = append(args, s)
-		}
+		args = append(args, fmt.Sprint("--", k, "=", v))
 	}
 	return args
 }

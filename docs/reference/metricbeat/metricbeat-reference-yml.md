@@ -164,7 +164,6 @@ metricbeat.modules:
 
   # This option enables the use of performance counters to collect data for cpu/core metricset.
   # Only effective for Windows.
-  # You should use this option if running beats on machins with more than 64 cores.
   #use_performance_counters: false
 
 #------------------------------ Aerospike Module ------------------------------
@@ -291,9 +290,9 @@ metricbeat.modules:
   enabled: true
 
   # If set to true, replace dots in labels with `_`.
-  #labels.dedot: false
+  #labels.dedot: true
 
-  # Docker module supports metrics collection from podman's docker compatible API. In case of podman set to true.
+  # Docker module supports metrics collection from Podman's Docker-compatible API. In case of Podman, set to true.
   # podman: false
 
   # Skip metrics for certain device major numbers in docker/diskio.
@@ -432,7 +431,7 @@ metricbeat.modules:
   #paths:
   #  - path: "/foo"
   #    namespace: "foo"
-  #    fields: # added to the the response in root. overwrites existing fields
+  #    fields: # added to the response in root. overwrites existing fields
   #      key: "value"
 
 #------------------------------- Jolokia Module -------------------------------
@@ -651,9 +650,9 @@ metricbeat.modules:
   metricsets:
     - event
   period: 10s
-  # Skip events older than Metricbeat's statup time is enabled by default.
+  # Skipping events older than Metricbeat's startup time is enabled by default.
   # Setting to false the skip_older setting will stop filtering older events.
-  # This setting is also useful went Event's timestamps are not populated properly.
+  # This setting is also useful when events' timestamps are not populated properly.
   #skip_older: false
   # If kube_config is not set, KUBECONFIG environment variable will be checked
   # and if not present it will fall back to InCluster
@@ -1306,7 +1305,7 @@ metricbeat.modules:
 #      match_source_index: 4
 #      match_short_id: false
 #      cleanup_timeout: 60
-#      labels.dedot: false
+#      labels.dedot: true
 #      # To connect to Docker over TLS you must specify a client and CA certificate.
 #      #ssl:
 #      #  certificate_authority: "/etc/pki/root/ca.pem"
@@ -1421,7 +1420,7 @@ output.elasticsearch:
 
   # Array of hosts to connect to.
   # Scheme and port can be left out and will be set to the default (http and 9200)
-  # In case you specify and additional path, the scheme is required: http://localhost:9200/path
+  # In case you specify an additional path, the scheme is required: http://localhost:9200/path
   # IPv6 addresses should always be defined as: https://[2001:db8::1]:9200
   hosts: ["localhost:9200"]
 
@@ -1964,7 +1963,7 @@ output.elasticsearch:
   # Path to the Kerberos configuration.
   #kerberos.config_path: /etc/krb5.conf
 
-  # The service name. Service principal name is contructed from
+  # The service name. Service principal name is constructed from
   # service_name/hostname@realm.
   #kerberos.service_name: kafka
 
@@ -2367,7 +2366,7 @@ setup.kibana:
 
   # Kibana Host
   # Scheme and port can be left out and will be set to the default (http and 5601)
-  # In case you specify and additional path, the scheme is required: http://localhost:5601/path
+  # In case you specify an additional path, the scheme is required: http://localhost:5601/path
   # IPv6 addresses should always be defined as: https://[2001:db8::1]:5601
   #host: "localhost:5601"
 
@@ -2523,7 +2522,7 @@ logging.files:
 # sensitive information) together with other log messages, a different
 # log file, only for log entries containing raw events, is used. It will
 # use the same level, selectors and all other configurations from the
-# default logger, but it will have it's own file configuration.
+# default logger, but it will have its own file configuration.
 #
 # Having a different log file for raw events also prevents event data
 # from drowning out the regular log files.

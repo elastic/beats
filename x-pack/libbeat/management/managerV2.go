@@ -13,10 +13,10 @@ import (
 	"time"
 
 	"go.uber.org/zap/zapcore"
+	"go.yaml.in/yaml/v2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	gproto "google.golang.org/protobuf/proto"
-	"gopkg.in/yaml.v2"
 
 	"github.com/elastic/beats/v7/libbeat/cfgfile"
 	"github.com/elastic/beats/v7/libbeat/common"
@@ -25,10 +25,10 @@ import (
 	lbmanagement "github.com/elastic/beats/v7/libbeat/management"
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/libbeat/version"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/elastic-agent-client/v7/pkg/client"
 	"github.com/elastic/elastic-agent-client/v7/pkg/proto"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
 )
 
 // diagnosticHandler is a wrapper type that's a bit of a hack, the compiler won't let us send the raw unit struct,
@@ -73,7 +73,7 @@ type BeatV2Manager struct {
 	// hopefully this can be improved in the future to be separated per unit
 	status  status.Status
 	message string
-	payload map[string]interface{}
+	payload map[string]any
 
 	// stop callback must be registered by libbeat, as with the V1 callback
 	stopFunc    func()
@@ -107,6 +107,9 @@ type BeatV2Manager struct {
 
 	// set with the last applied input configs
 	lastInputCfgs map[string]*proto.UnitExpectedConfig
+
+	// set with the agent info of the last applied input configs
+	lastAgentInfo *client.AgentInfo
 
 	// set with the last applied APM config
 	lastAPMCfg *proto.APMConfig
@@ -241,11 +244,10 @@ func NewV2AgentManagerWithClient(config *Config, registry *reload.Registry, agen
 // ================================
 
 func (cm *BeatV2Manager) AgentInfo() lbmanagement.AgentInfo {
-	if cm.client.AgentInfo() == nil {
+	info := cm.client.AgentInfo()
+	if info == nil {
 		return lbmanagement.AgentInfo{}
 	}
-
-	info := *cm.client.AgentInfo()
 
 	return lbmanagement.AgentInfo{
 		ID:           info.ID,
@@ -253,6 +255,7 @@ func (cm *BeatV2Manager) AgentInfo() lbmanagement.AgentInfo {
 		Snapshot:     info.Snapshot,
 		ManagedMode:  lbmanagement.AgentManagedMode(info.ManagedMode),
 		Unprivileged: info.Unprivileged,
+		Tags:         info.Tags,
 	}
 }
 
@@ -275,6 +278,11 @@ func (cm *BeatV2Manager) UpdateStatus(status status.Status, msg string) {
 
 // Enabled returns true if config management is enabled.
 func (cm *BeatV2Manager) Enabled() bool {
+	return cm.config.Enabled
+}
+
+// ConfigFromControlProtocol returns true if beat is running in process mode inside elastic-agent.
+func (cm *BeatV2Manager) ConfigFromControlProtocol() bool {
 	return cm.config.Enabled
 }
 
@@ -411,7 +419,7 @@ func (cm *BeatV2Manager) UnregisterAction(action lbmanagement.Action) {
 }
 
 // SetPayload sets the global payload for the V2 client
-func (cm *BeatV2Manager) SetPayload(payload map[string]interface{}) {
+func (cm *BeatV2Manager) SetPayload(payload map[string]any) {
 	cm.mx.Lock()
 	defer cm.mx.Unlock()
 
@@ -679,7 +687,7 @@ func (cm *BeatV2Manager) reload(units map[unitKey]*agentUnit) {
 			inputUnits = append(inputUnits, unit)
 			healthyInputs[unit.ID()] = unit
 		} else {
-			cm.logger.Errorf("unit %s as an unknown type %+v", unit.ID(), unit.Type())
+			cm.logger.Errorf("unit %s has an unknown type %+v", unit.ID(), unit.Type())
 		}
 	}
 
@@ -706,15 +714,19 @@ func (cm *BeatV2Manager) reload(units map[unitKey]*agentUnit) {
 		cm.logger.Errorw("could not start output", "error", err)
 
 		msg := fmt.Sprintf("could not start output: %s", err)
-		if err := outputUnit.UpdateState(status.Failed, msg, nil); err != nil {
-			cm.logger.Errorw("setting output state", "error", err)
+		if outputUnit != nil {
+			if err := outputUnit.UpdateState(status.Failed, msg, nil); err != nil {
+				cm.logger.Errorw("setting output state", "error", err)
+			}
 		}
 
 		return
 	}
 
-	if err := outputUnit.UpdateState(status.Running, "Healthy", nil); err != nil {
-		cm.logger.Errorw("setting output state", "error", err)
+	if outputUnit != nil {
+		if err := outputUnit.UpdateState(status.Running, "Healthy", nil); err != nil {
+			cm.logger.Errorw("setting output state", "error", err)
+		}
 	}
 
 	// reload APM tracing configuration
@@ -769,7 +781,6 @@ func (cm *BeatV2Manager) reload(units map[unitKey]*agentUnit) {
 						delete(healthyInputs, unitErr.UnitID)
 					}
 				}
-				return
 
 			default:
 				// That is not one of the cases we know how to handle, hard stop
@@ -856,7 +867,7 @@ func (cm *BeatV2Manager) reloadOutput(unit *agentUnit) (bool, error) {
 		return true, nil
 	}
 
-	reloadConfig, err := groupByOutputs(expected.Config)
+	reloadConfig, err := GroupByOutputs(expected.Config)
 	if err != nil {
 		return false, fmt.Errorf("failed to generate config for output: %w", err)
 	}
@@ -912,7 +923,7 @@ func (cm *BeatV2Manager) reloadInputs(inputUnits []*agentUnit) error {
 		inputBeatCfgs = append(inputBeatCfgs, inputCfg...)
 	}
 
-	if !didChange(cm.lastInputCfgs, inputCfgs) && !cm.forceReload {
+	if !didChange(cm.lastInputCfgs, inputCfgs) && cm.lastAgentInfo.Equal(agentInfo) && !cm.forceReload {
 		cm.logger.Debug("Skipped reloading input units; configuration didn't change")
 		return nil
 	}
@@ -972,6 +983,7 @@ func (cm *BeatV2Manager) reloadInputs(inputUnits []*agentUnit) error {
 	}
 
 	cm.lastInputCfgs = inputCfgs
+	cm.lastAgentInfo = agentInfo
 	cm.lastBeatInputCfgs = inputBeatCfgs
 	return nil
 }
@@ -1037,43 +1049,50 @@ func (cm *BeatV2Manager) reloadAPM(unit *agentUnit) {
 // this function is registered as a debug hook
 // it prints the last known configuration generated by the beat
 func (cm *BeatV2Manager) handleDebugYaml() []byte {
+	data, err := RenderBeatConfig(cm.lastBeatInputCfgs, cm.lastBeatOutputCfg, cm.lastBeatFeaturesCfg, cm.lastBeatAPMCfg)
+	if err != nil {
+		cm.logger.Errorf("error generating YAML for input debug callback: %v", err)
+		return nil
+	}
+	return data
+}
+
+// RenderBeatConfig renders the configuration a beat runs with as YAML, for the
+// beat-rendered-config diagnostic.
+func RenderBeatConfig(inputs []*reload.ConfigWithMeta, output *reload.ConfigWithMeta, features *conf.C, apm *reload.ConfigWithMeta) ([]byte, error) {
 	// generate input
-	inputList := []map[string]interface{}{}
-	for _, module := range cm.lastBeatInputCfgs {
-		var inputMap map[string]interface{}
+	inputList := []map[string]any{}
+	for _, module := range inputs {
+		var inputMap map[string]any
 		err := module.Config.Unpack(&inputMap)
 		if err != nil {
-			cm.logger.Errorf("error unpacking input config for debug callback: %s", err)
-			return nil
+			return nil, fmt.Errorf("error unpacking input config: %w", err)
 		}
 		inputList = append(inputList, inputMap)
 	}
 
 	// generate output
-	outputCfg := map[string]interface{}{}
-	if cm.lastBeatOutputCfg != nil {
-		err := cm.lastBeatOutputCfg.Config.Unpack(&outputCfg)
+	outputCfg := map[string]any{}
+	if output != nil {
+		err := output.Config.Unpack(&outputCfg)
 		if err != nil {
-			cm.logger.Errorf("error unpacking output config for debug callback: %s", err)
-			return nil
+			return nil, fmt.Errorf("error unpacking output config: %w", err)
 		}
 	}
 
 	// generate features
-	var featuresCfg map[string]interface{}
-	if cm.lastBeatFeaturesCfg != nil {
-		if err := cm.lastBeatFeaturesCfg.Unpack(&featuresCfg); err != nil {
-			cm.logger.Errorf("error unpacking feature flags config for debug callback: %s", err)
-			return nil
+	var featuresCfg map[string]any
+	if features != nil {
+		if err := features.Unpack(&featuresCfg); err != nil {
+			return nil, fmt.Errorf("error unpacking feature flags config: %w", err)
 		}
 	}
 
 	// generate APM
-	var apmCfg map[string]interface{}
-	if cm.lastBeatAPMCfg != nil {
-		if err := cm.lastBeatAPMCfg.Config.Unpack(&apmCfg); err != nil {
-			cm.logger.Errorf("error unpacking APM tracing config for debug callback: %s", err)
-			return nil
+	var apmCfg map[string]any
+	if apm != nil {
+		if err := apm.Config.Unpack(&apmCfg); err != nil {
+			return nil, fmt.Errorf("error unpacking APM tracing config: %w", err)
 		}
 	}
 
@@ -1081,10 +1100,10 @@ func (cm *BeatV2Manager) handleDebugYaml() []byte {
 	// This isn't perfect, but generating a config that can actually be fed back into the beat
 	// would require
 	beatCfg := struct {
-		Inputs   []map[string]interface{}
-		Outputs  map[string]interface{}
-		Features map[string]interface{}
-		APM      map[string]interface{}
+		Inputs   []map[string]any
+		Outputs  map[string]any
+		Features map[string]any
+		APM      map[string]any
 	}{
 		Inputs:   inputList,
 		Outputs:  outputCfg,
@@ -1092,12 +1111,7 @@ func (cm *BeatV2Manager) handleDebugYaml() []byte {
 		APM:      apmCfg,
 	}
 
-	data, err := yaml.Marshal(beatCfg)
-	if err != nil {
-		cm.logger.Errorf("error generating YAML for input debug callback: %v", err)
-		return nil
-	}
-	return data
+	return yaml.Marshal(beatCfg)
 }
 
 func getZapcoreLevel(ll client.UnitLogLevel) zapcore.Level {

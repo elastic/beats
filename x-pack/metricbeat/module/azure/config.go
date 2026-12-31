@@ -8,14 +8,21 @@ package azure
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/x-pack/libbeat/common/identityfederation"
 )
 
 const (
 	// DefaultBaseURI is the default URI used for the service Insights
 	DefaultBaseURI = "https://management.azure.com/"
+
+	billingDay                   = 24 * time.Hour
+	defaultBillingUsageLookback  = billingDay
+	defaultBillingForecastWindow = 30 * billingDay
+	defaultTimeGrain             = "PT5M"
 )
 
 var (
@@ -27,11 +34,18 @@ var (
 	}
 )
 
+func normalizeResourceManagerEndpoint(endpoint string) string {
+	if endpoint == "" {
+		return ""
+	}
+	return strings.TrimRight(endpoint, "/") + "/"
+}
+
 // Config options
 type Config struct {
 	// shared config options
 	ClientId       string        `config:"client_id"  validate:"required"`
-	ClientSecret   string        `config:"client_secret"  validate:"required"`
+	ClientSecret   string        `config:"client_secret"`
 	TenantId       string        `config:"tenant_id"  validate:"required"`
 	SubscriptionId string        `config:"subscription_id"  validate:"required"`
 	Period         time.Duration `config:"period" validate:"nonzero,required"`
@@ -41,6 +55,8 @@ type Config struct {
 	ResourceManagerEndpoint string        `config:"resource_manager_endpoint"`
 	ResourceManagerAudience string        `config:"resource_manager_audience"`
 	ActiveDirectoryEndpoint string        `config:"active_directory_endpoint"`
+	// UseCloudConnectors replaces client_secret with a workload-identity-issuer token.
+	UseCloudConnectors bool `config:"use_cloud_connectors"`
 	// specific to resource metrics
 	Resources           []ResourceConfig `config:"resources"`
 	RefreshListInterval time.Duration    `config:"refresh_list_interval"`
@@ -49,6 +65,12 @@ type Config struct {
 	// specific to billing
 	BillingScopeDepartment string `config:"billing_scope_department"` // retrieve usage details from department scope
 	BillingScopeAccountId  string `config:"billing_scope_account_id"` // retrieve usage details from billing account ID scope
+	// BillingUsageLookback controls how far back the billing metricset queries usage data.
+	// It must be a positive multiple of 24h and defaults to the previous full day.
+	BillingUsageLookback time.Duration `config:"billing_usage_lookback"`
+	// BillingForecastWindow controls the length of the forecast period. It must be a
+	// positive multiple of 24h and defaults to 720h (30 days).
+	BillingForecastWindow time.Duration `config:"billing_forecast_window"`
 	// Use BatchApi for metric values collection
 	EnableBatchApi bool `config:"enable_batch_api"` // defaults to false
 	// DefaultTimeGrain sets the default time interval when the resource config
@@ -62,11 +84,18 @@ type Config struct {
 	DefaultTimeGrain string `config:"default_timegrain"` // defaults to PT5M
 }
 
-// createDefaultConfig creates a default config for the metricset.
-func createDefaultConfig() Config {
-	return Config{
-		DefaultTimeGrain: "PT5M",
+// InitDefaults initializes default values before configuration is unpacked.
+func (conf *Config) InitDefaults() {
+	conf.BillingUsageLookback = defaultBillingUsageLookback
+	conf.BillingForecastWindow = defaultBillingForecastWindow
+	conf.DefaultTimeGrain = defaultTimeGrain
+}
+
+func validateBillingDuration(name string, value time.Duration) error {
+	if value <= 0 || value%billingDay != 0 {
+		return fmt.Errorf("%s must be a positive multiple of 24h, got %s", name, value)
 	}
+	return nil
 }
 
 // ResourceConfig contains resource and metric list specific configuration.
@@ -98,16 +127,26 @@ type DimensionConfig struct {
 }
 
 func (conf *Config) Validate() error {
+	if conf.ClientSecret == "" && !conf.UseCloudConnectors {
+		return fmt.Errorf("client_secret is required unless use_cloud_connectors is true")
+	}
+	if err := validateBillingDuration("billing_usage_lookback", conf.BillingUsageLookback); err != nil {
+		return err
+	}
+	if err := validateBillingDuration("billing_forecast_window", conf.BillingForecastWindow); err != nil {
+		return err
+	}
 	if conf.ResourceManagerEndpoint == "" {
 		conf.ResourceManagerEndpoint = DefaultBaseURI
 	}
 	if conf.ActiveDirectoryEndpoint == "" {
-		ok, err := AzureEnvs.HasKey(conf.ResourceManagerEndpoint)
+		lookupKey := normalizeResourceManagerEndpoint(conf.ResourceManagerEndpoint)
+		ok, err := AzureEnvs.HasKey(lookupKey)
 		if err != nil {
 			return fmt.Errorf("no active directory endpoint found for the resource manager endpoint selected: %w", err)
 		}
 		if ok {
-			add, err := AzureEnvs.GetValue(conf.ResourceManagerEndpoint)
+			add, err := AzureEnvs.GetValue(lookupKey)
 			if err != nil {
 				return fmt.Errorf("no active directory endpoint found for the resource manager endpoint selected: %w", err)
 			}
@@ -115,6 +154,17 @@ func (conf *Config) Validate() error {
 		}
 		if conf.ActiveDirectoryEndpoint == "" {
 			return fmt.Errorf("no active directory endpoint has been configured")
+		}
+	}
+	if conf.UseCloudConnectors {
+		if err := identityfederation.AzureCheckPublicCloud(conf.ActiveDirectoryEndpoint); err != nil {
+			return err
+		}
+		// An explicit active_directory_endpoint skips the lookup above, so check the cloud of the resource calls too.
+		for _, r := range []string{conf.ResourceManagerEndpoint, conf.ResourceManagerAudience} {
+			if err := identityfederation.AzureCheckPublicCloudResource(r); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

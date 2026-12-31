@@ -8,7 +8,7 @@ import (
 	"errors"
 
 	"github.com/elastic/beats/v7/libbeat/common/reload"
-	conf "github.com/elastic/elastic-agent-libs/config"
+	conf "github.com/elastic/beats/v7/pkg/config"
 )
 
 // Config for central management
@@ -20,7 +20,7 @@ type Config struct {
 
 // ConfigBlock stores a piece of config from central management
 type ConfigBlock struct {
-	Raw map[string]interface{}
+	Raw map[string]any
 }
 
 // ConfigBlocksWithType is a list of config blocks with the same type

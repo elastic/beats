@@ -22,8 +22,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 func TestValidDropPolicyConfig(t *testing.T) {
@@ -82,7 +82,6 @@ non_indexable_policy.dead_letter_index:
 	}
 
 	for name, test := range tests {
-		test := test
 		t.Run(name, func(t *testing.T) {
 			c := conf.MustNewConfigFrom(test)
 			elasticsearchOutputConfig, err := readConfig(c)

@@ -4,6 +4,10 @@
   description: >
     Website related metrics.
   fields:
+    - name: host.cpu.count
+      type: long
+      description: >
+        Number of CPUs the host has
     - name: name
       type: keyword
       description: >
@@ -56,7 +60,7 @@
         - name: total_bytes_sent
           type: float
           description: >
-            The  total number of bytes sent.
+            The total number of bytes sent.
         - name: total_connection_attempts
           type: float
           description: >

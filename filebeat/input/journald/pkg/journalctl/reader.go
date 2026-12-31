@@ -32,10 +32,18 @@ import (
 	"time"
 
 	"github.com/elastic/beats/v7/filebeat/input/journald/pkg/journalfield"
-	input "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/common/backoff"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/libbeat/management/status"
+	"github.com/elastic/beats/v7/libbeat/reader"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
+
+// degradedRestartsThreshold is the number of consecutive journalctl
+// restarts, with no data delivered in between, after which the reader
+// reports a Degraded status. A single restart can happen during normal
+// operation (e.g. journal rotation), but repeated restarts without any
+// data being read indicate journalctl cannot run successfully.
+const degradedRestartsThreshold = 2
 
 // LocalSystemJournalID is the ID of the local system journal.
 const localSystemJournalID = "LOCAL_SYSTEM_JOURNAL"
@@ -59,18 +67,21 @@ type JournalEntry struct {
 
 // JctlFactory is a function that returns an instance of journalctl ready to use.
 // It exists to allow testing
-type JctlFactory func(canceller input.Canceler, logger *logp.Logger, args ...string) (Jctl, error)
+type JctlFactory func(canceller context.Context, logger *logp.Logger, args ...string) (Jctl, error)
 
 // Jctl abstracts the call to journalctl, it exists only for testing purposes
 //
 //go:generate moq --fmt gofmt -out jctlmock_test.go . Jctl
 type Jctl interface {
+	// journalctl always honors read deadlines (its read is a channel receive)
+	reader.DeadlineSetter
+
 	// Next returns the next journal entry. If there is no entry available
 	// next will block until there is an entry or cancel is cancelled.
 	//
 	// If cancel is cancelled, Next returns a zero value JournalEntry
 	// and ErrCancelled.
-	Next(input.Canceler) (data []byte, err error)
+	Next(context.Context) (data []byte, err error)
 
 	// Kill terminates the journalctl process and blocks until all
 	// background goroutines (stdout/stderr readers and the process-wait
@@ -109,7 +120,7 @@ type Reader struct {
 	// cursor is the jornalctl cursor, it is also stored in Filebeat's registry
 	cursor string
 
-	canceler input.Canceler
+	canceler context.Context
 
 	jctl        Jctl
 	jctlFactory JctlFactory
@@ -119,6 +130,39 @@ type Reader struct {
 	supportsBootAll bool
 
 	backoff backoff.Backoff
+
+	// deadline is the current read deadline. The Reader never blocks on it
+	// itself; it applies it to the underlying journalctl before each read so the
+	// deadline survives journalctl restarts.
+	deadline reader.Deadline
+
+	// statusReporter, when set, is used to report the reader's health:
+	// Degraded when journalctl keeps exiting without delivering any data,
+	// Running when it recovers.
+	statusReporter status.StatusReporter
+
+	// consecutiveRestarts counts journalctl restarts with no data read
+	// in between, it is reset whenever an entry is successfully read.
+	consecutiveRestarts int
+
+	// degraded tracks whether a Degraded status has been reported, so
+	// status updates are only sent on transitions.
+	degraded bool
+}
+
+// SetStatusReporter sets the status reporter used to report the reader's
+// health. It must be called before the first call to Next.
+func (r *Reader) SetStatusReporter(reporter status.StatusReporter) {
+	r.statusReporter = reporter
+}
+
+// updateStatus reports the status via the statusReporter, it is safe to
+// call when no statusReporter is set.
+func (r *Reader) updateStatus(s status.Status, msg string) {
+	if r.statusReporter == nil {
+		return
+	}
+	r.statusReporter.UpdateStatus(s, msg)
 }
 
 // maybeAddBootAll appends "--boot", "all" to args only when boot-all is
@@ -216,7 +260,7 @@ func handleSeekAndCursor(mode SeekMode, since time.Duration, cursor string, supp
 // calls to `Next` will return an error.
 func New(
 	logger *logp.Logger,
-	canceler input.Canceler,
+	canceler context.Context,
 	units []string,
 	syslogIdentifiers []string,
 	transports []string,
@@ -269,8 +313,12 @@ func New(
 		args = append(args, fmt.Sprintf("_TRANSPORT=%s", m))
 	}
 
+	// SYSLOG_FACILITY matches are used instead of `--facility` because the
+	// flag only exists on journalctl >= 245 and is implemented as exactly
+	// these matches. Matches on the same field are ORed by journalctl, which
+	// is the same semantics as repeated `--facility` flags.
 	for _, facility := range facilities {
-		args = append(args, "--facility", fmt.Sprintf("%d", facility))
+		args = append(args, fmt.Sprintf("SYSLOG_FACILITY=%d", facility))
 	}
 
 	supportsBootAll := journalctlSupportsBootAll(logger, newJctl)
@@ -285,7 +333,7 @@ func New(
 		canceler:        canceler,
 		jctlFactory:     newJctl,
 		supportsBootAll: supportsBootAll,
-		backoff:         backoff.NewExpBackoff(canceler.Done(), 100*time.Millisecond, 2*time.Second),
+		backoff:         backoff.NewExpBackoff(100*time.Millisecond, 2*time.Second),
 	}
 
 	if err := r.newJctl(extraArgs...); err != nil {
@@ -317,14 +365,23 @@ func (r *Reader) Close() error {
 	return nil
 }
 
+// SetReadDeadline bounds how long the next read waits for an entry (see
+// reader.DeadlineSetter). It is forwarded to journalctl, which honors it.
+func (r *Reader) SetReadDeadline(t time.Time) bool {
+	return r.deadline.SetReadDeadline(t)
+}
+
 // next reads the next entry from journalctl. It handles any errors from
 // journalctl restarting it as necessary with a backoff strategy. It either
 // returns a valid journald entry or ErrCancelled when the input is cancelled.
-func (r *Reader) next(cancel input.Canceler) ([]byte, error) {
-	msg, err := r.jctl.Next(cancel)
+func (r *Reader) next(ctx context.Context) ([]byte, error) {
+	// Apply the current read deadline to the (possibly restarted) journalctl.
+	r.jctl.SetReadDeadline(r.deadline.ReadDeadline())
+
+	msg, err := r.jctl.Next(ctx)
 
 	// Check if the input has been cancelled
-	if cancel.Err() != nil {
+	if ctx.Err() != nil {
 		// The caller is responsible for calling Reader.Close to terminate
 		// journalctl. Cancelling this canceller only means this Next call was
 		// cancelled. Because the input has been cancelled, we ignore the message
@@ -337,9 +394,26 @@ func (r *Reader) next(cancel input.Canceler) ([]byte, error) {
 	//   - Error, journalctl exited with an error, restart with
 	//     backoff if necessary.
 	if err == nil {
+		r.consecutiveRestarts = 0
+		if r.degraded {
+			r.degraded = false
+			r.updateStatus(status.Running, "journalctl recovered and is delivering data")
+		}
 		return msg, nil
 	}
+	if errors.Is(err, reader.ErrReadDeadline) {
+		// The read deadline elapsed (multiline timeout) — not a journalctl
+		// failure, so propagate it without restarting.
+		return nil, err
+	}
 	r.logger.Warnf("reader error: '%s', restarting...", err)
+
+	r.consecutiveRestarts++
+	if r.consecutiveRestarts >= degradedRestartsThreshold && !r.degraded {
+		r.degraded = true
+		r.updateStatus(status.Degraded,
+			fmt.Sprintf("journalctl keeps exiting without delivering any data, last error: %s", err))
+	}
 
 	// Handle backoff
 	//
@@ -349,9 +423,9 @@ func (r *Reader) next(cancel input.Canceler) ([]byte, error) {
 	// will return true next time it's called making us to
 	// wait in case jouranlctl crashes in less than 5s.
 	if !r.backoff.Last().IsZero() && time.Since(r.backoff.Last()) > 5*time.Second {
-		r.backoff = backoff.NewExpBackoff(cancel.Done(), 100*time.Millisecond, 2*time.Second)
+		r.backoff = backoff.NewExpBackoff(100*time.Millisecond, 2*time.Second)
 	} else {
-		r.backoff.Wait()
+		r.backoff.Wait(ctx)
 	}
 
 	var extraArgs []string
@@ -381,7 +455,7 @@ func (r *Reader) next(cancel input.Canceler) ([]byte, error) {
 //
 // If cancel is cancelled, Next returns a zero value JournalEntry
 // and ErrCancelled.
-func (r *Reader) Next(cancel input.Canceler) (JournalEntry, error) {
+func (r *Reader) Next(cancel context.Context) (JournalEntry, error) {
 	// r.next returns ErrRestarting when journalctl is restarting,
 	// this happens in two situations:
 	//  - When the reader first starts, it runs journalctl without the follow

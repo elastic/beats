@@ -25,7 +25,7 @@ Review [*Grant users access to secured resources*](/reference/winlogbeat/feature
 
 ## Create an API key for publishing [beats-api-key-publish]
 
-To create an API key to use for writing data to {{es}}, use the [Create API key API](https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-security-create-api-key), for example:
+To create an API key to use for writing data to {{es}}, use the [Create API key API](https://www.elastic.co/docs/api/elasticsearch/operation/operation-security-create-api-key), for example:
 
 ```console
 POST /_security/api_key
@@ -54,6 +54,8 @@ See [Create a *publishing* user](/reference/winlogbeat/privileges-to-publish-eve
 ::::
 
 
+{applies_to}`stack: ga 9.6` If the required ingest pipelines are loaded or managed separately and `setup.pipelines.enabled: false` is configured, omit `read_pipeline` from the publishing API key.
+
 The return value will look something like this:
 
 ```console-result
@@ -75,13 +77,13 @@ output.elasticsearch:
   api_key: TiNAGG4BaaMdaH1tRfuU:KnR6yE41RrSowb0kQ0HWoA <1>
 ```
 
-1. Format is `id:api_key` (as returned by [Create API key](https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-security-create-api-key))
+1. Format is `id:api_key` (as returned by [Create API key](https://www.elastic.co/docs/api/elasticsearch/operation/operation-security-create-api-key))
 
 
 
 ## Create an API key for monitoring [beats-api-key-monitor]
 
-To create an API key to use for sending monitoring data to {{es}}, use the [Create API key API](https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-security-create-api-key), for example:
+To create an API key to use for sending monitoring data to {{es}}, use the [Create API key API](https://www.elastic.co/docs/api/elasticsearch/operation/operation-security-create-api-key), for example:
 
 ```console
 POST /_security/api_key
@@ -131,7 +133,7 @@ monitoring.elasticsearch:
   api_key: TiNAGG4BaaMdaH1tRfuU:KnR6yE41RrSowb0kQ0HWoA <1>
 ```
 
-1. Format is `id:api_key` (as returned by [Create API key](https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-security-create-api-key))
+1. Format is `id:api_key` (as returned by [Create API key](https://www.elastic.co/docs/api/elasticsearch/operation/operation-security-create-api-key))
 
 
 
@@ -139,7 +141,7 @@ monitoring.elasticsearch:
 
 See the {{es}} API key documentation for more information:
 
-* [Create API key](https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-security-create-api-key)
-* [Get API key information](https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-security-get-api-key)
-* [Invalidate API key](https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-security-invalidate-api-key)
+* [Create API key](https://www.elastic.co/docs/api/elasticsearch/operation/operation-security-create-api-key)
+* [Get API key information](https://www.elastic.co/docs/api/elasticsearch/operation/operation-security-get-api-key)
+* [Invalidate API key](https://www.elastic.co/docs/api/elasticsearch/operation/operation-security-invalidate-api-key)
 

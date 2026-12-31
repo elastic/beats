@@ -21,17 +21,14 @@ package v2
 
 import (
 	"context"
-	"time"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/libbeat/monitoring/inputmon"
 	"github.com/elastic/beats/v7/libbeat/publisher/pipetool"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/monitoring"
-
-	"github.com/elastic/go-concert/unison"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 const (
@@ -48,16 +45,15 @@ const (
 // of common settings not unique to a particular input type, or require a more
 // specific Input interface to be implemented by the actual input.
 type InputManager interface {
-	// Init signals to InputManager to initialize internal resources.
-	// The mode tells the input manager if the Beat is actually running the inputs or
-	// if inputs are only configured for testing/validation purposes.
-	Init(grp unison.Group) error
-
 	// Create builds a new Input instance from the given configuation, or returns
 	// an error if the configuation is invalid.
 	// The input must establish any connection for data collection yet. The Beat
 	// will use the Test/Run methods of the input.
 	Create(*conf.C) (Input, error)
+
+	// Close releases any resources held by the InputManager. Call after all
+	// inputs managed by this InputManager have stopped.
+	Close()
 }
 
 // Input is a configured input object that can be used to test or start
@@ -103,10 +99,10 @@ type Context struct {
 	// Cancelation is used by Beats to signal the input to shut down.
 	//
 	// An input started with a Context parameter, ctx, must shut down when
-	// <-ctx.Cancelation.Done() does not block or when ctx.Cancelation.Error()
+	// <-ctx.Cancelation.Done() does not block or when ctx.Cancelation.Err()
 	// returns a non-nil error. If an input is started with a specific Context
 	// it should only shut down in response to that Context's Cancelation.
-	Cancelation Canceler
+	Cancelation context.Context
 
 	// statusReporter provides a method to update the status of the underlying unit
 	// that maps to the config. Note: Under standalone execution of Filebeat this is
@@ -241,30 +237,8 @@ type TestContext struct {
 	// Cancelation is used by Beats to signal the input to shut down.
 	//
 	// An input started with a Context parameter, ctx, must shut down when
-	// <-ctx.Cancelation.Done() does not block or when ctx.Cancelation.Error()
+	// <-ctx.Cancelation.Done() does not block or when ctx.Cancelation.Err()
 	// returns a non-nil error. If an input is started with a specific Context
 	// it should only shut down in response to that Context's Cancelation.
-	Cancelation Canceler
-}
-
-// Canceler is used to provide shutdown handling to the Context.
-type Canceler interface {
-	Done() <-chan struct{}
-	Err() error
-}
-
-type cancelerCtx struct {
-	Canceler
-}
-
-func GoContextFromCanceler(c Canceler) context.Context {
-	return cancelerCtx{c}
-}
-
-func (c cancelerCtx) Deadline() (deadline time.Time, ok bool) {
-	return time.Time{}, false
-}
-
-func (c cancelerCtx) Value(_ any) any {
-	return nil
+	Cancelation context.Context
 }

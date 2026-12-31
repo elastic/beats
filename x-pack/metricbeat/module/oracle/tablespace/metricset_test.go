@@ -2,7 +2,7 @@
 // or more contributor license agreements. Licensed under the Elastic License;
 // you may not use this file except in compliance with the Elastic License.
 
-//go:build integration && oracle && !requirefips
+//go:build integration && oracle
 
 package tablespace
 
@@ -26,8 +26,8 @@ func TestData(t *testing.T) {
 	}
 }
 
-func getConfig(host string) map[string]interface{} {
-	return map[string]interface{}{
+func getConfig(host string) map[string]any {
+	return map[string]any{
 		"module":     "oracle",
 		"metricsets": []string{"tablespace"},
 		"hosts":      []string{oracle.GetOracleConnectionDetails(host)},

@@ -29,8 +29,8 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/packetbeat/npcap"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 const installTimeout = 120 * time.Second
@@ -48,7 +48,7 @@ func installNpcap(b *beat.Beat, cfg *conf.C) error {
 	}
 
 	defer func() {
-		log := logp.NewLogger("npcap")
+		log := b.Info.Logger.Named("npcap")
 		npcapVersion := npcap.Version()
 		if npcapVersion == "" {
 			log.Warn("no version available for npcap")
@@ -61,7 +61,7 @@ func installNpcap(b *beat.Beat, cfg *conf.C) error {
 		return nil
 	}
 
-	log := logp.NewLogger("npcap_install")
+	log := b.Info.Logger.Named("npcap_install")
 	// Only check whether we have been requested to never_install if there
 	// is already an Npcap installation present. This should not be necessary,
 	// but the start-up logic of packetbeat is tightly coupled to the presence
@@ -118,8 +118,8 @@ func canInstallNpcap(b *beat.Beat, rawcfg *conf.C, log *logp.Logger) (bool, erro
 		NeverInstall bool   `config:"npcap.never_install"`
 	}
 
-	// Agent managed case.
-	if b.Manager.Enabled() {
+	// Agent managed case: rawcfg is in the agent stream layout.
+	if b.Manager.ConfigFromControlProtocol() {
 		var cfg struct {
 			Streams []npcapInstallCfg `config:"streams"`
 		}

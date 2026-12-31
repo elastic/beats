@@ -28,9 +28,9 @@ import (
 	"github.com/elastic/beats/v7/libbeat/processors"
 	"github.com/elastic/beats/v7/libbeat/processors/checks"
 	jsprocessor "github.com/elastic/beats/v7/libbeat/processors/script/javascript/module/processor/registry"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 type config struct {
@@ -173,17 +173,17 @@ func (f *extractArrayProcessor) String() (r string) {
 	return fmt.Sprintf("extract_array={field=%s, mappings=%v}", f.Field, f.mappings)
 }
 
-func clone(value interface{}) interface{} {
+func clone(value any) any {
 	// TODO: This is dangerous but done by most processors.
 	//       Otherwise need to reflect value and deep copy lists / map types.
 	switch v := value.(type) {
 	case mapstr.M:
 		return v.Clone()
-	case map[string]interface{}:
+	case map[string]any:
 		return mapstr.M(v).Clone()
-	case []interface{}:
+	case []any:
 		len := len(v)
-		newArr := make([]interface{}, len)
+		newArr := make([]any, len)
 		for idx, val := range v {
 			newArr[idx] = clone(val)
 		}

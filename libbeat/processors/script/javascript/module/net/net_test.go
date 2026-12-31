@@ -24,8 +24,8 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/processors/script/javascript"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 
 	_ "github.com/elastic/beats/v7/libbeat/processors/script/javascript/module/net"
 	_ "github.com/elastic/beats/v7/libbeat/processors/script/javascript/module/require"
@@ -54,7 +54,7 @@ function process(evt) {
 		t.Fatal(err)
 	}
 
-	for ip, typ := range map[string]interface{}{
+	for ip, typ := range map[string]any{
 		"192.168.0.1":        "ipv4",
 		"::ffff:192.168.0.1": "ipv4",
 		"2001:0db8:0000:0000:0000:ff00:0042:8329": "ipv6",

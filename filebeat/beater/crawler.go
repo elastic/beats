@@ -26,9 +26,9 @@ import (
 	"github.com/elastic/beats/v7/filebeat/input"
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/cfgfile"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/paths"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/paths"
 )
 
 type crawler struct {
@@ -74,6 +74,14 @@ func (c *crawler) Start(
 	log := c.log
 
 	log.Infof("Loading Inputs: %d", len(c.inputConfigs))
+
+	enabledConfigs := make([]*conf.C, 0, len(c.inputConfigs))
+	for _, inputConfig := range c.inputConfigs {
+		if inputConfig.Enabled() {
+			enabledConfigs = append(enabledConfigs, inputConfig)
+		}
+	}
+	cfgfile.SetRunnerConfigs(c.inputsFactory, c, enabledConfigs)
 
 	// Prospect the globs/paths given on the command line and launch harvesters
 	for _, inputConfig := range c.inputConfigs {
@@ -122,7 +130,7 @@ func (c *crawler) startInput(
 		return nil
 	}
 
-	var h map[string]interface{}
+	var h map[string]any
 	err := config.Unpack(&h)
 	if err != nil {
 		return fmt.Errorf("could not unpack config: %w", err)
@@ -155,17 +163,14 @@ func (c *crawler) Stop() {
 	c.log.Info("Stopping Crawler")
 
 	asyncWaitStop := func(stop func()) {
-		c.wg.Add(1)
-		go func() {
-			defer c.wg.Done()
+		c.wg.Go(func() {
 			stop()
-		}()
+		})
 	}
 
 	c.log.Infof("Stopping %d inputs", len(c.inputs))
 	// Stop inputs in parallel
 	for id, p := range c.inputs {
-		id, p := id, p
 		asyncWaitStop(func() {
 			c.log.Infof("Stopping input: %d", id)
 			p.Stop()

@@ -22,12 +22,11 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 
 	"github.com/elastic/beats/v7/heartbeat/config"
 	"github.com/elastic/beats/v7/heartbeat/monitors/stdfields"
-	"github.com/elastic/beats/v7/libbeat/esleg/eslegclient"
 )
 
 var DefaultDataStreams = "synthetics-*,heartbeat-*"
@@ -41,10 +40,22 @@ func (e LoaderError) Error() string {
 	return e.err.Error()
 }
 
-func MakeESLoader(esc *eslegclient.Connection, indexPattern string, beatLocation *config.LocationWithID) StateLoader {
+// ElasticsearchRequester issues authenticated Elasticsearch REST requests.
+//
+// The interface matches eslegclient.Connection.Request.
+type ElasticsearchRequester interface {
+	Request(method, path, pipeline string, params map[string]string, body any) (int, []byte, error)
+}
+
+func MakeESLoader(
+	esc ElasticsearchRequester,
+	indexPattern string,
+	beatLocation *config.LocationWithID,
+	logger *logp.Logger,
+) StateLoader {
 	if indexPattern == "" {
 		// Should never happen, but if we ever make a coding error...
-		logp.L().Warn("ES state loader initialized with no index pattern, will not load states from ES")
+		logger.Warn("ES state loader initialized with no index pattern, will not load states from ES")
 		return NilStateLoader
 	}
 	return func(sf stdfields.StdMonitorFields) (*State, error) {
@@ -108,7 +119,7 @@ func MakeESLoader(esc *eslegclient.Connection, indexPattern string, beatLocation
 		}
 
 		if len(sh.Hits.Hits) == 0 {
-			logp.L().Infof("no previous state found for monitor %s in Elasticsearch (loc=%s)", sf.ID, runFromID)
+			logger.Infof("no previous state found for monitor %s in Elasticsearch (loc=%s)", sf.ID, runFromID)
 			return nil, nil
 		}
 

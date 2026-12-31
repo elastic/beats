@@ -26,10 +26,10 @@ import (
 	"github.com/elastic/beats/v7/libbeat/common/kafka"
 	"github.com/elastic/beats/v7/libbeat/common/transport/kerberos"
 	"github.com/elastic/beats/v7/libbeat/reader/parser"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/monitoring"
-	"github.com/elastic/elastic-agent-libs/monitoring/adapter"
-	"github.com/elastic/elastic-agent-libs/transport/tlscommon"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/monitoring"
+	"github.com/elastic/beats/v7/pkg/monitoring/adapter"
+	"github.com/elastic/beats/v7/pkg/transport/tlscommon"
 	"github.com/elastic/sarama"
 )
 
@@ -38,6 +38,7 @@ type kafkaInputConfig struct {
 	Hosts                    []string          `config:"hosts" validate:"required"`
 	Topics                   []string          `config:"topics" validate:"required"`
 	GroupID                  string            `config:"group_id" validate:"required"`
+	GroupInstanceID          string            `config:"group_instance_id"`
 	ClientID                 string            `config:"client_id"`
 	Version                  kafka.Version     `config:"version"`
 	InitialOffset            initialOffset     `config:"initial_offset"`
@@ -46,6 +47,10 @@ type kafkaInputConfig struct {
 	WaitClose                time.Duration     `config:"wait_close" validate:"min=0"`
 	MaxWaitTime              time.Duration     `config:"max_wait_time"`
 	IsolationLevel           isolationLevel    `config:"isolation_level"`
+	SessionTimeout           time.Duration     `config:"session_timeout" validate:"min=1"`
+	HeartbeatInterval        time.Duration     `config:"heartbeat_interval" validate:"min=1"`
+	Timeout                  time.Duration     `config:"timeout" validate:"min=1"`
+	KeepAlive                time.Duration     `config:"keep_alive" validate:"min=0"`
 	Fetch                    kafkaFetch        `config:"fetch"`
 	Rebalance                kafkaRebalance    `config:"rebalance"`
 	TLS                      *tlscommon.Config `config:"ssl"`
@@ -82,6 +87,7 @@ type rebalanceStrategy int
 const (
 	rebalanceStrategyRange rebalanceStrategy = iota
 	rebalanceStrategyRoundRobin
+	rebalanceStrategySticky
 )
 
 type isolationLevel int
@@ -99,6 +105,7 @@ var (
 	rebalanceStrategies = map[string]rebalanceStrategy{
 		"range":      rebalanceStrategyRange,
 		"roundrobin": rebalanceStrategyRoundRobin,
+		"sticky":     rebalanceStrategySticky,
 	}
 	isolationLevels = map[string]isolationLevel{
 		"read_uncommitted": isolationLevelReadUncommitted,
@@ -118,6 +125,12 @@ func defaultConfig() kafkaInputConfig {
 		WaitClose:      2 * time.Second,
 		MaxWaitTime:    250 * time.Millisecond,
 		IsolationLevel: isolationLevelReadUncommitted,
+		// Consumer group and network timeouts default to sarama's values
+		// so existing configurations are unaffected.
+		SessionTimeout:    10 * time.Second,
+		HeartbeatInterval: 3 * time.Second,
+		Timeout:           30 * time.Second,
+		KeepAlive:         0,
 		Fetch: kafkaFetch{
 			Min:     1,
 			Default: (1 << 20), // 1 MB
@@ -144,8 +157,11 @@ func (c *kafkaInputConfig) Validate() error {
 
 	if c.Username != "" && c.Password == "" {
 		return fmt.Errorf("password must be set when username is configured")
+	} else if c.Username == "" && c.Password != "" {
+		return fmt.Errorf("username must be set when password is configured")
 	}
-	return nil
+
+	return c.Sasl.ValidateWithUsernameAndPassword(c.Username != "")
 }
 
 func newSaramaConfig(config kafkaInputConfig, logger *logp.Logger) (*sarama.Config, error) {
@@ -166,6 +182,21 @@ func newSaramaConfig(config kafkaInputConfig, logger *logp.Logger) (*sarama.Conf
 	k.Consumer.Fetch.Min = config.Fetch.Min
 	k.Consumer.Fetch.Default = config.Fetch.Default
 	k.Consumer.Fetch.Max = config.Fetch.Max
+
+	k.Consumer.Group.Session.Timeout = config.SessionTimeout
+	k.Consumer.Group.Heartbeat.Interval = config.HeartbeatInterval
+
+	if config.GroupInstanceID != "" {
+		if !version.IsAtLeast(sarama.V2_3_0_0) {
+			return nil, fmt.Errorf("group_instance_id requires 'version' >= 2.3.0 for static group membership (KIP-345); configured version is %q", config.Version)
+		}
+		k.Consumer.Group.InstanceId = config.GroupInstanceID
+	}
+
+	k.Net.DialTimeout = config.Timeout
+	k.Net.ReadTimeout = config.Timeout
+	k.Net.WriteTimeout = config.Timeout
+	k.Net.KeepAlive = config.KeepAlive
 
 	k.Consumer.Group.Rebalance.Strategy = config.Rebalance.Strategy.asSaramaStrategy()
 	k.Consumer.Group.Rebalance.Timeout = config.Rebalance.Timeout
@@ -206,19 +237,24 @@ func newSaramaConfig(config kafkaInputConfig, logger *logp.Logger) (*sarama.Conf
 	// configure client ID
 	k.ClientID = config.ClientID
 
+	if err := k.Validate(); err != nil {
+		return nil, err
+	}
+	return k, nil
+}
+
+func attachSaramaMetrics(k *sarama.Config, parent *monitoring.Registry, logger *logp.Logger) {
+	if parent == nil {
+		parent = monitoring.NewRegistry()
+	}
 	k.MetricRegistry = adapter.GetGoMetrics(
-		monitoring.Default,
-		"filebeat.inputs.kafka",
+		parent,
+		"kafka",
 		logger,
 		adapter.Rename("incoming-byte-rate", "bytes_read"),
 		adapter.Rename("outgoing-byte-rate", "bytes_write"),
 		adapter.GoMetricsNilify,
 	)
-
-	if err := k.Validate(); err != nil {
-		return nil, err
-	}
-	return k, nil
 }
 
 // asSaramaOffset converts an initialOffset enum to the corresponding
@@ -244,6 +280,7 @@ func (st rebalanceStrategy) asSaramaStrategy() sarama.BalanceStrategy {
 	return map[rebalanceStrategy]sarama.BalanceStrategy{
 		rebalanceStrategyRange:      sarama.NewBalanceStrategyRange(),
 		rebalanceStrategyRoundRobin: sarama.NewBalanceStrategyRoundRobin(),
+		rebalanceStrategySticky:     sarama.NewBalanceStrategySticky(),
 	}[st]
 }
 

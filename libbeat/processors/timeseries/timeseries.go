@@ -23,14 +23,14 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common/cfgwarn"
 	"github.com/elastic/beats/v7/libbeat/mapping"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 
 	"github.com/gohugoio/hashstructure"
 )
 
 type timeseriesProcessor struct {
-	dimensions map[string]interface{}
+	dimensions map[string]any
 	prefixes   []string
 }
 
@@ -47,7 +47,7 @@ func NewTimeSeriesProcessor(fields mapping.Fields, logger *logp.Logger) beat.Pro
 
 	// remove false values and convert to map where a nil value means
 	// it's a dimension
-	dimensionsNilDict := map[string]interface{}{}
+	dimensionsNilDict := map[string]any{}
 	for k, isDimension := range dimensions {
 		if isDimension {
 			dimensionsNilDict[k] = nil

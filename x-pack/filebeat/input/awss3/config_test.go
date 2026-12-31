@@ -5,19 +5,23 @@
 package awss3
 
 import (
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	awssdk "github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/dustin/go-humanize"
 	"github.com/stretchr/testify/assert"
 
 	"github.com/elastic/beats/v7/libbeat/common/match"
 	"github.com/elastic/beats/v7/libbeat/reader/parser"
 	"github.com/elastic/beats/v7/libbeat/reader/readfile"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestConfig(t *testing.T) {
@@ -404,7 +408,7 @@ func TestConfig(t *testing.T) {
 				"non_aws_bucket_name": nonAWSS3Bucket,
 				"number_of_workers":   5,
 			},
-			expectedErr: "region must be configured when using non_aws_bucket_name",
+			expectedErr: "region or default_region must be configured when using non_aws_bucket_name",
 			expectedCfg: nil,
 		},
 		{
@@ -423,6 +427,25 @@ func TestConfig(t *testing.T) {
 				c := makeConfig("", "", "", nonAWSS3Bucket)
 				c.NumberOfWorkers = 5
 				c.RegionName = "region"
+				return c
+			},
+		},
+		{
+			name:           "input for non-AWS S3 Bucket with default_region specified",
+			queueURL:       "",
+			s3Bucket:       "",
+			s3AccessPoint:  "",
+			nonAWSS3Bucket: nonAWSS3Bucket,
+			config: mapstr.M{
+				"non_aws_bucket_name": nonAWSS3Bucket,
+				"default_region":      "auto",
+				"number_of_workers":   5,
+			},
+			expectedErr: "",
+			expectedCfg: func(queueURL, s3Bucket, s3AccessPoint, nonAWSS3Bucket string) config {
+				c := makeConfig("", "", "", nonAWSS3Bucket)
+				c.NumberOfWorkers = 5
+				c.AWSConfig.DefaultRegion = "auto"
 				return c
 			},
 		},
@@ -666,7 +689,7 @@ func TestConfig(t *testing.T) {
 			if tc.expectedCfg == nil {
 				t.Fatal("missing expected config in test case")
 			}
-			assert.EqualValues(t, tc.expectedCfg(tc.queueURL, tc.s3Bucket, tc.s3AccessPoint, tc.nonAWSS3Bucket), c)
+			assert.Equal(t, tc.expectedCfg(tc.queueURL, tc.s3Bucket, tc.s3AccessPoint, tc.nonAWSS3Bucket), c)
 		})
 	}
 }
@@ -727,6 +750,204 @@ func TestIsValidAccessPointARN(t *testing.T) {
 			if result != tc.expected {
 				t.Errorf("expected %v, got %v for ARN: %s", tc.expected, result, tc.arn)
 			}
+		})
+	}
+}
+
+func TestS3ConfigModifierHostnameImmutable(t *testing.T) {
+	const endpoint = "https://obs.example.com"
+
+	testCases := []struct {
+		name             string
+		config           config
+		pathStyle        bool
+		wantImmutable    bool
+		wantUsePathStyle bool
+	}{
+		{
+			// Non-AWS S3-compatible storage with the default path_style: false
+			// must keep the hostname mutable so the SDK can use virtual-hosted
+			// addressing.
+			name:             "non-AWS bucket keeps hostname mutable",
+			config:           config{NonAWSBucketName: "my-non-aws-bucket", RegionName: "us-east-1"},
+			pathStyle:        false,
+			wantImmutable:    false,
+			wantUsePathStyle: false,
+		},
+		{
+			// Non-AWS bucket with path_style: true still ends up path-style,
+			// but the decision is delegated to UsePathStyle rather than forced
+			// via HostnameImmutable.
+			name:             "non-AWS bucket with path_style true",
+			config:           config{NonAWSBucketName: "my-non-aws-bucket", RegionName: "us-east-1"},
+			pathStyle:        true,
+			wantImmutable:    false,
+			wantUsePathStyle: true,
+		},
+		{
+			name:             "AWS bucket ARN keeps hostname immutable",
+			config:           config{BucketARN: "arn:aws:s3:::my-bucket"},
+			pathStyle:        false,
+			wantImmutable:    true,
+			wantUsePathStyle: false,
+		},
+		{
+			name:             "access point ARN keeps hostname immutable",
+			config:           config{AccessPointARN: "arn:aws:s3:us-east-1:123456789012:accesspoint/my-ap"},
+			pathStyle:        false,
+			wantImmutable:    true,
+			wantUsePathStyle: false,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := tc.config
+			c.AWSConfig.Endpoint = endpoint
+			c.PathStyle = tc.pathStyle
+
+			var o s3.Options
+			c.s3ConfigModifier(&o)
+
+			//nolint:staticcheck // s3ConfigModifier uses the deprecated EndpointResolver; test it as configured
+			require.NotNil(t, o.EndpointResolver, "endpoint resolver should be set when endpoint is configured")
+			//nolint:staticcheck // s3ConfigModifier uses the deprecated EndpointResolver; test it as configured
+			ep, err := o.EndpointResolver.ResolveEndpoint("us-east-1", s3.EndpointResolverOptions{})
+			require.NoError(t, err)
+
+			assert.Equal(t, tc.wantImmutable, ep.HostnameImmutable, "HostnameImmutable")
+			assert.Equal(t, tc.wantUsePathStyle, o.UsePathStyle, "UsePathStyle")
+		})
+	}
+}
+
+// TestConfigModifierEndpointConcurrent resolves the configured endpoint from
+// many goroutines at once, as concurrent requests do. Run with -race, it
+// fails if a resolver writes shared state, as the SDK's
+// EndpointResolverFromURL does.
+func TestConfigModifierEndpointConcurrent(t *testing.T) {
+	const endpoint = "https://storage.example.com"
+	c := config{BucketARN: "arn:aws:s3:::my-bucket"}
+	c.AWSConfig.Endpoint = endpoint
+
+	var s3Opts s3.Options
+	c.s3ConfigModifier(&s3Opts)
+	var sqsOpts sqs.Options
+	c.sqsConfigModifier(&sqsOpts)
+
+	//nolint:staticcheck // the deprecated EndpointResolver interface returns aws.Endpoint
+	want := awssdk.Endpoint{URL: endpoint, Source: awssdk.EndpointSourceCustom, SigningRegion: "eu-west-1"}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			//nolint:staticcheck // the modifiers set the deprecated EndpointResolver; test it as configured
+			ep, err := s3Opts.EndpointResolver.ResolveEndpoint("eu-west-1", s3.EndpointResolverOptions{})
+			assert.NoError(t, err, "resolve the S3 endpoint")
+			s3Want := want
+			s3Want.HostnameImmutable = true
+			assert.Equal(t, s3Want, ep, "S3 endpoint")
+
+			//nolint:staticcheck // the modifiers set the deprecated EndpointResolver; test it as configured
+			ep, err = sqsOpts.EndpointResolver.ResolveEndpoint("eu-west-1", sqs.EndpointResolverOptions{})
+			assert.NoError(t, err, "resolve the SQS endpoint")
+			assert.Equal(t, want, ep, "SQS endpoint")
+		})
+	}
+	wg.Wait()
+}
+
+func TestBackupPrefixToExclude(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  config
+		want string
+	}{
+		{
+			name: "no backup configured",
+			cfg: config{
+				BucketARN:        "arn:aws:s3:::my-bucket",
+				BucketListPrefix: "",
+			},
+			want: "",
+		},
+		{
+			name: "different bucket",
+			cfg: config{
+				BucketARN:        "arn:aws:s3:::my-bucket",
+				BucketListPrefix: "",
+				BackupConfig: backupConfig{
+					BackupToBucketArn:    "arn:aws:s3:::other-bucket",
+					BackupToBucketPrefix: "processed/",
+				},
+			},
+			want: "",
+		},
+		{
+			name: "same bucket, empty list prefix",
+			cfg: config{
+				BucketARN:        "arn:aws:s3:::my-bucket",
+				BucketListPrefix: "",
+				BackupConfig: backupConfig{
+					BackupToBucketArn:    "arn:aws:s3:::my-bucket",
+					BackupToBucketPrefix: "processed/",
+				},
+			},
+			want: "processed/",
+		},
+		{
+			name: "same bucket, backup prefix within list prefix scope",
+			cfg: config{
+				BucketARN:        "arn:aws:s3:::my-bucket",
+				BucketListPrefix: "logs/",
+				BackupConfig: backupConfig{
+					BackupToBucketArn:    "arn:aws:s3:::my-bucket",
+					BackupToBucketPrefix: "logs/processed/",
+				},
+			},
+			want: "logs/processed/logs/",
+		},
+		{
+			name: "same bucket, backup prefix outside list prefix scope",
+			cfg: config{
+				BucketARN:        "arn:aws:s3:::my-bucket",
+				BucketListPrefix: "logs/",
+				BackupConfig: backupConfig{
+					BackupToBucketArn:    "arn:aws:s3:::my-bucket",
+					BackupToBucketPrefix: "archived/",
+				},
+			},
+			want: "",
+		},
+		{
+			name: "same bucket via access point ARN",
+			cfg: config{
+				AccessPointARN:   "arn:aws:s3:us-east-1:123456789:accesspoint/ap",
+				BucketListPrefix: "",
+				BackupConfig: backupConfig{
+					BackupToBucketArn:    "arn:aws:s3:us-east-1:123456789:accesspoint/ap",
+					BackupToBucketPrefix: "done/",
+				},
+			},
+			want: "done/",
+		},
+		{
+			name: "same non-AWS bucket",
+			cfg: config{
+				NonAWSBucketName: "minio-bucket",
+				BucketListPrefix: "",
+				BackupConfig: backupConfig{
+					NonAWSBackupToBucketName: "minio-bucket",
+					BackupToBucketPrefix:     "backup/",
+				},
+			},
+			want: "backup/",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := tt.cfg.backupPrefixToExclude()
+			assert.Equal(t, tt.want, got, "backupPrefixToExclude() mismatch")
 		})
 	}
 }

@@ -3,7 +3,6 @@
 // you may not use this file except in compliance with the Elastic License.
 
 //go:build !integration
-// +build !integration
 
 package metricset
 
@@ -23,7 +22,7 @@ import (
 )
 
 type testObjectType struct {
-	Values []map[string]interface{} `json:"items"`
+	Values []map[string]any `json:"items"`
 }
 
 const (
@@ -127,11 +126,21 @@ func TestErrorClusterInfoFetch(t *testing.T) {
 		t.Run(testCase.testName, func(t *testing.T) {
 			GetClusterInfoValue = testCase.injectFn
 
+			// a 401 from the cluster info stops the agent: without this, the real handler exits the
+			// test binary 5 seconds later
+			captured := captureFatalErrors(t)
+
 			RunTestsForFetcherWithGlobFiles(t, "./_meta/test/success.*.json", setupClusterInfoErrorServer, useTestMetricSet, func(t *testing.T, data FetcherData[testObjectType]) {
 				require.NoError(t, data.Error)
 
 				require.Equal(t, testCase.expected, len(data.Reporter.GetEvents()))
 			})
+
+			// every test file gets a 401, but only the first one stops the agent
+			fatal := requireFatalError(t, captured)
+			require.ErrorContains(t, fatal.err, "Code: 401", "the agent must be stopped with the HTTP error")
+			require.Equal(t, CLUSTER_INFO_RUNTIME_ERROR, fatal.code, "an HTTP error must exit with the runtime error code")
+			requireNoFatalError(t, captured, "the agent must be stopped only once")
 		})
 	}
 

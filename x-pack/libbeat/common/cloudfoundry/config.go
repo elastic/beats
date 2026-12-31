@@ -6,10 +6,11 @@ package cloudfoundry
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
-	"github.com/elastic/elastic-agent-libs/transport/httpcommon"
+	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
 )
 
 const (
@@ -55,17 +56,8 @@ func (c *Config) InitDefaults() {
 
 func (c *Config) Validate() error {
 	supportedVersions := []string{ConsumerVersionV1, ConsumerVersionV2}
-	if !anyOf(supportedVersions, c.Version) {
+	if !slices.Contains(supportedVersions, c.Version) {
 		return fmt.Errorf("not supported version %v, expected one of %s", c.Version, strings.Join(supportedVersions, ", "))
 	}
 	return nil
-}
-
-func anyOf(elems []string, s string) bool {
-	for _, elem := range elems {
-		if s == elem {
-			return true
-		}
-	}
-	return false
 }

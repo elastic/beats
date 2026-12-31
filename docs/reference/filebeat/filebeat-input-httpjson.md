@@ -437,6 +437,30 @@ Set of values that will be sent on each request to the `token_url`. Each param k
 ```
 
 
+### `auth.oauth2.auth_style` [_auth_oauth2_auth_style_2]
+
+```{applies_to}
+stack: ga 9.7+
+```
+
+Sets how the client ID and client secret are sent in the request to the `token_url`. It is optional. Can be set for the default and `azure` providers. Setting it with the `google` or `okta` provider, or with `azure.use_cloud_connectors`, is a configuration error. The values are case-sensitive. Valid values are:
+
+- `in_header`: The client ID and client secret are sent in an HTTP Basic `Authorization` header.
+- `in_params`: The client ID and client secret are sent in the request body, with the other parameters.
+- `auto_detect`: The input tries `in_header` first. If that request fails, it tries `in_params`, and it keeps using the style that worked until the input restarts. This is the default.
+
+With `auto_detect`, a token server that rejects credentials in the header receives one failed request each time the input starts. To avoid this, set `in_params`.
+
+```yaml
+- type: httpjson
+  auth.oauth2:
+    client.id: a23fcea2643868ef1a41565a1a8a1c7c
+    client.secret: c3VwZXJzZWNyZXQ
+    token_url: https://example.com/oauth2/token
+    auth_style: in_params
+```
+
+
 ### `auth.oauth2.azure.tenant_id` [_auth_oauth2_azure_tenant_id_2]
 
 Used for authentication when using `azure` provider. Since it is used in the process to generate the `token_url`, it can’t be used in combination with it. It is not required.
@@ -735,12 +759,23 @@ The maximum time to wait before a retry is attempted. Default: `60s`.
 
 ### `request.redirect.forward_headers` [_request_redirect_forward_headers]
 
-When set to `true` request headers are forwarded in case of a redirect. Default: `false`.
+When set to `true` request headers are forwarded in case of a redirect. Headers listed in `redirect.sensitive_headers` are removed automatically on cross-origin or HTTPS-to-HTTP redirects. Default: `false`.
 
 
 ### `request.redirect.headers_ban_list` [_request_redirect_headers_ban_list]
 
 When `redirect.forward_headers` is set to `true`, all headers *except* the ones defined in this list will be forwarded. Default: `[]`.
+
+
+### `request.redirect.sensitive_headers` [_request_redirect_sensitive_headers]
+
+```{applies_to}
+stack: ga 9.3+
+```
+
+A list of header names that are automatically removed when a redirect crosses to a different host or downgrades from HTTPS to HTTP. This prevents credential leakage to unintended origins. Default: `["Authorization", "Proxy-Authorization", "Cookie"]`.
+
+Set to `[]` to disable cross-origin header stripping and forward all headers regardless of the redirect target (not recommended unless the target shares the same authentication domain).
 
 
 ### `request.redirect.max_redirects` [_request_redirect_max_redirects]
@@ -854,6 +889,24 @@ The `first_response` object at the moment can only store flat JSON structures (i
 It is possible to log HTTP requests and responses to a local file-system for debugging configurations. This option is enabled by setting `request.tracer.enabled` to true and setting the `request.tracer.filename` value. Additional options are available to tune log rotation behavior. To delete existing logs, set `request.tracer.enabled` to false without unsetting the filename option.
 
 Enabling this option compromises security and should only be used for debugging.
+
+#### Credential masking [_request_tracer_masking]
+```{applies_to}
+stack: ga 9.7+
+```
+
+::::{include} /reference/_snippets/filebeat-request-tracer-masking.md
+::::
+
+The tracer also masks the values of these settings wherever they appear in the trace, including in headers, URLs, and request and response bodies of any type, if they are at least eight characters long:
+
+- `auth.basic.password`
+- `auth.oauth2.client.secret` and `auth.oauth2.password`
+- `auth.aws.secret_access_key` and `auth.aws.session_token`
+
+
+::::{include} /reference/_snippets/filebeat-request-tracer-secret-masking.md
+::::
 
 
 ## `request.tracer.filename` [_request_tracer_filename]
@@ -1005,6 +1058,22 @@ Nested split operation. Split operations can be nested at will. An event won’t
 ### `response.request_body_on_pagination` [_response_request_body_on_pagination]
 
 If set to true, the values in `request.body` are sent for pagination requests. Default: `false`.
+
+
+### `response.pagination_allowed_hosts` [response-pagination-allowed-hosts]
+
+An optional list of additional origins that pagination URLs are allowed to target. By default, pagination URLs derived from API responses (via `set` with `target: url.value`) must share the same origin (scheme, hostname, and port) as the configured `request.url`. If a remote API legitimately returns pagination URLs on a different origin (for example, a CDN), list those origins here.
+
+Each entry must include a scheme and a host, and may include a port. Example:
+
+```yaml
+response:
+  pagination_allowed_hosts:
+    - "https://cdn.provider.com"
+    - "https://api-secondary.provider.com:8443"
+```
+
+Default: empty (only URLs matching the configured `request.url` origin are accepted).
 
 
 ### `response.pagination` [response-pagination]

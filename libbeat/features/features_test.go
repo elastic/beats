@@ -20,7 +20,7 @@ package features
 import (
 	"testing"
 
-	"github.com/elastic/elastic-agent-libs/config"
+	"github.com/elastic/beats/v7/pkg/config"
 
 	"github.com/stretchr/testify/require"
 )
@@ -146,7 +146,7 @@ func TestFQDNWHileCallbackBlocked(t *testing.T) {
 
 	// Start with FQDN off
 	go func() {
-		err = UpdateFromConfig(config.MustNewConfigFrom(map[string]interface{}{
+		err = UpdateFromConfig(config.MustNewConfigFrom(map[string]any{
 			"features.fqdn.enabled": true,
 		}))
 		unblockedChan <- struct{}{}

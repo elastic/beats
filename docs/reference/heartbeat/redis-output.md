@@ -122,7 +122,7 @@ The Redis database number where the events are published. The default is 0.
 
 ### `datatype` [_datatype]
 
-The Redis data type to use for publishing events.If the data type is `list`, the Redis RPUSH command is used and all events are added to the list with the key defined under `key`. If the data type `channel` is used, the Redis `PUBLISH` command is used and means that all events are pushed to the pub/sub mechanism of Redis. The name of the channel is the one defined under `key`. The default value is `list`.
+The Redis data type to use for publishing events. If the data type is `list`, the Redis RPUSH command is used and all events are added to the list with the key defined under `key`. If the data type `channel` is used, the Redis `PUBLISH` command is used and means that all events are pushed to the pub/sub mechanism of Redis. The name of the channel is the one defined under `key`. The default value is `list`.
 
 
 ### `codec` [_codec_2]
@@ -144,9 +144,10 @@ The default value is `1`.
 ### `loadbalance` [_loadbalance_2]
 
 When `loadbalance: true` is set, Heartbeat connects to all configured hosts and sends data through all connections in parallel. If a connection fails, data is sent to the remaining hosts until it can be reestablished. Data will still be sent as long as Heartbeat can connect to at least one of its configured hosts.
-Use the `worker` or `workers` setting to specify the number of connections per host.
 
-When `loadbalance: false` is set, Heartbeat sends data to a single host at a time. The target host is chosen at random from the list of configured hosts, and all data is sent to that target until the connection fails, when a new target is selected. Data will still be sent as long as Heartbeat can connect to at least one of its configured hosts.
+Set `loadbalance: false` to send data to one host at a time. Heartbeat connects to the first configured host and sends all data to that host. If the connection fails, Heartbeat fails over to the next configured host. As long as Heartbeat can connect to at least one configured host, it continues to send data.
+
+Use the `worker` or `workers` setting to specify the number of concurrent connections per active host.
 
 The default value is `true`.
 

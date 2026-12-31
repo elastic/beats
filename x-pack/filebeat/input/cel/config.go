@@ -11,15 +11,15 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strings"
 	"time"
 
-	"gopkg.in/natefinch/lumberjack.v2"
+	"go.yaml.in/yaml/v3"
 
-	"github.com/elastic/beats/v7/x-pack/filebeat/input/internal/httplog"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
 	"github.com/elastic/beats/v7/x-pack/filebeat/otel"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/paths"
-	"github.com/elastic/elastic-agent-libs/transport/httpcommon"
+	"github.com/elastic/lumberjack"
 	"github.com/elastic/mito/lib"
 )
 
@@ -51,13 +51,13 @@ type config struct {
 	// program. If it has a cursor field, that field will
 	// be overwritten by any stored cursor, but will be
 	// available if no stored cursor exists.
-	State map[string]interface{} `config:"state"`
+	State map[string]any `config:"state"`
 	// SecretState holds secret key-value pairs that are
 	// stored encrypted by Fleet (via secret: true) and
 	// placed at state.secret before CEL program execution.
 	// The state.secret key is unconditionally redacted in
 	// debug logs.
-	SecretState map[string]interface{} `config:"secret_state"`
+	SecretState secretState `config:"secret_state"`
 	// Redact is the debug log state redaction configuration.
 	Redact *redact `config:"redact"`
 
@@ -100,6 +100,30 @@ func (c config) GetPackageData(key string) string {
 	return value
 }
 
+// secretState holds secret key-value pairs. It implements
+// the ucfg Unpacker interface to accept either a map (from
+// direct config) or a string (from Fleet secret resolution,
+// which delivers the stored YAML text as a scalar).
+//
+// The string case is needed because Fleet resolves secrets
+// to their stored string values. See
+// https://github.com/elastic/kibana/issues/267859
+type secretState struct {
+	m map[string]any
+}
+
+func (s *secretState) Unpack(v any) error {
+	switch v := v.(type) {
+	case map[string]any:
+		s.m = v
+		return nil
+	case string:
+		return yaml.Unmarshal([]byte(v), &s.m)
+	default:
+		return fmt.Errorf("secret_state: expected string or map, got %T", v)
+	}
+}
+
 type redact struct {
 	// Fields indicates which fields to apply redaction to prior
 	// to logging.
@@ -107,6 +131,60 @@ type redact struct {
 	// Delete indicates that fields should be completely deleted
 	// before logging rather than redaction with a "*".
 	Delete bool `config:"delete"`
+}
+
+// stateSecrets returns the string values of the secret state and of the fields
+// of the initial state that the redact settings name, so that the request
+// tracer can mask them. Values that the program fetches while it runs are not
+// known here.
+func (c config) stateSecrets() []string {
+	s := appendStrings(nil, c.SecretState.m)
+	if c.Redact == nil {
+		return s
+	}
+	for _, f := range c.Redact.Fields {
+		s = appendPath(s, c.State, strings.Split(f, "."))
+	}
+	return s
+}
+
+// appendPath appends to s the strings at path in v. Like the walk that the
+// redact.fields setting applies to logged state, it goes through the elements
+// of a list without using up a name from the path.
+func appendPath(s []string, v any, path []string) []string {
+	if len(path) == 0 {
+		return appendStrings(s, v)
+	}
+	switch v := v.(type) {
+	case map[string]any:
+		e, ok := v[path[0]]
+		if ok {
+			s = appendPath(s, e, path[1:])
+		}
+	case []any:
+		for _, e := range v {
+			s = appendPath(s, e, path)
+		}
+	}
+	return s
+}
+
+// appendStrings appends to s the strings in v, descending into maps and
+// slices.
+func appendStrings(s []string, v any) []string {
+	switch v := v.(type) {
+	case string:
+		s = append(s, v)
+	case map[string]any:
+		for _, e := range v {
+			s = appendStrings(s, e)
+		}
+	case []any:
+		for _, e := range v {
+			s = appendStrings(s, e)
+		}
+	}
+	return s
 }
 
 // dumpConfig configures the CEL program to retain
@@ -142,7 +220,8 @@ func (c config) Validate() error {
 		patterns = map[string]*regexp.Regexp{".": nil}
 	}
 	wantDump := c.FailureDump.enabled() && c.FailureDump.Filename != ""
-	_, _, _, err = newProgram(context.Background(), c.Program, root, nil, &http.Client{}, nil, lib.HTTPOptions{}, patterns, c.XSDs, logp.NewNopLogger(), nil, wantDump, false)
+	noEmit := lib.Emit(func() lib.Emitter { return nil })
+	_, _, _, err = newProgram(context.Background(), c.Program, root, nil, &http.Client{}, nil, lib.HTTPOptions{}, "", patterns, c.XSDs, logp.NewNopLogger(), nil, wantDump, false, noEmit)
 	if err != nil {
 		return fmt.Errorf("failed to check program: %w", err)
 	}
@@ -166,6 +245,7 @@ func defaultConfig() config {
 				WaitMin:     &waitMin,
 				WaitMax:     &waitMax,
 			},
+			RedirectFollow:         true,
 			RedirectForwardHeaders: false,
 			RedirectMaxRedirects:   10,
 			Transport:              transport,
@@ -260,15 +340,17 @@ func (c keepAlive) settings() httpcommon.WithKeepaliveSettings {
 }
 
 type ResourceConfig struct {
-	URL                    *urlConfig       `config:"url" validate:"required"`
-	Headers                http.Header      `config:"headers"`
-	Retry                  retryConfig      `config:"retry"`
-	RedirectForwardHeaders bool             `config:"redirect.forward_headers"`
-	RedirectHeadersBanList []string         `config:"redirect.headers_ban_list"`
-	RedirectMaxRedirects   int              `config:"redirect.max_redirects"`
-	MaxBodySize            int64            `config:"max_body_size"`
-	RateLimit              *rateLimitConfig `config:"rate_limit"`
-	KeepAlive              keepAlive        `config:"keep_alive"`
+	URL                      *urlConfig       `config:"url" validate:"required"`
+	Headers                  http.Header      `config:"headers"`
+	Retry                    retryConfig      `config:"retry"`
+	RedirectFollow           bool             `config:"redirect.follow"`
+	RedirectForwardHeaders   bool             `config:"redirect.forward_headers"`
+	RedirectHeadersBanList   []string         `config:"redirect.headers_ban_list"`
+	RedirectSensitiveHeaders []string         `config:"redirect.sensitive_headers"`
+	RedirectMaxRedirects     int              `config:"redirect.max_redirects"`
+	MaxBodySize              int64            `config:"max_body_size"`
+	RateLimit                *rateLimitConfig `config:"rate_limit"`
+	KeepAlive                keepAlive        `config:"keep_alive"`
 
 	Transport httpcommon.HTTPTransportSettings `config:",inline"`
 
@@ -318,13 +400,6 @@ func (c *ResourceConfig) Validate() error {
 		// is excessive for a debugging logger, so default to 1MB
 		// which is the minimum.
 		c.Tracer.MaxSize = 1
-	}
-	ok, err := httplog.IsPathInLogsFor(inputName, c.Tracer.Filename)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return fmt.Errorf("request tracer path must be within %q path", paths.Resolve(paths.Logs, inputName))
 	}
 	return nil
 }

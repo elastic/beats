@@ -24,7 +24,7 @@ import (
 
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	"github.com/elastic/beats/v7/metricbeat/module/munin"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 // init registers the MetricSet with the central registry as soon as the program
@@ -107,7 +107,7 @@ func (m *MetricSet) Fetch(r mb.ReporterV2) error {
 			},
 		}
 		if !r.Event(event) {
-			return errors.New("metricset has closed")
+			return errors.New("metricset is closed")
 		}
 	}
 	return nil

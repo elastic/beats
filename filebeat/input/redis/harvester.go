@@ -21,13 +21,13 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
 	rd "github.com/gomodule/redigo/redis"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 
 	"github.com/elastic/beats/v7/filebeat/harvester"
 )
@@ -65,10 +65,7 @@ type log struct {
 
 // NewHarvester creates a new harvester with the given connection
 func NewHarvester(conn rd.Conn, logger *logp.Logger) (*Harvester, error) {
-	id, err := uuid.NewV4()
-	if err != nil {
-		return nil, err
-	}
+	id := uuid.NewV4()
 
 	return &Harvester{
 		id:     id,
@@ -97,7 +94,7 @@ func NewHarvester(conn rd.Conn, logger *logp.Logger) (*Harvester, error) {
 // 4) "connected"
 // 5) (integer) 100
 
-func (h *Harvester) parseReplicationRole(reply []interface{}) (string, error) {
+func (h *Harvester) parseReplicationRole(reply []any) (string, error) {
 	role, ok := reply[0].([]byte)
 	if !ok {
 		return "", fmt.Errorf("unexpected type for role response: %T", reply[0])

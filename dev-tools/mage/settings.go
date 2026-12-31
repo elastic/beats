@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"go/build"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -32,9 +33,9 @@ import (
 	"time"
 
 	"github.com/magefile/mage/sh"
+	"go.yaml.in/yaml/v3"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
-	"gopkg.in/yaml.v3"
 
 	"github.com/elastic/beats/v7/dev-tools/mage/gotool"
 )
@@ -91,7 +92,6 @@ var (
 	FIPSConfig struct {
 		Beats   []string `yaml:"beats"`
 		Compile struct {
-			CGO       bool              `yaml:"cgo"`
 			Env       map[string]string `yaml:"env"`
 			Tags      []string          `yaml:"tags"`
 			Platforms []string          `yaml:"platforms"`
@@ -101,9 +101,7 @@ var (
 	versionQualified bool
 	versionQualifier string
 
-	caser = cases.Title(language.English, cases.NoLower)
-
-	FuncMap = map[string]interface{}{
+	FuncMap = map[string]any{
 		"beat_doc_branch":   BeatDocBranch,
 		"beat_version":      BeatQualifiedVersion,
 		"commit":            CommitHash,
@@ -112,11 +110,20 @@ var (
 		"elastic_beats_dir": ElasticBeatsDir,
 		"go_version":        GoVersion,
 		"repo":              GetProjectRepoInfo,
-		"title":             caser.String,
+		"title":             titleCase,
 		"tolower":           strings.ToLower,
 		"contains":          strings.Contains,
 	}
 )
+
+// titleCase upper-cases the first letter of each word in s.
+//
+// A cases.Caser is stateful and must not be shared between goroutines, and
+// templates are expanded in parallel when building packages, so a new Caser is
+// created for every call.
+func titleCase(s string) string {
+	return cases.Title(language.English, cases.NoLower).String(s)
+}
 
 func init() {
 	if GOOS == "windows" {
@@ -173,7 +180,7 @@ var ErrUnknownProjectType = fmt.Errorf("unknown ProjectType")
 // EnvMap returns map containing the common settings variables and all variables
 // from the environment. args are appended to the output prior to adding the
 // environment variables (so env vars have the highest precedence).
-func EnvMap(args ...map[string]interface{}) map[string]interface{} {
+func EnvMap(args ...map[string]any) map[string]any {
 	envMap := varMap(args...)
 
 	// Add the environment (highest precedence).
@@ -185,8 +192,8 @@ func EnvMap(args ...map[string]interface{}) map[string]interface{} {
 	return envMap
 }
 
-func varMap(args ...map[string]interface{}) map[string]interface{} {
-	data := map[string]interface{}{
+func varMap(args ...map[string]any) map[string]any {
+	data := map[string]any{
 		"GOOS":            GOOS,
 		"GOARCH":          GOARCH,
 		"GOARM":           GOARM,
@@ -213,9 +220,7 @@ func varMap(args ...map[string]interface{}) map[string]interface{} {
 
 	// Add the extra args to the map.
 	for _, m := range args {
-		for k, v := range m {
-			data[k] = v
-		}
+		maps.Copy(data, m)
 	}
 
 	return data
@@ -510,7 +515,7 @@ type BuildVariableSources struct {
 }
 
 func (s *BuildVariableSources) expandVar(in string) (string, error) {
-	return expandTemplate("inline", in, map[string]interface{}{
+	return expandTemplate("inline", in, map[string]any{
 		"elastic_beats_dir": ElasticBeatsDir,
 	})
 }
@@ -569,13 +574,18 @@ func (s *BuildVariableSources) GetDocBranch() (string, error) {
 	return s.DocBranchParser(data)
 }
 
-func parseBeatVersion(data []byte) (string, error) {
+// ParseBeatVersion extracts defaultBeatVersion from version.go file contents.
+func ParseBeatVersion(data []byte) (string, error) {
 	matches := beatVersionRegex.FindSubmatch(data)
 	if len(matches) == 2 {
 		return string(matches[1]), nil
 	}
 
 	return "", errors.New("failed to parse beat version file")
+}
+
+func parseBeatVersion(data []byte) (string, error) {
+	return ParseBeatVersion(data)
 }
 
 func parseGoVersion(data []byte) (string, error) {

@@ -29,8 +29,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
 
 // HostInfo exposes information about started scenario
@@ -101,7 +101,7 @@ func EnsureUp(t testing.TB, service string, options ...UpOption) HostInfo {
 	}
 
 	err = nil
-	for retries := 0; retries < 3; retries++ {
+	for range 3 {
 		err := start()
 		if err == nil {
 			break

@@ -2,7 +2,7 @@ name: xpack-heartbeat-macos-unit-tests
 
 env:
   BEAT: "x-pack/heartbeat"
-  NODEJS_VERSION: "22.20.0"
+  NODEJS_VERSION: "22.23.4"
 
 on:
   workflow_dispatch:
@@ -12,6 +12,7 @@ on:
       - x-pack/heartbeat/**
       # OSS
       - go.mod
+      - .python-version
       - dev-tools/**
       - libbeat/**
       - x-pack/libbeat/**
@@ -26,6 +27,7 @@ on:
       - x-pack/heartbeat/**
       # OSS
       - go.mod
+      - .python-version
       - dev-tools/**
       - libbeat/**
       - x-pack/libbeat/**
@@ -52,13 +54,14 @@ jobs:
         os: [macos-15-intel, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODEJS_VERSION }}
 
-      - run: npm i -g @elastic/synthetics
+      # Use the same release tag as the stack Docker images.
+      - run: npm i -g @elastic/synthetics@stack_release
 
       - uses: ./.github/actions/unit-test
         with:

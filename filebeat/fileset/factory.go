@@ -20,17 +20,17 @@ package fileset
 import (
 	"fmt"
 	"sync"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
 	"github.com/gohugoio/hashstructure"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/cfgfile"
 	"github.com/elastic/beats/v7/libbeat/esleg/eslegclient"
 	"github.com/elastic/beats/v7/libbeat/outputs/elasticsearch"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 var (
@@ -76,7 +76,7 @@ func NewFactory(
 		inputFactory:          inputFactory,
 		beatInfo:              beatInfo,
 		pipelineLoaderFactory: pipelineLoaderFactory,
-		pipelineCallbackID:    uuid.Nil,
+		pipelineCallbackID:    uuid.Nil(),
 		overwritePipelines:    overwritePipelines,
 	}
 }
@@ -89,7 +89,7 @@ func (f *Factory) Create(p beat.PipelineConnector, c *conf.C) (cfgfile.Runner, e
 	}
 
 	// Hash module ID
-	var h map[string]interface{}
+	var h map[string]any
 	if err = c.Unpack(&h); err != nil {
 		return nil, fmt.Errorf("failed to unpack config: %w", err)
 	}
@@ -190,7 +190,7 @@ func (p *inputsRunner) Start() {
 }
 
 func (p *inputsRunner) Stop() {
-	if p.pipelineCallbackID != uuid.Nil {
+	if p.pipelineCallbackID != uuid.Nil() {
 		elasticsearch.DeregisterConnectCallback(p.pipelineCallbackID)
 	}
 

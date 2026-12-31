@@ -19,10 +19,13 @@ package config
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
+	"github.com/elastic/beats/v7/packetbeat/procs"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
 
 func TestAgentInputNormalization(t *testing.T) {
@@ -63,6 +66,7 @@ streams:
       buffer_size_mb: 100
     procs:
       enabled: true
+      backend: auto
       monitored:
         - process: postgresql
           cmdline_grep: postgresql
@@ -85,18 +89,51 @@ streams:
       type: logs
 `)
 	require.NoError(t, err)
-	config, err := NewAgentConfig(cfg)
+	config, err := NewAgentConfig(cfg, logptest.NewTestingLogger(t, ""))
 	require.NoError(t, err)
 
 	require.Equal(t, config.Flows.Timeout, "10s")
 	require.Equal(t, config.Flows.Index, "logs-packet.flow-default")
 	require.Len(t, config.ProtocolsList, 2)
 
-	var protocol map[string]interface{}
+	var protocol map[string]any
 	require.NoError(t, config.ProtocolsList[0].Unpack(&protocol))
-	require.Len(t, protocol["processors"].([]interface{}), 3)
+	require.Len(t, protocol["processors"].([]any), 3)
 	require.Equal(t, "default_route", config.Interfaces[0].Device)
 	require.Equal(t, "en1", config.Interfaces[1].Device)
 	require.Equal(t, "en2", config.Interfaces[2].Device)
 	require.Len(t, config.Procs.Monitored, 3)
+	require.Equal(t, procs.BackendAuto, config.Procs.Backend)
+}
+
+func TestMergeProcsConfigBackend(t *testing.T) {
+	for _, tc := range []struct {
+		one, two, want procs.Backend
+	}{
+		{procs.BackendProcfs, procs.BackendProcfs, procs.BackendProcfs},
+		{procs.BackendProcfs, procs.BackendAuto, procs.BackendAuto},
+		{procs.BackendAuto, procs.BackendProcfs, procs.BackendAuto},
+		{procs.BackendAuto, procs.BackendKernelTracing, procs.BackendKernelTracing},
+		{procs.BackendKernelTracing, procs.BackendProcfs, procs.BackendKernelTracing},
+	} {
+		got := mergeProcsConfig(procs.ProcsConfig{Backend: tc.one}, procs.ProcsConfig{Backend: tc.two})
+		require.Equal(t, tc.want, got.Backend, "merge(%s, %s)", tc.one, tc.two)
+	}
+}
+
+func TestMergeProcsConfigMaxProcReadFreq(t *testing.T) {
+	for _, tc := range []struct {
+		one, two, want time.Duration
+	}{
+		{0, 0, 0},
+		{0, 5 * time.Second, 5 * time.Second},
+		{5 * time.Second, time.Second, 5 * time.Second},
+		{0, -1, -1},
+		{-1, 0, -1},
+		{-1, 5 * time.Second, -1},
+		{5 * time.Second, -1, -1},
+	} {
+		got := mergeProcsConfig(procs.ProcsConfig{MaxProcReadFreq: tc.one}, procs.ProcsConfig{MaxProcReadFreq: tc.two})
+		require.Equal(t, tc.want, got.MaxProcReadFreq, "merge(%v, %v)", tc.one, tc.two)
+	}
 }

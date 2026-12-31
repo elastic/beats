@@ -24,9 +24,9 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/processors"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 type testCase struct {
@@ -39,7 +39,6 @@ type testCase struct {
 
 func testProcessors(t *testing.T, cases map[string]testCase) {
 	for name, test := range cases {
-		test := test
 		t.Run(name, func(t *testing.T) {
 			ps := make([]*processors.Processors, len(test.cfg))
 			for i := range test.cfg {

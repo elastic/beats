@@ -71,7 +71,7 @@ The generated file looks like this:
 package {metricset}
 
 import (
-    "github.com/elastic/elastic-agent-libs/mapstr"
+    "github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/libbeat/common/cfgwarn"
 	"github.com/elastic/beats/v7/metricbeat/mb"
 )
@@ -322,7 +322,7 @@ metricbeat:
 ```
 
 ::::{note}
-Make sure that you run `make collect` after updating the config file so that your changes are also applied to the global configuration file and the docs.
+Make sure that you run `mage update` after updating the config file so that your changes are also applied to the global configuration file and the docs.
 ::::
 
 

@@ -2,8 +2,6 @@
 // or more contributor license agreements. Licensed under the Elastic License;
 // you may not use this file except in compliance with the Elastic License.
 
-//go:build !requirefips
-
 package sysmetric
 
 import (
@@ -25,5 +23,5 @@ type collectedData struct {
 // which refers to the origin of the data for organization purposes.
 type sysmetricCollector struct {
 	db       *sql.DB
-	patterns []interface{}
+	patterns []any
 }

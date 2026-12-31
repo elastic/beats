@@ -833,19 +833,19 @@ Module for parsing Zoom API Webhooks.
 
 
 **`zoom.registrant.purchasing_time_frame`**
-:   Choosen purchase timeframe of the user registering to a meeting or webinar
+:   Chosen purchase timeframe of the user registering to a meeting or webinar
 
     type: keyword
 
 
 **`zoom.registrant.role_in_purchase_process`**
-:   Choosen role in a purchase process related to the user registering to a meeting or webinar
+:   Chosen role in a purchase process related to the user registering to a meeting or webinar
 
     type: keyword
 
 
 **`zoom.registrant.no_of_employees`**
-:   Number of employees choosen by the user registering to a meeting or webinar
+:   Number of employees chosen by the user registering to a meeting or webinar
 
     type: keyword
 
@@ -917,19 +917,19 @@ Module for parsing Zoom API Webhooks.
 
 
 **`zoom.participant.sharing_details.source`**
-:   The file source that was share
+:   The file source that was shared
 
     type: keyword
 
 
 **`zoom.old_values`**
-:   Includes the old values when updating a object like user, meeting, account or webinar
+:   Includes the old values when updating an object like user, meeting, account or webinar
 
     type: flattened
 
 
 **`zoom.settings`**
-:   The current active settings related to a object like user, meeting, account or webinar
+:   The current active settings related to an object like user, meeting, account or webinar
 
     type: flattened
 

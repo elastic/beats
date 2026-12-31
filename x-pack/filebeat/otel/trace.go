@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -432,7 +433,9 @@ func addHeaderAttr(span trace.Span, prefix, name string, headers http.Header, sh
 	const maxVals = 10
 	const maxValLen = 1024
 
-	values := headers.Values(name)
+	// Copy the values so that cutting them for the attribute doesn't change
+	// the request sent or the response returned, such as a redirect Location.
+	values := slices.Clone(headers.Values(name))
 	if values == nil {
 		return
 	}

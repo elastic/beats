@@ -23,8 +23,8 @@ import (
 	"github.com/elastic/beats/v7/libbeat/esleg/eslegclient"
 	"github.com/elastic/beats/v7/libbeat/outputs"
 	"github.com/elastic/beats/v7/libbeat/outputs/outil"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 func init() {
@@ -130,7 +130,15 @@ func makeES(
 		clients[i] = client
 	}
 
-	return outputs.SuccessNet(esConfig.Queue, esConfig.LoadBalance, esConfig.BulkMaxSize, esConfig.MaxRetries, encoderFactory, beatInfo.Logger, beatInfo.Paths, clients)
+	return outputs.SuccessNet(esConfig.Queue,
+		esConfig.LoadBalance,
+		esConfig.BulkMaxSize,
+		esConfig.MaxRetries,
+		encoderFactory,
+		beatInfo.Logger,
+		beatInfo.Paths,
+		outputs.NumofWorker(cfg),
+		clients)
 }
 
 func buildSelectors(

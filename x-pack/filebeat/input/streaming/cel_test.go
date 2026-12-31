@@ -11,7 +11,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
 
 var urlTests = []struct {
@@ -57,7 +57,7 @@ func TestUrlLib(t *testing.T) {
 	ctx := context.Background()
 	for _, test := range urlTests {
 		t.Run(test.name, func(t *testing.T) {
-			prg, ast, err := newProgram(ctx, test.src, "state", nil, logptest.NewTestingLogger(t, ""))
+			prg, ast, err := newProgram(ctx, test.src, "state", nil, "", logptest.NewTestingLogger(t, ""))
 			if err != nil {
 				t.Fatalf("failed to compile src: %v", err)
 			}

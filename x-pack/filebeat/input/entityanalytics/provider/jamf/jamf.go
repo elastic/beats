@@ -9,15 +9,12 @@ package jamf
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
+	"maps"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
+	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/hashicorp/go-retryablehttp"
@@ -28,16 +25,15 @@ import (
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/management/status"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/paths"
+	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/internal/kvstore"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider/jamf/internal/jamf"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/internal/httplog"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/paths"
-	"github.com/elastic/elastic-agent-libs/transport/httpcommon"
-	"github.com/elastic/go-concert/ctxtool"
 )
 
 func init() {
@@ -64,8 +60,7 @@ type jamfInput struct {
 	client *http.Client
 	token  jamf.Token
 
-	metrics *inputMetrics
-	logger  *logp.Logger
+	logger *logp.Logger
 }
 
 // New creates a new instance of an Jamf entity provider.
@@ -103,86 +98,40 @@ func (*jamfInput) Test(v2.TestContext) error { return nil }
 func (p *jamfInput) Run(inputCtx v2.Context, store *kvstore.Store, client beat.Client) error {
 	inputCtx.UpdateStatus(status.Starting, "")
 	p.logger = inputCtx.Logger.With("provider", Name, "tenant", p.cfg.JamfTenant)
-	p.metrics = newMetrics(inputCtx.MetricsRegistry, p.logger)
+	metrics := provider.NewSyncMetrics(inputCtx.MetricsRegistry, p.logger)
 
 	lastSyncTime, _ := getLastSync(store)
-	syncWaitTime := time.Until(lastSyncTime.Add(p.cfg.SyncInterval))
 	lastUpdateTime, _ := getLastUpdate(store)
-	updateWaitTime := time.Until(lastUpdateTime.Add(p.cfg.UpdateInterval))
 
-	syncTimer := time.NewTimer(syncWaitTime)
-	updateTimer := time.NewTimer(updateWaitTime)
-
-	if p.cfg.Tracer.enabled() {
-		id := sanitizeFileName(inputCtx.IDWithoutName)
-		path := strings.ReplaceAll(p.cfg.Tracer.Filename, "*", id)
-		resolved, ok, err := httplog.ResolvePathInLogsFor(Name, path)
+	if p.cfg.Tracer != nil {
+		resolved, err := httplog.ResolveTraceFilename(inputCtx.Agent.Paths, Name, inputCtx.IDWithoutName, p.cfg.Tracer.Filename)
 		if err != nil {
 			return err
-		}
-		if !ok {
-			return fmt.Errorf("request tracer path %q must be within %q path", path, paths.Resolve(paths.Logs, Name))
 		}
 		p.cfg.Tracer.Filename = resolved
 	}
 
 	var err error
-	p.client, err = newClient(ctxtool.FromCanceller(inputCtx.Cancelation), p.cfg, p.logger)
+	p.client, err = newClient(inputCtx.Cancelation, p.cfg, p.logger)
 	if err != nil {
 		return err
 	}
 
-	inputCtx.UpdateStatus(status.Running, "")
-	for {
-		select {
-		case <-inputCtx.Cancelation.Done():
-			if !errors.Is(inputCtx.Cancelation.Err(), context.Canceled) {
-				err := inputCtx.Cancelation.Err()
-				inputCtx.UpdateStatus(status.Stopping, err.Error())
-				return err
-			}
-			inputCtx.UpdateStatus(status.Stopping, "Deadline passed")
-			return nil
-		case <-syncTimer.C:
-			start := time.Now()
-			if err := p.runFullSync(inputCtx, store, client); err != nil {
-				msg := "Error running full sync"
-				p.logger.Errorw(msg, "error", err)
-				inputCtx.UpdateStatus(status.Degraded, fmt.Sprintf("%s: %v", msg, err))
-				p.metrics.syncError.Inc()
-			} else {
-				inputCtx.UpdateStatus(status.Running, "Successful full sync")
-			}
-			p.metrics.syncTotal.Inc()
-			p.metrics.syncProcessingTime.Update(time.Since(start).Nanoseconds())
-
-			syncTimer.Reset(p.cfg.SyncInterval)
-			p.logger.Debugf("Next sync expected at: %v", time.Now().Add(p.cfg.SyncInterval))
-
-			// Reset the update timer and wait the configured interval. If the
-			// update timer has already fired, then drain the timer's channel
-			// before resetting.
-			if !updateTimer.Stop() {
-				<-updateTimer.C
-			}
-			updateTimer.Reset(p.cfg.UpdateInterval)
-			p.logger.Debugf("Next update expected at: %v", time.Now().Add(p.cfg.UpdateInterval))
-		case <-updateTimer.C:
-			start := time.Now()
-			if err := p.runIncrementalUpdate(inputCtx, store, client); err != nil {
-				msg := "Error running incremental update"
-				p.logger.Errorw(msg, "error", err)
-				inputCtx.UpdateStatus(status.Degraded, fmt.Sprintf("%s: %v", msg, err))
-				p.metrics.updateError.Inc()
-			} else {
-				inputCtx.UpdateStatus(status.Running, "Successful incremental update")
-			}
-			p.metrics.updateTotal.Inc()
-			p.metrics.updateProcessingTime.Update(time.Since(start).Nanoseconds())
-			updateTimer.Reset(p.cfg.UpdateInterval)
-			p.logger.Debugf("Next update expected at: %v", time.Now().Add(p.cfg.UpdateInterval))
-		}
+	loop := provider.SyncLoop{
+		Logger:         p.logger,
+		Metrics:        metrics,
+		SyncInterval:   p.cfg.SyncInterval,
+		UpdateInterval: p.cfg.UpdateInterval,
+		LastSync:       lastSyncTime,
+		LastUpdate:     lastUpdateTime,
+		FullSync: func() error {
+			return p.runFullSync(inputCtx, store, client)
+		},
+		IncrementalUpdate: func() error {
+			return p.runIncrementalUpdate(inputCtx, store, client)
+		},
 	}
+	return loop.Run(inputCtx)
 }
 
 func newClient(ctx context.Context, cfg conf, log *logp.Logger) (*http.Client, error) {
@@ -203,14 +152,12 @@ func newClient(ctx context.Context, cfg conf, log *logp.Logger) (*http.Client, e
 		RetryMax:     cfg.Request.Retry.getMaxAttempts(),
 		CheckRetry:   retryablehttp.DefaultRetryPolicy,
 		Backoff:      retryablehttp.DefaultBackoff,
+		// Return the last response when the retries run out, so that its
+		// status is reported.
+		ErrorHandler: retryablehttp.PassthroughErrorHandler,
 	}
 	return client.StandardClient(), nil
 }
-
-// lumberjackTimestamp is a glob expression matching the time format string used
-// by lumberjack when rolling over logs, "2006-01-02T15-04-05.000".
-// https://github.com/natefinch/lumberjack/blob/4cb27fcfbb0f35cb48c542c5ea80b7c1d18933d0/lumberjack.go#L39
-const lumberjackTimestamp = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]-[0-9][0-9]-[0-9][0-9].[0-9][0-9][0-9]"
 
 // requestTrace decorates cli with an httplog.LoggingRoundTripper if cfg.Tracer
 // is non-nil.
@@ -221,22 +168,7 @@ func requestTrace(ctx context.Context, cli *http.Client, cfg conf, log *logp.Log
 	if !cfg.Tracer.enabled() {
 		// We have a trace log name, but we are not enabled,
 		// so remove all trace logs we own.
-		err := os.Remove(cfg.Tracer.Filename)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			log.Errorw("failed to remove request trace log", "path", cfg.Tracer.Filename, "error", err)
-		}
-		ext := filepath.Ext(cfg.Tracer.Filename)
-		base := strings.TrimSuffix(cfg.Tracer.Filename, ext)
-		paths, err := filepath.Glob(base + "-" + lumberjackTimestamp + ext)
-		if err != nil {
-			log.Errorw("failed to collect request trace log path names", "error", err)
-		}
-		for _, p := range paths {
-			err = os.Remove(p)
-			if err != nil && !errors.Is(err, fs.ErrNotExist) {
-				log.Errorw("failed to remove request trace log", "path", p, "error", err)
-			}
-		}
+		httplog.CleanTraceFiles(cfg.Tracer.Filename, log)
 		return cli
 	}
 
@@ -254,18 +186,10 @@ func requestTrace(ctx context.Context, cli *http.Client, cfg conf, log *logp.Log
 	traceLogger := zap.New(core)
 
 	maxBodyLen := cfg.Tracer.MaxSize * 1e6 / 10 // 10% of file max
-	cli.Transport = httplog.NewLoggingRoundTripper(cli.Transport, traceLogger, maxBodyLen, log)
+	trace := httplog.NewLoggingRoundTripper(cli.Transport, traceLogger, maxBodyLen, []string{"Authorization"}, log)
+	trace.SetSecrets(cfg.JamfPassword)
+	cli.Transport = trace
 	return cli
-}
-
-// sanitizeFileName returns name with ":" and "/" replaced with "_", removing
-// repeated instances. The request.tracer.filename may have ":" when an input
-// has cursor config and the macOS Finder will treat this as path-separator and
-// causes to show up strange filepaths.
-func sanitizeFileName(name string) string {
-	name = strings.ReplaceAll(name, ":", string(filepath.Separator))
-	name = filepath.Clean(name)
-	return strings.ReplaceAll(name, string(filepath.Separator), "_")
 }
 
 // clientOption returns constructed client configuration options, including
@@ -293,8 +217,15 @@ func checkRedirect(cfg *requestConfig, log *logp.Logger) func(*http.Request, []*
 
 		prev := via[len(via)-1] // previous request to get headers from
 
-		log.Debugf("http client: forwarding headers from previous request: %#v", prev.Header)
+		log.Debugf("http client: forwarding headers from previous request: %v", slices.Sorted(maps.Keys(prev.Header)))
 		req.Header = prev.Header.Clone()
+
+		if req.URL.Host != prev.URL.Host || (prev.URL.Scheme == "https" && req.URL.Scheme == "http") {
+			for _, k := range sensitiveHeaders(cfg.RedirectSensitiveHeaders) {
+				log.Debugf("http client: cross-origin redirect to %s: removing sensitive header %s", req.URL.Host, k)
+				req.Header.Del(k)
+			}
+		}
 
 		for _, k := range cfg.RedirectHeadersBanList {
 			log.Debugf("http client: ban header %v", k)
@@ -305,6 +236,22 @@ func checkRedirect(cfg *requestConfig, log *logp.Logger) func(*http.Request, []*
 	}
 }
 
+// defaultSensitiveHeaders are removed on cross-origin redirects when
+// redirect.sensitive_headers is not configured. The default is applied here
+// rather than in defaultConfig because go-ucfg merges a configured list into
+// a default list element by element, so a configured list could not replace
+// the defaults and an empty list could not disable them.
+var defaultSensitiveHeaders = []string{"Authorization", "Proxy-Authorization", "Cookie"}
+
+// sensitiveHeaders returns the configured headers, or the defaults if the
+// option is unset. An empty, non-nil list disables stripping.
+func sensitiveHeaders(configured []string) []string {
+	if configured == nil {
+		return defaultSensitiveHeaders
+	}
+	return configured
+}
+
 // retryLog is a shim for the retryablehttp.Client.Logger.
 type retryLog struct{ log *logp.Logger }
 
@@ -312,10 +259,10 @@ func newRetryLog(log *logp.Logger) *retryLog {
 	return &retryLog{log: log.Named("retryablehttp").WithOptions(zap.AddCallerSkip(1))}
 }
 
-func (l *retryLog) Error(msg string, kv ...interface{}) { l.log.Errorw(msg, kv...) }
-func (l *retryLog) Info(msg string, kv ...interface{})  { l.log.Infow(msg, kv...) }
-func (l *retryLog) Debug(msg string, kv ...interface{}) { l.log.Debugw(msg, kv...) }
-func (l *retryLog) Warn(msg string, kv ...interface{})  { l.log.Warnw(msg, kv...) }
+func (l *retryLog) Error(msg string, kv ...any) { l.log.Errorw(msg, kv...) }
+func (l *retryLog) Info(msg string, kv ...any)  { l.log.Infow(msg, kv...) }
+func (l *retryLog) Debug(msg string, kv ...any) { l.log.Debugw(msg, kv...) }
+func (l *retryLog) Warn(msg string, kv ...any)  { l.log.Warnw(msg, kv...) }
 
 // runFullSync performs a full synchronization. It will fetch user and group
 // identities from Azure Active Directory, enrich users with group memberships,
@@ -337,7 +284,7 @@ func (p *jamfInput) runFullSync(inputCtx v2.Context, store *kvstore.Store, clien
 		}
 	}()
 
-	ctx := ctxtool.FromCanceller(inputCtx.Cancelation)
+	ctx := inputCtx.Cancelation
 	p.logger.Debugf("Starting fetch...")
 	_, err = p.doFetchComputers(ctx, state, true)
 	if err != nil {
@@ -389,7 +336,7 @@ func (p *jamfInput) runIncrementalUpdate(inputCtx v2.Context, store *kvstore.Sto
 		}
 	}()
 
-	ctx := ctxtool.FromCanceller(inputCtx.Cancelation)
+	ctx := inputCtx.Cancelation
 	updatedDevices, err := p.doFetchComputers(ctx, state, false)
 	if err != nil {
 		return err
@@ -422,11 +369,10 @@ func (p *jamfInput) runIncrementalUpdate(inputCtx v2.Context, store *kvstore.Sto
 func (p *jamfInput) doFetchComputers(ctx context.Context, state *stateStore, fullSync bool) ([]*Computer, error) {
 	var (
 		computers []*Computer
-		query     url.Values
+		query     = make(url.Values)
 		err       error
 	)
 	if p.cfg.PageSize > 0 {
-		query = make(url.Values)
 		query.Set("page-size", strconv.Itoa(p.cfg.PageSize))
 	}
 	for page, n := 0, 0; ; page++ {
@@ -437,9 +383,7 @@ func (p *jamfInput) doFetchComputers(ctx context.Context, state *stateStore, ful
 			}
 		}
 
-		if query != nil {
-			query.Set("page", strconv.Itoa(page))
-		}
+		query.Set("page", strconv.Itoa(page))
 		resp, err := jamf.GetComputers(ctx, p.client, p.cfg.JamfTenant, p.token, query)
 		if err != nil {
 			p.logger.Debugf("received %d computers from API", len(computers))

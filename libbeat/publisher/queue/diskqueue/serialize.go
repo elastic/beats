@@ -28,7 +28,7 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/outputs/codec"
 	"github.com/elastic/beats/v7/libbeat/publisher"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/go-structform/cborl"
 	"github.com/elastic/go-structform/gotype"
 	"github.com/elastic/go-structform/json"
@@ -87,7 +87,7 @@ func (e *eventEncoder) reset() {
 	e.folder = folder
 }
 
-func (e *eventEncoder) encode(evt interface{}) ([]byte, error) {
+func (e *eventEncoder) encode(evt any) ([]byte, error) {
 	switch v := evt.(type) {
 	case publisher.Event:
 		if e.serializationFormat != SerializationCBOR {
@@ -139,7 +139,7 @@ func (d *eventDecoder) reset() {
 
 // Buffer prepares the read buffer to hold the next event of n bytes.
 func (d *eventDecoder) Buffer(n int) []byte {
-	if cap(d.buf) > n {
+	if cap(d.buf) >= n {
 		d.buf = d.buf[:n]
 	} else {
 		d.buf = make([]byte, n)
@@ -181,7 +181,7 @@ func (d *eventDecoder) decodeJSONAndCBOR() (publisher.Event, error) {
 	}
 
 	return publisher.Event{
-		Flags: publisher.EventFlags(to.Flags),
+		Flags: publisher.EventFlags(to.Flags), //nolint:gosec // Flags field is uint32 on wire but valid values fit uint8
 		Content: beat.Event{
 			Timestamp: time.Unix(0, to.Timestamp),
 			Fields:    to.Fields,

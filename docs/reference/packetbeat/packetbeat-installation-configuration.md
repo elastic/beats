@@ -171,6 +171,7 @@ The commands shown are for AMD platforms, but ARM packages are also available. R
 * [APT or YUM](/reference/packetbeat/setup-repositories.md)
 * [Download page](https://www.elastic.co/downloads/beats/packetbeat)
 * [Docker](/reference/packetbeat/running-on-docker.md)
+* [Kubernetes with ECK](docs-content://deploy-manage/deploy/cloud-on-k8s/configuration-examples-beats.md#k8s_packetbeat_monitoring_dns_and_http_traffic)
 
 
 ## Step 2: Connect to the {{stack}} [set-connection]
@@ -191,7 +192,10 @@ cloud.id: "staging:dXMtZWFzdC0xLmF3cy5mb3VuZC5pbyRjZWM2ZjI2MWE3NGJmMjRjZTMzYmI4O
 cloud.auth: "packetbeat_setup:YOUR_PASSWORD" <1>
 ```
 
-1. This examples shows a hard-coded password, but you should store sensitive values in the [secrets keystore](/reference/packetbeat/keystore.md).
+1. This example shows a hard-coded password, but you should store sensitive values in the [secrets keystore](/reference/packetbeat/keystore.md).
+
+::::{include} /reference/_snippets/aws-privatelink-cloud-id.md
+::::
 ::::::
 
 ::::::{applies-item} self: ga

@@ -20,11 +20,12 @@ package mage
 import (
 	"bytes"
 	"fmt"
-	"io/ioutil"
+	"os"
+
 	"log"
 	"path/filepath"
 
-	"gopkg.in/yaml.v2"
+	"go.yaml.in/yaml/v2"
 )
 
 const packageSpecFile = "dev-tools/packaging/packages.yml"
@@ -93,7 +94,7 @@ func LoadNamedSpec(name string, files ...string) error {
 func LoadSpecs(files ...string) (map[string][]OSPackageArgs, error) {
 	var data [][]byte
 	for _, file := range files {
-		d, err := ioutil.ReadFile(file)
+		d, err := os.ReadFile(file)
 		if err != nil {
 			return nil, fmt.Errorf("failed to read from spec file: %w", err)
 		}

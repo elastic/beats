@@ -160,7 +160,7 @@ roleRef:
 
 ## Compatibility [_compatibility_31]
 
-The Kubernetes module is tested with the following versions of Kubernetes: 1.28.x, 1.29.x, 1.30.x, 1.31.x, 1.32.x and 1.33.x.
+The Kubernetes module is tested with the following versions of Kubernetes: 1.33.x, 1.34.x, 1.35.x and 1.36.x.
 
 
 ## Dashboard [_dashboard_32]
@@ -319,9 +319,9 @@ metricbeat.modules:
   metricsets:
     - event
   period: 10s
-  # Skip events older than Metricbeat's statup time is enabled by default.
+  # Skipping events older than Metricbeat's startup time is enabled by default.
   # Setting to false the skip_older setting will stop filtering older events.
-  # This setting is also useful went Event's timestamps are not populated properly.
+  # This setting is also useful when events' timestamps are not populated properly.
   #skip_older: false
   # If kube_config is not set, KUBECONFIG environment variable will be checked
   # and if not present it will fall back to InCluster

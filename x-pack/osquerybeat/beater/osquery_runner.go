@@ -7,135 +7,231 @@ package beater
 import (
 	"context"
 	"errors"
-	"sync"
+	"fmt"
+	"slices"
+	"time"
 
 	"go.uber.org/zap/zapcore"
 
+	"github.com/elastic/beats/v7/libbeat/management/status"
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/x-pack/osquerybeat/internal/config"
 	"github.com/elastic/beats/v7/x-pack/osquerybeat/internal/osqd"
-	"github.com/elastic/elastic-agent-libs/logp"
 )
 
 type osqueryRunner struct {
-	log     *logp.Logger
-	inputCh chan []config.InputConfig
+	log          *logp.Logger
+	inputCh      chan []config.InputConfig
+	reportStatus func(status.Status, string)
+	now          func() time.Time
+
+	// At most maxRestarts restarts may happen within restartWindow. Each
+	// restart waits retryInitial, doubled for every restart still in the window.
+	retryInitial, restartWindow time.Duration
+	maxRestarts                 int
 }
 
 func newOsqueryRunner(log *logp.Logger) *osqueryRunner {
 	r := &osqueryRunner{
-		log:     log,
-		inputCh: make(chan []config.InputConfig, 1),
+		log:           log,
+		now:           time.Now,
+		inputCh:       make(chan []config.InputConfig, 1),
+		retryInitial:  time.Second,
+		restartWindow: 5 * time.Minute,
+		maxRestarts:   5,
 	}
 	return r
 }
 
-type osqueryRunFunc func(ctx context.Context, flags osqd.Flags, inputCh <-chan []config.InputConfig) error
+type osqueryRunFunc func(ctx context.Context, flags osqd.Flags, extensions config.ExtensionsConfig, inputCh <-chan []config.InputConfig) error
 
 // Run manages osqueryd lifecycle, processes inputs changes, restarts osquery if needed
 func (r *osqueryRunner) Run(parentCtx context.Context, runfn osqueryRunFunc) error {
 	var (
-		flags osqd.Flags
-
-		ctx context.Context
-		cn  context.CancelFunc
-		wg  sync.WaitGroup
-
-		inputCh chan []config.InputConfig
+		latest     *[]config.InputConfig
+		flags      osqd.Flags
+		extensions config.ExtensionsConfig
+		logLevel   zapcore.Level
+		cancel     context.CancelFunc
+		completed  <-chan error
+		inputs     chan []config.InputConfig
+		pending    *[]config.InputConfig
+		stopping   bool
+		recovering bool
+		runID      uint64
+		retry      *time.Timer
+		retryCh    <-chan time.Time
+		restarts   []time.Time // Restarts within the last restartWindow.
 	)
-
-	var mx sync.Mutex
-	cancel := func() {
-		mx.Lock()
-		if cn != nil {
-			cn()
-			cn = nil
+	ready := make(chan uint64, 1)
+	report := func(s status.Status, message string) {
+		if r.reportStatus != nil {
+			r.reportStatus(s, message)
 		}
-		defer mx.Unlock()
 	}
-
-	// Cleanup on exit
-	defer cancel()
-
-	errCh := make(chan error, 1)
-
-	// lastKnownInputs is used for recovery after "broken pipe" error
-	var lastKnownInputs []config.InputConfig
-
-	logLevel := zapcore.LevelOf(r.log.Core())
-
-	process := func(inputs []config.InputConfig) {
-		lastKnownInputs = inputs
-		newFlags := config.GetOsqueryOptions(inputs)
-		newLogLevel := zapcore.LevelOf(r.log.Core())
-
-		// If Osqueryd is running and flags are different or log level changed: stop osquery
-		if cn != nil && (!osqd.FlagsAreSame(flags, newFlags) || logLevel != newLogLevel) {
-			r.log.Info("Osquery is running and options changed, stop osqueryd")
-
-			// Cancel context
+	stopRetry := func() {
+		if retry != nil {
+			retry.Stop()
+			retry = nil
+			retryCh = nil
+		}
+	}
+	defer stopRetry()
+	defer func() {
+		if cancel != nil {
 			cancel()
-
-			// Wait until osquery runner exists
-			wg.Wait()
+			<-completed
 		}
-
-		// Set the flags to use
-		flags = newFlags
-		logLevel = newLogLevel
-
-		// Start osqueryd if not running
-		if cn == nil {
-			r.log.Info("Start osqueryd")
-			inputCh = make(chan []config.InputConfig, 1)
-			ctx, cn = context.WithCancel(parentCtx)
-
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				err := runfn(ctx, flags, inputCh)
-
-				// Reset cancellable
-				cancel()
-
-				// Forward error to main loop
-				r.log.Debugf("Forward osquery run error to the main runner loop: %v", err)
-				errCh <- err
-			}()
+	}()
+	start := func() {
+		// Shutdown can lose a select race to a queued policy, a finished run,
+		// or the retry timer; the loop then returns on parentCtx.Done.
+		if parentCtx.Err() != nil {
+			return
 		}
-
-		select {
-		case inputCh <- inputs:
-		case <-ctx.Done():
+		stopRetry()
+		if latest == nil || len(*latest) == 0 {
+			recovering = false
+			report(status.Running, "No osquery inputs configured")
+			return
 		}
-	}
-
-	for {
-		select {
-		case inputs := <-r.inputCh:
-			r.log.Debug("Got configuration update")
-			process(inputs)
-		case err := <-errCh:
-			if err == nil || errors.Is(err, context.Canceled) {
-				r.log.Info("Osquery exited: ", err)
-			} else {
-				r.log.Error("Failed to run osquery:", err)
-				if isBrokenPipeOrEOFError(err) {
-					r.log.Infof("Recover osquery after broken pipe error")
-					if lastKnownInputs != nil {
-						select {
-						case r.inputCh <- lastKnownInputs:
-						case <-parentCtx.Done():
-							return parentCtx.Err()
-						}
-					}
-				} else {
-					return err
-				}
+		flags = config.GetOsqueryOptions(*latest)
+		extensions = config.GetOsqueryExtensions(*latest)
+		logLevel = zapcore.LevelOf(r.log.Core())
+		runID++
+		id := runID
+		childCtx, childCancel := context.WithCancel(parentCtx)
+		cancel = childCancel
+		childCtx = context.WithValue(childCtx, osqueryReadyKey{}, func() {
+			select {
+			case ready <- id:
+			case <-childCtx.Done():
 			}
+		})
+		inputs = make(chan []config.InputConfig, 1)
+		pending = latest
+		done := make(chan error, 1)
+		completed = done
+		stopping = false
+		if !recovering {
+			report(status.Configuring, "Starting osqueryd")
+		}
+		r.log.Info("Start osqueryd")
+		// Capture per-run values; configuration can change while teardown completes.
+		runFlags, runExtensions, runInputs := flags, extensions, inputs
+		go func() {
+			defer childCancel()
+			done <- runfn(childCtx, runFlags, runExtensions, runInputs)
+		}()
+	}
+	for {
+		var send chan []config.InputConfig
+		var next []config.InputConfig
+		if pending != nil && !stopping {
+			send = inputs
+			next = *pending
+		}
+		select {
 		case <-parentCtx.Done():
 			return parentCtx.Err()
+		case input := <-r.inputCh:
+			latest = &input
+			if len(input) == 0 {
+				recovering = false
+				stopRetry()
+				pending = nil
+				if cancel != nil {
+					stopping = true
+					cancel()
+				}
+				report(status.Running, "No osquery inputs configured")
+				continue
+			}
+			if completed == nil {
+				if retryCh == nil {
+					start()
+				}
+				continue
+			}
+			newFlags := config.GetOsqueryOptions(input)
+			newExtensions := config.GetOsqueryExtensions(input)
+			if !osqd.FlagsAreSame(flags, newFlags) || !extensionsAreSame(extensions, newExtensions) || logLevel != zapcore.LevelOf(r.log.Core()) {
+				stopping = true
+				pending = nil
+				cancel()
+			} else {
+				pending = latest
+			}
+		case send <- next:
+			pending = nil
+		case id := <-ready:
+			if id == runID && completed != nil && !stopping {
+				recovering = false
+				report(status.Running, "Osqueryd configuration applied")
+			}
+		case err := <-completed:
+			now := r.now()
+			cancel()
+			cancel = nil
+			completed = nil
+			inputs = nil
+			pending = nil
+			if stopping {
+				if latest != nil && len(*latest) > 0 {
+					start()
+				}
+				continue
+			}
+			if parentCtx.Err() != nil {
+				return parentCtx.Err()
+			}
+			if err == nil || errors.Is(err, context.Canceled) {
+				r.log.Info("Osquery exited: ", err)
+				continue
+			}
+			if !isRecoverableOsqueryError(err) {
+				report(status.Failed, err.Error())
+				return err
+			}
+			restarts = slices.DeleteFunc(restarts, func(t time.Time) bool { return now.Sub(t) >= r.restartWindow })
+			if len(restarts) >= r.maxRestarts {
+				failure := fmt.Errorf("osqueryd exhausted %d restart attempts in %s: %w", r.maxRestarts, r.restartWindow, err)
+				report(status.Failed, failure.Error())
+				return failure
+			}
+			backoff := r.retryInitial << len(restarts)
+			restarts = append(restarts, now)
+			recovering = true
+			report(status.Degraded, fmt.Sprintf("Osqueryd restart %d/%d in %s: %v", len(restarts), r.maxRestarts, backoff, err))
+			r.log.Warnf("Restart osqueryd after recoverable error in %s: %v", backoff, err)
+			retry = time.NewTimer(backoff)
+			retryCh = retry.C
+		case <-retryCh:
+			// Updates received during backoff replace latest, without restarting early.
+			start()
 		}
 	}
+}
+
+type osqueryReadyKey struct{}
+
+func notifyOsqueryReady(ctx context.Context) {
+	if ready, ok := ctx.Value(osqueryReadyKey{}).(func()); ok {
+		ready()
+	}
+}
+
+// extensionsAreSame reports whether two customer-managed extension configurations
+// are equivalent (same ordered paths, required names, and timeout), so the runner
+// only restarts osqueryd when the extension configuration actually changes.
+func extensionsAreSame(a, b config.ExtensionsConfig) bool {
+	if a.Timeout != b.Timeout {
+		return false
+	}
+	if !slices.Equal(a.Paths, b.Paths) {
+		return false
+	}
+	return slices.Equal(a.Require, b.Require)
 }
 
 func (r *osqueryRunner) Update(ctx context.Context, inputs []config.InputConfig) error {

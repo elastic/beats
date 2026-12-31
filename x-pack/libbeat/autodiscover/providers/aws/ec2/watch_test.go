@@ -11,7 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -44,7 +44,7 @@ func TestWatchTicks(t *testing.T) {
 	defer watcher.stop()
 
 	// Run through 10 ticks
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		err := watcher.once()
 		require.NoError(t, err)
 	}

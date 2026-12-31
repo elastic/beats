@@ -31,7 +31,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 type kProbesReader struct {
@@ -146,12 +146,23 @@ func (r kProbesReader) consumeEvents(done <-chan struct{}) {
 			r.log.Debug("kprobes reader terminated")
 			return
 		}
-		r.eventC <- *ev
+		select {
+		case r.eventC <- *ev:
+		case <-done:
+			r.log.Debug("kprobes reader terminated")
+			return
+		}
 	}
 }
 
 func (r kProbesReader) nextEvent(done <-chan struct{}) *Event {
 	for {
+		select {
+		case <-done:
+			return nil
+		default:
+		}
+
 		select {
 		case <-done:
 			return nil

@@ -20,10 +20,9 @@ package harvester
 import (
 	"errors"
 	"sync"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
-
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 // Registry struct manages (start / stop) a list of harvesters

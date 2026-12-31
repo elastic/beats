@@ -23,13 +23,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
+	conf "github.com/elastic/beats/v7/pkg/config"
 )
 
 func TestInputSettings(t *testing.T) {
-	cfg := map[string]interface{}{
+	cfg := map[string]any{
 		"enabled": true,
-		"input": map[string]interface{}{
+		"input": map[string]any{
 			"close_eof": true,
 		},
 	}

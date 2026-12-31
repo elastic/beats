@@ -23,7 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/elastic/beats/v7/libbeat/publisher/queue"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 func TestQueueGetObserver(t *testing.T) {
@@ -35,7 +35,7 @@ func TestQueueGetObserver(t *testing.T) {
 			output: make(chan *readFrame, eventCount),
 		},
 	}
-	for i := 0; i < eventCount; i++ {
+	for range eventCount {
 		dq.readerLoop.output <- &readFrame{bytesOnDisk: 123}
 	}
 	_, err := dq.Get(eventCount)

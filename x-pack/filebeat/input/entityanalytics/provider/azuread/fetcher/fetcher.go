@@ -8,11 +8,15 @@ package fetcher
 
 import (
 	"context"
+	"errors"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
-
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
+
+// ErrDeltaExpired is returned, wrapped, when Azure Active Directory no longer
+// accepts a delta link. The query must then be started again without it.
+var ErrDeltaExpired = errors.New("delta link expired")
 
 // Fetcher provides an interface for retrieving identity assets, such as users
 // and groups, from Azure Active Directory.
@@ -40,6 +44,12 @@ type Fetcher interface {
 	// from user UUID to MFARegistrationDetails is returned, or an error if a
 	// failure occurred. This endpoint does not support delta queries.
 	UserMFADetails(ctx context.Context) (map[uuid.UUID]*MFARegistrationDetails, error)
+
+	// UserSignInActivity fetches sign-in activity for all users from the
+	// /users?$select=id,signInActivity endpoint. A map from user UUID to
+	// SignInActivityDetails is returned, or an error if a failure occurred.
+	// This endpoint does not support delta queries.
+	UserSignInActivity(ctx context.Context) (map[uuid.UUID]*SignInActivityDetails, error)
 
 	// SetLogger sets the logger on the Fetcher.
 	SetLogger(logger *logp.Logger)

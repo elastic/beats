@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//go:build integration && ((darwin && cgo) || freebsd || linux || windows)
+//go:build integration && (darwin || freebsd || linux || windows)
 
 package diskio
 
@@ -23,16 +23,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/elastic/beats/v7/metricbeat/internal/sysinit"
 	mbtest "github.com/elastic/beats/v7/metricbeat/mb/testing"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
+	_ "github.com/elastic/beats/v7/metricbeat/module/system"
 
 	"github.com/stretchr/testify/assert"
 )
 
 func TestDataNameFilter(t *testing.T) {
-	sysinit.InitModule("./_meta/testdata", logptest.NewTestingLogger(t, ""))
-	conf := map[string]interface{}{
+	conf := map[string]any{
 		"module":                 "system",
 		"metricsets":             []string{"diskio"},
 		"diskio.include_devices": []string{"sdb", "sdb1", "sdb2"},
@@ -46,7 +44,7 @@ func TestDataNameFilter(t *testing.T) {
 }
 
 func TestDataEmptyFilter(t *testing.T) {
-	conf := map[string]interface{}{
+	conf := map[string]any{
 		"module":     "system",
 		"metricsets": []string{"diskio"},
 		"hostfs":     "./_meta/testdata",
@@ -84,8 +82,8 @@ func TestData(t *testing.T) {
 	}
 }
 
-func getConfig() map[string]interface{} {
-	return map[string]interface{}{
+func getConfig() map[string]any {
+	return map[string]any{
 		"module":     "system",
 		"metricsets": []string{"diskio"},
 	}

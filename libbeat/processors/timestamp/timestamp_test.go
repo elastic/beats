@@ -27,9 +27,9 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common/cfgtype"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 var expected = time.Date(2015, 3, 7, 11, 6, 39, 0, time.UTC)
@@ -69,7 +69,7 @@ func TestParsePatterns(t *testing.T) {
 		p.Layouts = []string{"UNIX"}
 
 		epochSec := expected.Unix()
-		times := []interface{}{
+		times := []any{
 			epochSec,
 			float64(epochSec),
 			strconv.FormatInt(epochSec, 10),
@@ -94,7 +94,7 @@ func TestParsePatterns(t *testing.T) {
 		p.Layouts = []string{"UNIX_MS"}
 
 		epochMs := expected.UnixNano() / int64(time.Millisecond)
-		times := []interface{}{
+		times := []any{
 			epochMs,
 			float64(epochMs),
 			strconv.FormatInt(epochMs, 10),
@@ -275,7 +275,7 @@ func TestTimezone(t *testing.T) {
 
 	for title, c := range cases {
 		t.Run(title, func(t *testing.T) {
-			config := conf.MustNewConfigFrom(map[string]interface{}{
+			config := conf.MustNewConfigFrom(map[string]any{
 				"field":    "ts",
 				"timezone": c.Timezone,
 				"layouts":  []string{time.ANSIC},

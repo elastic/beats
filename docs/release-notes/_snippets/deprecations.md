@@ -1,3 +1,12 @@
+:::{include} /release-notes/_snippets/deprecations/9.6.md
+:::
+
+:::{include} /release-notes/_snippets/deprecations/9.5.md
+:::
+
+:::{include} /release-notes/_snippets/deprecations/9.4.md
+:::
+
 :::{include} /release-notes/_snippets/deprecations/9.3.md
 :::
 

@@ -176,17 +176,17 @@ func waitKubeStateMetricsReadiness(env map[string]string, stdOut, stdErr io.Writ
 func kubernetesClusterName() string {
 	commit, err := mage.CommitHash()
 	if err != nil {
-		panic(fmt.Errorf("failed to construct kind cluster name:  %w", err))
+		panic(fmt.Errorf("failed to construct kind cluster name: %w", err))
 	}
 
 	version, err := mage.BeatQualifiedVersion()
 	if err != nil {
-		panic(fmt.Errorf("failed to construct kind cluster name:  %w", err))
+		panic(fmt.Errorf("failed to construct kind cluster name: %w", err))
 	}
 	version = strings.NewReplacer(".", "-").Replace(version)
 
 	clusterName := "{{.BeatName}}-{{.Version}}-{{.ShortCommit}}-{{.StackEnvironment}}"
-	clusterName = mage.MustExpand(clusterName, map[string]interface{}{
+	clusterName = mage.MustExpand(clusterName, map[string]any{
 		"StackEnvironment": mage.StackEnvironment,
 		"ShortCommit":      commit[:10],
 		"Version":          version,

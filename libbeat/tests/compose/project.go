@@ -28,7 +28,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 // CreateOptions are the options when containers are created
@@ -371,13 +371,4 @@ type containerServiceInfo struct {
 
 func (i *containerServiceInfo) Name() string {
 	return i.ServiceName()
-}
-
-func contains(list []string, item string) bool {
-	for _, i := range list {
-		if item == i {
-			return true
-		}
-	}
-	return false
 }

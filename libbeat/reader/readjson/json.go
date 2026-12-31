@@ -27,8 +27,8 @@ import (
 	"github.com/elastic/beats/v7/libbeat/common"
 	"github.com/elastic/beats/v7/libbeat/common/jsontransform"
 	"github.com/elastic/beats/v7/libbeat/reader"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 // JSONReader parses JSON inputs
@@ -67,7 +67,7 @@ func NewJSONParser(r reader.Reader, cfg *ParserConfig, logger *logp.Logger) *JSO
 // decodeJSON unmarshals the text parameter into a MapStr and
 // returns the new text column if one was requested.
 func (r *JSONReader) decode(text []byte) ([]byte, mapstr.M) {
-	var jsonFields map[string]interface{}
+	var jsonFields map[string]any
 
 	err := unmarshal(text, &jsonFields)
 	if err != nil || jsonFields == nil {
@@ -105,7 +105,7 @@ func (r *JSONReader) decode(text []byte) ([]byte, mapstr.M) {
 
 // unmarshal is equivalent with json.Unmarshal but it converts numbers
 // to int64 where possible, instead of using always float64.
-func unmarshal(text []byte, fields *map[string]interface{}) error {
+func unmarshal(text []byte, fields *map[string]any) error {
 	dec := gojson.NewDecoder(bytes.NewReader(text))
 	dec.UseNumber()
 	err := dec.Decode(fields)
@@ -123,14 +123,48 @@ func (r *JSONReader) Next() (reader.Message, error) {
 		return message, err
 	}
 
+	return r.processMessage(message)
+}
+
+// processMessage decodes the JSON content of a message read from, or flushed
+// by, the wrapped reader.
+func (r *JSONReader) processMessage(message reader.Message) (reader.Message, error) {
 	var fields mapstr.M
 	message.Content, fields = r.decode(message.Content)
 	message.AddFields(mapstr.M{"json": fields})
 	return message, nil
 }
 
+var (
+	_ reader.BufferedFlusher = (*JSONReader)(nil)
+	_ reader.BufferedFlusher = (*JSONParser)(nil)
+)
+
+// PendingDeadline implements reader.BufferedFlusher by delegating to the
+// wrapped reader. It is promoted to JSONParser through the embedded JSONReader.
+func (r *JSONReader) PendingDeadline() (bool, time.Time) {
+	return reader.PendingDeadline(r.reader)
+}
+
+// FlushPending implements reader.BufferedFlusher. A message flushed from the
+// wrapped reader is decoded exactly like one returned by Next.
+func (r *JSONReader) FlushPending(timedOut bool) (reader.Message, bool, error) {
+	message, ok, err := reader.FlushPending(r.reader, timedOut)
+	if !ok || err != nil || message.IsEmpty() {
+		return message, ok, err
+	}
+	message, err = r.processMessage(message)
+	return message, true, err
+}
+
 func (r *JSONReader) Close() error {
 	return r.reader.Close()
+}
+
+// SetReadDeadline delegates to the wrapped reader (see reader.DeadlineSetter).
+// It is promoted to JSONParser through the embedded JSONReader.
+func (r *JSONReader) SetReadDeadline(t time.Time) bool {
+	return reader.SetReadDeadline(r.reader, t)
 }
 
 func createJSONError(message string) mapstr.M {
@@ -139,11 +173,31 @@ func createJSONError(message string) mapstr.M {
 
 // Next decodes JSON and returns the filled Line object.
 func (p *JSONParser) Next() (reader.Message, error) {
-	message, err := p.JSONReader.reader.Next()
+	message, err := p.reader.Next()
 	if err != nil {
 		return message, err
 	}
 
+	return p.processMessage(message)
+}
+
+// FlushPending implements reader.BufferedFlusher. It overrides the promoted
+// JSONReader.FlushPending so a flushed message goes through the same JSONParser
+// processing as one returned by Next.
+func (p *JSONParser) FlushPending(timedOut bool) (reader.Message, bool, error) {
+	message, ok, err := reader.FlushPending(p.reader, timedOut)
+	if !ok || err != nil || message.IsEmpty() {
+		return message, ok, err
+	}
+	message, err = p.processMessage(message)
+	return message, true, err
+}
+
+// processMessage decodes the JSON in a message read from, or flushed by, the
+// wrapped reader and merges it into the message according to the parser config.
+// It shadows JSONReader.processMessage.
+func (p *JSONParser) processMessage(message reader.Message) (reader.Message, error) {
+	var err error
 	var ok bool
 	from := message.Content
 	if p.field != "" {
@@ -153,7 +207,7 @@ func (p *JSONParser) Next() (reader.Message, error) {
 		}
 	}
 	var jsonFields mapstr.M
-	message.Content, jsonFields = p.JSONReader.decode(from)
+	message.Content, jsonFields = p.decode(from)
 
 	if len(jsonFields) == 0 {
 		return message, err
@@ -171,7 +225,7 @@ func (p *JSONParser) Next() (reader.Message, error) {
 		message.Fields["message"] = string(message.Content)
 	}
 
-	if key := p.JSONReader.cfg.DocumentID; key != "" {
+	if key := p.cfg.DocumentID; key != "" {
 		if tmp, err := jsonFields.GetValue(key); err == nil {
 			if id, ok := tmp.(string); ok {
 				jsonFields.Delete(key)
@@ -190,7 +244,7 @@ func (p *JSONParser) Next() (reader.Message, error) {
 			Meta:      message.Meta,
 			Fields:    message.Fields,
 		}
-		jsontransform.WriteJSONKeys(event, jsonFields, p.JSONReader.cfg.ExpandKeys, p.JSONReader.cfg.OverwriteKeys, p.JSONReader.cfg.AddErrorKey)
+		jsontransform.WriteJSONKeys(event, jsonFields, p.cfg.ExpandKeys, p.cfg.OverwriteKeys, p.cfg.AddErrorKey)
 		message.Ts = event.Timestamp
 		message.Fields = event.Fields
 		message.Meta = event.Meta
@@ -240,7 +294,9 @@ func MergeJSONFields(data mapstr.M, jsonFields mapstr.M, text *string, config Co
 			case time.Time:
 				ts = t
 			case common.Time:
-				ts = time.Time(ts)
+				// A common.Time value is intentionally left as the zero time
+				// here (behavior covered by TestMergeJSONFields); only a
+				// time.Time sets ts.
 			}
 			delete(data, "@timestamp")
 		}

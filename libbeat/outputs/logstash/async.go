@@ -27,8 +27,8 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/outputs"
 	"github.com/elastic/beats/v7/libbeat/publisher"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/transport"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/transport"
 	v2 "github.com/elastic/go-lumber/client/v2"
 )
 
@@ -104,7 +104,7 @@ func newAsyncClient(
 func makeClientFactory(
 	queueSize int,
 	timeout time.Duration,
-	enc func(interface{}) ([]byte, error),
+	enc func(any) ([]byte, error),
 	compressLvl int,
 ) func(net.Conn) (*v2.AsyncClient, error) {
 	return func(conn net.Conn) (*v2.AsyncClient, error) {
@@ -220,7 +220,7 @@ func (c *asyncClient) sendEvents(ref *msgRef, events []publisher.Event) error {
 	if c.client == nil {
 		return errors.New("connection closed")
 	}
-	window := make([]interface{}, len(events))
+	window := make([]any, len(events))
 	for i := range events {
 		window[i] = &events[i].Content
 	}

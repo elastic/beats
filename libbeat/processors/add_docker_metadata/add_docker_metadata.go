@@ -26,19 +26,23 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
+
+	"go.opentelemetry.io/collector/pdata/pcommon"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common"
+	"github.com/elastic/beats/v7/libbeat/otel/otelmap"
 	"github.com/elastic/beats/v7/libbeat/processors"
-	"github.com/elastic/beats/v7/libbeat/processors/actions"
-	"github.com/elastic/elastic-agent-autodiscover/docker"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/safemapstr"
-	"github.com/elastic/elastic-agent-system-metrics/metric/system/cgroup"
-	"github.com/elastic/elastic-agent-system-metrics/metric/system/resolve"
+	"github.com/elastic/beats/v7/pkg/autodiscover/docker"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/safemapstr"
+	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/cgroup"
+	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/resolve"
 )
 
 const (
@@ -60,17 +64,28 @@ func init() {
 	processors.RegisterPlugin(processorName, New)
 }
 
-type addDockerMetadata struct {
-	log             *logp.Logger
-	watcher         docker.Watcher
-	fields          []string
-	sourceProcessor beat.Processor
+var _ processors.PdataProcessor = (*addDockerMetadata)(nil)
 
-	pidFields       []string      // Field names that contain PIDs.
-	cgroups         *common.Cache // Cache of PID (int) to container ids (string).
-	dedot           bool          // If set to true, replace dots in labels with `_`.
-	dockerAvailable bool          // If Docker exists in env, then it is set to true
+type addDockerMetadata struct {
+	log         *logp.Logger
+	watcher     docker.Watcher
+	fields      []string
+	matchSource bool // If true, look for a container id in log.file.path.
+	sourceIndex int  // Segment of log.file.path that holds the container id.
+
+	pidFields       []string                     // Field names that contain PIDs.
+	cgroups         atomic.Pointer[common.Cache] // Cache of PID (int) to container ids (string).
+	cgroupsOnce     sync.Once                    // Guards the lazy initialization of cgroups.
+	dedot           bool                         // If set to true, replace dots in labels with `_`.
+	dockerAvailable atomic.Bool                  // If Docker exists in env, then it is set to true
+	closeRetry      chan struct{}                // Channel to signal the connection retry goroutine to stop
+	waitRetry       sync.WaitGroup
+	closeOnce       sync.Once
+	closed          atomic.Bool // Set by Close so a late cgroupCache skips starting the janitor.
 	cgreader        processors.CGReader
+	retryPeriod     time.Duration // Period to wait when reconnecting to Docker
+	retryTimeout    time.Duration // Maximum time to wait when connecting to Docker, 0 means wait forever.
+	retryIsBlocking bool          // If true, startup waits for the retry loop before returning.
 }
 
 const selector = "add_docker_metadata"
@@ -85,36 +100,9 @@ func buildDockerMetadataProcessor(log *logp.Logger, cfg *conf.C, watcherConstruc
 	if err := cfg.Unpack(&config); err != nil {
 		return nil, fmt.Errorf("fail to unpack the %v configuration: %w", processorName, err)
 	}
-
-	var dockerAvailable bool
-
-	watcher, err := watcherConstructor(log, config.Host, config.TLS, config.MatchShortID)
-	if err != nil {
-		dockerAvailable = false
-		log.Debugf("%v: docker environment not detected: %+v", processorName, err)
-	} else {
-		dockerAvailable = true
-		log.Debugf("%v: docker environment detected", processorName)
-		if err = watcher.Start(); err != nil {
-			// mark dockerAvailable as false because watcher creation failed
-			dockerAvailable = false
-			log.Infof("unable to start the docker watcher: %v", err)
-		}
-	}
-
-	// Use extract_field processor to get container ID from source file path.
-	var sourceProcessor beat.Processor
-	if config.MatchSource {
-		var procConf, _ = conf.NewConfigFrom(map[string]interface{}{
-			"field":     "log.file.path",
-			"separator": string(os.PathSeparator),
-			"index":     config.SourceIndex,
-			"target":    dockerContainerIDKey,
-		})
-		sourceProcessor, err = actions.NewExtractField(procConf, log)
-		if err != nil {
-			return nil, err
-		}
+	// Warn instead of failing Validate so existing configs that set it keep loading.
+	if config.MatchSource && config.SourceIndex < 0 {
+		log.Warnf("match_source_index is %d, so events with log.file.path get no container metadata; set it to 0 or greater, or set match_source: false", config.SourceIndex)
 	}
 
 	reader, err := initCgroupPaths(resolve.NewTestResolver(config.HostFS), false)
@@ -124,49 +112,159 @@ func buildDockerMetadataProcessor(log *logp.Logger, cfg *conf.C, watcherConstruc
 		return nil, fmt.Errorf("error creating cgroup reader: %w", err)
 	}
 
-	return &addDockerMetadata{
+	dm := addDockerMetadata{
 		log:             log,
-		watcher:         watcher,
 		fields:          config.Fields,
-		sourceProcessor: sourceProcessor,
+		matchSource:     config.MatchSource,
+		sourceIndex:     config.SourceIndex,
 		pidFields:       config.MatchPIDs,
 		dedot:           config.DeDot,
-		dockerAvailable: dockerAvailable,
 		cgreader:        reader,
-	}, nil
+		closeRetry:      make(chan struct{}),
+		retryPeriod:     config.WaitMetadataRetry,
+		retryTimeout:    config.WaitMetadataTimeout,
+		retryIsBlocking: config.WaitMetadata,
+	}
+
+	constructAndStartWatcher := func() (docker.Watcher, error) {
+		watcher, err := watcherConstructor(log, config.Host, config.TLS, config.MatchShortID)
+		if err != nil {
+			log.Debugf("%v: docker environment not detected: %+v", processorName, err)
+			return nil, err
+		}
+
+		log.Debugf("%v: docker environment detected", processorName)
+		if err = watcher.Start(); err != nil {
+			log.Debugf("unable to start the docker watcher: %v", err)
+			return nil, err
+		}
+
+		log.Info("successfully connected to docker")
+		return watcher, nil
+	}
+
+	connectToDocker := func() error {
+		watcher, err := constructAndStartWatcher()
+		if err != nil {
+			return err
+		}
+
+		dm.watcher = watcher
+		dm.dockerAvailable.Store(true)
+		return nil
+	}
+
+	retryStart := time.Now()
+	if err := connectToDocker(); err != nil {
+		if dm.retryIsBlocking {
+			connected, _, lastErr := dm.retryConnectToDocker(connectToDocker, retryStart)
+			if !connected {
+				if lastErr == nil {
+					lastErr = err
+				}
+				return nil, fmt.Errorf("%s: could not connect to docker: %w", processorName, lastErr)
+			}
+		} else {
+			// If docker is not available, try reconnecting asynchronously until the timeout expires.
+			dm.startDockerConnectionRetry(connectToDocker, retryStart)
+		}
+	}
+
+	return &dm, nil
 }
 
-func lazyCgroupCacheInit(d *addDockerMetadata) {
-	if d.cgroups == nil {
+func (d *addDockerMetadata) startDockerConnectionRetry(connectToDocker func() error, retryStart time.Time) {
+	d.waitRetry.Go(func() {
+		defer d.log.Debug("retry goroutine done")
+		connected, stopped, _ := d.retryConnectToDocker(connectToDocker, retryStart)
+		if !connected && !stopped {
+			d.log.Warnf(
+				"stopped retrying docker connection before metadata became available; wait_for_metadata_timeout=%s elapsed",
+				d.retryTimeout,
+			)
+		}
+	})
+}
+
+func (d *addDockerMetadata) retryConnectToDocker(connectToDocker func() error, retryStart time.Time) (connected bool, stopped bool, lastErr error) {
+	blockingStr := "non-blocking"
+	if d.retryIsBlocking {
+		blockingStr = "blocking"
+	}
+
+	d.log.Warnf(
+		"could not connect to docker, retrying (%s) connection attempts every %s "+
+			"with a maximum wait of %s (0 means indefinitely)",
+		blockingStr,
+		d.retryPeriod,
+		d.retryTimeout,
+	)
+
+	ticker := time.NewTicker(d.retryPeriod)
+	defer ticker.Stop()
+
+	var timeoutC <-chan time.Time
+	var timeoutTimer *time.Timer
+	if d.retryTimeout > 0 {
+		remaining := time.Until(retryStart.Add(d.retryTimeout))
+		if remaining <= 0 {
+			return false, false, nil
+		}
+		timeoutTimer = time.NewTimer(remaining)
+		timeoutC = timeoutTimer.C
+		defer timeoutTimer.Stop()
+	}
+
+	for {
+		select {
+		case <-ticker.C:
+			if err := connectToDocker(); err != nil {
+				lastErr = err
+			} else {
+				return true, false, nil
+			}
+		case <-timeoutC:
+			return false, false, lastErr
+		case <-d.closeRetry:
+			return false, true, lastErr
+		}
+	}
+}
+
+// cgroupCache returns the PID-to-container-ID cache, creating it and starting
+// its janitor on first use. It is safe to call from concurrent Run goroutines.
+func (d *addDockerMetadata) cgroupCache() *common.Cache {
+	d.cgroupsOnce.Do(func() {
 		d.log.Debug("Initializing cgroup cache")
 		evictionListener := func(k common.Key, v common.Value) {
 			d.log.Debugf("Evicted cached cgroups for PID=%v", k)
 		}
-		d.cgroups = common.NewCacheWithRemovalListener(cgroupCacheExpiration, 100, evictionListener)
-		d.cgroups.StartJanitor(5 * time.Second)
-	}
+		cache := common.NewCacheWithRemovalListener(cgroupCacheExpiration, 100, evictionListener)
+		d.cgroups.Store(cache)
+		// Avoid a race and only start the janitor only if Close() has not be called yet.
+		if !d.closed.Load() {
+			cache.StartJanitor(5 * time.Second)
+		}
+	})
+	return d.cgroups.Load()
 }
 
 func (d *addDockerMetadata) Run(event *beat.Event) (*beat.Event, error) {
-	if !d.dockerAvailable {
+	if !d.dockerAvailable.Load() {
 		return event, nil
 	}
 	var cid string
-	var err error
 
 	// Extract CID from the filepath contained in the "log.file.path" field.
-	if d.sourceProcessor != nil {
-		lfp, _ := event.Fields.GetValue("log.file.path")
-		if lfp != nil {
-			event, err = d.sourceProcessor.Run(event)
-			if err != nil {
-				d.log.Debugf("Error while extracting container ID from source path: %v", err)
+	if d.matchSource {
+		if lfp, _ := event.Fields.GetValue("log.file.path"); lfp != nil {
+			path, _ := lfp.(string)
+			id, ok := d.resolveCIDFromSourcePath(path)
+			if !ok {
 				return event, nil
 			}
-
-			if v, err := event.GetValue(dockerContainerIDKey); err == nil {
-				cid, _ = v.(string)
-			}
+			cid = id
+			_, _ = event.PutValue(dockerContainerIDKey, cid)
 		}
 	}
 
@@ -184,17 +282,14 @@ func (d *addDockerMetadata) Run(event *beat.Event) (*beat.Event, error) {
 
 	// Lookup CID from the user defined field names.
 	if cid == "" && len(d.fields) > 0 {
-		for _, field := range d.fields {
+		cid = matchFieldCID(d.fields, func(field string) (string, bool) {
 			value, err := event.GetValue(field)
 			if err != nil {
-				continue
+				return "", false
 			}
-
-			if strValue, ok := value.(string); ok {
-				cid = strValue
-				break
-			}
-		}
+			strValue, ok := value.(string)
+			return strValue, ok
+		})
 	}
 
 	if cid == "" {
@@ -202,45 +297,158 @@ func (d *addDockerMetadata) Run(event *beat.Event) (*beat.Event, error) {
 	}
 
 	container := d.watcher.Container(cid)
-	if container != nil {
-		meta := mapstr.M{}
-
-		if len(container.Labels) > 0 {
-			labels := mapstr.M{}
-			for k, v := range container.Labels {
-				if d.dedot {
-					label := common.DeDot(k)
-					_, _ = labels.Put(label, v)
-				} else {
-					_ = safemapstr.Put(labels, k, v)
-				}
-			}
-			_, _ = meta.Put("container.labels", labels)
-		}
-
-		_, _ = meta.Put("container.id", container.ID)
-		_, _ = meta.Put("container.image.name", container.Image)
-		_, _ = meta.Put("container.name", container.Name)
-		event.Fields.DeepUpdate(meta)
-	} else {
+	if container == nil {
 		d.log.Debugf("Container not found: cid=%s", cid)
+		return event, nil
 	}
 
+	event.Fields.DeepUpdate(d.buildContainerMeta(container))
 	return event, nil
 }
 
-func (d *addDockerMetadata) Close() error {
-	if d.cgroups != nil {
-		d.cgroups.StopJanitor()
+// RunPdata enriches the given pcommon.Map directly with Docker container metadata
+func (d *addDockerMetadata) RunPdata(body pcommon.Map) (bool, error) {
+	if !d.dockerAvailable.Load() {
+		return false, nil
 	}
-	// Watcher can be nil if processor failed on creation
-	if d.watcher != nil {
-		d.watcher.Stop()
-	}
-	err := processors.Close(d.sourceProcessor)
+
+	cid, err := d.resolveCIDFromPdata(body)
 	if err != nil {
-		return fmt.Errorf("closing source processor of add_docker_metadata: %w", err)
+		return false, err
 	}
+	if cid == "" {
+		return false, nil
+	}
+
+	container := d.watcher.Container(cid)
+	if container == nil {
+		d.log.Debugf("Container not found: cid=%s", cid)
+		return false, nil
+	}
+
+	return false, otelmap.MergeMapstrIntoPdata(d.buildContainerMeta(container), body, true)
+}
+
+// resolveCIDFromPdata extracts the container ID from a pcommon.Map
+func (d *addDockerMetadata) resolveCIDFromPdata(body pcommon.Map) (string, error) {
+	// Extract CID from log.file.path.
+	if d.matchSource {
+		if lfpVal, ok := otelmap.GetAtPath("log.file.path", body); ok && lfpVal.Type() == pcommon.ValueTypeStr {
+			id, ok := d.resolveCIDFromSourcePath(lfpVal.Str())
+			if !ok {
+				return "", nil
+			}
+			if err := otelmap.PutAtPath(dockerContainerIDKey, id, body); err != nil {
+				return "", err
+			}
+			return id, nil
+		}
+	}
+
+	// Lookup CID via process cgroup membership.
+	if len(d.pidFields) > 0 {
+		miniEvent := &beat.Event{Fields: make(mapstr.M, len(d.pidFields))}
+		for _, field := range d.pidFields {
+			if v, ok := otelmap.GetAtPath(field, body); ok {
+				_, _ = miniEvent.Fields.Put(field, v.AsRaw())
+			}
+		}
+		id, err := d.lookupContainerIDByPID(miniEvent)
+		if err != nil {
+			return "", fmt.Errorf("error reading container ID: %w", err)
+		}
+		if id != "" {
+			if err := otelmap.PutAtPath(dockerContainerIDKey, id, body); err != nil {
+				return "", err
+			}
+			return id, nil
+		}
+	}
+
+	// Lookup CID from user-defined match fields.
+	cid := matchFieldCID(d.fields, func(field string) (string, bool) {
+		v, ok := otelmap.GetAtPath(field, body)
+		if !ok || v.Type() != pcommon.ValueTypeStr {
+			return "", false
+		}
+		return v.Str(), true
+	})
+
+	return cid, nil
+}
+
+// resolveCIDFromSourcePath returns the container ID held by the
+// match_source_index segment of a log.file.path value.
+func (d *addDockerMetadata) resolveCIDFromSourcePath(path string) (string, bool) {
+	cid, ok := nthPathSegment(path, string(os.PathSeparator), d.sourceIndex)
+	if !ok {
+		d.log.Debug("No container ID in log.file.path at match_source_index")
+	}
+	return cid, ok
+}
+
+// nthPathSegment returns the n-th (0-based) non-empty segment of path, so a
+// leading or repeated separator does not shift the index.
+func nthPathSegment(path, sep string, n int) (string, bool) {
+	for segment := range strings.SplitSeq(path, sep) {
+		if segment == "" {
+			continue
+		}
+		if n == 0 {
+			return segment, true
+		}
+		n--
+	}
+	return "", false
+}
+
+// matchFieldCID returns the value of the first field in fields for which get
+// reports a match.
+func matchFieldCID(fields []string, get func(field string) (string, bool)) string {
+	for _, field := range fields {
+		if v, ok := get(field); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+func (d *addDockerMetadata) buildContainerMeta(container *docker.Container) mapstr.M {
+	meta := mapstr.M{}
+	if len(container.Labels) > 0 {
+		labels := mapstr.M{}
+		for k, v := range container.Labels {
+			if d.dedot {
+				label := common.DeDot(k)
+				_, _ = labels.Put(label, v)
+			} else {
+				_ = safemapstr.Put(labels, k, v)
+			}
+		}
+		_, _ = meta.Put("container.labels", labels)
+	}
+	_, _ = meta.Put("container.id", container.ID)
+	_, _ = meta.Put("container.image.name", container.Image)
+	_, _ = meta.Put("container.name", container.Name)
+	return meta
+}
+
+func (d *addDockerMetadata) Close() error {
+	d.closeOnce.Do(func() {
+		d.closed.Store(true) // Prevent the janitor from starting.
+		if cgroups := d.cgroups.Load(); cgroups != nil {
+			cgroups.StopJanitor()
+		}
+
+		// Stop the retry goroutine, this is safe to call even if the goroutine is not running.
+		close(d.closeRetry)
+		d.waitRetry.Wait()
+
+		// If the watcher is running, stop it.
+		if d.dockerAvailable.Load() && d.watcher != nil {
+			d.watcher.Stop()
+		}
+	})
 	return nil
 }
 
@@ -266,8 +474,8 @@ func (d *addDockerMetadata) lookupContainerIDByPID(event *beat.Event) (string, e
 			continue
 		}
 
-		if d.cgroups != nil {
-			if cid := d.cgroups.Get(pid); cid != nil {
+		if cgroups := d.cgroups.Load(); cgroups != nil {
+			if cid := cgroups.Get(pid); cid != nil {
 				d.log.Debugf("Using cached cgroups for pid=%v", pid)
 				cidStr, ok := cid.(string)
 				if !ok {
@@ -290,11 +498,9 @@ func (d *addDockerMetadata) lookupContainerIDByPID(event *beat.Event) (string, e
 			d.log.Debugf("failed to get cgroups for pid=%v: %v", pid, err)
 		}
 
-		// Initialize at time of first use.
-		lazyCgroupCacheInit(d)
-
 		cid, err := getContainerIDFromCgroups(cgroups)
-		d.cgroups.Put(pid, cid)
+		// Cache the result, creating the cache on first use.
+		d.cgroupCache().Put(pid, cid)
 
 		return cid, err
 	}

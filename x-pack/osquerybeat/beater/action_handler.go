@@ -10,10 +10,10 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/x-pack/osquerybeat/internal/action"
 	"github.com/elastic/beats/v7/x-pack/osquerybeat/internal/config"
 	"github.com/elastic/beats/v7/x-pack/osquerybeat/internal/ecs"
-	"github.com/elastic/elastic-agent-libs/logp"
 )
 
 var (
@@ -22,51 +22,79 @@ var (
 )
 
 type actionResultPublisher interface {
-	PublishActionResult(req map[string]interface{}, res map[string]interface{})
+	PublishActionResult(req map[string]any, res map[string]any)
 }
 
 type queryResultPublisher interface {
-	Publish(index, idValue, idFieldKey, responseID, spaceID, packID string, meta map[string]interface{}, hits []map[string]interface{}, ecsm ecs.Mapping, reqData interface{})
+	Publish(index, idValue, idFieldKey, responseID, spaceID, packID, packName, queryName string, meta map[string]any, hits []map[string]any, ecsm ecs.Mapping, reqData any)
 }
 
 type scheduledResponsePublisher interface {
-	PublishScheduledResponse(scheduleID, packID, spaceID, responseID string, startedAt, completedAt, plannedScheduleTime time.Time, resultCount int, scheduleExecutionCount int64)
+	PublishScheduledResponse(scheduleID, packID, packName, queryName, spaceID, responseID string, startedAt, completedAt, plannedScheduleTime time.Time, resultCount int, scheduleExecutionCount int64)
 }
 
 type queryProfilePublisher interface {
-	PublishQueryProfile(index, queryName, actionID, responseID string, profile map[string]interface{}, reqData interface{})
+	// PublishQueryProfile publishes a live query's profile and reports
+	// whether it was handed to the output: false when no profile stream is
+	// configured or ctx cancelled the publish.
+	PublishQueryProfile(ctx context.Context, index, queryName, actionID, responseID, spaceID string, profile map[string]any, reqData any) bool
+}
+
+type scheduledProfilePublisher interface {
+	PublishScheduledProfile(index, queryName, scheduleID, responseID, spaceID string, scheduleExecutionCount int64, profile map[string]any)
 }
 
 type liveProfileRecorder interface {
-	RecordLiveProfile(query string, profile map[string]interface{})
+	RecordLiveProfile(query string, profile map[string]any)
 }
 
 type scheduledQueryPublisher interface {
 	queryResultPublisher
 	scheduledResponsePublisher
-	queryProfilePublisher
+	scheduledProfilePublisher
 }
 
 type actionQueryPublisher interface {
-	queryResultPublisher
+	// PublishEach publishes hits one by one and returns how many were handed
+	// to the output before stop returned true or ctx ended. stop is called
+	// before each hit.
+	PublishEach(ctx context.Context, index, idValue, idFieldKey, responseID, spaceID, packID, packName, queryName string, meta map[string]any, hits []map[string]any, ecsm ecs.Mapping, reqData any, stop func() bool) int
 	queryProfilePublisher
 }
 
 type queryExecutor interface {
-	Query(ctx context.Context, sql string, timeout time.Duration) ([]map[string]interface{}, error)
+	Query(ctx context.Context, sql string, timeout time.Duration) ([]map[string]any, error)
 }
 
 type namespaceProvider interface {
 	GetNamespace() string
 }
 
+// profileDefaultsProvider exposes the fleet-wide profiling default so live (ad-hoc)
+// queries can resolve it against their optional per-action override.
+type profileDefaultsProvider interface {
+	GlobalProfileEnabled() bool
+}
+
 type actionHandler struct {
-	log       *logp.Logger
-	inputType string
-	publisher actionQueryPublisher
-	queryExec queryExecutor
-	np        namespaceProvider
-	profiles  liveProfileRecorder
+	log             *logp.Logger
+	inputType       string
+	publisher       actionQueryPublisher
+	live            *liveResultDispatcher
+	queryExec       queryExecutor
+	np              namespaceProvider
+	profiles        liveProfileRecorder
+	profileDefaults profileDefaultsProvider
+}
+
+// profileEnabled resolves whether this action should publish a profile, combining the
+// global default with the optional per-action override.
+func (a *actionHandler) profileEnabled(override *bool) bool {
+	var global bool
+	if a.profileDefaults != nil {
+		global = a.profileDefaults.GlobalProfileEnabled()
+	}
+	return config.ResolveProfiling(global, override)
 }
 
 func (a *actionHandler) Name() string {
@@ -74,29 +102,35 @@ func (a *actionHandler) Name() string {
 }
 
 // Execute handles the action request.
-func (a *actionHandler) Execute(ctx context.Context, req map[string]interface{}) (map[string]interface{}, error) {
+func (a *actionHandler) Execute(ctx context.Context, req map[string]any) (map[string]any, error) {
 
 	start := time.Now().UTC()
 	count, err := a.execute(ctx, req)
 	end := time.Now().UTC()
 
-	res := map[string]interface{}{
+	res := map[string]any{
 		"started_at":   start.Format(time.RFC3339Nano),
 		"completed_at": end.Format(time.RFC3339Nano),
 	}
 
 	if err != nil {
 		res["error"] = err.Error()
-	} else {
+	}
+	// A publish timeout reports the rows handed to the output too.
+	if err == nil || errors.Is(err, errLivePublishTimeout) {
 		res["count"] = count
 	}
 	return res, nil
 }
 
-func (a *actionHandler) execute(ctx context.Context, req map[string]interface{}) (int, error) {
+func (a *actionHandler) execute(ctx context.Context, req map[string]any) (int, error) {
 	ac, err := action.FromMap(req)
 	if err != nil {
 		return 0, fmt.Errorf("%w: %w", err, ErrQueryExecution)
+	}
+	if !ac.MatchesPlatform() {
+		a.log.Debugf("Skipping query for platforms: %v", ac.Platforms)
+		return 0, nil
 	}
 
 	return a.executeQuery(ctx, config.Datastream(a.namespace()), ac, "", req)
@@ -111,7 +145,7 @@ func (a *actionHandler) namespace() string {
 	return config.DefaultNamespace
 }
 
-func (a *actionHandler) executeQuery(ctx context.Context, index string, ac action.Action, responseID string, req map[string]interface{}) (int, error) {
+func (a *actionHandler) executeQuery(ctx context.Context, index string, ac action.Action, responseID string, req map[string]any) (int, error) {
 
 	if a.queryExec == nil {
 		return 0, ErrNoQueryExecutor
@@ -122,9 +156,11 @@ func (a *actionHandler) executeQuery(ctx context.Context, index string, ac actio
 
 	a.log.Debugf("Execute query: %s", ac.Query)
 
+	job := liveJob{index: index, actionID: ac.ID, responseID: responseID, spaceID: ac.SpaceID, ecsm: ac.ECSMapping, reqData: req["data"]}
 	var before runtimeSnapshot
 	beforeReady := false
-	shouldCollect := ac.Profile || a.profiles != nil
+	publishProfile := a.profileEnabled(ac.Profile)
+	shouldCollect := publishProfile || a.profiles != nil
 	if shouldCollect {
 		snapshot, err := collectRuntimeSnapshot(ctx, a.queryExec)
 		if err != nil {
@@ -149,12 +185,12 @@ func (a *actionHandler) executeQuery(ctx context.Context, index string, ac actio
 			if a.profiles != nil {
 				a.profiles.RecordLiveProfile(ac.Query, profile)
 			}
-			if ac.Profile {
-				a.publisher.PublishQueryProfile(config.QueryProfileDatastream(a.namespace()), "", ac.ID, responseID, profile, req["data"])
+			if publishProfile {
+				job.profileIndex, job.profile = config.QueryProfileDatastream(a.namespace()), profile
 			}
 		}
 	} else if shouldCollect && !beforeReady {
-		if ac.Profile {
+		if publishProfile {
 			a.log.Debug("profile requested but skipped: pre-query snapshot was not collected")
 		} else {
 			a.log.Debug("profile storage skipped: pre-query snapshot was not collected")
@@ -163,12 +199,16 @@ func (a *actionHandler) executeQuery(ctx context.Context, index string, ac actio
 
 	if err != nil {
 		a.log.Errorf("Failed to execute query, err: %v", err)
+		if job.profile != nil {
+			// The action reports the query error, not the profile's outcome.
+			_, _ = a.live.publishResults(ctx, a.publisher, job)
+		}
 		return 0, err
 	}
 
 	a.log.Debugf("Completed query in: %v", duration)
 
-	a.publisher.Publish(index, ac.ID, "action_id", responseID, "", "", nil, hits, ac.ECSMapping, req["data"])
-
-	return len(hits), nil
+	// The publish timeout starts now, so a slow query never reports partial.
+	job.hits = hits
+	return a.live.publishResults(ctx, a.publisher, job)
 }

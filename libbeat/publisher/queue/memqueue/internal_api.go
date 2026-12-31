@@ -17,7 +17,11 @@
 
 package memqueue
 
-import "github.com/elastic/beats/v7/libbeat/publisher/queue"
+import (
+	"sync/atomic"
+
+	"github.com/elastic/beats/v7/libbeat/publisher/queue"
+)
 
 // producer -> broker API
 
@@ -36,6 +40,11 @@ type pushRequest[T any] struct {
 	// multiple acknowledgments for a producer to a single callback call.
 	producerID producerID
 	resp       chan queue.EntryID
+
+	// claim is set only by PublishContext. The run loop and a cancelling
+	// producer race to set it; the run loop inserts the event only if it wins,
+	// so a request abandoned while still buffered in pushChan is discarded.
+	claim *atomic.Bool
 }
 
 // consumer -> broker API
@@ -45,4 +54,13 @@ type getRequest[T any] struct {
 	responseChan chan *batch[T] // channel to send response to
 }
 
-type batchDoneMsg struct{}
+// batchDoneMsg is the message sent on a batch's doneChan. The cancelled
+// flag distinguishes a successful completion (set by batch.Done — fire
+// ACK callbacks) from an abandonment (set by batch.Release — remove the
+// batch from pendingBatches and signal deleteChan, but do NOT fire ACK
+// callbacks). The latter exists so the pipeline can reclaim queue-side
+// resources at shutdown without telling input ackers that abandoned
+// events were delivered.
+type batchDoneMsg struct {
+	cancelled bool
+}

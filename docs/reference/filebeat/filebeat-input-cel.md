@@ -4,7 +4,7 @@ mapped_pages:
   - https://www.elastic.co/guide/en/beats/filebeat/current/filebeat-input-cel.html
 sub:
   mito_docs: https://pkg.go.dev/github.com/elastic/mito
-  mito_version: v1.25.1
+  mito_version: v1.29.0
 applies_to:
   stack: ga 8.6.0
   serverless: ga
@@ -25,6 +25,7 @@ This input supports:
     * {applies_to}`stack: ga 9.3.0` File
     * OAuth2
     * {applies_to}`stack: ga 9.3.0` AWS
+    * {applies_to}`stack: ga 9.5+` JWT
 
 * Retrieval at a configurable interval
 * Pagination
@@ -122,7 +123,7 @@ After completion of a program’s execution it should return a single object wit
 }
 ```
 
-1. The `events` field must be present, but may be empty or null. If it is not empty, it must only have objects as elements. The field should be an array, but in the case of an error condition in the CEL program it is acceptable to return a single object instead of an array; this will will be wrapped as an array for publication and an error will be logged. If the single object contains a key, "error", the error value will be used to update the status of the input to report to Elastic Agent. This can be used to more rapidly respond to API failures. It is recommended that the object conforms to ECS field definitions, but this is not enforced.
+1. The `events` field must be present, but may be empty or null. If it is not empty, it must only have objects as elements. The field should be an array, but in the case of an error condition in the CEL program it is acceptable to return a single object instead of an array; this will be wrapped as an array for publication and an error will be logged. If the single object contains a key, "error", the error value will be used to update the status of the input to report to Elastic Agent. This can be used to more rapidly respond to API failures. It is recommended that the object conforms to ECS field definitions, but this is not enforced. As an alternative to collecting events in this array, the [`emit` macro](#cel-emit-macro) can publish events individually during evaluation.
 2. If `cursor` is present it must be either be a single object or an array with the same length as events; each element *i* of the `cursor` will be the details for obtaining the events at and beyond event *i* in the `events` array. If the `cursor` is a single object it is will be the details for obtaining events after the last event in the `events` array and will only be retained on successful publication of all the events in the `events` array.
 3. If `rate_limit` is present it must be a map with numeric fields `rate` and `burst`. The `rate_limit` field may also have a string `error` field and other fields which will be logged. If it has an `error` field, the `rate` and `burst` will not be used to set rate limit behavior. The [Limit]({{mito_docs}}@{{mito_version}}/lib#Limit), and [Okta Rate Limit policy]({{mito_docs}}@{{mito_version}}/lib#OktaRateLimit) and [Draft Rate Limit policy]({{mito_docs}}@{{mito_version}}/lib#DraftRateLimit) documentation show how to construct this field.
 4. The evaluation is repeated with the new state, after removing the events field, if the "want_more" field is present and true, and a non-zero events array is returned. If the "want_more" field is present after a failed evaluation, it is set to false.
@@ -135,6 +136,82 @@ The `status_code`, `header` and `rate_limit` values may be omitted if the progra
 
 The CEL input will log the complete state after evaluation when logging at the DEBUG level. This will include any sensitive or secret information kept in the `state` object, and so DEBUG level logging should not be used in production when sensitive information is retained in the `state` object. Values under `state.secret` are always redacted automatically (see [`secret_state`](#secret-state-cel)). See [`redact`](#cel-state-redact) configuration parameters for settings to exclude other sensitive fields from DEBUG logs.
 
+
+## Emit macro [cel-emit-macro]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+The `emit` macro provides an alternative to collecting events in the `events` array. Instead of building a list of events and returning them in state, `emit` publishes each event individually during CEL evaluation. This is useful for processing large payloads — particularly when combined with streaming decompression (`stream_gzip`, `stream_zip`) and lazy JSON decoding (`decode_json_stream_lazy`) — because events are published as they are decoded rather than being held in memory.
+
+### Call forms
+
+```text
+// Two-arg: publish each element, no cursor tracking.
+<range>.emit(<iterVar>, <valueExpr>)
+
+// Three-arg: publish each element with a per-element cursor.
+<range>.emit(<iterVar>, <valueExpr>, <cursorExpr>)
+```
+
+The range must be a list or iterable (such as the result of `decode_json_stream_lazy`). For each element, the macro evaluates the value expression, optionally the cursor expression, and publishes the event. Iteration is sequential and cursor ordering is preserved.
+
+The macro returns `{"published": <int>}`. If a cursor expression was provided and at least one event was published, the result also contains `{"cursor": <lastCursor>}`. If iteration stops early due to a decode error, an evaluation error, or a publish failure, the result includes `{"error": <message>}`.
+
+### Cursor bookkeeping
+
+When `emit` is used with cursors (three-arg form), the program must return a single-element `events` array and a corresponding `cursor` so the input can track cursor state for error recovery. The sentinel event is typically dropped by a [filebeat processor](/reference/filebeat/filtering-enhancing-data.md) such as `drop_event` so it is not sent to the output. This is the same pattern used when `want_more` is true with no publishable results.
+
+When `emit` is used without cursors (two-arg form), `events` may be empty.
+
+### Example
+
+Streaming decompression with lazy decode and emit:
+
+```yaml
+filebeat.inputs:
+- type: cel
+  resource.url: https://example.com/api/export
+  program: |
+    bytes(get(state.url).Body).as(body,
+      body.stream_gzip().decode_json_stream_lazy().emit(e, e, state.cursor).as(r,
+        has(r.error) ?
+          {"events": [{"error": r.error}]}
+        :
+          {"events": [r], "cursor": [r.cursor]}
+      )
+    )
+  processors:
+    - drop_event:
+        when:
+          has_fields: ["published"]
+```
+
+When emit encounters an error, the result map contains an `"error"` key. The example above checks for this with `has(r.error)` and returns an error object instead of advancing the cursor. This prevents the input from skipping past data that was not fully processed.
+
+
+### Example: Read a compressed tar archive
+
+```{applies_to}
+stack: ga 9.7+
+```
+
+Read every record in a tar archive of bzip2-compressed NDJSON files, where the archive is itself bzip2-compressed:
+
+```yaml
+filebeat.inputs:
+- type: cel
+  resource.url: https://example.com/api/archive.tar.bz2
+  program: |
+    bytes(get(state.url).Body).as(body,
+      body.stream_bzip2().stream_tar().stream_bzip2().decode_json_stream_lazy().emit(e, e).as(r,
+        {"events": []}
+      )
+    )
+```
+
+Use `stream_tar(<index>)` instead of `stream_tar()` to read a single entry. The index is zero-based and counts only regular files. Reading an entry reads and discards everything before it in the archive, so use the form without an index to process several entries. Entries are joined without a separator, so each one should be self-delimiting, as individually compressed files are.
 
 ## CEL extension libraries [_cel_extension_libraries]
 
@@ -186,6 +263,8 @@ As noted above the `cel` input provides functions, macros, and global variables 
 
 * [File]({{mito_docs}}@{{mito_version}}/lib#File) — the file extension is initialized with MIME handlers for "application/gzip", ["application/x-ndjson"]({{mito_docs}}@{{mito_version}}/lib#NDJSON), ["application/zip"]({{mito_docs}}@{{mito_version}}/lib#Zip), ["text/csv; header=absent"]({{mito_docs}}@{{mito_version}}/lib#CSVNoHeader), and ["text/csv; header=present"]({{mito_docs}}@{{mito_version}}/lib#CSVHeader).
 
+    {applies_to}`stack: ga 9.7+` The file extension also has MIME handlers for "application/x-bzip2" and ["application/x-tar"]({{mito_docs}}@{{mito_version}}/lib#Tar).
+
     * [Dir]({{mito_docs}}@{{mito_version}}/lib#hdr-Dir-File)
     * [File]({{mito_docs}}@{{mito_version}}/lib#hdr-File-File)
 
@@ -209,6 +288,8 @@ As noted above the `cel` input provides functions, macros, and global variables 
     * [Encode JSON]({{mito_docs}}@{{mito_version}}/lib#hdr-Encode_JSON-JSON)
     * [Decode JSON]({{mito_docs}}@{{mito_version}}/lib#hdr-Decode_JSON-JSON)
     * [Decode JSON Stream]({{mito_docs}}@{{mito_version}}/lib#hdr-Decode_JSON_Stream-JSON)
+    * [Decode JSON Stream Lazy]({{mito_docs}}@{{mito_version}}/lib#hdr-Decode_JSON_Stream_Lazy-JSON) — lazy iterable that decodes concatenated JSON values on demand; accepts bytes, string, or a stream value from `stream_gzip`/`stream_zip` {applies_to}`stack: ga 9.5+`
+    * [Decode JSON Stream Lazy String Numbers]({{mito_docs}}@{{mito_version}}/lib#hdr-Decode_JSON_Stream_Lazy_String_Numbers-JSON) {applies_to}`stack: ga 9.5+`
 
 * [XML]({{mito_docs}}@{{mito_version}}/lib#XML) — the XML extension is initialized with XML schema definitions provided via the `xsd` configuration option.
 
@@ -220,6 +301,8 @@ As noted above the `cel` input provides functions, macros, and global variables 
     * [Rate Limit]({{mito_docs}}@{{mito_version}}/lib#hdr-Rate_Limit-Limit)
 
 * [MIME]({{mito_docs}}@{{mito_version}}/lib#MIME) — the MIME extension is initialized with MIME handlers for "application/gzip", ["application/x-ndjson"]({{mito_docs}}@{{mito_version}}/lib#NDJSON), ["application/zip"]({{mito_docs}}@{{mito_version}}/lib#Zip), ["text/csv; header=absent"]({{mito_docs}}@{{mito_version}}/lib#CSVNoHeader), and ["text/csv; header=present"]({{mito_docs}}@{{mito_version}}/lib#CSVHeader).
+
+    {applies_to}`stack: ga 9.7+` The MIME extension also has MIME handlers for "application/x-bzip2" and ["application/x-tar"]({{mito_docs}}@{{mito_version}}/lib#Tar).
 
     * [MIME]({{mito_docs}}@{{mito_version}}/lib#hdr-MIME-MIME)
 
@@ -260,12 +343,32 @@ As noted above the `cel` input provides functions, macros, and global variables 
 
     * [Debug]({{mito_docs}}@{{mito_version}}/lib#hdr-Debug)
 
+* [Emit]({{mito_docs}}@{{mito_version}}/lib#Emit) — the emit macro publishes events during CEL evaluation instead of collecting them in the `events` array. See [Emit macro](#cel-emit-macro) for details. {applies_to}`stack: ga 9.5+`
+
+* [Stream]({{mito_docs}}@{{mito_version}}/lib#Stream) — stream producers wrap decompression readers around in-memory bytes, returning an opaque stream value for use with lazy decode functions. {applies_to}`stack: ga 9.5+`
+
+    {applies_to}`stack: ga 9.7+` `stream_bzip2`, `stream_gzip`, and `stream_tar` also accept another stream as their receiver, so you can chain them. For example, you can decompress an archive, then read the files inside it.
+
+    * [stream_bzip2]({{mito_docs}}@{{mito_version}}/lib#hdr-stream_bzip2-Stream) {applies_to}`stack: ga 9.7+`
+    * [stream_gzip]({{mito_docs}}@{{mito_version}}/lib#hdr-stream_gzip-Stream)
+    * [stream_tar]({{mito_docs}}@{{mito_version}}/lib#hdr-stream_tar-Stream) — the contents of one entry, selected by a zero-based index that counts only regular files, or of all regular file entries joined together. {applies_to}`stack: ga 9.7+`
+    * [stream_zip]({{mito_docs}}@{{mito_version}}/lib#hdr-stream_zip-Stream)
+
+* [CSV]({{mito_docs}}@{{mito_version}}/lib#CSV) — lazy CSV stream decoders that produce rows on demand from a stream, bytes, or string value. {applies_to}`stack: ga 9.5+`
+
+    * [decode_csv_stream_lazy]({{mito_docs}}@{{mito_version}}/lib#hdr-Decode_CSV_Stream_Lazy-CSV) — the first row is treated as a header; each subsequent row is returned as a `map<string, string>` keyed by the header values
+    * [decode_csv_stream_lazy_no_header]({{mito_docs}}@{{mito_version}}/lib#hdr-Decode_CSV_Stream_Lazy_No_Header-CSV) — each row is returned as a `list<string>` with no header row consumed
+
+* [Lines]({{mito_docs}}@{{mito_version}}/lib#Lines) — lazy line streamer that yields one string per line from a stream, bytes, or string value. {applies_to}`stack: ga 9.5+`
+
+    * [decode_lines]({{mito_docs}}@{{mito_version}}/lib#hdr-Decode_Lines-Lines)
+
 
 In addition to the extensions provided in the packages listed above, a global variable `useragent` is also provided which gives the user CEL program access to the filebeat user-agent string. By default, this value is assigned to all requests' user-agent headers unless the CEL program has already set the user-agent header value. Programs wishing to not provide a user-agent, should set this header to the empty string, `""`.
 
 Host environment variables are made available via the global map `env`. Only environment variables that have been allow listed via the `allowed_environment` configuration list are visible to the CEL program.
 
-The CEL environment enables the [optional types](https://pkg.go.dev/github.com/google/cel-go/cel#OptionalTypes) library using the version defined [here]({{mito_docs}}@{{mito_version}}/lib#OptionalTypesVersion) and the [two-variable comprehensions extensions](https://pkg.go.dev/github.com/google/cel-go/ext#TwoVarComprehensions) library using the version defined [here]({{mito_docs}}@{{mito_version}}/lib#TwoVarComprehensionVersion).
+The CEL environment enables the [optional types](https://pkg.go.dev/cel.dev/cel-go/cel#OptionalTypes) library using the version defined [here]({{mito_docs}}@{{mito_version}}/lib#OptionalTypesVersion) and the [two-variable comprehensions extensions](https://pkg.go.dev/cel.dev/cel-go/ext#TwoVarComprehensions) library using the version defined [here]({{mito_docs}}@{{mito_version}}/lib#TwoVarComprehensionVersion).
 
 * Optional types
 * Two-variable comprehensions {applies_to}`stack: ga 9.1+`
@@ -278,8 +381,9 @@ Additionally, it supports authentication via:
 * file-based headers {applies_to}`stack: ga 9.3+`
 * token authentication {applies_to}`stack: ga 9.1+`
 * AWS Authentication {applies_to}`stack: ga 9.3+`
+* JWT authentication {applies_to}`stack: ga 9.5+`
 
-As described in Mito's [HTTP]({{mito_docs}}@{{mito_version}}/lib#HTTP) documentation, configuration for Basic Authentication or token authentication will only affect direct HEAD, GET and POST method calls, not explicity constructed requests run with `.do_request()`. Configuration for Digest Authentication, file-based headers or OAuth2 will be used for all requests made from CEL.
+As described in Mito's [HTTP]({{mito_docs}}@{{mito_version}}/lib#HTTP) documentation, configuration for Basic Authentication or token authentication will only affect direct HEAD, GET and POST method calls, not explicity constructed requests run with `.do_request()`. Configuration for Digest Authentication, file-based headers, OAuth2 or JWT authentication will be used for all requests made from CEL.
 
 Example configurations with authentication:
 
@@ -544,7 +648,7 @@ filebeat.inputs:
 stack: ga 8.9.0
 ```
 
-XML documents may require additional type information to enable correct parsing and ingestion. This information can be provided as an XML Schema Definitions (XSD) for XML documents using the `xsd` option. The key under which the XSD information is provided is accessed via the `decode_xml` CEL extension.
+XML documents may require additional type information to enable correct parsing and ingestion. This information can be provided as an XML Schema Definition (XSD) for XML documents using the `xsd` option. The key under which the XSD information is provided is accessed via the `decode_xml` CEL extension.
 
 ```yaml
 filebeat.inputs:
@@ -711,17 +815,17 @@ OAuth2 settings are disabled if either `enabled` is set to `false` or the `auth.
 
 ### `auth.oauth2.provider` [_auth_oauth2_provider]
 
-Used to configure supported oauth2 providers. Each supported provider will require specific settings. It is not set by default. Supported providers are: `azure`, `google`, `okta`.
+Used to configure supported oauth2 providers. Each supported provider will require specific settings. It is not set by default. Supported providers are: `azure`, `box`, `google`, `okta`.
 
 
 ### `auth.oauth2.client.id` [_auth_oauth2_client_id]
 
-The client ID used as part of the authentication flow. It is always required except if using `google` as provider. Required for providers: `default`, `azure`, `okta`.
+The client ID used as part of the authentication flow. It is always required except if using `google` as provider. Required for providers: `default`, `azure`, `okta`. For `box`, required when using discrete credentials; not used when `box.config_file` or `box.config_json` is set.
 
 
 ### `auth.oauth2.client.secret` [_auth_oauth2_client_secret]
 
-The client secret used as part of the authentication flow. It is always required except if using `google` or `okta` as provider. Required for providers: `default`, `azure`.
+The client secret used as part of the authentication flow. It is always required except if using `google` or `okta` as provider. Required for providers: `default`, `azure`. For `box`, required when using discrete credentials; not used when `box.config_file` or `box.config_json` is set.
 
 
 ### `auth.oauth2.user` [_auth_oauth2_user]
@@ -750,6 +854,8 @@ The endpoint that will be used to generate the tokens during the oauth2 flow. It
 
 ::::{note}
 For `azure` provider either `token_url` or `azure.tenant_id` is required.
+
+For `box` provider `token_url` is optional and defaults to `https://api.box.com/oauth2/token`.
 ::::
 
 
@@ -770,6 +876,30 @@ Set of values that will be sent on each request to the `token_url`. Each param k
 ```
 
 
+### `auth.oauth2.auth_style` [_auth_oauth2_auth_style]
+
+```{applies_to}
+stack: ga 9.7+
+```
+
+Sets how the client ID and client secret are sent in the request to the `token_url`. It is optional. Can be set for the default and `azure` providers. Setting it with the `box`, `google`, or `okta` provider, or with `azure.use_cloud_connectors`, is a configuration error. The values are case-sensitive. Valid values are:
+
+- `in_header`: The client ID and client secret are sent in an HTTP Basic `Authorization` header.
+- `in_params`: The client ID and client secret are sent in the request body, with the other parameters.
+- `auto_detect`: The input tries `in_header` first. If that request fails, it tries `in_params`, and it keeps using the style that worked until the input restarts. This is the default.
+
+With `auto_detect`, a token server that rejects credentials in the header receives one failed request each time the input starts. To avoid this, set `in_params`.
+
+```yaml
+- type: cel
+  auth.oauth2:
+    client.id: a23fcea2643868ef1a41565a1a8a1c7c
+    client.secret: c3VwZXJzZWNyZXQ
+    token_url: https://example.com/oauth2/token
+    auth_style: in_params
+```
+
+
 ### `auth.oauth2.azure.tenant_id` [_auth_oauth2_azure_tenant_id]
 
 Used for authentication when using `azure` provider. Since it is used in the process to generate the `token_url`, it can’t be used in combination with it. It is not required.
@@ -780,6 +910,86 @@ For information about where to find it, you can refer to [https://docs.microsoft
 ### `auth.oauth2.azure.resource` [_auth_oauth2_azure_resource]
 
 The accessed WebAPI resource when using `azure` provider. It is not required.
+
+
+### `auth.oauth2.box.config_file` [_auth_oauth2_box_config_file]
+
+```{applies_to}
+stack: ga 9.6.0
+```
+
+Path to the `config.json` file downloaded from the Box Developer Console. The file contains all credentials needed to authenticate: client ID, client secret, RSA private key, passphrase, public key ID, and enterprise ID.
+
+::::{note}
+Only one of `box.config_file`, `box.config_json`, or discrete credentials (`box.private_key`) may be set. For more information, refer to [https://developer.box.com/guides/authentication/jwt/without-sdk/](https://developer.box.com/guides/authentication/jwt/without-sdk/).
+::::
+
+
+### `auth.oauth2.box.config_json` [_auth_oauth2_box_config_json]
+
+```{applies_to}
+stack: ga 9.6.0
+```
+
+The Box Developer Console `config.json` content as a raw JSON blob. Use this when the credentials are injected as an environment variable or a secret rather than stored on disk.
+
+::::{note}
+Only one of `box.config_file`, `box.config_json`, or discrete credentials (`box.private_key`) may be set. For more information, refer to [https://developer.box.com/guides/authentication/jwt/without-sdk/](https://developer.box.com/guides/authentication/jwt/without-sdk/).
+::::
+
+
+### `auth.oauth2.box.enterprise_id` [_auth_oauth2_box_enterprise_id]
+
+```{applies_to}
+stack: ga 9.6.0
+```
+
+The Box enterprise ID. Used as the JWT subject when `box.subject_type` is `enterprise` (the default). Not required when using `box.config_file` or `box.config_json`, since the enterprise ID is read from those files.
+
+
+### `auth.oauth2.box.public_key_id` [_auth_oauth2_box_public_key_id]
+
+```{applies_to}
+stack: ga 9.6.0
+```
+
+The public key ID from the Box Developer Console, added as the `kid` header of the JWT assertion. Optional for discrete credentials; not used when `box.config_file` or `box.config_json` is set.
+
+
+### `auth.oauth2.box.private_key` [_auth_oauth2_box_private_key]
+
+```{applies_to}
+stack: ga 9.6.0
+```
+
+The RSA private key in PKCS#8 PEM form for the Box app. Supports both plain (`BEGIN PRIVATE KEY`) and encrypted (`BEGIN ENCRYPTED PRIVATE KEY`) blocks. When the key is encrypted, provide the passphrase via `box.passphrase`. Required for discrete credentials; not used when `box.config_file` or `box.config_json` is set.
+
+
+### `auth.oauth2.box.passphrase` [_auth_oauth2_box_passphrase]
+
+```{applies_to}
+stack: ga 9.6.0
+```
+
+Passphrase for decrypting `box.private_key` when it is an encrypted PKCS#8 key. Leave empty for unencrypted keys. When using `box.config_file` or `box.config_json`, the passphrase is read from the file.
+
+
+### `auth.oauth2.box.subject_type` [_auth_oauth2_box_subject_type]
+
+```{applies_to}
+stack: ga 9.6.0
+```
+
+Whether the JWT subject identifies an enterprise service account or a specific user. Accepted values: `enterprise` (default) or `user`. When set to `user`, `box.subject_id` must also be provided.
+
+
+### `auth.oauth2.box.subject_id` [_auth_oauth2_box_subject_id]
+
+```{applies_to}
+stack: ga 9.6.0
+```
+
+The Box user ID to impersonate. Required when `box.subject_type` is `user`. Must not be set when `box.subject_type` is `enterprise`.
 
 
 ### `auth.oauth2.google.credentials_file` [_auth_oauth2_google_credentials_file]
@@ -865,6 +1075,208 @@ stack: ga 9.2.0
 
 The Demonstrating Proof-of-Possession private key PEM block for your Okta authentication token. When this key is provided, Okta authentication will make use of the [Okta DPoP authentication flow](https://www.okta.com/blog/product-innovation/a-leap-forward-in-token-security-okta-adds-support-for-dpop/).
 
+
+
+### `auth.jwt.enabled` [_auth_jwt_enabled]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+When set to `false`, disables the JWT authentication configuration. Default: `true`.
+
+::::{note}
+JWT authentication settings are disabled if either `enabled` is set to `false` or the `auth.jwt` section is missing. Only one kind of authentication can be enabled.
+::::
+
+
+### `auth.jwt.mode` [_auth_jwt_mode]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+How the signed JWT is used. Required. One of:
+
+* `direct`: the JWT is sent as the bearer token (`Authorization: Bearer <jwt>`). No token request is made. This is how Snowflake key-pair authentication works.
+* `grant`: the JWT is exchanged for an access token at `auth.jwt.token_url` using the OAuth2 JWT bearer grant (`grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`). This is how DocuSign and Box work.
+* `client_assertion`: the JWT authenticates the client to `auth.jwt.token_url`, which is asked for a token with the client credentials grant (`client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer`). This is how Okta service apps work.
+
+The access token or JWT is refreshed when it expires.
+
+In `grant` and `client_assertion` modes the first token is requested when the input starts, and the input fails to start if the request fails.
+
+The `iat` and `exp` claims of each JWT come from the clock of the host that runs Filebeat. In `grant` and `client_assertion` modes, if the token endpoint rejects the assertion with `invalid_grant` and its response has a `Date` header, the request is retried once with the time from that header, if that time is no more than 24 hours away from the local clock. If it is further away, the original error is returned. Nothing else corrects for a clock that differs from the server's: in `direct` mode, and when a server reports a bad assertion in another way, JWTs signed on a host with a clock that is too far out are rejected.
+
+::::{note}
+In `grant` and `client_assertion` modes, the token request and response bodies are written to the request trace log when `resource.tracer` is enabled. They contain the signed assertion, `client.secret` if it is set, and the access token.
+::::
+
+
+### `auth.jwt.private_key` [_auth_jwt_private_key]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+The private key used to sign the JWT, in PEM form. Required. These forms are supported:
+
+* PKCS#8, plain (`BEGIN PRIVATE KEY`) or encrypted (`BEGIN ENCRYPTED PRIVATE KEY`).
+* PKCS#1 RSA (`BEGIN RSA PRIVATE KEY`), as generated by DocuSign. It must not be encrypted.
+* SEC 1 elliptic curve (`BEGIN EC PRIVATE KEY`). It must not be encrypted.
+
+The older PEM encryption (a `Proc-Type: 4,ENCRYPTED` header) is not supported. To use such a key, convert it to encrypted PKCS#8, for example with `openssl pkcs8 -topk8 -v2 aes256`.
+
+The key is parsed when the input starts, so a bad key or passphrase is reported at startup.
+
+
+### `auth.jwt.passphrase` [_auth_jwt_passphrase]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+The passphrase for decrypting `auth.jwt.private_key` when it is an encrypted PKCS#8 key. Leave empty for unencrypted keys.
+
+
+### `auth.jwt.algorithm` [_auth_jwt_algorithm]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+The signing algorithm. One of `RS256`, `RS384`, `RS512`, `ES256`, `ES384` or `ES512`. The key must be of the matching type. Default: `RS256`.
+
+
+### `auth.jwt.key_id` [_auth_jwt_key_id]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+If set, added to the JWT header as the `kid` value.
+
+
+### `auth.jwt.lifetime` [_auth_jwt_lifetime]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+The time between the `iat` and `exp` claims of each JWT. In `direct` mode the default is `59m`, just under the one hour maximum that Snowflake accepts. In the other modes the JWT is used once to get a token, and the default is `45s`, just under the 60 second maximum that Box accepts.
+
+
+### `auth.jwt.jti` [_auth_jwt_jti]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+If `true`, a random `jti` claim is added to each JWT. Default: `false`.
+
+
+### `auth.jwt.claims` [_auth_jwt_claims]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+The claims of the JWT, as a map. `claims.iss` is required and must be a non-empty string. `iat`, `exp` and `jti` are set automatically and must not be included. In `grant` and `client_assertion` modes `aud` defaults to `auth.jwt.token_url`.
+
+Top-level string values may contain the placeholder `%{public_key_sha256}`, which is replaced by the fingerprint of the public key in the form `SHA256:<base64>`. Placeholders in nested values are not expanded.
+
+Claim names cannot contain `.`, because the configuration treats a dot as a path separator.
+
+The placeholder uses `%{...}` rather than `${...}` because the configuration interpolates `${...}` itself.
+
+For example, for Snowflake key-pair authentication:
+
+```yaml
+auth.jwt:
+  mode: direct
+  private_key: ${SNOWFLAKE_PRIVATE_KEY}
+  passphrase: ${SNOWFLAKE_PASSPHRASE}
+  claims:
+    iss: MYORG-MYACCOUNT.MYUSER.%{public_key_sha256}
+    sub: MYORG-MYACCOUNT.MYUSER
+```
+
+The account and user names must be in upper case. For the account identifier, `.` must be replaced with `-`, and an account locator must not include the region. The user name is the `LOGIN_NAME` of the Snowflake user, not its `NAME`, and it can contain periods. Snowflake can reject a token that has another value for the user with the general error `390144`, "JWT token is invalid".
+
+Snowflake's REST API rejects a request that has no `Accept` header, with error `391902`, and the input does not add one. Set it with `resource.headers`. Snowflake infers the type of the token, so the `X-Snowflake-Authorization-Token-Type` header is optional, but it can be sent in the same way:
+
+```yaml
+resource.headers:
+  Accept:
+    - application/json
+  X-Snowflake-Authorization-Token-Type:
+    - KEYPAIR_JWT
+```
+
+For DocuSign:
+
+```yaml
+auth.jwt:
+  mode: grant
+  token_url: https://account.docusign.com/oauth/token
+  private_key: ${DOCUSIGN_PRIVATE_KEY}
+  claims:
+    iss: <integration key>
+    sub: <user ID>
+    aud: account.docusign.com
+    scope: signature impersonation
+```
+
+For the DocuSign developer environment, use `https://account-d.docusign.com/oauth/token` as the `token_url` and `account-d.docusign.com` as `aud`.
+
+
+### `auth.jwt.token_url` [_auth_jwt_token_url]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+The token endpoint. Required in `grant` and `client_assertion` modes, and not allowed in `direct` mode.
+
+
+### `auth.jwt.client.id` [_auth_jwt_client_id]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+If set, sent as `client_id` in the token request. Not allowed in `direct` mode.
+
+
+### `auth.jwt.client.secret` [_auth_jwt_client_secret]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+If set, sent as `client_secret` in the token request. Not allowed in `direct` mode.
+
+::::{note}
+The secret is sent in the request body, so it is written to the request trace log when `resource.tracer` is enabled.
+::::
+
+
+### `auth.jwt.scopes` [_auth_jwt_scopes]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+The scopes to request, sent as the `scope` parameter. Only allowed in `client_assertion` mode. In `grant` mode, use a `scope` claim.
+
+
+### `auth.jwt.endpoint_params` [_auth_jwt_endpoint_params]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+Additional parameters sent in the token request. Not allowed in `direct` mode. The parameters set by the mode, such as `grant_type` and `assertion`, and `client_id` and `client_secret`, cannot be used.
 
 
 ### `auth.token.enabled` [_auth_token_enabled]
@@ -1010,6 +1422,14 @@ stack: beta 9.4.0
 
 OpenTelemetry tracing is activated using OTel-standard environment variables. You can use input settings to override the default span attribute redaction behavior.
 
+To turn off trace export for this input, set the `BEATS_OTEL_TRACES_DISABLE` environment variable. This variable is specific to {{beats}} and isn't part of the OTel specification. It takes a comma-separated list of input names, matched exactly and case-sensitively. For this input, include `cel`:
+
+```sh
+export BEATS_OTEL_TRACES_DISABLE="cel"
+```
+
+When the input's name is in that list, the input doesn't create a span exporter and doesn't export spans, even if `OTEL_TRACES_EXPORTER` is set. The other tracing variables are still read, so an invalid value, such as an unsupported exporter name or a malformed `OTEL_EXPORTER_OTLP_HEADERS` value, still causes the input to fail. Spans are still created, and trace and span IDs still appear in logs. Leaving the variable unset, empty, or without `cel` in it keeps the behavior described above.
+
 By default, the value of an HTTP header or query string parameter will be redacted in span attributes if its name contains a word that suggests sensitive data and its full name isn't in a list of known-safe names.
 
 The following settings can override the default behavior for specific full names.
@@ -1118,14 +1538,34 @@ The minimum time to wait before a retry is attempted. Default: `1s`.
 The maximum time to wait before a retry is attempted. Default: `60s`.
 
 
+### `resource.redirect.follow` [_resource_redirect_follow]
+
+```{applies_to}
+stack: ga 9.6.0
+```
+
+When set to `false` redirects are not followed and the redirect response is returned to the CEL program, which can then read its status code and `Location` header. Default: `true`.
+
+
 ### `resource.redirect.forward_headers` [_resource_redirect_forward_headers]
 
-When set to `true` request headers are forwarded in case of a redirect. Default: `false`.
+When set to `true` request headers are forwarded in case of a redirect. Headers listed in `redirect.sensitive_headers` are removed automatically on cross-origin or HTTPS-to-HTTP redirects. Default: `false`.
 
 
 ### `resource.redirect.headers_ban_list` [_resource_redirect_headers_ban_list]
 
 When `redirect.forward_headers` is set to `true`, all headers *except* the ones defined in this list will be forwarded. Default: `[]`.
+
+
+### `resource.redirect.sensitive_headers` [_resource_redirect_sensitive_headers]
+
+```{applies_to}
+stack: ga 9.3+
+```
+
+A list of header names that are automatically removed when a redirect crosses to a different host or downgrades from HTTPS to HTTP. This prevents credential leakage to unintended origins. Default: `["Authorization", "Proxy-Authorization", "Cookie"]`.
+
+Set to `[]` to disable cross-origin header stripping and forward all headers regardless of the redirect target (not recommended unless the target shares the same authentication domain).
 
 
 ### `resource.redirect.max_redirects` [_resource_redirect_max_redirects]
@@ -1157,6 +1597,28 @@ The maximum burst size. Burst is the maximum number of resource requests that ca
 It is possible to log HTTP requests and responses in a CEL program to a local file-system for debugging configurations. This option is enabled by setting `resource.tracer.enabled` to true and setting the `resource.tracer.filename` value. Additional options are available to tune log rotation behavior. To delete existing logs, set `resource.tracer.enabled` to false without unsetting the filename option.
 
 Enabling this option compromises security and should only be used for debugging.
+
+#### Credential masking [_resource_tracer_masking]
+```{applies_to}
+stack: ga 9.7+
+```
+
+::::{include} /reference/_snippets/filebeat-request-tracer-masking.md
+::::
+
+The tracer also masks the values of these settings wherever they appear in the trace, including in headers, URLs, and request and response bodies of any type, if they are at least eight characters long:
+
+- `auth.basic.password`, `auth.digest.password`, and `auth.token.value`
+- `auth.oauth2.client.secret` and `auth.oauth2.password`
+- `auth.aws.secret_access_key` and `auth.aws.session_token`
+- `auth.jwt.client.secret`
+- Every value in `secret_state`
+- The values of the fields in the `state` setting that `redact.fields` lists
+
+The tracer does not know values that the program fetches while it runs.
+
+::::{include} /reference/_snippets/filebeat-request-tracer-secret-masking.md
+::::
 
 
 ### `resource.tracer.filename` [_resource_tracer_filename]
@@ -1230,6 +1692,8 @@ Note that fields under the `auth` configuration hierarchy are not exposed to the
 ### `redact.fields` [_redact_fields]
 
 This specifies fields in the `state` to be redacted prior to debug logging. Fields listed in this array will be either replaced with a `*` or deleted entirely from messages sent to debug logs.
+
+{applies_to}`stack: ga 9.7+` The values of these fields in the `state` setting are also masked in the request trace if they are at least eight characters long, so a value that is not a secret, such as a tenant identifier, is masked there too. See [Credential masking](#_resource_tracer_masking).
 
 
 ### `redact.delete` [_redact_delete]

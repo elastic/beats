@@ -25,8 +25,8 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/publisher"
 	"github.com/elastic/beats/v7/libbeat/publisher/queue"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/paths"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/paths"
 )
 
 // The string used to specify this queue in beats configurations.
@@ -71,6 +71,11 @@ type diskQueue struct {
 
 	// The API channel used by diskQueueProducer to write events.
 	producerWriteRequestChan chan producerWriteRequest
+
+	// producerCancelChan receives the response channel of a request that a
+	// producer gave up waiting on. The core loop removes the request from
+	// blockedProducers, if it is still there, and answers it with errCancelled.
+	producerCancelChan chan chan error
 
 	// pendingFrames is a list of all incoming data frames that have been
 	// accepted by the queue and are waiting to be sent to the writer loop.
@@ -232,6 +237,7 @@ func NewQueue(
 			reading:          initialSegments,
 			acked:            ackedSegments,
 			nextID:           nextSegmentID,
+			nextReadFrameID:  frameID(nextReadPosition.frameIndex),
 			nextReadPosition: nextReadPosition.byteIndex,
 		},
 
@@ -242,6 +248,7 @@ func NewQueue(
 		deleterLoop: newDeleterLoop(settings, paths),
 
 		producerWriteRequestChan: make(chan producerWriteRequest),
+		producerCancelChan:       make(chan chan error),
 
 		close: make(chan struct{}),
 		done:  make(chan struct{}),
@@ -290,5 +297,6 @@ func (dq *diskQueue) Producer(cfg queue.ProducerConfig) queue.Producer[publisher
 		config:  cfg,
 		encoder: newEventEncoder(SerializationCBOR),
 		done:    make(chan struct{}),
+		ackWait: make(chan struct{}),
 	}
 }

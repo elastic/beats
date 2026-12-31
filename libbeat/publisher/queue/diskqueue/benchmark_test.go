@@ -37,9 +37,9 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/publisher"
 	"github.com/elastic/beats/v7/libbeat/publisher/queue"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/paths"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/paths"
 )
 
 var (
@@ -96,7 +96,7 @@ func setup(b *testing.B, compress bool, protobuf bool) (*diskQueue, queue.Produc
 }
 
 func publishEvents(r *rand.Rand, p queue.Producer[publisher.Event], num int) {
-	for i := 0; i < num; i++ {
+	for range num {
 		e := makePublisherEvent(r)
 		_, ok := p.Publish(e)
 		if !ok {

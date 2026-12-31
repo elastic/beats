@@ -23,30 +23,45 @@ import (
 	"sort"
 	"strings"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 
 	"github.com/elastic/beats/v7/heartbeat/hbregistry"
 	"github.com/elastic/beats/v7/heartbeat/monitors/jobs"
 	"github.com/elastic/beats/v7/heartbeat/monitors/stdfields"
 	"github.com/elastic/beats/v7/heartbeat/monitors/wrappers"
 	"github.com/elastic/beats/v7/libbeat/beat"
-	"github.com/elastic/beats/v7/libbeat/plugin"
 )
 
 // HashConfigFunc (optional) when set on a PluginFactory, overrides the config hash calculation
 // to prevent a start/stop cycle for select fields updates
 type HashConfigFunc func(cfg *conf.C) (uint64, error)
 
-type PluginMake func(string, *conf.C) (p Plugin, err error)
+// DestinationsFunc (optional) returns the hosts (targets and proxies) that a monitor with the config cfg sends data to.
+// Required to use secret stores with allowed_hosts. For a valid config whose destinations can't all be known, it
+// returns an error from UnknownDestinations. Other errors are config errors.
+type DestinationsFunc func(cfg *conf.C) ([]string, error)
+
+// ErrUnknownDestinations matches, with errors.Is, the errors returned by UnknownDestinations.
+var ErrUnknownDestinations = errors.New("unknown destinations")
+
+// UnknownDestinations returns the error of a DestinationsFunc for a config whose destinations can't all be known,
+// such as with redirects. reason must not contain config values: they can be secrets.
+func UnknownDestinations(reason string) error {
+	return fmt.Errorf("%w: %s", ErrUnknownDestinations, reason)
+}
+
+type PluginMake func(string, *conf.C, beat.Info) (p Plugin, err error)
 type PluginUpdate func(*conf.C) (err error)
 
 // PluginFactory represents an uninstantiated plug in instance generated from a monitor config. Invoking the Make function creates a plug-in instance.
 type PluginFactory struct {
-	Name       string
-	Aliases    []string
-	Make       PluginMake
-	Stats      RegistryRecorder
-	HashConfig HashConfigFunc
+	Name         string
+	Aliases      []string
+	Make         PluginMake
+	Stats        RegistryRecorder
+	HashConfig   HashConfigFunc
+	Destinations DestinationsFunc
 }
 
 // Plugin describes a configured instance of a plug-in with its jobs already instantiated.
@@ -55,6 +70,7 @@ type Plugin struct {
 	DoClose   func() error
 	DoUpdate  PluginUpdate
 	Endpoints int
+	Logger    *logp.Logger
 }
 
 // Close closes the plugin, invoking any DoClose hooks if available.
@@ -75,7 +91,7 @@ func (p Plugin) Update(c *conf.C) error {
 
 // RunWrapped runs the plug-in with the provided wrappers returning a channel of resultant events.
 func (p Plugin) RunWrapped(fields stdfields.StdMonitorFields) chan *beat.Event {
-	wj := wrappers.WrapCommon(p.Jobs, fields, nil)
+	wj := wrappers.WrapCommon(p.Jobs, fields, nil, p.Logger)
 	results := make(chan *beat.Event)
 
 	var runJob func(j jobs.Job)
@@ -102,8 +118,6 @@ func (p Plugin) RunWrapped(fields stdfields.StdMonitorFields) chan *beat.Event {
 	return results
 }
 
-var pluginKey = "heartbeat.monitor"
-
 // stateGlobalRecorder records statistics across all plugin types
 var stateGlobalRecorder = newRootGaugeRecorder(hbregistry.TelemetryRegistry)
 
@@ -118,18 +132,6 @@ func statsForPlugin(pluginName string) RegistryRecorder {
 			stateGlobalRecorder,
 		},
 	}
-}
-
-func init() {
-	plugin.MustRegisterLoader(pluginKey, func(ifc interface{}) error {
-		p, ok := ifc.(PluginFactory)
-		if !ok {
-			return errors.New("plugin does not match monitor plugin type")
-		}
-
-		stats := statsForPlugin(p.Name)
-		return GlobalPluginsReg.Register(PluginFactory{p.Name, p.Aliases, p.Make, stats, p.HashConfig})
-	})
 }
 
 // Type represents whether a plugin is active or passive.
@@ -161,8 +163,18 @@ func Register(name string, make PluginMake, aliases ...string) {
 }
 
 func RegisterWithHashFunc(name string, hashConfig HashConfigFunc, make PluginMake, aliases ...string) {
-	stats := statsForPlugin(name)
-	if err := GlobalPluginsReg.Add(PluginFactory{name, aliases, make, stats, hashConfig}); err != nil {
+	register(PluginFactory{Name: name, Aliases: aliases, Make: make, HashConfig: hashConfig})
+}
+
+// RegisterWithDestinations registers a new active monitor that reports its
+// destinations, see DestinationsFunc.
+func RegisterWithDestinations(name string, destinations DestinationsFunc, make PluginMake, aliases ...string) {
+	register(PluginFactory{Name: name, Aliases: aliases, Make: make, Destinations: destinations})
+}
+
+func register(pf PluginFactory) {
+	pf.Stats = statsForPlugin(pf.Name)
+	if err := GlobalPluginsReg.Add(pf); err != nil {
 		panic(err)
 	}
 }
@@ -215,6 +227,7 @@ func (r *PluginsReg) String() string {
 	return fmt.Sprintf("globalPluginsReg, monitor: %v",
 		strings.Join(monitors, ", "))
 }
+
 func (r *PluginsReg) MonitorNames() []string {
 	names := make([]string, 0, len(r.monitors))
 	for k := range r.monitors {
@@ -223,6 +236,6 @@ func (r *PluginsReg) MonitorNames() []string {
 	return names
 }
 
-func (e *PluginFactory) Create(cfg *conf.C) (p Plugin, err error) {
-	return e.Make(e.Name, cfg)
+func (e *PluginFactory) Create(cfg *conf.C, info beat.Info) (p Plugin, err error) {
+	return e.Make(e.Name, cfg, info)
 }

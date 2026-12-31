@@ -3,26 +3,25 @@ name: "beats-xpack-metricbeat"
 
 env:
   AWS_ARM_INSTANCE_TYPE: "m6g.xlarge"
-  AWS_IMAGE_UBUNTU_ARM_64: "platform-ingest-beats-ubuntu-2204-aarch64-1776781006"
+  AWS_IMAGE_UBUNTU_ARM_64: "platform-ingest-beats-ubuntu-2204-aarch64-1795338029"
 
   GCP_DEFAULT_MACHINE_TYPE: "c2d-highcpu-8"
   GCP_HI_PERF_MACHINE_TYPE: "c2d-highcpu-16"
-  GCP_WIN_MACHINE_TYPE: "n2-standard-8"
+  GCP_WIN_MACHINE_TYPE: "n4d-standard-8"
 
-  IMAGE_UBUNTU_X86_64: "platform-ingest-beats-ubuntu-2204-1776781006"
-  IMAGE_UBUNTU_X86_64_FIPS: "platform-ingest-beats-ubuntu-2204-fips-1776781006"
+  IMAGE_UBUNTU_X86_64: "platform-ingest-beats-ubuntu-2204-1795338029"
   IMAGE_WIN_10: "platform-ingest-beats-windows-10-pro"
   IMAGE_WIN_11: "platform-ingest-beats-windows-11-pro"
-  IMAGE_WIN_10_VERSION: "1.0.1776781006"
-  IMAGE_WIN_11_VERSION: "1.0.1776781006"
-  IMAGE_WIN_2016: "platform-ingest-beats-windows-2016-1776781006"
-  IMAGE_WIN_2019: "platform-ingest-beats-windows-2019-1776781006"
-  IMAGE_WIN_2022: "platform-ingest-beats-windows-2022-1776781006"
+  IMAGE_WIN_10_VERSION: "1.0.1795338029"
+  IMAGE_WIN_11_VERSION: "1.0.1795338029"
+  IMAGE_WIN_2016: "platform-ingest-beats-windows-2016-1795338029"
+  IMAGE_WIN_2019: "platform-ingest-beats-windows-2019-1795338029"
+  IMAGE_WIN_2022: "platform-ingest-beats-windows-2022-1795338029"
 
   IMAGE_BEATS_WITH_HOOKS_LATEST: "docker.elastic.co/ci-agent-images/platform-ingest/buildkite-agent-beats-ci-with-hooks:latest"
 
   # Other deps
-  ASDF_MAGE_VERSION: 1.15.0
+  ASDF_MAGE_VERSION: 1.17.2
 
   # Unit tests
   RACE_DETECTOR: "true"
@@ -39,10 +38,12 @@ env:
 # See https://buildkite.com/docs/pipelines/integrations/plugins/using#using-yaml-anchors-with-plugins
 common:
   - dockerhub_login_plugin: &dockerhub_login_plugin
-      elastic/vault-docker-login#v0.6.4:
+      elastic/vault-docker-login#v0.8.0:
+        disable_logout: true
         secret_path: 'kv/ci-shared/observability-github-secrets/shared/docker/dockerhub/observabilityrobots'
   - docker_elastic_login_plugin: &docker_elastic_login_plugin
-      elastic/vault-docker-login#v0.6.4:
+      elastic/vault-docker-login#v0.8.0:
+        disable_logout: true
         secret_path: 'kv/ci-shared/platform-ingest/elastic_docker_registry'
 
 steps:
@@ -106,7 +107,7 @@ steps:
           - test-collector#v1.10.2:
               files: "x-pack/metricbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -133,7 +134,7 @@ steps:
           - test-collector#v1.10.2:
               files: "x-pack/metricbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -160,7 +161,7 @@ steps:
           - test-collector#v1.10.2:
               files: "x-pack/metricbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -189,7 +190,7 @@ steps:
           - test-collector#v1.10.2:
               files: "x-pack/metricbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -209,9 +210,8 @@ steps:
         agents:
           provider: "gcp"
           image: "${IMAGE_WIN_2022}"
-          machine_type: "${GCP_WIN_MACHINE_TYPE}"
-          disk_size: 200
-          disk_type: "pd-ssd"
+          machineType: "${GCP_WIN_MACHINE_TYPE}"
+          diskType: "hyperdisk-balanced"
         artifact_paths:
           - "x-pack/metricbeat/build/*.xml"
           - "x-pack/metricbeat/build/*.json"
@@ -222,7 +222,7 @@ steps:
           - test-collector#v1.10.2:
               files: "x-pack/metricbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -251,17 +251,15 @@ steps:
           - test-collector#v1.10.2:
               files: "x-pack/metricbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
               context: "x-pack/metricbeat: Go fips140=only Integration Tests (Module)"
 
       - label: ":ubuntu: x-pack/metricbeat: FIPS ECH Integration Tests"
-        skip: "https://github.com/elastic/beats/issues/50269: ssh keys not FIPS"
         env:
           ASDF_TERRAFORM_VERSION: "1.9.3"
-          ASDF_PYTHON_VERSION: "3.9.13" # Not needed by ECH tests, but needed by VM
 # We are temporarily using the Production CFT environment instead of the Staging GovCloud
 # one.  This is being done until issues with creating deployments in Staging GovCloud are
 # fixed. Once this happens, uncomment the lines below and delete the gcp-us-west2 line.
@@ -275,9 +273,9 @@ steps:
           automatic:
             - limit: 1
         agents:
-          provider: "aws"
-          image: "${IMAGE_UBUNTU_X86_64_FIPS}"
-          instanceType: "m5.xlarge"
+          provider: "gcp"
+          image: "${IMAGE_UBUNTU_X86_64}"
+          machineType: "${GCP_DEFAULT_MACHINE_TYPE}"
         artifact_paths:
           - "x-pack/metricbeat/build/*.xml"
           - "x-pack/metricbeat/build/*.json"
@@ -288,7 +286,7 @@ steps:
           - test-collector#v1.10.2:
               files: "x-pack/metricbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
           - elastic/vault-secrets#v0.1.0:
 # We are temporarily using the Production CFT environment API key instead of the
@@ -327,7 +325,7 @@ steps:
           - test-collector#v1.10.2:
               files: "x-pack/metricbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -344,9 +342,8 @@ steps:
         agents:
           provider: "gcp"
           image: "${IMAGE_WIN_2016}"
-          machine_type: "${GCP_WIN_MACHINE_TYPE}"
-          disk_size: 100
-          disk_type: "pd-ssd"
+          machineType: "${GCP_WIN_MACHINE_TYPE}"
+          diskType: "hyperdisk-balanced"
         artifact_paths:
           - "x-pack/metricbeat/build/*.xml"
           - "x-pack/metricbeat/build/*.json"
@@ -354,7 +351,7 @@ steps:
           - test-collector#v1.10.2:
               files: "x-pack/metricbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -371,9 +368,8 @@ steps:
         agents:
           provider: "gcp"
           image: "${IMAGE_WIN_2022}"
-          machine_type: "${GCP_WIN_MACHINE_TYPE}"
-          disk_size: 100
-          disk_type: "pd-ssd"
+          machineType: "${GCP_WIN_MACHINE_TYPE}"
+          diskType: "hyperdisk-balanced"
         artifact_paths:
           - "x-pack/metricbeat/build/*.xml"
           - "x-pack/metricbeat/build/*.json"
@@ -381,7 +377,7 @@ steps:
           - test-collector#v1.10.2:
               files: "x-pack/metricbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -413,7 +409,7 @@ steps:
           - test-collector#v1.10.2:
               files: "x-pack/metricbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -440,7 +436,7 @@ steps:
           - test-collector#v1.10.2:
               files: "x-pack/metricbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -458,8 +454,7 @@ steps:
           provider: "gcp"
           image: "${IMAGE_WIN_2019}"
           machineType: "${GCP_WIN_MACHINE_TYPE}"
-          disk_size: 100
-          disk_type: "pd-ssd"
+          diskType: "hyperdisk-balanced"
         artifact_paths:
           - "x-pack/metricbeat/build/*.xml"
           - "x-pack/metricbeat/build/*.json"
@@ -467,7 +462,7 @@ steps:
           - test-collector#v1.10.2:
               files: "x-pack/metricbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -503,7 +498,7 @@ steps:
           - test-collector#v1.10.2:
               files: "x-pack/metricbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
           # See https://github.com/elastic/oblt-infra/blob/main/conf/resources/repos/beats/01-aws-buildkite-oidc.tf
           - elastic/oblt-aws-auth#v0.2.0:
@@ -522,6 +517,7 @@ steps:
 
   - group: "Packaging"
     key: "x-pack-metricbeat-packaging"
+    if: build.pull_request.id != null
 
     steps:
       - label: ":ubuntu: x-pack/metricbeat: Packaging Linux"
@@ -541,8 +537,7 @@ steps:
           provider: "gcp"
           image: "${IMAGE_UBUNTU_X86_64}"
           machineType: "${GCP_HI_PERF_MACHINE_TYPE}"
-          disk_size: 100
-          disk_type: "pd-ssd"
+          diskType: "pd-ssd"
         notify:
           - github_commit_status:
               context: "x-pack/metricbeat: Packaging Linux"
@@ -586,8 +581,7 @@ steps:
           provider: "gcp"
           image: "${IMAGE_UBUNTU_X86_64}"
           machineType: "${GCP_HI_PERF_MACHINE_TYPE}"
-          disk_size: 100
-          disk_type: "pd-ssd"
+          diskType: "pd-ssd"
         notify:
           - github_commit_status:
               context: "x-pack/metricbeat: Packaging Linux amd64 FIPS"
@@ -613,3 +607,48 @@ steps:
         notify:
           - github_commit_status:
               context: "x-pack/metricbeat: Packaging Linux arm64 FIPS"
+
+      - label: ":windows: x-pack/metricbeat: Packaging Windows amd64 FIPS"
+        key: "packaging-windows-amd64-fips"
+        env:
+          PLATFORMS: "+all windows/amd64"
+          FIPS: true
+        command: |
+          .buildkite/scripts/packaging/packaging.sh x-pack/metricbeat
+        retry:
+          automatic:
+            - limit: 1
+        timeout_in_minutes: 20
+        plugins:
+          - *dockerhub_login_plugin
+          - *docker_elastic_login_plugin
+        agents:
+          provider: "gcp"
+          image: "${IMAGE_UBUNTU_X86_64}"
+          machineType: "${GCP_HI_PERF_MACHINE_TYPE}"
+          diskType: "pd-ssd"
+        notify:
+          - github_commit_status:
+              context: "x-pack/metricbeat: Packaging Windows amd64 FIPS"
+
+      - label: ":windows: x-pack/metricbeat: Packaging Windows arm64 FIPS"
+        key: "packaging-windows-arm64-fips"
+        env:
+          PLATFORMS: "+all windows/arm64"
+          FIPS: true
+        command: |
+          .buildkite/scripts/packaging/packaging.sh x-pack/metricbeat
+        retry:
+          automatic:
+            - limit: 1
+        timeout_in_minutes: 20
+        plugins:
+          - *dockerhub_login_plugin
+          - *docker_elastic_login_plugin
+        agents:
+          provider: "aws"
+          image: "${AWS_IMAGE_UBUNTU_ARM_64}"
+          instanceType: "${AWS_ARM_INSTANCE_TYPE}"
+        notify:
+          - github_commit_status:
+              context: "x-pack/metricbeat: Packaging Windows arm64 FIPS"

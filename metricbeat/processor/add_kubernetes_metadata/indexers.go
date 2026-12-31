@@ -19,7 +19,7 @@ package add_kubernetes_metadata
 
 import (
 	kubernetes "github.com/elastic/beats/v7/libbeat/processors/add_kubernetes_metadata"
-	conf "github.com/elastic/elastic-agent-libs/config"
+	conf "github.com/elastic/beats/v7/pkg/config"
 )
 
 // InitializeModule initializes this module.
@@ -30,7 +30,7 @@ func InitializeModule() {
 	//Add IP Port Indexer as a default indexer
 	kubernetes.Indexing.AddDefaultIndexerConfig(kubernetes.IPPortIndexerName, *cfg)
 
-	config := map[string]interface{}{
+	config := map[string]any{
 		"lookup_fields": []string{"service.address"},
 	}
 	fieldCfg, err := conf.NewConfigFrom(config)

@@ -25,6 +25,13 @@ var (
 	lastUpdateKey  = []byte("last_update")
 )
 
+// Kinds of entity, each with its own whenChanged cursor.
+const (
+	kindUser   = "user"
+	kindDevice = "device"
+	kindGroup  = "group"
+)
+
 //go:generate stringer -type State
 //go:generate go-licenser -license Elastic
 type State int
@@ -47,8 +54,13 @@ type stateStore struct {
 	tx *kvstore.Transaction
 
 	// whenChanged is the last whenChanged time in the set of
-	// users and their associated groups.
+	// users, devices and empty groups and their associated groups.
 	whenChanged time.Time
+	// cursors holds the last whenChanged time for each kind of entity,
+	// keyed by kind. Each kind has its own, so that an incremental
+	// update does not skip changes to one kind made after the update
+	// fetched another.
+	cursors map[string]time.Time
 
 	// lastSync and lastUpdate are the times of the first update
 	// or sync operation of users/groups.
@@ -71,6 +83,7 @@ func newStateStore(store *kvstore.Store) (*stateStore, error) {
 	}
 
 	s := stateStore{
+		cursors: make(map[string]time.Time),
 		users:   make(map[string]*User),
 		devices: make(map[string]*User),
 		groups:  make(map[string]*User),
@@ -88,6 +101,19 @@ func newStateStore(store *kvstore.Store) (*stateStore, error) {
 	err = s.tx.Get(stateBucket, whenChangedKey, &s.whenChanged)
 	if err != nil && !errIsItemNotFound(err) {
 		return nil, fmt.Errorf("unable to get last change time from state: %w", err)
+	}
+	for _, kind := range []string{kindUser, kindDevice, kindGroup} {
+		var t time.Time
+		err = s.tx.Get(stateBucket, cursorKey(kind), &t)
+		switch {
+		case err == nil:
+			s.cursors[kind] = t
+		case errIsItemNotFound(err):
+			// State from before cursors were kept for each kind.
+			s.cursors[kind] = s.whenChanged
+		default:
+			return nil, fmt.Errorf("unable to get last %s change time from state: %w", kind, err)
+		}
 	}
 
 	err = s.tx.ForEach(usersBucket, func(key, value []byte) error {
@@ -131,6 +157,17 @@ func newStateStore(store *kvstore.Store) (*stateStore, error) {
 	}
 
 	return &s, nil
+}
+
+// advance moves the whenChanged cursor for kind, and the whenChanged time of
+// s, forward to t if t is later.
+func (s *stateStore) advance(kind string, t time.Time) {
+	if t.After(s.cursors[kind]) {
+		s.cursors[kind] = t
+	}
+	if t.After(s.whenChanged) {
+		s.whenChanged = t
+	}
 }
 
 // storeUser stores a user. If the user does not exist in the store, then the
@@ -217,6 +254,15 @@ func (s *stateStore) close(commit bool) (err error) {
 			return fmt.Errorf("unable to save last change time to state: %w", err)
 		}
 	}
+	for kind, t := range s.cursors {
+		if t.IsZero() {
+			continue
+		}
+		err = s.tx.Set(stateBucket, cursorKey(kind), &t)
+		if err != nil {
+			return fmt.Errorf("unable to save last %s change time to state: %w", kind, err)
+		}
+	}
 
 	for key, value := range s.users {
 		if value.State == Deleted {
@@ -259,6 +305,11 @@ func (s *stateStore) close(commit bool) (err error) {
 	}
 
 	return s.tx.Commit()
+}
+
+// cursorKey returns the key of the whenChanged cursor for kind.
+func cursorKey(kind string) []byte {
+	return []byte("when_changed." + kind)
 }
 
 // getLastSync retrieves the last full synchronization time from the kvstore

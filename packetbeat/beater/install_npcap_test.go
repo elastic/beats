@@ -22,8 +22,8 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/management"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
 
 var canInstallNpcapTests = []struct {
@@ -213,7 +213,7 @@ func TestCanInstallNpcap(t *testing.T) {
 			b := &beat.Beat{
 				Manager: boolManager{managed: test.managed},
 			}
-			got, err := canInstallNpcap(b, cfg, logp.NewLogger("npcap_install_test"))
+			got, err := canInstallNpcap(b, cfg, logptest.NewTestingLogger(t, "npcap_install_test"))
 			if err != nil {
 				t.Errorf("unexpected error from canInstallNpcap: %v", err)
 			}
@@ -231,4 +231,4 @@ type boolManager struct {
 	management.Manager
 }
 
-func (m boolManager) Enabled() bool { return m.managed }
+func (m boolManager) ConfigFromControlProtocol() bool { return m.managed }

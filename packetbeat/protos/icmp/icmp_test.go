@@ -27,17 +27,16 @@ import (
 	"github.com/google/gopacket/layers"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 
 	"github.com/elastic/beats/v7/packetbeat/procs"
 	"github.com/elastic/beats/v7/packetbeat/protos"
 )
 
 func BenchmarkIcmpProcessICMPv4(b *testing.B) {
-	logp.TestingSetup(logp.WithSelectors("icmp", "icmpdetailed"))
 
-	icmp, err := New(true, func(beat.Event) {}, &procs.ProcessesWatcher{}, conf.NewConfig())
+	icmp, err := New(true, func(beat.Event) {}, &procs.ProcessesWatcher{}, conf.NewConfig(), logp.NewNopLogger())
 	if err != nil {
 		b.Error("Failed to create ICMP processor")
 		return

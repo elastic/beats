@@ -8,10 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/processors"
@@ -237,10 +238,8 @@ func (p *formatProcessor) process(substrings []string, event *beat.Event) error 
 // exist in the slice. It determines if item is in the slice by iterating over
 // all elements in the slice and checking equality.
 func appendUnique(s []string, item string) []string {
-	for _, existing := range s {
-		if item == existing {
-			return s
-		}
+	if slices.Contains(s, item) {
+		return s
 	}
 	return append(s, item)
 }

@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 // otelconsumer converts beat.Event.Fields (mapstr.M) into plog.Logs.
@@ -26,5 +26,5 @@ func unmarshalLogs(message []byte) (mapstr.M, error) {
 	case mapstr.M:
 		return v, nil
 	}
-	return nil, fmt.Errorf("unmarshaled value shoud be a map, found %T", val)
+	return nil, fmt.Errorf("unmarshaled value should be a map, found %T", val)
 }

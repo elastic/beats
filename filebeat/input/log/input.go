@@ -27,8 +27,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/gofrs/uuid/v5"
+	"uuid"
 
 	"github.com/elastic/beats/v7/filebeat/channel"
 	"github.com/elastic/beats/v7/filebeat/fileset"
@@ -39,9 +38,9 @@ import (
 	"github.com/elastic/beats/v7/libbeat/common"
 	"github.com/elastic/beats/v7/libbeat/management"
 	"github.com/elastic/beats/v7/libbeat/management/status"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 // The Log input does not define an init function, nor registers itself
@@ -157,7 +156,7 @@ func NewInput(
 		meta = nil
 	}
 
-	uuid, _ := uuid.NewV4()
+	uuid := uuid.NewV4()
 	inputlogger := logger.Named("input").With("input_id", uuid)
 
 	p := &Input{

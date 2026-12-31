@@ -146,50 +146,80 @@ MongoDB collection statistics metrics.
     type: long
 
 
-**`mongodb.collstats.stats.stats.size`**
+**`mongodb.collstats.stats.size`**
 :   The total uncompressed size in memory of all records in a collection.
 
     type: long
 
 
-**`mongodb.collstats.stats.stats.count`**
+**`mongodb.collstats.stats.count`**
 :   The number of objects or documents in this collection.
 
     type: long
 
 
-**`mongodb.collstats.stats.stats.avgObjSize`**
+**`mongodb.collstats.stats.avgObjSize`**
 :   The average size of an object in the collection (in bytes).
 
     type: long
 
 
-**`mongodb.collstats.stats.stats.storageSize`**
+**`mongodb.collstats.stats.storageSize`**
 :   The total amount of storage allocated to this collection for document storage (in bytes).
 
     type: long
 
 
-**`mongodb.collstats.stats.stats.totalIndexSize`**
+**`mongodb.collstats.stats.totalIndexSize`**
 :   The total size of all indexes (in bytes).
 
     type: long
 
 
-**`mongodb.collstats.stats.stats.totalSize`**
+**`mongodb.collstats.stats.totalSize`**
 :   The sum of the storageSize and totalIndexSize (in bytes).
 
     type: long
 
 
-**`mongodb.collstats.stats.stats.max`**
+**`mongodb.collstats.stats.max`**
 :   Shows the maximum number of documents that may be present in a capped collection.
 
     type: long
 
 
-**`mongodb.collstats.stats.stats.nindexes`**
+**`mongodb.collstats.stats.nindexes`**
 :   The number of indexes on the collection. All collections have at least one index on the _id field.
+
+    type: long
+
+
+**`mongodb.collstats.stats.freeStorageSize`** {applies_to}`stack: ga 9.2.0`
+:   Unused but allocated space (in bytes) for the collection; can be used to estimate fragmentation. Present in newer MongoDB versions only.
+
+    type: long
+
+
+**`mongodb.collstats.stats.capped`** {applies_to}`stack: ga 9.2.0`
+:   Indicates whether the collection is capped (fixed-size, circular behavior).
+
+    type: boolean
+
+
+**`mongodb.collstats.stats.scaleFactor`** {applies_to}`stack: ga 9.2.0`
+:   Scale factor applied to size-related metrics (for example, `1` or `1024`). Use to derive raw byte counts if metrics are scaled.
+
+    type: long
+
+
+**`mongodb.collstats.stats.shardCount`** {applies_to}`stack: ga 9.2.0`
+:   Number of shards for this collection (sharded collections only). Indicates how data is distributed across the cluster.
+
+    type: long
+
+
+**`mongodb.collstats.stats.numOrphanDocs`** {applies_to}`stack: ga 9.2.0`
+:   Number of orphaned documents in the collection (MongoDB 6.0+). Orphaned documents exist on shards but are not owned by those shards.
 
     type: long
 
@@ -1281,7 +1311,7 @@ The number of connected clients and the read and write operations performed by t
 
 ## locks [_locks]
 
-A document that reports for each lock <type>, data on lock <mode>s. The possible lock <type>s are global, database, collection, metadata and oplog. The possible <mode>s are r, w, R and W which respresent shared, exclusive, intent shared and intent exclusive.
+A document that reports for each lock <type>, data on lock <mode>s. The possible lock <type>s are global, database, collection, metadata and oplog. The possible <mode>s are r, w, R and W which represent shared, exclusive, intent shared and intent exclusive.
 locks.<type>.acquire.count.<mode> shows the number of times the lock was acquired in the specified mode. locks.<type>.wait.count.<mode> shows the number of times the locks.acquireCount lock acquisitions encountered waits because the locks were held in a conflicting mode. locks.<type>.wait.us.<mode> shows the cumulative wait time in microseconds for the lock acquisitions. locks.<type>.deadlock.count.<mode> shows the number of times the lock acquisitions encountered deadlocks.
 
 **`mongodb.status.locks.global.acquire.count.r`**

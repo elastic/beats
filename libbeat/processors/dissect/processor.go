@@ -20,13 +20,14 @@ package dissect
 import (
 	"errors"
 	"fmt"
+	"maps"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/processors"
 	jsprocessor "github.com/elastic/beats/v7/libbeat/processors/script/javascript/module/processor/registry"
-	cfg "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	cfg "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 const flagParsingError = "dissect_parsing_error"
@@ -76,7 +77,7 @@ func (p *processor) Run(event *beat.Event) (*beat.Event, error) {
 	var (
 		m   Map
 		mc  MapConverted
-		v   interface{}
+		v   any
 		err error
 	)
 
@@ -188,8 +189,6 @@ func (p *processor) String() string {
 
 func mapInterfaceToMapStr(m MapConverted) mapstr.M {
 	newMap := make(mapstr.M, len(m))
-	for k, v := range m {
-		newMap[k] = v
-	}
+	maps.Copy(newMap, m)
 	return newMap
 }

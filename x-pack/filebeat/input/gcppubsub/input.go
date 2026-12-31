@@ -13,14 +13,18 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path"
 	"sync"
 	"time"
 
-	"cloud.google.com/go/pubsub"
+	"cloud.google.com/go/pubsub/v2"
+	"cloud.google.com/go/pubsub/v2/apiv1/pubsubpb"
 	"golang.org/x/time/rate"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	grpcstatus "google.golang.org/grpc/status"
 
 	"github.com/gohugoio/hashstructure"
 
@@ -29,12 +33,10 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common/acker"
 	"github.com/elastic/beats/v7/libbeat/management/status"
-	"github.com/elastic/beats/v7/libbeat/version"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/transport/httpcommon"
-	"github.com/elastic/elastic-agent-libs/useragent"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
 )
 
 const (
@@ -68,7 +70,7 @@ func configID(config *conf.C) (string, error) {
 		return tmp.ID, nil
 	}
 
-	var h map[string]interface{}
+	var h map[string]any
 	_ = config.Unpack(&h)
 	id, err := hashstructure.Hash(h, nil)
 	if err != nil {
@@ -81,10 +83,11 @@ func configID(config *conf.C) (string, error) {
 type pubsubInput struct {
 	config
 
-	status   status.StatusReporter
-	log      *logp.Logger
-	outlet   channel.Outleter // Output of received pubsub messages.
-	inputCtx context.Context  // Wraps the Done channel from parent input.Context.
+	status    status.StatusReporter
+	log       *logp.Logger
+	userAgent string
+	outlet    channel.Outleter // Output of received pubsub messages.
+	inputCtx  context.Context  // Wraps the Done channel from parent input.Context.
 
 	workerCtx    context.Context    // Worker goroutine context. It's cancelled when the input stops or the worker exits.
 	workerCancel context.CancelFunc // Used to signal that the worker should stop.
@@ -144,6 +147,7 @@ func NewInput(cfg *conf.C, connector channel.Connector, inputContext input.Conte
 		config:       conf,
 		status:       stat,
 		log:          logger,
+		userAgent:    inputContext.UserAgent,
 		inputCtx:     inputCtx,
 		workerCtx:    workerCtx,
 		workerCancel: workerCancel,
@@ -153,7 +157,7 @@ func NewInput(cfg *conf.C, connector channel.Connector, inputContext input.Conte
 	// Build outlet for events.
 	in.outlet, err = connector.ConnectWith(cfg, beat.ClientConfig{
 		EventListener: acker.ConnectionOnly(
-			acker.EventPrivateReporter(func(_ int, privates []interface{}) {
+			acker.EventPrivateReporter(func(_ int, privates []any) {
 				for _, priv := range privates {
 					if msg, ok := priv.(*pubsub.Message); ok {
 						msg.Ack()
@@ -171,7 +175,7 @@ func NewInput(cfg *conf.C, connector channel.Connector, inputContext input.Conte
 		Processing: beat.ProcessingConfig{
 			// This input only produces events with basic types so normalization
 			// is not required.
-			EventNormalization: boolPtr(false),
+			EventNormalization: new(false),
 		},
 	})
 	if err != nil {
@@ -323,27 +327,31 @@ func makeEvent(topicID string, msg *pubsub.Message) beat.Event {
 	return event
 }
 
-func (in *pubsubInput) getOrCreateSubscription(ctx context.Context, client *pubsub.Client) (*pubsub.Subscription, error) {
-	sub := client.Subscription(in.Subscription.Name)
-
-	exists, err := sub.Exists(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to check if subscription exists: %w", err)
-	}
-	if exists {
+func (in *pubsubInput) getOrCreateSubscription(ctx context.Context, client *pubsub.Client) (*pubsub.Subscriber, error) {
+	sub := path.Join("projects", client.Project(), "subscriptions", in.Subscription.Name)
+	_, err := client.SubscriptionAdminClient.GetSubscription(ctx, &pubsubpb.GetSubscriptionRequest{
+		Subscription: sub,
+	})
+	if err == nil {
+		sub := client.Subscriber(in.Subscription.Name)
 		return sub, nil
+	}
+
+	if grpcstatus.Code(err) != codes.NotFound {
+		return nil, fmt.Errorf("failed to check if subscription exists: %w", err)
 	}
 
 	// Create subscription.
 	if in.Subscription.Create {
-		sub, err = client.CreateSubscription(ctx, in.Subscription.Name, pubsub.SubscriptionConfig{
-			Topic: client.Topic(in.Topic),
+		sub, err := client.SubscriptionAdminClient.CreateSubscription(ctx, &pubsubpb.Subscription{
+			Name:  sub,
+			Topic: path.Join("projects", client.Project(), "topics", in.Topic),
 		})
 		if err != nil {
 			return nil, fmt.Errorf("failed to create subscription: %w", err)
 		}
 		in.log.Debug("Created new subscription.")
-		return sub, nil
+		return client.Subscriber(sub.Name), nil
 	}
 
 	return nil, errors.New("no subscription exists and 'subscription.create' is not enabled")
@@ -361,25 +369,31 @@ func (in *pubsubInput) newPubsubClient(ctx context.Context) (*pubsub.Client, err
 		opts = append(opts, option.WithGRPCConn(conn), option.WithTelemetryDisabled())
 	}
 
+	if in.APIEndpoint != "" {
+		in.log.Infof("Configuring GCP Pub/Sub client with custom API endpoint: %s", in.APIEndpoint)
+		opts = append(opts, option.WithEndpoint(in.APIEndpoint))
+	} else {
+		in.log.Info("Configuring GCP Pub/Sub client with default Google Cloud API endpoint")
+	}
+
 	if in.CredentialsFile != "" {
 		opts = append(opts, option.WithCredentialsFile(in.CredentialsFile))
 	} else if len(in.CredentialsJSON) > 0 {
 		opts = append(opts, option.WithCredentialsJSON(in.CredentialsJSON))
 	}
 
-	userAgent := useragent.UserAgent("Filebeat", version.GetDefaultVersion(), version.Commit(), version.BuildTime().String())
 	if !in.config.Transport.Proxy.Disable && in.config.Transport.Proxy.URL != nil {
 		c, err := httpcommon.HTTPTransportSettings{Proxy: in.config.Transport.Proxy}.Client()
 		if err != nil {
 			return nil, err
 		}
 		c.Transport = userAgentDecorator{
-			UserAgent: userAgent,
+			UserAgent: in.userAgent,
 			Transport: c.Transport,
 		}
 		opts = append(opts, option.WithHTTPClient(c))
 	} else {
-		opts = append(opts, option.WithUserAgent(userAgent))
+		opts = append(opts, option.WithUserAgent(in.userAgent))
 	}
 
 	return pubsub.NewClient(ctx, in.ProjectID, opts...)
@@ -396,6 +410,3 @@ func (t userAgentDecorator) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	return t.Transport.RoundTrip(r)
 }
-
-// boolPtr returns a pointer to b.
-func boolPtr(b bool) *bool { return &b }

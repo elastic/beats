@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"go.elastic.co/apm/module/apmelasticsearch/v2"
@@ -25,21 +26,28 @@ import (
 	"github.com/elastic/gokrb5/v8/keytab"
 	"github.com/elastic/gokrb5/v8/spnego"
 
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/transport/httpcommon"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
 )
 
 var (
-	_                  extensionauth.HTTPClient = (*authenticator)(nil)
-	_                  extensionauth.GRPCClient = (*authenticator)(nil)
-	_                  extension.Extension      = (*authenticator)(nil)
-	ErrInvalidAuthType                          = errors.New("invalid authentication type")
+	ErrInvalidAuthType = errors.New("invalid authentication type")
+
+	_ EndpointsProvider        = (*authenticator)(nil)
+	_ extensionauth.HTTPClient = (*authenticator)(nil)
+	_ extensionauth.GRPCClient = (*authenticator)(nil)
+	_ extension.Extension      = (*authenticator)(nil)
 )
 
 // roundTripperProvider is an interface that provides a RoundTripper
 type roundTripperProvider interface {
 	RoundTripper() http.RoundTripper
+}
+
+// EndpointsProvider provides optional configured Elasticsearch endpoints.
+type EndpointsProvider interface {
+	Endpoints() []string
 }
 
 type authenticator struct {
@@ -72,6 +80,17 @@ func (a *authenticator) Start(_ context.Context, host component.Host) error {
 		return fmt.Errorf("authenticator config is nil")
 	}
 
+	// When ContinueOnError is true, the config has not been validated
+	if a.cfg.ContinueOnError {
+		if err := a.cfg.validate(); err != nil {
+			err = fmt.Errorf("invalid configuration: %w", err)
+			componentstatus.ReportStatus(host, componentstatus.NewPermanentErrorEvent(err))
+			a.logger.Warnf("%s", err.Error())
+			a.rtProvider = &errorRoundTripperProvider{err: err}
+			return nil
+		}
+	}
+
 	var provider roundTripperProvider
 	prov, err := getHttpClient(a)
 	if err != nil {
@@ -102,6 +121,11 @@ func (a *authenticator) RoundTripper(_ http.RoundTripper) (http.RoundTripper, er
 	return a.rtProvider.RoundTripper(), nil
 }
 
+// Endpoints returns a copy of the configured endpoints.
+func (a *authenticator) Endpoints() []string {
+	return slices.Clone(a.cfg.Endpoints)
+}
+
 // getHTTPOptions returns a list of http transport options
 // these options are derived from beats codebase Ref: https://github.com/elastic/beats/blob/4dfef8b/libbeat/esleg/eslegclient/connection.go#L163-L171
 // httpcommon.WithIOStats(s.Observer) is omitted as we do not have access to observer here
@@ -122,16 +146,13 @@ func (a *authenticator) PerRPCCredentials() (credentials.PerRPCCredentials, erro
 }
 
 func getHttpClient(a *authenticator) (roundTripperProvider, error) {
-	parsedCfg, err := config.NewConfigFrom(a.cfg.BeatAuthConfig)
+	beatAuthConfig, parsedCfg, err := a.cfg.beatsAuthConfig()
 	if err != nil {
+		// This should never fail because the config has been validated already.
 		return nil, fmt.Errorf("failed creating config: %w", err)
 	}
 
-	beatAuthConfig := BeatsAuthConfig{}
-	err = parsedCfg.Unpack(&beatAuthConfig)
-	if err != nil {
-		return nil, fmt.Errorf("failed unpacking config: %w", err)
-	}
+	applyRestartOnCertChangeAlias(parsedCfg, &beatAuthConfig, a.logger)
 
 	client, err := beatAuthConfig.Transport.Client(a.getHTTPOptions(beatAuthConfig.Transport.IdleConnTimeout)...)
 	if err != nil {
@@ -147,6 +168,49 @@ func getHttpClient(a *authenticator) (roundTripperProvider, error) {
 	}
 
 	return &httpClientProvider{client: client}, nil
+}
+
+// applyRestartOnCertChangeAlias maps the legacy ssl.restart_on_cert_change.*
+// keys onto ssl.certificate_reload.*. Reloading the certificates now happens
+// in-process via tlscommon instead of whole-process restarts, so the alias
+// just enables the same hot-reload behavior.
+func applyRestartOnCertChangeAlias(cfg *config.C, beatAuthConfig *BeatsAuthConfig, logger *logp.Logger) {
+	sslConfig, err := cfg.Child("ssl", -1)
+	if err != nil {
+		return
+	}
+	rocc, err := sslConfig.Child("restart_on_cert_change", -1)
+	if err != nil {
+		return
+	}
+	if !rocc.HasField("enabled") && !rocc.HasField("period") {
+		return
+	}
+
+	if beatAuthConfig.Transport.TLS == nil || !beatAuthConfig.Transport.TLS.IsEnabled() {
+		return
+	}
+
+	logger.Warn("'ssl.restart_on_cert_change' is deprecated; please switch to " +
+		"'ssl.certificate_reload'. The legacy values are still honored as an " +
+		"alias and TLS certificates are now hot-reloaded without a process restart")
+
+	type aliasShape struct {
+		Enabled *bool         `config:"enabled"`
+		Period  time.Duration `config:"period"`
+	}
+	var alias aliasShape
+	if err := rocc.Unpack(&alias); err != nil {
+		return
+	}
+
+	reload := &beatAuthConfig.Transport.TLS.CertificateReload
+	if reload.Enabled == nil && alias.Enabled != nil {
+		reload.Enabled = alias.Enabled
+	}
+	if reload.ReloadInterval == 0 && alias.Period > 0 {
+		reload.ReloadInterval = alias.Period
+	}
 }
 
 // httpClientProvider provides a RoundTripper from an http.Client

@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 // authTokenDoer is an HTTP requester that indcludes UAA tokens at the header
@@ -76,7 +76,7 @@ func (d *authTokenDoer) getAuthTokenWithExpiresIn(username, password string) (st
 	}
 	defer resp.Body.Close()
 
-	jsonData := make(map[string]interface{})
+	jsonData := make(map[string]any)
 	decoder := json.NewDecoder(resp.Body)
 	err = decoder.Decode(&jsonData)
 	if err != nil {

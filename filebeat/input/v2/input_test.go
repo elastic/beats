@@ -30,8 +30,8 @@ import (
 	"github.com/elastic/beats/v7/libbeat/monitoring/inputmon"
 	"github.com/elastic/beats/v7/libbeat/publisher/pipeline"
 	"github.com/elastic/beats/v7/libbeat/publisher/pipetool"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 func TestNewPipelineClientListener_existingReg(t *testing.T) {
@@ -168,14 +168,12 @@ func TestPrepareInputMetrics_safeConcurrentPipelineClientCreation(t *testing.T) 
 			// workers, each one with its own client.
 			wg := sync.WaitGroup{}
 			for range 5 {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
+				wg.Go(func() {
 
 					c, err := wrappedconnector.ConnectWith(beat.ClientConfig{})
 					assert.NoError(t, err, "ConnectWith should not return an error")
 					assert.NotNil(t, c, "client should not be nil")
-				}()
+				})
 			}
 			wg.Wait()
 		})

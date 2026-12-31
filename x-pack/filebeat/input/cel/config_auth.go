@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,7 +23,10 @@ import (
 	"golang.org/x/oauth2/google"
 
 	"github.com/elastic/beats/v7/libbeat/common"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/x-pack/filebeat/input/internal/jwtauth"
 	"github.com/elastic/beats/v7/x-pack/libbeat/common/aws"
+	"github.com/elastic/beats/v7/x-pack/libbeat/common/identityfederation"
 )
 
 type authConfig struct {
@@ -31,6 +35,7 @@ type authConfig struct {
 	Digest *digestAuthConfig      `config:"digest"`
 	File   *fileAuthConfig        `config:"file"`
 	OAuth2 *oAuth2Config          `config:"oauth2"`
+	JWT    *jwtAuthConfig         `config:"jwt"`
 	AWS    *aws.SignerInputConfig `config:"aws"`
 }
 
@@ -56,6 +61,9 @@ func (c authConfig) Validate() error {
 	if c.OAuth2.isEnabled() {
 		n++
 	}
+	if c.JWT.isEnabled() {
+		n++
+	}
 	if c.AWS.IsEnabled() {
 		n++
 	}
@@ -63,6 +71,37 @@ func (c authConfig) Validate() error {
 		return errors.New("only one kind of auth can be enabled")
 	}
 	return nil
+}
+
+// secrets returns the secret values in the authentication configuration, so
+// that the request tracer can mask them.
+//
+// Signing keys (okta.jwk_pem, okta.dpop_key_pem, box.private_key and the
+// Google credentials and JWT JSON) are left out. They sign locally, so only
+// the signed result is sent, in fields that the tracer masks by name, such as
+// client_assertion and assertion. The client secret in a Box or Google
+// credentials file is masked by name in the same way.
+func (c authConfig) secrets() []string {
+	var s []string
+	if c.Basic != nil {
+		s = append(s, c.Basic.Password)
+	}
+	if c.Token != nil {
+		s = append(s, c.Token.Value)
+	}
+	if c.Digest != nil {
+		s = append(s, c.Digest.Password)
+	}
+	if c.OAuth2 != nil {
+		s = append(s, maybeString(c.OAuth2.ClientSecret), c.OAuth2.Password)
+	}
+	if c.AWS != nil {
+		s = append(s, c.AWS.SecretAccessKey, c.AWS.SessionToken)
+	}
+	if c.JWT != nil {
+		s = append(s, c.JWT.ClientSecret)
+	}
+	return s
 }
 
 type basicAuthConfig struct {
@@ -190,6 +229,7 @@ type oAuth2Provider string
 const (
 	oAuth2ProviderDefault oAuth2Provider = ""       // oAuth2ProviderDefault means no specific provider is set.
 	oAuth2ProviderAzure   oAuth2Provider = "azure"  // oAuth2ProviderAzure AzureAD.
+	oAuth2ProviderBox     oAuth2Provider = "box"    // oAuth2ProviderBox Box.
 	oAuth2ProviderGoogle  oAuth2Provider = "google" // oAuth2ProviderGoogle Google.
 	oAuth2ProviderOkta    oAuth2Provider = "okta"   // oAuth2ProviderOkta Okta.
 )
@@ -207,6 +247,7 @@ type oAuth2Config struct {
 	Enabled *bool `config:"enabled"`
 
 	// common oauth fields
+	AuthStyle      string              `config:"auth_style"`
 	ClientID       string              `config:"client.id"`
 	ClientSecret   *string             `config:"client.secret"`
 	EndpointParams map[string][]string `config:"endpoint_params"`
@@ -226,12 +267,24 @@ type oAuth2Config struct {
 	// microsoft azure specific
 	AzureTenantID string `config:"azure.tenant_id"`
 	AzureResource string `config:"azure.resource"`
+	// AzureUseCloudConnectors replaces client.secret with a workload-identity-issuer token.
+	AzureUseCloudConnectors bool `config:"azure.use_cloud_connectors"`
 
 	// okta specific RSA JWK private key
 	OktaJWKFile string          `config:"okta.jwk_file"`
 	OktaJWKJSON common.JSONBlob `config:"okta.jwk_json"`
 	OktaJWKPEM  string          `config:"okta.jwk_pem"`
 	DPoPKeyPEM  string          `config:"okta.dpop_key_pem"`
+
+	// box specific
+	BoxConfigFile   string          `config:"box.config_file"`
+	BoxConfigJSON   common.JSONBlob `config:"box.config_json"`
+	BoxEnterpriseID string          `config:"box.enterprise_id"`
+	BoxPublicKeyID  string          `config:"box.public_key_id"`
+	BoxPrivateKey   string          `config:"box.private_key"`
+	BoxPassphrase   string          `config:"box.passphrase"`
+	BoxSubjectType  string          `config:"box.subject_type"`
+	BoxSubjectID    string          `config:"box.subject_id"`
 }
 
 // isEnabled returns true if the `enable` field is set to true in the yaml.
@@ -248,12 +301,13 @@ func (o *oAuth2Config) clientCredentialsGrant(ctx context.Context, _ *http.Clien
 		TokenURL:       o.getTokenURL(),
 		Scopes:         o.Scopes,
 		EndpointParams: o.getEndpointParams(),
+		AuthStyle:      o.authStyle(),
 	}
 	return creds.Client(ctx)
 }
 
 // Client wraps the given http.Client and returns a new one that will use the oauth authentication.
-func (o *oAuth2Config) client(ctx context.Context, client *http.Client) (*http.Client, error) {
+func (o *oAuth2Config) client(ctx context.Context, client *http.Client, log *logp.Logger) (*http.Client, error) {
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, client)
 
 	switch o.getProvider() {
@@ -264,7 +318,7 @@ func (o *oAuth2Config) client(ctx context.Context, client *http.Client) (*http.C
 				ClientSecret: maybeString(o.ClientSecret),
 				Endpoint: oauth2.Endpoint{
 					TokenURL:  o.TokenURL,
-					AuthStyle: oauth2.AuthStyleAutoDetect,
+					AuthStyle: o.authStyle(),
 				},
 			}
 			token, err := conf.PasswordCredentialsToken(ctx, o.User, o.Password)
@@ -276,7 +330,16 @@ func (o *oAuth2Config) client(ctx context.Context, client *http.Client) (*http.C
 			return o.clientCredentialsGrant(ctx, client), nil
 		}
 	case oAuth2ProviderAzure:
+		if o.AzureUseCloudConnectors {
+			ts, err := identityfederation.AzureNewWIIOAuth2TokenSourceFromEnv(ctx, o.getTokenURL(), o.ClientID, o.Scopes, o.getEndpointParams(), log)
+			if err != nil {
+				return nil, fmt.Errorf("oauth2 client: %w", err)
+			}
+			return oauth2.NewClient(ctx, ts), nil
+		}
 		return o.clientCredentialsGrant(ctx, client), nil
+	case oAuth2ProviderBox:
+		return o.fetchBoxOauthClient(ctx)
 	case oAuth2ProviderGoogle:
 		if len(o.GoogleJWTJSON) != 0 {
 			cfg, err := google.JWTConfigFromJSON(o.GoogleJWTJSON, o.Scopes...)
@@ -323,6 +386,10 @@ func (o *oAuth2Config) getTokenURL() string {
 		if o.TokenURL == "" {
 			return endpoints.AzureAD(o.AzureTenantID).TokenURL
 		}
+	case oAuth2ProviderBox:
+		if o.TokenURL == "" {
+			return boxTokenURL
+		}
 	}
 
 	return o.TokenURL
@@ -348,15 +415,39 @@ func (o oAuth2Config) getEndpointParams() url.Values {
 	return o.EndpointParams
 }
 
+// authStyle returns how the client credentials are sent in a token request.
+// Unless the configuration says otherwise, the style is detected by trying
+// the Authorization header first and then the request body.
+func (o *oAuth2Config) authStyle() oauth2.AuthStyle {
+	switch o.AuthStyle {
+	case authStyleInHeader:
+		return oauth2.AuthStyleInHeader
+	case authStyleInParams:
+		return oauth2.AuthStyleInParams
+	default:
+		return oauth2.AuthStyleAutoDetect
+	}
+}
+
 // Validate checks if oauth2 config is valid.
 func (o *oAuth2Config) Validate() error {
 	if !o.isEnabled() {
 		return nil
 	}
+	if o.AzureUseCloudConnectors && o.getProvider() != oAuth2ProviderAzure {
+		return errors.New("azure.use_cloud_connectors requires provider: azure")
+	}
+
+	err := o.validateAuthStyle()
+	if err != nil {
+		return err
+	}
 
 	switch o.getProvider() {
 	case oAuth2ProviderAzure:
 		return o.validateAzureProvider()
+	case oAuth2ProviderBox:
+		return o.validateBoxProvider()
 	case oAuth2ProviderGoogle:
 		return o.validateGoogleProvider()
 	case oAuth2ProviderOkta:
@@ -375,13 +466,42 @@ func (o *oAuth2Config) Validate() error {
 	return nil
 }
 
+// validateAuthStyle checks that auth_style is a known style and that the
+// provider uses it. The providers that run their own token flow, and the Azure
+// identity federation token source, do not make use of it. An unknown provider is reported by Validate.
+func (o *oAuth2Config) validateAuthStyle() error {
+	switch o.AuthStyle {
+	case "":
+		return nil
+	case authStyleAutoDetect, authStyleInHeader, authStyleInParams:
+	default:
+		return fmt.Errorf("unsupported auth_style %q: must be one of %s, %s or %s", o.AuthStyle, authStyleAutoDetect, authStyleInHeader, authStyleInParams)
+	}
+	switch o.getProvider() {
+	case oAuth2ProviderBox, oAuth2ProviderGoogle, oAuth2ProviderOkta:
+		return fmt.Errorf("auth_style cannot be used with the %q provider", o.getProvider())
+	case oAuth2ProviderAzure:
+		if o.AzureUseCloudConnectors {
+			return errors.New("auth_style cannot be used with azure.use_cloud_connectors")
+		}
+	}
+	return nil
+}
+
+// The styles in which client credentials are sent in a token request.
+const (
+	authStyleAutoDetect = "auto_detect"
+	authStyleInHeader   = "in_header"
+	authStyleInParams   = "in_params"
+)
+
 // findDefaultGoogleCredentials will default to google.FindDefaultCredentials and will only be changed for testing purposes
 var findDefaultGoogleCredentials = google.FindDefaultCredentials
 
 func (o *oAuth2Config) validateGoogleProvider() error {
 	if o.TokenURL != "" || o.ClientID != "" || o.ClientSecret != nil ||
 		o.AzureTenantID != "" || o.AzureResource != "" || len(o.EndpointParams) != 0 {
-		return errors.New("none of token_url and client credentials can be used, use google.credentials_file, google.jwt_file, google.credentials_json or ADC instead")
+		return errors.New("none of token_url, client credentials, azure_tenant_id, azure_resource or endpoint_params can be used with the google provider; use google.credentials_file, google.jwt_file, google.credentials_json or ADC instead")
 	}
 
 	// credentials_json
@@ -438,7 +558,7 @@ func (o *oAuth2Config) validateOktaProvider() error {
 	}
 	// jwk_pem
 	if o.OktaJWKPEM != "" {
-		_, err := pemPKCS8PrivateKey([]byte(o.OktaJWKPEM))
+		_, err := jwtauth.ParsePrivateKey([]byte(o.OktaJWKPEM), "")
 		if err != nil {
 			return fmt.Errorf("okta validation error: %w", err)
 		}
@@ -482,8 +602,35 @@ func (o *oAuth2Config) validateAzureProvider() error {
 	if o.TokenURL != "" && o.AzureTenantID != "" {
 		return errors.New("only one of token_url and tenant_id can be used")
 	}
-	if o.ClientID == "" || o.ClientSecret == nil {
+	if o.ClientID == "" || (o.ClientSecret == nil && !o.AzureUseCloudConnectors) {
 		return errors.New("client credentials must be provided")
+	}
+	if o.AzureUseCloudConnectors && o.ClientSecret != nil {
+		return errors.New("client.secret can't be used with azure.use_cloud_connectors")
+	}
+	if o.AzureUseCloudConnectors {
+		for _, k := range []string{"client_secret", "client_assertion", "client_assertion_type"} {
+			if _, ok := o.EndpointParams[k]; ok {
+				return fmt.Errorf("endpoint_params.%s can't be used with azure.use_cloud_connectors", k)
+			}
+		}
+	}
+	// tenant_id gives the Entra v2 endpoint, which needs scopes; a token_url can be a v1 endpoint, which takes azure.resource.
+	if o.AzureUseCloudConnectors && len(o.Scopes) == 0 && (o.TokenURL == "" || o.AzureResource == "") {
+		return errors.New("azure.use_cloud_connectors requires scopes, or token_url with azure.resource")
+	}
+	if o.AzureUseCloudConnectors && o.TokenURL != "" {
+		if err := identityfederation.AzureCheckPublicCloud(o.TokenURL); err != nil {
+			return err
+		}
+	}
+	if o.AzureUseCloudConnectors {
+		// getEndpointParams gives the resource the token request sends: azure.resource, or else endpoint_params.resource.
+		for _, r := range slices.Concat(o.getEndpointParams()["resource"], o.Scopes) {
+			if err := identityfederation.AzureCheckPublicCloudResource(r); err != nil {
+				return err
+			}
+		}
 	}
 
 	return nil

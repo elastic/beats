@@ -12,8 +12,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 
+	"github.com/elastic/beats/v7/pkg/logp"
 	awsauto "github.com/elastic/beats/v7/x-pack/libbeat/autodiscover/providers/aws"
-	"github.com/elastic/elastic-agent-libs/logp"
 )
 
 // fetcher is an interface that can fetch a list of ec2Instance objects without pagination being necessary.
@@ -96,7 +96,7 @@ func (f *apiFetcher) fetch(ctx context.Context) ([]*ec2Instance, error) {
 
 	// Limit concurrency against the AWS API by creating a pool of objects
 	// This is hard coded for now. The concurrency limit of 10 was set semi-arbitrarily.
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		ir.taskPool.Put(nil)
 	}
 

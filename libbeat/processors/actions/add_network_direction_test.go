@@ -24,9 +24,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestNetworkDirection(t *testing.T) {
@@ -58,7 +58,7 @@ func TestNetworkDirection(t *testing.T) {
 					"destination": tt.Destination,
 				},
 			}
-			p, err := NewAddNetworkDirection(conf.MustNewConfigFrom(map[string]interface{}{
+			p, err := NewAddNetworkDirection(conf.MustNewConfigFrom(map[string]any{
 				"source":            "source",
 				"destination":       "destination",
 				"target":            "direction",
@@ -89,7 +89,7 @@ func TestNetworkDirection(t *testing.T) {
 				"destination": "8.8.8.8",
 			},
 		}
-		p, err := NewAddNetworkDirection(conf.MustNewConfigFrom(map[string]interface{}{
+		p, err := NewAddNetworkDirection(conf.MustNewConfigFrom(map[string]any{
 			"source":            "source",
 			"destination":       "destination",
 			"target":            "@metadata.direction",

@@ -24,9 +24,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestCopyFields(t *testing.T) {
@@ -243,8 +243,8 @@ func TestCopyFieldsSingleFieldNoClone(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := conf.NewConfigFrom(map[string]interface{}{
-				"fields": []map[string]interface{}{
+			c, err := conf.NewConfigFrom(map[string]any{
+				"fields": []map[string]any{
 					{"from": tc.from, "to": tc.to},
 				},
 				"fail_on_error": true,

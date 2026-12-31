@@ -9,11 +9,8 @@ import (
 	"context"
 	"crypto"
 	"crypto/rsa"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
-	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -27,16 +24,18 @@ import (
 	"golang.org/x/oauth2/clientcredentials"
 
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/internal/dpop"
+	"github.com/elastic/beats/v7/x-pack/filebeat/input/internal/jwtauth"
 )
 
 // oktaTokenSource is a custom implementation of the oauth2.TokenSource interface.
 // For more information, see https://pkg.go.dev/golang.org/x/oauth2#TokenSource
 type oktaTokenSource struct {
-	mu      sync.Mutex
-	ctx     context.Context
-	conf    *oauth2.Config
-	token   *oauth2.Token
-	oktaJWK []byte
+	mu         sync.Mutex
+	ctx        context.Context
+	conf       *oauth2.Config
+	token      *oauth2.Token
+	oktaJWK    []byte
+	oktaJWKPEM string
 }
 
 // fetchOktaOauthClient fetches an OAuth2 client using the Okta JWK credentials.
@@ -53,7 +52,7 @@ func (o *oAuth2Config) fetchOktaOauthClient(ctx context.Context) (*http.Client, 
 	var (
 		claim  dpop.ClaimerFunc
 		key    crypto.Signer
-		method jwt.SigningMethod
+		method = jwt.SigningMethodRS256
 	)
 	if o.DPoPKeyPEM != "" {
 		claim = func() *jwt.RegisteredClaims {
@@ -68,11 +67,11 @@ func (o *oAuth2Config) fetchOktaOauthClient(ctx context.Context) (*http.Client, 
 			}
 		}
 		var err error
-		key, err = pemPKCS8PrivateKey([]byte(o.DPoPKeyPEM))
+		key, err = jwtauth.ParsePrivateKey([]byte(o.DPoPKeyPEM), "")
 		if err != nil {
 			return nil, fmt.Errorf("failed to decode dpop signer: %w", err)
 		}
-		cli, err := dpop.NewTokenClient(claim, key, jwt.SigningMethodRS256, nil)
+		cli, err := dpop.NewTokenClient(claim, key, method, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to make token client: %w", err)
 		}
@@ -101,10 +100,11 @@ func (o *oAuth2Config) fetchOktaOauthClient(ctx context.Context) (*http.Client, 
 	}
 
 	tokenSource := &oktaTokenSource{
-		conf:    conf,
-		ctx:     ctx,
-		oktaJWK: o.OktaJWKJSON,
-		token:   token,
+		conf:       conf,
+		ctx:        ctx,
+		oktaJWK:    o.OktaJWKJSON,
+		oktaJWKPEM: o.OktaJWKPEM,
+		token:      token,
 	}
 	// reuse the tokenSource to refresh the token (automatically calls
 	// the custom Token() method when token is no longer valid).
@@ -122,7 +122,17 @@ func (ts *oktaTokenSource) Token() (*oauth2.Token, error) {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 
-	oktaJWT, err := generateOktaJWT(ts.oktaJWK, ts.conf)
+	if ts.token != nil && ts.token.Valid() {
+		return ts.token, nil
+	}
+
+	var oktaJWT string
+	var err error
+	if ts.oktaJWKPEM != "" {
+		oktaJWT, err = generateOktaJWTPEM(ts.oktaJWKPEM, ts.conf)
+	} else {
+		oktaJWT, err = generateOktaJWT(ts.oktaJWK, ts.conf)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("error generating Okta JWT: %w", err)
 	}
@@ -130,6 +140,7 @@ func (ts *oktaTokenSource) Token() (*oauth2.Token, error) {
 	if err != nil {
 		return nil, fmt.Errorf("error exchanging Okta JWT for bearer token: %w", err)
 	}
+	ts.token = token
 
 	return token, nil
 }
@@ -193,30 +204,11 @@ func (i *base64int) UnmarshalJSON(b []byte) error {
 }
 
 func generateOktaJWTPEM(pemdata string, cnf *oauth2.Config) (string, error) {
-	key, err := pemPKCS8PrivateKey([]byte(pemdata))
+	key, err := jwtauth.ParsePrivateKey([]byte(pemdata), "")
 	if err != nil {
 		return "", err
 	}
 	return signJWT(cnf, key)
-}
-
-func pemPKCS8PrivateKey(pemdata []byte) (crypto.Signer, error) {
-	blk, rest := pem.Decode(pemdata)
-	if rest := bytes.TrimSpace(rest); len(rest) != 0 {
-		return nil, fmt.Errorf("PEM text has trailing data: %d bytes", len(rest))
-	}
-	if blk == nil {
-		return nil, errors.New("no PEM data")
-	}
-	key, err := x509.ParsePKCS8PrivateKey(blk.Bytes)
-	if err != nil {
-		return nil, err
-	}
-	signer, ok := key.(crypto.Signer)
-	if !ok {
-		return nil, fmt.Errorf("key is not a signer: %T", key)
-	}
-	return signer, nil
 }
 
 // signJWT creates a JWT token using required claims and sign it with the

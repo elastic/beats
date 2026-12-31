@@ -43,8 +43,8 @@ func MatchesAnyPattern(value string, patterns []string) bool {
 		return false
 	}
 	for _, pattern := range patterns {
-		if strings.HasSuffix(pattern, "*") {
-			withoutStar := strings.TrimSuffix(pattern, "*")
+		if before, ok := strings.CutSuffix(pattern, "*"); ok {
+			withoutStar := before
 			if strings.HasPrefix(value, withoutStar) {
 				return true
 			}
@@ -79,6 +79,14 @@ func AddInt64OrNull(total *int64, increment *int64) *int64 {
 	*newTotal += *increment
 
 	return newTotal
+}
+
+func SubtractClampedInt64OrNull(total *int64, subset *int64) *int64 {
+	if total == nil || subset == nil {
+		return total
+	}
+
+	return new(max(*total-*subset, 0))
 }
 
 func FilterAndMap[T any, R any](items []R, supplier Supplier[*R, T], predicate Predicate[*R]) []T {

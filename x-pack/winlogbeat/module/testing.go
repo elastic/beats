@@ -26,11 +26,11 @@ import (
 	"github.com/elastic/beats/v7/libbeat/esleg/eslegclient"
 	"github.com/elastic/beats/v7/libbeat/mapping"
 	"github.com/elastic/beats/v7/libbeat/version"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
 	"github.com/elastic/beats/v7/winlogbeat/module"
 	"github.com/elastic/beats/v7/x-pack/winlogbeat/module/wintest"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/transport/httpcommon"
 )
 
 var update = flag.Bool("update", false, "update golden files")
@@ -116,6 +116,7 @@ func testIngestPipeline(t *testing.T, pipeline, pattern string, p *params) {
 	info := beat.Info{
 		IndexPrefix: indexPrefix,
 		Version:     version.GetDefaultVersion(),
+		Logger:      logptest.NewTestingLogger(t, ""),
 	}
 	loaded, err := module.UploadPipelines(info, conn, true)
 	if err != nil {
@@ -126,6 +127,7 @@ func testIngestPipeline(t *testing.T, pipeline, pattern string, p *params) {
 		"powershell_operational",
 		"routing",
 		"security",
+		"security_standard",
 		"sysmon",
 	}
 	if len(loaded) != len(wantPipelines) {
@@ -207,7 +209,7 @@ func testIngestPipeline(t *testing.T, pipeline, pattern string, p *params) {
 
 // assertEqual asserts that the two objects are deeply equal. If not it will
 // error the test and output a diff of the two objects' JSON representation.
-func assertEqual(t testing.TB, expected, actual interface{}) bool {
+func assertEqual(t testing.TB, expected, actual any) bool {
 	t.Helper()
 
 	if reflect.DeepEqual(expected, actual) {

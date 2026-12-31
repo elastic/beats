@@ -39,12 +39,11 @@ import (
 
 	"github.com/elastic/beats/v7/filebeat/input/journald/pkg/journalctl"
 	"github.com/elastic/beats/v7/filebeat/input/journald/pkg/journalfield"
-	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/management/status"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestInputCanReadAllBoots(t *testing.T) {
@@ -142,8 +141,7 @@ func TestCompareGoSystemdWithJournalctl(t *testing.T) {
 		"seek":  "head",
 	})
 
-	ctx, cancelInput := context.WithCancel(context.Background())
-	defer cancelInput()
+	ctx := t.Context()
 
 	env.startInput(ctx, inp)
 	env.waitUntilEventCount(8)
@@ -299,8 +297,7 @@ func TestMatchers(t *testing.T) {
 			cfg.Update(mapstr.M(tc.confiFields))
 			inp := env.mustCreateInput(cfg)
 
-			ctx, cancelInput := context.WithCancel(context.Background())
-			defer cancelInput()
+			ctx := t.Context()
 
 			env.startInput(ctx, inp)
 			env.waitUntilEventCount(tc.expectedEvents)
@@ -320,7 +317,7 @@ func TestReaderAdapterCanHandleNonStringFields(t *testing.T) {
 	for idx, event := range testCases {
 		t.Run(fmt.Sprintf("test %d", idx), func(t *testing.T) {
 			mock := journalReaderMock{
-				NextFunc: func(cancel v2.Canceler) (journalctl.JournalEntry, error) {
+				NextFunc: func(cancel context.Context) (journalctl.JournalEntry, error) {
 					return journalctl.JournalEntry{
 						Fields: event,
 					}, nil

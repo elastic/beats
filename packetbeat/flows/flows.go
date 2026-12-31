@@ -18,34 +18,26 @@
 package flows
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/packetbeat/config"
 	"github.com/elastic/beats/v7/packetbeat/procs"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 // Reporter callback type, to report flow events to.
 type Reporter func([]beat.Event)
-
-var debugf = logp.MakeDebug("flows")
 
 const (
 	defaultTimeout = 30 * time.Second
 	defaultPeriod  = 10 * time.Second
 )
 
-// Flows holds and publishes network flow information for running processes.
-type Flows struct {
-	worker     *worker
-	table      *flowMetaTable
-	counterReg *counterReg
-}
-
-// NewFlows returns a Flows publishing to pub after enrichment by the given
-// process watcher. Publication timeout and period are specified by config.
-func NewFlows(pub Reporter, watcher *procs.ProcessesWatcher, config *config.Flows) (*Flows, error) {
+// Durations returns the flow timeout and reporting period from config,
+// applying the defaults to unset values.
+func Durations(config *config.Flows) (timeout, period time.Duration, err error) {
 	duration := func(s string, d time.Duration) (time.Duration, error) {
 		if s == "" {
 			return d, nil
@@ -53,27 +45,51 @@ func NewFlows(pub Reporter, watcher *procs.ProcessesWatcher, config *config.Flow
 		return time.ParseDuration(s)
 	}
 
-	timeout, err := duration(config.Timeout, defaultTimeout)
+	timeout, err = duration(config.Timeout, defaultTimeout)
 	if err != nil {
-		logp.Err("failed to parse flow timeout: %v", err)
-		return nil, err
+		return 0, 0, fmt.Errorf("failed to parse flow timeout: %w", err)
 	}
-
-	period, err := duration(config.Period, defaultPeriod)
+	period, err = duration(config.Period, defaultPeriod)
 	if err != nil {
-		logp.Err("failed to parse period: %v", err)
+		return 0, 0, fmt.Errorf("failed to parse flow period: %w", err)
+	}
+	return timeout, period, nil
+}
+
+// Flows holds and publishes network flow information for running processes.
+type Flows struct {
+	worker     *worker
+	table      *flowMetaTable
+	counterReg *counterReg
+	logger     *logp.Logger
+}
+
+// NewFlows returns a Flows publishing to pub after enrichment by the given
+// process watcher. Publication timeout and period are specified by config.
+func NewFlows(
+	pub Reporter,
+	watcher *procs.ProcessesWatcher,
+	config *config.Flows,
+	logger *logp.Logger,
+) (*Flows, error) {
+	logger = logger.Named("flows")
+	timeout, period, err := Durations(config)
+	if err != nil {
+		logger.Errorf("%v", err)
 		return nil, err
 	}
 
 	table := &flowMetaTable{
 		table: make(map[flowIDMeta]*flowTable),
 	}
+	table.logger = logger
 
 	counter := &counterReg{}
+	counter.logger = logger
 
-	worker, err := newFlowsWorker(pub, watcher, table, counter, timeout, period, config.EnableDeltaFlowReports)
+	worker, err := newFlowsWorker(pub, watcher, table, counter, timeout, period, config.EnableDeltaFlowReports, logger)
 	if err != nil {
-		logp.Err("failed to configure flows processing intervals: %v", err)
+		logger.Errorf("failed to configure flows processing intervals: %v", err)
 		return nil, err
 	}
 
@@ -81,23 +97,24 @@ func NewFlows(pub Reporter, watcher *procs.ProcessesWatcher, config *config.Flow
 		table:      table,
 		worker:     worker,
 		counterReg: counter,
+		logger:     logger,
 	}, nil
 }
 
 func (f *Flows) Lock() {
-	debugf("lock flows")
+	f.logger.Debug("lock flows")
 	f.table.Lock()
 }
 
 func (f *Flows) Unlock() {
-	debugf("unlock flows")
+	f.logger.Debug("unlock flows")
 	f.table.Unlock()
 }
 
 func (f *Flows) Get(id *FlowID) *Flow {
-	debugf("get flow")
+	f.logger.Debug("get flow")
 	if id.flow.stats == nil {
-		debugf("lookup flow: %v => %v", id.flowIDMeta, id.flowID)
+		f.logger.Debugf("lookup flow: %v => %v", id.flowIDMeta, id.flowID)
 		id.flow = f.table.get(id, f.counterReg)
 	}
 	return &id.flow
@@ -121,4 +138,9 @@ func (f *Flows) NewUint(name string) (*Uint, error) {
 
 func (f *Flows) NewFloat(name string) (*Float, error) {
 	return f.counterReg.newFloat(name)
+}
+
+// NewFlowID returns a flow ID builder that logs with the flows logger.
+func (f *Flows) NewFlowID() *FlowID {
+	return newFlowID(f.logger)
 }

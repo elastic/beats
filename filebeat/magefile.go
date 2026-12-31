@@ -56,12 +56,12 @@ func Build() error {
 	return devtools.Build(devtools.DefaultBuildArgs())
 }
 
-// Deprecated: BuildSystemTestBinary builds a binary instrumented for use with Python system tests.
-// Go integration tests now build the binary automatically via TestMain.
+// BuildSystemTestBinary builds a binary instrumented for use with Python system tests.
+// Deprecated: For Go integration tests only. The test binary is now built automatically via TestMain.
 func BuildSystemTestBinary() error {
-	fmt.Println("WARNING: BuildSystemTestBinary is deprecated for Go integration tests. " +
+	fmt.Println("WARNING: BuildSystemTestBinary is deprecated for Go integration tests only. " +
 		"The test binary is now built automatically via TestMain. " +
-		"This target is only needed for Python system tests.")
+		"This target remains required for Python system tests.")
 	return devtools.BuildSystemTestBinary()
 }
 
@@ -143,11 +143,37 @@ func configYML() error {
 	return devtools.Config(devtools.AllConfigTypes, filebeat.OSSConfigFileParams(), ".")
 }
 
-// GenerateModuleIncludeListGo generates include/list.go with imports for inputs.
+// GenerateModuleIncludeListGo generates include/list*.go files with imports for inputs.
 func GenerateModuleIncludeListGo() error {
+	// generate include/list.go
 	options := devtools.DefaultIncludeListOptions()
 	options.ImportDirs = []string{"autodiscover", "autodiscover/**/*", "input", "input/*", "processor/*"}
-	return devtools.GenerateIncludeListGo(options)
+	options.BuildTags = "\n//go:build !agentbeat\n"
+	if err := devtools.GenerateIncludeListGo(options); err != nil {
+		return err
+	}
+	// generate include/list_agentbeat.go
+	if err := devtools.GenerateIncludeListGo(devtools.IncludeListOptions{
+		ImportDirs: []string{"input", "input/*", "processor/*"},
+		ModuleDirs: []string{"module"},
+		Outfile:    "include/list_agentbeat.go",
+		BuildTags:  "\n//go:build agentbeat && !edr\n",
+		Pkg:        "include",
+	}); err != nil {
+		return err
+	}
+	// generate include/list_inputs_edr.go
+	if err := devtools.GenerateIncludeListGo(devtools.IncludeListOptions{
+		ImportDirs:            []string{"input/syslog"},
+		Outfile:               "include/list_inputs_edr.go",
+		BuildTags:             "\n//go:build edr\n",
+		Pkg:                   "include",
+		SkipInitModule:        true,
+		ForceInitializeModule: true,
+	}); err != nil {
+		return err
+	}
+	return nil
 }
 
 // Fields generates fields.yml and fields.go files for the Beat.

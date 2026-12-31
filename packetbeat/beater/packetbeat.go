@@ -30,9 +30,9 @@ import (
 	"github.com/elastic/beats/v7/libbeat/management"
 	"github.com/elastic/beats/v7/libbeat/monitoring/inputmon"
 	"github.com/elastic/beats/v7/libbeat/outputs/elasticsearch"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/service"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/service"
 
 	"github.com/elastic/beats/v7/packetbeat/config"
 	"github.com/elastic/beats/v7/packetbeat/module"
@@ -89,16 +89,28 @@ type packetbeat struct {
 	overwritePipelines bool
 	done               chan struct{}
 	stopOnce           sync.Once
+	logger             *logp.Logger
 
 	otelStatusFactoryWrapper cfgfile.FactoryWrapper
 }
 
 // New returns a new Packetbeat beat.Beater.
 func New(b *beat.Beat, rawConfig *conf.C) (beat.Beater, error) {
+	// Configuration delivered over the control protocol uses the agent
+	// stream layout rather than the static packetbeat.yml layout.
 	configurator := config.NewAgentConfig
-	if !b.Manager.Enabled() {
+	if !b.Manager.ConfigFromControlProtocol() {
 		configurator = initialConfig().FromStatic
 	}
+
+	logger := b.Info.Logger
+
+	timeout, err := config.GetShutDownTimeOut(rawConfig)
+	if err != nil {
+		return nil, err
+	}
+
+	b.ShutdownTimeout = timeout
 
 	factory := newProcessorFactory(b.Info.Name, make(chan error, maxSniffers), b, configurator)
 	if err := factory.CheckConfig(rawConfig); err != nil {
@@ -106,10 +118,10 @@ func New(b *beat.Beat, rawConfig *conf.C) (beat.Beater, error) {
 	}
 
 	var overwritePipelines bool
-	if !b.Manager.Enabled() {
+	if !management.UnderAgent() {
 		// Pipeline overwrite is only enabled on standalone packetbeat
 		// since pipelines are managed by fleet otherwise.
-		config, err := configurator(rawConfig)
+		config, err := configurator(rawConfig, logger)
 		if err != nil {
 			return nil, err
 		}
@@ -117,7 +129,7 @@ func New(b *beat.Beat, rawConfig *conf.C) (beat.Beater, error) {
 		b.OverwritePipelinesCallback = func(esConfig *conf.C) error {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			esClient, err := eslegclient.NewConnectedClient(ctx, esConfig, "Packetbeat", b.Info.Logger)
+			esClient, err := eslegclient.NewConnectedClient(ctx, esConfig, b.Info)
 			if err != nil {
 				return err
 			}
@@ -131,6 +143,7 @@ func New(b *beat.Beat, rawConfig *conf.C) (beat.Beater, error) {
 		factory:            factory,
 		overwritePipelines: overwritePipelines,
 		done:               make(chan struct{}),
+		logger:             logger,
 	}, nil
 }
 
@@ -141,9 +154,9 @@ func New(b *beat.Beat, rawConfig *conf.C) (beat.Beater, error) {
 func (pb *packetbeat) Run(b *beat.Beat) error {
 	defer func() {
 		if service.ProfileEnabled() {
-			logp.Debug("main", "Waiting for streams and transactions to expire...")
+			pb.logger.Debug("Waiting for streams and transactions to expire...")
 			time.Sleep(time.Duration(float64(protos.DefaultTransactionExpiration) * 1.2))
-			logp.Debug("main", "Streams and transactions should all be expired now.")
+			pb.logger.Debug("Streams and transactions should all be expired now.")
 		}
 	}()
 
@@ -159,29 +172,36 @@ func (pb *packetbeat) Run(b *beat.Beat) error {
 			"input_metrics.json", "application/json", func() []byte {
 				data, err := inputmon.MetricSnapshotJSON(b.Monitoring.InputsRegistry())
 				if err != nil {
-					logp.L().Warnw("Failed to collect input metric snapshot for Agent diagnostics.", "error", err)
+					b.Info.Logger.Warnw("Failed to collect input metric snapshot for Agent diagnostics.", "error", err)
 					return []byte(err.Error())
 				}
 				return data
 			})
 	}
 
-	if !b.Manager.Enabled() {
-		if b.Config.Output.Name() == "elasticsearch" {
-			_, err := elasticsearch.RegisterConnectCallback(func(esClient *eslegclient.Connection, _ *logp.Logger) error {
-				_, err := module.UploadPipelines(b.Info, esClient, pb.overwritePipelines)
-				return err
-			})
-			if err != nil {
-				return err
+	var factory cfgfile.RunnerFactory = pb.factory
+	if pb.otelStatusFactoryWrapper != nil {
+		factory = pb.otelStatusFactoryWrapper(factory)
+	}
+
+	if !b.Manager.ConfigFromControlProtocol() {
+		if beat.SetupPipelinesEnabled(b.BeatConfig) {
+			if b.Config.Output.Name() == "elasticsearch" {
+				_, err := elasticsearch.RegisterConnectCallback(func(esClient *eslegclient.Connection, _ *logp.Logger) error {
+					_, err := module.UploadPipelines(b.Info, esClient, pb.overwritePipelines)
+					return err
+				})
+				if err != nil {
+					return err
+				}
+			} else {
+				b.Info.Logger.Warn(pipelinesWarning)
 			}
-		} else {
-			logp.L().Warn(pipelinesWarning)
 		}
 
-		return pb.runStatic(b, pb.factory)
+		return pb.runStatic(b, factory)
 	}
-	return pb.runManaged(b, pb.factory)
+	return pb.runManaged(b, factory)
 }
 
 const pipelinesWarning = "Packetbeat is unable to load the ingest pipelines for the configured" +
@@ -191,7 +211,8 @@ const pipelinesWarning = "Packetbeat is unable to load the ingest pipelines for 
 
 // runStatic constructs a packetbeat runner and starts it, returning on cancellation
 // or the first fatal error.
-func (pb *packetbeat) runStatic(b *beat.Beat, factory *processorFactory) error {
+func (pb *packetbeat) runStatic(b *beat.Beat, factory cfgfile.RunnerFactory) error {
+	cfgfile.SetRunnerConfigs(factory, pb, []*conf.C{pb.config})
 	runner, err := factory.Create(b.Publisher, pb.config)
 	if err != nil {
 		return err
@@ -199,11 +220,11 @@ func (pb *packetbeat) runStatic(b *beat.Beat, factory *processorFactory) error {
 	runner.Start()
 	defer runner.Stop()
 
-	logp.Debug("main", "Waiting for the runner to finish")
+	pb.logger.Debug("Waiting for the runner to finish")
 
 	select {
 	case <-pb.done:
-	case err := <-factory.err:
+	case err := <-pb.factory.err:
 		pb.stopOnce.Do(func() { close(pb.done) })
 		return err
 	}
@@ -212,16 +233,17 @@ func (pb *packetbeat) runStatic(b *beat.Beat, factory *processorFactory) error {
 
 // runManaged registers a packetbeat runner with the reload.Registry and starts
 // the runner by starting the beat's manager. It returns on the first fatal error.
-func (pb *packetbeat) runManaged(b *beat.Beat, factory *processorFactory) error {
+func (pb *packetbeat) runManaged(b *beat.Beat, factory cfgfile.RunnerFactory) error {
 	runner := newReloader(management.DebugK, factory, b.Publisher, b.Info.Logger)
 	b.Registry.MustRegisterInput(runner)
-	logp.Debug("main", "Waiting for the runner to finish")
+	pb.logger.Debug("Waiting for the runner to finish")
 
 	// Start the manager after all the hooks are registered and terminates when
 	// the function return.
-	if err := b.Manager.Start(); err != nil {
+	if err := b.Manager.PreInit(); err != nil {
 		return err
 	}
+	b.Manager.PostInit()
 
 	defer func() {
 		runner.Stop()
@@ -231,7 +253,7 @@ func (pb *packetbeat) runManaged(b *beat.Beat, factory *processorFactory) error 
 		select {
 		case <-pb.done:
 			return nil
-		case err := <-factory.err:
+		case err := <-pb.factory.err:
 			// when we're managed we don't want
 			// to stop if the sniffer(s) exited without an error
 			// this would happen during a configuration reload
@@ -245,7 +267,7 @@ func (pb *packetbeat) runManaged(b *beat.Beat, factory *processorFactory) error 
 
 // Called by the Beat stop function
 func (pb *packetbeat) Stop() {
-	logp.Info("Packetbeat send stop signal")
+	pb.logger.Info("Packetbeat send stop signal")
 	pb.stopOnce.Do(func() { close(pb.done) })
 }
 

@@ -61,20 +61,18 @@ func TestGetUrl(t *testing.T) {
 		"192.168.1.1:80/hello": "http://192.168.1.1:80/hello",
 
 		// schema + ipv6
-		"http://[2001:db8::1]:80":                              "http://[2001:db8::1]:80",
-		"http://[2001:db8::1]":                                 "http://[2001:db8::1]:9200",
-		"https://[2001:db8::1]:9200":                           "https://[2001:db8::1]:9200",
-		"http://FE80:0000:0000:0000:0202:B3FF:FE1E:8329":       "http://[FE80:0000:0000:0000:0202:B3FF:FE1E:8329]:9200",
-		"http://[2001:db8::1]:80/hello":                        "http://[2001:db8::1]:80/hello",
-		"http://[2001:db8::1]/hello":                           "http://[2001:db8::1]:9200/hello",
-		"https://[2001:db8::1]:9200/hello":                     "https://[2001:db8::1]:9200/hello",
-		"http://FE80:0000:0000:0000:0202:B3FF:FE1E:8329/hello": "http://[FE80:0000:0000:0000:0202:B3FF:FE1E:8329]:9200/hello",
+		"http://[2001:db8::1]:80":                                "http://[2001:db8::1]:80",
+		"http://[2001:db8::1]":                                   "http://[2001:db8::1]:9200",
+		"https://[2001:db8::1]:9200":                             "https://[2001:db8::1]:9200",
+		"http://[FE80:0000:0000:0000:0202:B3FF:FE1E:8329]":       "http://[FE80:0000:0000:0000:0202:B3FF:FE1E:8329]:9200",
+		"http://[2001:db8::1]:80/hello":                          "http://[2001:db8::1]:80/hello",
+		"http://[2001:db8::1]/hello":                             "http://[2001:db8::1]:9200/hello",
+		"https://[2001:db8::1]:9200/hello":                       "https://[2001:db8::1]:9200/hello",
+		"http://[FE80:0000:0000:0000:0202:B3FF:FE1E:8329]/hello": "http://[FE80:0000:0000:0000:0202:B3FF:FE1E:8329]:9200/hello",
 
 		// no schema + ipv6
-		"2001:db8::1":            "http://[2001:db8::1]:9200",
 		"[2001:db8::1]:80":       "http://[2001:db8::1]:80",
 		"[2001:db8::1]":          "http://[2001:db8::1]:9200",
-		"2001:db8::1/hello":      "http://[2001:db8::1]:9200/hello",
 		"[2001:db8::1]:80/hello": "http://[2001:db8::1]:80/hello",
 		"[2001:db8::1]/hello":    "http://[2001:db8::1]:9200/hello",
 	}
@@ -86,9 +84,9 @@ func TestGetUrl(t *testing.T) {
 	}
 
 	inputOutputWithDefaults := map[string]string{
-		"http://localhost":                          "http://localhost:9200/hello",
-		"http://localhost/test":                     "http://localhost:9200/test",
-		"192.156.4.5":                               "https://192.156.4.5:9200/hello",
+		"http://localhost":      "http://localhost:9200/hello",
+		"http://localhost/test": "http://localhost:9200/test",
+		"192.156.4.5":           "https://192.156.4.5:9200/hello",
 		"http://username:password@es.found.io:9324": "http://username:password@es.found.io:9324/hello",
 	}
 

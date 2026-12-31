@@ -24,7 +24,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"gopkg.in/yaml.v2"
+	"go.yaml.in/yaml/v2"
 )
 
 var modulesDConfigTemplate = `
@@ -58,7 +58,7 @@ func GenerateDirModulesD() error {
 			return err
 		}
 
-		data, err := Expand(modulesDConfigTemplate, map[string]interface{}{
+		data, err := Expand(modulesDConfigTemplate, map[string]any{
 			"Module": moduleName,
 			"Config": string(config),
 		})

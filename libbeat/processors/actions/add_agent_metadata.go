@@ -26,5 +26,7 @@ import (
 func init() {
 	processors.RegisterPlugin("add_agent_metadata",
 		checks.ConfigChecked(addagentmetadata.CreateAddAgentMetadata,
-			checks.RequireFields("data_stream", "elastic_agent")))
+			// data_stream is optional: Heartbeat Synthetics inputs set their
+			// own data stream per event.
+			checks.RequireFields("elastic_agent")))
 }

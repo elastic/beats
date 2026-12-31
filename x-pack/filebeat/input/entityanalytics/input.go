@@ -9,12 +9,12 @@ import (
 
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/feature"
+	"github.com/elastic/beats/v7/libbeat/features"
 	"github.com/elastic/beats/v7/libbeat/statestore"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/paths"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/paths"
-	"github.com/elastic/go-concert/unison"
 
 	// For provider registration.
 	_ "github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider/activedirectory"
@@ -48,10 +48,12 @@ type manager struct {
 	path     *paths.Path
 }
 
-// Init is not used for this input. It is called before Create and no provider
-// has been configured yet.
-func (m *manager) Init(grp unison.Group) error {
-	return nil
+// Close releases resources held by the provider, if one was configured.
+func (m *manager) Close() {
+	if m.provider != nil {
+		m.provider.Close()
+		m.provider = nil
+	}
 }
 
 // Create will unpack the provided configuration and set up the identity provider
@@ -85,17 +87,27 @@ func (m *manager) createMinimalStateInput(cfg *config.C, c *conf) (v2.Input, err
 		return nil, fmt.Errorf("provider %q does not support minimal state mode: %w", c.Provider, err)
 	}
 
-	p, fullSync, incrSync, err := factoryFn(cfg, m.logger)
+	ms, err := factoryFn(cfg, m.logger)
 	if err != nil {
 		return nil, fmt.Errorf("unable to create minimal-state provider %q: %w", c.Provider, err)
 	}
 
-	return &minimalStateInput{
-		provider:         p,
+	in := &minimalStateInput{
+		provider:         ms.Provider,
 		providerName:     c.Provider,
-		fullSyncInterval: fullSync,
-		incrSyncInterval: incrSync,
+		fullSyncInterval: ms.FullSync,
+		incrSyncInterval: ms.IncrementalSync,
+		client:           ms.Client,
+		tracer:           ms.Tracer,
+		untraced:         ms.Untraced,
+		secrets:          ms.Secrets,
 		logger:           m.logger,
+		store:            m.store,
 		path:             m.path,
-	}, nil
+		useESStore:       features.IsElasticsearchStateStoreEnabledForInput(Name),
+	}
+	if ms.Client != nil {
+		in.transport = ms.Client.Transport
+	}
+	return in, nil
 }

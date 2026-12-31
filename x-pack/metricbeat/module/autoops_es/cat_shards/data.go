@@ -13,7 +13,7 @@ import (
 
 	"maps"
 
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	"github.com/elastic/beats/v7/metricbeat/module/elasticsearch"
@@ -50,16 +50,22 @@ type JSONShard struct {
 	GetMissingTotal json.Number `json:"gmto"`
 	// IndexingDeleteTime  json.Number  `json:"idti"`
 	// IndexingDeleteTotal json.Number  `json:"idto"`
-	IndexingIndexFailed json.Number `json:"iif"`
-	IndexingIndexTime   json.Number `json:"iiti"`
-	IndexingIndexTotal  json.Number `json:"iito"`
-	MergeTotal          json.Number `json:"mt"`
+	IndexingIndexFailed                     json.Number `json:"iif"`
+	IndexingIndexFailedDueToVersionConflict json.Number `json:"iifvc"`
+	IndexingIndexTime                       json.Number `json:"iiti"`
+	IndexingIndexTotal                      json.Number `json:"iito"`
+	MergeTotal                              json.Number `json:"mt"`
 	// MergeTotalSize      json.Number `json:"mts"`
 	MergeTotalTime   json.Number `json:"mtt"`
 	Store            json.Number `json:"sto"`
 	SegmentsCount    json.Number `json:"sc"`
 	SearchQueryTime  json.Number `json:"sqti"`
 	SearchQueryTotal json.Number `json:"sqto"`
+
+	BulkTotalSizeInBytes    json.Number `json:"btsi"`
+	BulkTotalOperations     json.Number `json:"bto"`
+	TotalDataSetSizeInBytes json.Number `json:"dataset"`
+	DenseVectorCount        json.Number `json:"dvc"`
 
 	// only used for unassigned state
 	UnassignedReason  *string `json:"ur"`

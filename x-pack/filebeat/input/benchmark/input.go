@@ -15,11 +15,11 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/feature"
 	"github.com/elastic/beats/v7/libbeat/management/status"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/monitoring"
-	"github.com/elastic/elastic-agent-libs/monitoring/adapter"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/monitoring"
+	"github.com/elastic/beats/v7/pkg/monitoring/adapter"
 )
 
 const (
@@ -116,7 +116,7 @@ func runThread(ctx v2.Context, publisher stateless.Publisher, thread uint8, cfg 
 				// don't want to block on filling doPublish channel
 				// so only send as many as it can hold right now
 				numToSend := cap(pubChan) - len(pubChan)
-				for i := 0; i < numToSend; i++ {
+				for range numToSend {
 					pubChan <- true
 				}
 			case <-pubChan:

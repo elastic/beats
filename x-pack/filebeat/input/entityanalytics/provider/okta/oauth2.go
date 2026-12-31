@@ -29,10 +29,11 @@ import (
 // oktaTokenSource is a custom implementation of the oauth2.TokenSource interface.
 // For more information, see https://pkg.go.dev/golang.org/x/oauth2#TokenSource.
 type oktaTokenSource struct {
-	ctx     context.Context
-	conf    *oauth2.Config
-	oktaJWK []byte
-	client  *http.Client
+	ctx        context.Context
+	conf       *oauth2.Config
+	oktaJWK    []byte
+	oktaJWKPEM string
+	client     *http.Client
 
 	mu    sync.Mutex
 	token *oauth2.Token
@@ -51,7 +52,11 @@ type clientSecretTokenSource struct {
 }
 
 // fetchOktaOauthClient creates an OAuth2 HTTP client for Okta authentication.
-func (o *oAuth2Config) fetchOktaOauthClient(ctx context.Context, client *http.Client) (*http.Client, error) {
+// API requests are made with apiClient, and token requests with tokenClient.
+// A JWT is signed to check the key, but no token is requested until the
+// first API request, so that a transient failure fails that request and not
+// the creation of the client.
+func (o *oAuth2Config) fetchOktaOauthClient(ctx context.Context, apiClient, tokenClient *http.Client) (*http.Client, error) {
 	oauthConfig := &oauth2.Config{
 		ClientID: o.ClientID,
 		Scopes:   o.Scopes,
@@ -74,57 +79,48 @@ func (o *oAuth2Config) fetchOktaOauthClient(ctx context.Context, client *http.Cl
 			ctx:          ctx,
 			conf:         oauthConfig,
 			clientSecret: o.ClientSecret,
-			client:       client,
+			client:       tokenClient,
 		}
 	case hasJWTKeys:
 		// Use JWT-based authentication
-		var oktaJWT string
+		// Sign a JWT now to report an unusable key at once. The token
+		// is requested with the first API request.
+		var jwkData []byte
 		switch {
 		case o.OktaJWKFile != "":
-			oktaJWK, err := os.ReadFile(o.OktaJWKFile)
+			jwkData, err = os.ReadFile(o.OktaJWKFile)
 			if err != nil {
 				return nil, fmt.Errorf("failed to read JWK file: %w", err)
 			}
-			oktaJWT, err = generateOktaJWT(oktaJWK, oauthConfig)
-			if err != nil {
-				return nil, fmt.Errorf("failed to generate Okta JWT: %w", err)
-			}
+			_, err = generateOktaJWT(jwkData, oauthConfig)
 		case o.OktaJWKJSON != nil:
-			oktaJWT, err = generateOktaJWT(o.OktaJWKJSON, oauthConfig)
-			if err != nil {
-				return nil, fmt.Errorf("failed to generate Okta JWT: %w", err)
-			}
+			jwkData = []byte(o.OktaJWKJSON)
+			_, err = generateOktaJWT(jwkData, oauthConfig)
 		case o.OktaJWKPEM != "":
-			oktaJWT, err = generateOktaJWTPEM(o.OktaJWKPEM, oauthConfig)
-			if err != nil {
-				return nil, fmt.Errorf("failed to generate Okta JWT: %w", err)
-			}
+			_, err = generateOktaJWTPEM(o.OktaJWKPEM, oauthConfig)
 		default:
 			return nil, errors.New("no JWT credentials provided")
 		}
-
-		// Exchange JWT for bearer token
-		token, err := exchangeForBearerToken(ctx, oktaJWT, oauthConfig, client)
 		if err != nil {
-			return nil, fmt.Errorf("failed to exchange JWT for bearer token: %w", err)
+			return nil, fmt.Errorf("failed to generate Okta JWT: %w", err)
 		}
 
 		tokenSource = &oktaTokenSource{
-			ctx:     ctx,
-			conf:    oauthConfig,
-			oktaJWK: o.OktaJWKJSON,
-			client:  client,
-			token:   token,
+			ctx:        ctx,
+			conf:       oauthConfig,
+			oktaJWK:    jwkData,
+			oktaJWKPEM: o.OktaJWKPEM,
+			client:     tokenClient,
 		}
 	default:
 		return nil, errors.New("no authentication credentials provided")
 	}
 
-	// Inject the configured HTTP client into the context so that
-	// oauth2.NewClient uses its transport (which carries TLS settings)
-	// as the base transport for API requests, rather than falling back
-	// to http.DefaultTransport.
-	ctxWithClient := context.WithValue(ctx, oauth2.HTTPClient, client)
+	// Inject the API client into the context so that oauth2.NewClient
+	// uses its transport (which carries TLS settings and retries) as the
+	// base transport for API requests, rather than falling back to
+	// http.DefaultTransport.
+	ctxWithClient := context.WithValue(ctx, oauth2.HTTPClient, apiClient)
 	return oauth2.NewClient(ctxWithClient, tokenSource), nil
 }
 
@@ -189,7 +185,17 @@ func (ts *oktaTokenSource) Token() (*oauth2.Token, error) {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 
-	oktaJWT, err := generateOktaJWT(ts.oktaJWK, ts.conf)
+	if ts.token != nil && ts.token.Valid() {
+		return ts.token, nil
+	}
+
+	var oktaJWT string
+	var err error
+	if ts.oktaJWKPEM != "" {
+		oktaJWT, err = generateOktaJWTPEM(ts.oktaJWKPEM, ts.conf)
+	} else {
+		oktaJWT, err = generateOktaJWT(ts.oktaJWK, ts.conf)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("error generating Okta JWT: %w", err)
 	}
@@ -197,6 +203,7 @@ func (ts *oktaTokenSource) Token() (*oauth2.Token, error) {
 	if err != nil {
 		return nil, fmt.Errorf("error exchanging Okta JWT for bearer token: %w", err)
 	}
+	ts.token = token
 
 	return token, nil
 }

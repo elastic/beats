@@ -162,8 +162,8 @@ func (c *config) Validate() error {
 			}
 		}
 	}
-	if c.NonAWSBucketName != "" && c.RegionName == "" {
-		return errors.New("region must be configured when using non_aws_bucket_name")
+	if c.NonAWSBucketName != "" && c.RegionName == "" && c.AWSConfig.DefaultRegion == "" {
+		return errors.New("region or default_region must be configured when using non_aws_bucket_name")
 	}
 
 	if c.StartTimestamp != "" {
@@ -188,6 +188,28 @@ func (c *backupConfig) GetBucketName() string {
 		return getBucketNameFromARN(c.BackupToBucketArn)
 	}
 	return c.NonAWSBackupToBucketName
+}
+
+// backupPrefixToExclude returns the key prefix that should be excluded from
+// listing results to avoid reprocessing Filebeat-created backup objects. The
+// backup key is constructed as backupPrefix + originalKey, and all source keys
+// start with listPrefix, so the common prefix of all backups is
+// backupPrefix + listPrefix. Returns "" when no exclusion is needed.
+func (c *config) backupPrefixToExclude() string {
+	if c.BackupConfig.BackupToBucketPrefix == "" {
+		return ""
+	}
+	sameBucket := (c.BackupConfig.BackupToBucketArn != "" &&
+		(c.BackupConfig.BackupToBucketArn == c.BucketARN || c.BackupConfig.BackupToBucketArn == c.AccessPointARN)) ||
+		(c.BackupConfig.NonAWSBackupToBucketName != "" && c.BackupConfig.NonAWSBackupToBucketName == c.NonAWSBucketName)
+	if !sameBucket {
+		return ""
+	}
+	generatedBackupPrefix := c.BackupConfig.BackupToBucketPrefix + c.BucketListPrefix
+	if !strings.HasPrefix(generatedBackupPrefix, c.BucketListPrefix) {
+		return ""
+	}
+	return generatedBackupPrefix
 }
 
 // fileSelectorConfig defines reader configuration that applies to a subset
@@ -232,12 +254,12 @@ func (rc *readerConfig) Validate() error {
 }
 
 type scriptConfig struct {
-	Source            string                 `config:"source"`                               // Inline script to execute.
-	File              string                 `config:"file"`                                 // Source file.
-	Files             []string               `config:"files"`                                // Multiple source files.
-	Params            map[string]interface{} `config:"params"`                               // Parameters to pass to script.
-	Timeout           time.Duration          `config:"timeout" validate:"min=0"`             // Execution timeout.
-	MaxCachedSessions int                    `config:"max_cached_sessions" validate:"min=0"` // Max. number of cached VM sessions.
+	Source            string         `config:"source"`                               // Inline script to execute.
+	File              string         `config:"file"`                                 // Source file.
+	Files             []string       `config:"files"`                                // Multiple source files.
+	Params            map[string]any `config:"params"`                               // Parameters to pass to script.
+	Timeout           time.Duration  `config:"timeout" validate:"min=0"`             // Execution timeout.
+	MaxCachedSessions int            `config:"max_cached_sessions" validate:"min=0"` // Max. number of cached VM sessions.
 }
 
 // Validate returns an error if one (and only one) option is not set.
@@ -302,12 +324,15 @@ func (c config) s3ConfigModifier(o *s3.Options) {
 	}
 	// Apply slightly different endpoint resolvers depending on whether we're in S3 or SQS mode.
 	if c.AWSConfig.Endpoint != "" {
+		// The S3 hostname is immutable only for AWS bucket/access-point
+		// polling. For non-AWS S3-compatible storage the hostname must
+		// stay mutable so the SDK can honor path_style (virtual-hosted
+		// addressing when path_style is false).
+		resolve := endpointFromURL(c.AWSConfig.Endpoint, c.getBucketARN() != "" && c.NonAWSBucketName == "")
 		//nolint:staticcheck // haven't migrated to the new interface yet
-		o.EndpointResolver = s3.EndpointResolverFromURL(c.AWSConfig.Endpoint,
-			func(e *awssdk.Endpoint) {
-				// The S3 hostname is immutable in bucket polling mode, mutable otherwise.
-				e.HostnameImmutable = (c.getBucketARN() != "")
-			})
+		o.EndpointResolver = s3.EndpointResolverFunc(func(region string, _ s3.EndpointResolverOptions) (awssdk.Endpoint, error) {
+			return resolve(region), nil
+		})
 	}
 	o.UsePathStyle = c.PathStyle
 
@@ -328,8 +353,32 @@ func (c config) sqsConfigModifier(o *sqs.Options) {
 		o.DisableMessageChecksumValidation = true
 	}
 	if c.AWSConfig.Endpoint != "" {
+		resolve := endpointFromURL(c.AWSConfig.Endpoint, false)
 		//nolint:staticcheck // not changing through this PR
-		o.EndpointResolver = sqs.EndpointResolverFromURL(c.AWSConfig.Endpoint)
+		o.EndpointResolver = sqs.EndpointResolverFunc(func(region string, _ sqs.EndpointResolverOptions) (awssdk.Endpoint, error) {
+			return resolve(region), nil
+		})
+	}
+}
+
+// endpointFromURL returns the endpoint at url, signed for the request's region.
+//
+// It replaces s3 and sqs EndpointResolverFromURL from the SDK's deprecated v1
+// endpoint resolution, which the input still uses. Their resolvers share one
+// aws.Endpoint and set its SigningRegion when called, a data race between
+// concurrent requests. Moving to v2 resolution (BaseEndpoint) would not need
+// this workaround, but it changes how S3 hostnames are built.
+// TestConfigModifierEndpointConcurrent catches the race under -race.
+//
+//nolint:staticcheck // the deprecated EndpointResolver interface needs aws.Endpoint
+func endpointFromURL(url string, hostnameImmutable bool) func(region string) awssdk.Endpoint {
+	return func(region string) awssdk.Endpoint {
+		return awssdk.Endpoint{
+			URL:               url,
+			Source:            awssdk.EndpointSourceCustom,
+			SigningRegion:     region,
+			HostnameImmutable: hostnameImmutable,
+		}
 	}
 }
 

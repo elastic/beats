@@ -31,9 +31,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/fsnotify/fsnotify"
-	"github.com/gofrs/uuid/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/libbeat/tests/integration"
@@ -79,16 +79,16 @@ func TestFilestreamDelete(t *testing.T) {
 		},
 		"Inactive": {
 			configTmpl:   "inactive.yml",
-			closeCondMsg: "'%s' is inactive",
+			closeCondMsg: "File is inactive. Closing. Path='%s'",
 		},
 		"Inactive and resource not finished": {
 			configTmpl:          "inactive.yml",
-			closeCondMsg:        "'%s' is inactive",
+			closeCondMsg:        "File is inactive. Closing. Path='%s'",
 			resourceNotFinished: true,
 		},
 		"Inactive resource not finished and data added during grace period": {
 			configTmpl:          "inactive.yml",
-			closeCondMsg:        "'%s' is inactive",
+			closeCondMsg:        "File is inactive. Closing. Path='%s'",
 			resourceNotFinished: true,
 			dataAdded:           true,
 			gracePeriod:         2 * time.Second,
@@ -287,7 +287,7 @@ func TestFilestreamDeleteEnabledOnExistingFiles(t *testing.T) {
 		},
 		"Inactive and grace period": {
 			configTmpl:  "restart-inactive.yml",
-			msg:         "'%s' is inactive",
+			msg:         "File is inactive. Closing. Path='%s'",
 			gracePeriod: 5 * time.Second,
 		},
 	}
@@ -377,7 +377,7 @@ func TestFilestreamDeleteRealESFSAndNotify(t *testing.T) {
 	gracePeriod := 5 * time.Second
 	delta := time.Second
 
-	index := "test-delete" + uuid.Must(uuid.NewV4()).String()
+	index := "test-delete" + uuid.NewV4().String()
 	testDataPath, err := filepath.Abs("./testdata")
 	if err != nil {
 		t.Fatalf("cannot get absolute path for 'testdata': %s", err)

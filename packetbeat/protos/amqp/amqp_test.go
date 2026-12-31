@@ -27,8 +27,9 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 
 	"github.com/elastic/beats/v7/packetbeat/procs"
 	"github.com/elastic/beats/v7/packetbeat/protos"
@@ -47,11 +48,12 @@ func (e *eventStore) publish(event beat.Event) {
 }
 
 func amqpModForTests() (*eventStore, *amqpPlugin, error) {
-	var amqp amqpPlugin
 	results := &eventStore{}
-	config := defaultConfig
-	err := amqp.init(results.publish, &procs.ProcessesWatcher{}, &config)
-	return results, &amqp, err
+	plugin, err := New(true, results.publish, &procs.ProcessesWatcher{}, nil, logp.L())
+	if err != nil {
+		return nil, nil, err
+	}
+	return results, plugin.(*amqpPlugin), nil
 }
 
 func testTCPTuple() *common.TCPTuple {
@@ -1239,6 +1241,29 @@ func TestAmqp_MultipleBodyFrames(t *testing.T) {
 	assert.Equal(t, "***hello I like to publish big messages***", trans["request"])
 }
 
+func TestAmqp_OrphanedHeaderFrame(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
+	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
+
+	_, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
+
+	data, err := hex.DecodeString("02000100000010003c0000000000000000000080000178ce")
+	assert.NoError(t, err)
+	stream := &amqpStream{data: data, message: new(amqpMessage)}
+
+	var ok, complete bool
+	assert.NotPanics(t, func() {
+		ok, complete = amqp.amqpMessageParser(stream)
+	})
+	if !ok {
+		t.Errorf("Parsing should succeed")
+	}
+	if !complete {
+		t.Errorf("Message should be complete: body-size is 0")
+	}
+}
+
 func TestAmqp_BasicReturnMethod_ParsesOffsets(t *testing.T) {
 	m := &amqpMessage{}
 	args := []byte{
@@ -1248,7 +1273,7 @@ func TestAmqp_BasicReturnMethod_ParsesOffsets(t *testing.T) {
 		0x02, 'r', 'k', // routing-key
 	}
 
-	ok, complete := basicReturnMethod(m, args)
+	ok, complete := basicReturnMethod(m, args, logptest.NewTestingLogger(t, ""))
 	assert.True(t, ok)
 	assert.False(t, complete)
 	assert.Equal(t, "basic.return", m.method)
@@ -1268,7 +1293,7 @@ func TestAmqp_BasicGetOkMethod_ParsesOffsets(t *testing.T) {
 		0x00, 0x00, 0x00, 0x05, // message-count = 5
 	}
 
-	ok, complete := basicGetOkMethod(m, args)
+	ok, complete := basicGetOkMethod(m, args, logptest.NewTestingLogger(t, ""))
 	assert.True(t, ok)
 	assert.False(t, complete)
 	assert.Equal(t, "basic.get-ok", m.method)
@@ -1285,7 +1310,7 @@ func TestAmqp_GetTable_EmptyTableAtEndOfData(t *testing.T) {
 		0x00, 0x00, 0x00, 0x00, // table length = 0
 	}
 
-	next, err, exists := getTable(fields, data, 1)
+	next, err, exists := getTable(fields, data, 1, logptest.NewTestingLogger(t, ""))
 	assert.False(t, err)
 	assert.False(t, exists)
 	assert.Equal(t, uint32(5), next)
@@ -1298,7 +1323,7 @@ func TestAmqp_OverflowValidation_GetLVStringUint32OffsetWrap(t *testing.T) {
 	data := []byte{0, 0, 0, 1, 'x'}
 	var err bool
 	assert.NotPanics(t, func() {
-		_, _, err = getLVString[uint32](data, math.MaxUint32-1)
+		_, _, err = getLVString[uint32](data, math.MaxUint32-1, logptest.NewTestingLogger(t, ""))
 	})
 	assert.True(t, err)
 }
@@ -1313,7 +1338,7 @@ func TestAmqp_OverflowValidation_GetTableOffsetWrap(t *testing.T) {
 		exists bool
 	)
 	assert.NotPanics(t, func() {
-		next, err, exists = getTable(fields, data, math.MaxUint32-1)
+		next, err, exists = getTable(fields, data, math.MaxUint32-1, logptest.NewTestingLogger(t, ""))
 	})
 	assert.True(t, err)
 	assert.False(t, exists)
@@ -1330,7 +1355,7 @@ func TestAmqp_OverflowValidation_GetArrayOffsetWrap(t *testing.T) {
 		exists bool
 	)
 	assert.NotPanics(t, func() {
-		next, err, exists = getArray(fields, data, math.MaxUint32-1)
+		next, err, exists = getArray(fields, data, math.MaxUint32-1, logptest.NewTestingLogger(t, ""))
 	})
 	assert.True(t, err)
 	assert.False(t, exists)

@@ -10,18 +10,19 @@ import (
 	"os"
 	"syscall"
 
-	"github.com/elastic/elastic-agent-libs/config"
+	"github.com/elastic/beats/v7/pkg/config"
 
 	"github.com/elastic/beats/v7/heartbeat/ecserr"
 	"github.com/elastic/beats/v7/heartbeat/monitors/plugin"
 	"github.com/elastic/beats/v7/heartbeat/security"
+	"github.com/elastic/beats/v7/libbeat/beat"
 )
 
 func init() {
-	plugin.RegisterWithHashFunc("browser", hashConfig, create, "synthetic", "synthetics/synthetic")
+	plugin.RegisterWithHashFunc("browser", HashConfig, create, "synthetic", "synthetics/synthetic")
 }
 
-func create(name string, cfg *config.C) (p plugin.Plugin, err error) {
+func create(name string, cfg *config.C, info beat.Info) (p plugin.Plugin, err error) {
 	// We don't want users running synthetics in environments that don't have the required GUI libraries etc, so we check
 	// this flag. When we're ready to support the many possible configurations of systems outside the docker environment
 	// we can remove this check.
@@ -34,10 +35,10 @@ func create(name string, cfg *config.C) (p plugin.Plugin, err error) {
 		return plugin.Plugin{}, fmt.Errorf("script monitors cannot be run as root")
 	}
 
-	s, err := NewSourceJob(cfg)
+	s, err := NewSourceJob(cfg, info.Logger)
 	if err != nil {
 		return plugin.Plugin{}, err
 	}
 
-	return s.plugin(), nil
+	return s.Plugin(), nil
 }

@@ -21,13 +21,13 @@ package file
 
 import (
 	"fmt"
-	"io/ioutil"
+
 	"os"
 	"path/filepath"
 	"time"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 type inodeMarkerIdentifier struct {
@@ -79,7 +79,7 @@ func (i *inodeMarkerIdentifier) markerContents() string {
 		return ""
 	}
 	if i.markerFileLastModifitaion.Before(fi.ModTime()) {
-		contents, err := ioutil.ReadFile(i.markerPath)
+		contents, err := os.ReadFile(i.markerPath)
 		if err != nil {
 			i.log.Errorf("Error while reading contents of marker file: %v", err)
 			return ""

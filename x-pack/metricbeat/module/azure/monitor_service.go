@@ -16,21 +16,20 @@ import (
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
-	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/monitor/query/azmetrics"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/monitor/armmonitor"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resources/armresources"
 )
 
 type queryResourceClientConfig struct {
-	endpoint   string
-	credential azcore.TokenCredential
-	options    *azmetrics.ClientOptions
+	endpoint                string
+	resourceManagerEndpoint string
+	credential              azcore.TokenCredential
+	options                 *azmetrics.ClientOptions
 }
 
 // MonitorService service wrapper to the azure sdk for go
@@ -52,29 +51,19 @@ const (
 
 // NewService instantiates the Azure monitoring service
 func NewService(config Config, logger *logp.Logger) (*MonitorService, error) {
-	cloudServicesConfig := cloud.AzurePublic.Services
-
-	resourceManagerConfig := cloudServicesConfig[cloud.ResourceManager]
-
-	if config.ResourceManagerEndpoint != "" && config.ResourceManagerEndpoint != DefaultBaseURI {
-		resourceManagerConfig.Endpoint = config.ResourceManagerEndpoint
-	}
-
-	if config.ResourceManagerAudience != "" {
-		resourceManagerConfig.Audience = config.ResourceManagerAudience
-	}
-
 	clientOptions := policy.ClientOptions{
-		Cloud: cloud.Configuration{
-			Services:                     cloudServicesConfig,
-			ActiveDirectoryAuthorityHost: config.ActiveDirectoryEndpoint,
-		},
+		Cloud: BuildCloudConfig(config),
 	}
 
-	credential, err := azidentity.NewClientSecretCredential(config.TenantId, config.ClientId, config.ClientSecret,
-		&azidentity.ClientSecretCredentialOptions{
-			ClientOptions: clientOptions,
-		})
+	if config.EnableBatchApi {
+		// Fail at setup time, not at query time, if the batch API is not
+		// available for the configured cloud.
+		if _, err := metricsBatchEndpoint(config.ResourceManagerEndpoint, ""); err != nil {
+			return nil, err
+		}
+	}
+
+	credential, err := NewCredential(config, clientOptions, logger)
 	if err != nil {
 		return nil, fmt.Errorf("couldn't create client credentials: %w", err)
 	}
@@ -108,7 +97,8 @@ func NewService(config Config, logger *logp.Logger) (*MonitorService, error) {
 	}
 
 	queryResourceClientConfig := queryResourceClientConfig{
-		credential: credential,
+		resourceManagerEndpoint: config.ResourceManagerEndpoint,
+		credential:              credential,
 		options: &azmetrics.ClientOptions{
 			ClientOptions: clientOptions,
 		},
@@ -321,7 +311,11 @@ func (service *MonitorService) QueryResources(
 
 	resp := []azmetrics.MetricData{}
 
-	service.queryResourceClientConfig.endpoint = fmt.Sprintf("https://%s.metrics.monitor.azure.com", location)
+	endpoint, err := metricsBatchEndpoint(service.queryResourceClientConfig.resourceManagerEndpoint, location)
+	if err != nil {
+		return nil, err
+	}
+	service.queryResourceClientConfig.endpoint = endpoint
 	queryResourceClient, err := azmetrics.NewClient(
 		service.queryResourceClientConfig.endpoint,
 		service.queryResourceClientConfig.credential,
@@ -333,11 +327,7 @@ func (service *MonitorService) QueryResources(
 	service.log.Infof("QueryResources to be called. length of resources is %d", len(resourceIDs))
 	// call the query resources client passing 50 resourceIDs at a time
 	for i := 0; i < len(resourceIDs); i += BatchApiResourcesLimit {
-		end := i + BatchApiResourcesLimit
-
-		if end > len(resourceIDs) {
-			end = len(resourceIDs)
-		}
+		end := min(i+BatchApiResourcesLimit, len(resourceIDs))
 		r, err := queryResourceClient.QueryResources(
 			service.context,
 			subscriptionID,
@@ -383,11 +373,7 @@ func (service *MonitorService) GetMetricValues(resourceId string, namespace stri
 	}
 
 	for i := 0; i < len(metricNames); i += metricNameLimit {
-		end := i + metricNameLimit
-
-		if end > len(metricNames) {
-			end = len(metricNames)
-		}
+		end := min(i+metricNameLimit, len(metricNames))
 
 		metricNames := strings.Join(metricNames[i:end], ",")
 
@@ -410,7 +396,7 @@ func (service *MonitorService) GetMetricValues(resourceId string, namespace stri
 
 		// check for applied charges before returning any errors
 		if resp.Cost != nil && *resp.Cost != 0 {
-			service.log.Warnf("Charges amounted to %v are being applied while retrieving the metric values from the resource %s ", *resp.Cost, resourceId)
+			service.log.Debugf("Charges amounted to %v are being applied while retrieving the metric values from the resource %s ", *resp.Cost, resourceId)
 		}
 
 		if err != nil {

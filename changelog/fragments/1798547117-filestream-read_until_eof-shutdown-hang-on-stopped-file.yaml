@@ -1,0 +1,3 @@
+kind: bug-fix
+summary: Fix filestream shutdown or config reload hanging on a blocked output when `read_until_eof` is enabled and a file was removed or renamed.
+component: filebeat

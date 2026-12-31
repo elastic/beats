@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -448,6 +449,132 @@ func TestExtraSpanAttribsRoundTripper(t *testing.T) {
 	if !ok || len(urlFullVals) != 1 || urlFullVals[0] != wantUrlFullAttr {
 		t.Fatalf("url.full attr = %#v, want [%s]", urlFullVals, wantUrlFullAttr)
 	}
+}
+
+// maxHeaderAttrLen is the length that addHeaderAttr cuts header values to.
+const maxHeaderAttrLen = 1024
+
+func TestExtraSpanAttribsRoundTripperKeepsLongHeaders(t *testing.T) {
+	// Values longer than the span attribute limit must only be cut in the
+	// span attribute, not in the request sent or the response returned.
+	reqVal := strings.Repeat("q", 2000)
+	respVal := strings.Repeat("r", 2000)
+	gotReqVal := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotReqVal <- r.Header.Get("X-Long-Request")
+		w.Header().Set("X-Long-Response", respVal)
+	}))
+	defer srv.Close()
+	client, sr := newRecordingClient(t, srv.Client().Transport)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Long-Request", reqVal)
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("request error: %v", err)
+	}
+	resp.Body.Close()
+
+	if got := <-gotReqVal; got != reqVal {
+		t.Errorf("server got X-Long-Request value of length %d, want the full %d characters", len(got), len(reqVal))
+	}
+	if got := resp.Header.Get("X-Long-Response"); got != respVal {
+		t.Errorf("client got X-Long-Response value of length %d, want the full %d characters", len(got), len(respVal))
+	}
+
+	spans := sr.Ended()
+	if len(spans) != 1 {
+		t.Fatalf("expected 1 span, got %d", len(spans))
+	}
+	attrs := spans[0].Attributes()
+	for key, val := range map[attribute.Key]string{
+		"http.request.header.x-long-request":   reqVal,
+		"http.response.header.x-long-response": respVal,
+	} {
+		got, ok := findAttr(attrs, key)
+		if !ok || len(got) != 1 || got[0] != val[:maxHeaderAttrLen] {
+			t.Errorf("%s attr value lengths = %v, want [%d]", key, valueLens(got), maxHeaderAttrLen)
+		}
+	}
+}
+
+func TestExtraSpanAttribsRoundTripperFollowsLongRedirect(t *testing.T) {
+	// Pre-signed download URLs can make the Location header longer than the
+	// span attribute limit. The client must follow the full URL, or the
+	// token in it is invalid.
+	token := strings.Repeat("a", 980)
+	gotToken := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/report" {
+			w.Header().Set("Location", "http://"+r.Host+"/data/v1.0/download?token="+token)
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		gotToken <- r.URL.Query().Get("token")
+	}))
+	defer srv.Close()
+	location := srv.URL + "/data/v1.0/download?token=" + token
+	if len(location) <= maxHeaderAttrLen {
+		t.Fatalf("test Location is %d characters, want more than %d", len(location), maxHeaderAttrLen)
+	}
+	client, sr := newRecordingClient(t, srv.Client().Transport)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/report", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("request error: %v", err)
+	}
+	resp.Body.Close()
+	// Only the download handler answers 200, so the token has been sent.
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("final response status = %d, want %d", resp.StatusCode, http.StatusOK)
+	}
+
+	if got := <-gotToken; got != token {
+		t.Errorf("server got token of length %d after redirect, want the full %d characters", len(got), len(token))
+	}
+
+	var got []string
+	for _, span := range sr.Ended() {
+		if vals, ok := findAttr(span.Attributes(), "http.response.header.location"); ok {
+			got = vals
+			break
+		}
+	}
+	if len(got) != 1 || got[0] != location[:maxHeaderAttrLen] {
+		t.Errorf("http.response.header.location attr value lengths = %v, want [%d]", valueLens(got), maxHeaderAttrLen)
+	}
+}
+
+// newRecordingClient returns an HTTP client that sends requests through
+// otelhttp and an ExtraSpanAttribsRoundTripper to next, and a recorder of
+// the client's spans.
+func newRecordingClient(t *testing.T, next http.RoundTripper) (*http.Client, *tracetest.SpanRecorder) {
+	t.Helper()
+	sr := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
+	t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
+	client := &http.Client{
+		Transport: otelhttp.NewTransport(
+			NewExtraSpanAttribsRoundTripper(next, nil),
+			otelhttp.WithTracerProvider(tp),
+		),
+	}
+	return client, sr
+}
+
+func valueLens(vals []string) []int {
+	lens := make([]int, len(vals))
+	for i, v := range vals {
+		lens[i] = len(v)
+	}
+	return lens
 }
 
 type roundTripperFunc func(*http.Request) (*http.Response, error)

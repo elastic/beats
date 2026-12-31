@@ -23,8 +23,8 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/outputs"
 	"github.com/elastic/beats/v7/libbeat/publisher"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/transport"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/transport"
 	v2 "github.com/elastic/go-lumber/client/v2"
 )
 
@@ -194,7 +194,7 @@ func (c *syncClient) publishWindowed(events []publisher.Event) (int, error) {
 }
 
 func (c *syncClient) sendEvents(events []publisher.Event) (int, error) {
-	window := make([]interface{}, len(events))
+	window := make([]any, len(events))
 	for i := range events {
 		window[i] = &events[i].Content
 	}

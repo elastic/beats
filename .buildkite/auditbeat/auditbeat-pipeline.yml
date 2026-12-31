@@ -6,30 +6,30 @@ env:
 
   GCP_DEFAULT_MACHINE_TYPE: "c2d-highcpu-8"
   GCP_HI_PERF_MACHINE_TYPE: "c2d-highcpu-16"
-  GCP_WIN_MACHINE_TYPE: "n2-standard-8"
+  GCP_WIN_MACHINE_TYPE: "n4d-standard-8"
 
   # The following images are defined here and their values will be updated by updatecli
   # Please do not change them manually.
-  IMAGE_RHEL9: "platform-ingest-beats-rhel-9-1776781006"
-  IMAGE_UBUNTU_2004_X86_64: "platform-ingest-beats-ubuntu-2004-1776781006"
-  IMAGE_UBUNTU_2004_ARM64: "platform-ingest-beats-ubuntu-2004-aarch64-1776781006"
-  IMAGE_UBUNTU_2204_X86_64: "platform-ingest-beats-ubuntu-2204-1776781006"
-  IMAGE_UBUNTU_2204_ARM64: "platform-ingest-beats-ubuntu-2204-aarch64-1776781006"
-  IMAGE_UBUNTU_2404_X86_64: "platform-ingest-beats-ubuntu-2404-1776781006"
-  IMAGE_UBUNTU_2404_ARM64: "platform-ingest-beats-ubuntu-2404-aarch64-1776781006"
+  IMAGE_RHEL9: "platform-ingest-beats-rhel-9-1795338029"
+  IMAGE_UBUNTU_2004_X86_64: "platform-ingest-beats-ubuntu-2004-1795338029"
+  IMAGE_UBUNTU_2004_ARM64: "platform-ingest-beats-ubuntu-2004-aarch64-1795338029"
+  IMAGE_UBUNTU_2204_X86_64: "platform-ingest-beats-ubuntu-2204-1795338029"
+  IMAGE_UBUNTU_2204_ARM64: "platform-ingest-beats-ubuntu-2204-aarch64-1795338029"
+  IMAGE_UBUNTU_2404_X86_64: "platform-ingest-beats-ubuntu-2404-1795338029"
+  IMAGE_UBUNTU_2404_ARM64: "platform-ingest-beats-ubuntu-2404-aarch64-1795338029"
   IMAGE_WIN_10: "platform-ingest-beats-windows-10-pro"
   IMAGE_WIN_11: "platform-ingest-beats-windows-11-pro"
-  IMAGE_WIN_10_VERSION: "1.0.1776781006"
-  IMAGE_WIN_11_VERSION: "1.0.1776781006"
-  IMAGE_WIN_2016: "platform-ingest-beats-windows-2016-1776781006"
-  IMAGE_WIN_2019: "platform-ingest-beats-windows-2019-1776781006"
-  IMAGE_WIN_2022: "platform-ingest-beats-windows-2022-1776781006"
-  IMAGE_WIN_2025: "platform-ingest-beats-windows-2025-1776781006"
+  IMAGE_WIN_10_VERSION: "1.0.1795338029"
+  IMAGE_WIN_11_VERSION: "1.0.1795338029"
+  IMAGE_WIN_2016: "platform-ingest-beats-windows-2016-1795338029"
+  IMAGE_WIN_2019: "platform-ingest-beats-windows-2019-1795338029"
+  IMAGE_WIN_2022: "platform-ingest-beats-windows-2022-1795338029"
+  IMAGE_WIN_2025: "platform-ingest-beats-windows-2025-1795338029"
 
   IMAGE_BEATS_WITH_HOOKS_LATEST: "docker.elastic.co/ci-agent-images/platform-ingest/buildkite-agent-beats-ci-with-hooks:latest"
 
   # Other deps
-  ASDF_MAGE_VERSION: 1.15.0
+  ASDF_MAGE_VERSION: 1.17.2
 
   # Unit tests
   RACE_DETECTOR: "true"
@@ -39,10 +39,12 @@ env:
 # See https://buildkite.com/docs/pipelines/integrations/plugins/using#using-yaml-anchors-with-plugins
 common:
   - dockerhub_login_plugin: &dockerhub_login_plugin
-      elastic/vault-docker-login#v0.6.4:
+      elastic/vault-docker-login#v0.8.0:
+        disable_logout: true
         secret_path: 'kv/ci-shared/observability-github-secrets/shared/docker/dockerhub/observabilityrobots'
   - docker_elastic_login_plugin: &docker_elastic_login_plugin
-      elastic/vault-docker-login#v0.6.4:
+      elastic/vault-docker-login#v0.8.0:
+        disable_logout: true
         secret_path: 'kv/ci-shared/platform-ingest/elastic_docker_registry'
 
 steps:
@@ -107,7 +109,7 @@ steps:
           - test-collector#v1.10.2:
               files: "auditbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -134,7 +136,7 @@ steps:
           - test-collector#v1.10.2:
               files: "auditbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -161,7 +163,7 @@ steps:
           - test-collector#v1.10.2:
               files: "auditbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -186,7 +188,7 @@ steps:
           - test-collector#v1.10.2:
               files: "auditbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -202,9 +204,8 @@ steps:
         agents:
           provider: "gcp"
           image: "${IMAGE_WIN_2016}"
-          machine_type: "${GCP_WIN_MACHINE_TYPE}"
-          disk_size: 200
-          disk_type: "pd-ssd"
+          machineType: "${GCP_WIN_MACHINE_TYPE}"
+          diskType: "hyperdisk-balanced"
         artifact_paths:
           - "auditbeat/build/*.xml"
           - "auditbeat/build/*.json"
@@ -212,7 +213,7 @@ steps:
           - test-collector#v1.10.2:
               files: "auditbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -228,9 +229,8 @@ steps:
         agents:
           provider: "gcp"
           image: "${IMAGE_WIN_2022}"
-          machine_type: "${GCP_WIN_MACHINE_TYPE}"
-          disk_size: 200
-          disk_type: "pd-ssd"
+          machineType: "${GCP_WIN_MACHINE_TYPE}"
+          diskType: "hyperdisk-balanced"
         artifact_paths:
           - "auditbeat/build/*.xml"
           - "auditbeat/build/*.json"
@@ -238,7 +238,7 @@ steps:
           - test-collector#v1.10.2:
               files: "auditbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -254,9 +254,8 @@ steps:
         agents:
           provider: "gcp"
           image: "${IMAGE_WIN_2025}"
-          machine_type: "${GCP_WIN_MACHINE_TYPE}"
-          disk_size: 200
-          disk_type: "pd-ssd"
+          machineType: "${GCP_WIN_MACHINE_TYPE}"
+          diskType: "hyperdisk-balanced"
         artifact_paths:
           - "auditbeat/build/*.xml"
           - "auditbeat/build/*.json"
@@ -264,7 +263,7 @@ steps:
           - test-collector#v1.10.2:
               files: "auditbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -289,6 +288,7 @@ steps:
           provider: "gcp"
           image: "{{matrix.image}}"
           machineType: "${GCP_DEFAULT_MACHINE_TYPE}"
+          disableAuditbeat: true
         artifact_paths:
           - "auditbeat/build/*.xml"
           - "auditbeat/build/*.json"
@@ -296,7 +296,7 @@ steps:
           - test-collector#v1.10.2:
               files: "auditbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -322,6 +322,7 @@ steps:
           provider: "aws"
           image: "{{matrix.image}}"
           instanceType: "${AWS_ARM_INSTANCE_TYPE}"
+          disableAuditbeat: true
         artifact_paths:
           - "auditbeat/build/*.xml"
           - "auditbeat/build/*.json"
@@ -329,7 +330,7 @@ steps:
           - test-collector#v1.10.2:
               files: "auditbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -362,7 +363,7 @@ steps:
           - test-collector#v1.10.2:
               files: "auditbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -384,9 +385,8 @@ steps:
         agents:
           provider: "gcp"
           image: "${IMAGE_WIN_2019}"
-          machine_type: "${GCP_WIN_MACHINE_TYPE}"
-          disk_size: 100
-          disk_type: "pd-ssd"
+          machineType: "${GCP_WIN_MACHINE_TYPE}"
+          diskType: "hyperdisk-balanced"
         artifact_paths:
           - "auditbeat/build/*.xml"
           - "auditbeat/build/*.json"
@@ -394,7 +394,7 @@ steps:
           - test-collector#v1.10.2:
               files: "auditbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -421,7 +421,7 @@ steps:
           - test-collector#v1.10.2:
               files: "auditbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -448,7 +448,7 @@ steps:
           - test-collector#v1.10.2:
               files: "auditbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -463,7 +463,7 @@ steps:
 
   - group: "Packaging"
     key: "auditbeat-packaging"
-
+    if: build.pull_request.id != null
     steps:
       - label: ":ubuntu: Auditbeat: Packaging Linux"
         key: "auditbeat-package-linux-x86"

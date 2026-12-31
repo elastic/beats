@@ -21,13 +21,10 @@ import (
 	"github.com/elastic/beats/v7/libbeat/feature"
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/libbeat/statestore"
-	"github.com/elastic/beats/v7/libbeat/version"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/o365audit/poll"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/useragent"
-	"github.com/elastic/go-concert/ctxtool"
 	"github.com/elastic/go-concert/timed"
 )
 
@@ -96,12 +93,12 @@ func (inp *o365input) Name() string { return pluginName }
 
 func (inp *o365input) Test(src cursor.Source, ctx v2.TestContext) error {
 	tenantID := src.(*stream).tenantID
-	auth, err := inp.config.NewTokenProvider(tenantID)
+	auth, err := inp.config.NewTokenProvider(tenantID, ctx.Logger)
 	if err != nil {
 		return err
 	}
 
-	if _, err := auth.Token(ctxtool.FromCanceller(ctx.Cancelation)); err != nil {
+	if _, err := auth.Token(ctx.Cancelation); err != nil {
 		return fmt.Errorf("unable to acquire authentication token for tenant:%s: %w", tenantID, err)
 	}
 
@@ -148,9 +145,9 @@ func (inp *o365input) Run(ctx v2.Context, src cursor.Source, cursor cursor.Curso
 func (inp *o365input) run(v2ctx v2.Context, stream *stream, cursor cursor.Cursor, pub cursor.Publisher, stat status.StatusReporter) error {
 	tenantID, contentType := stream.tenantID, stream.contentType
 	log := v2ctx.Logger.With("tenantID", tenantID, "contentType", contentType)
-	ctx := ctxtool.FromCanceller(v2ctx.Cancelation)
+	ctx := v2ctx.Cancelation
 
-	tokenProvider, err := inp.config.NewTokenProvider(stream.tenantID)
+	tokenProvider, err := inp.config.NewTokenProvider(stream.tenantID, log)
 	if err != nil {
 		return err
 	}
@@ -170,7 +167,7 @@ func (inp *o365input) run(v2ctx v2.Context, stream *stream, cursor cursor.Cursor
 		poll.WithLogger(log),
 		poll.WithContext(ctx),
 		poll.WithRequestDecorator(
-			autorest.WithUserAgent(useragent.UserAgent("Filebeat-"+pluginName, version.GetDefaultVersion(), version.Commit(), version.BuildTime().String())),
+			autorest.WithUserAgent(v2ctx.Agent.UserAgent),
 			autorest.WithQueryParameters(mapstr.M{
 				"publisherIdentifier": tenantID,
 			}),
@@ -235,14 +232,14 @@ type apiEnvironment struct {
 	tenantID    string
 	contentType string
 	config      APIConfig
-	callback    func(event beat.Event, cursor interface{}) error
+	callback    func(event beat.Event, cursor any) error
 	status      status.StatusReporter
 	logger      *logp.Logger
 	clock       func() time.Time
 }
 
 // Report returns an action that produces a beat.Event from the given object.
-func (env apiEnvironment) Report(raw json.RawMessage, doc mapstr.M, private interface{}) poll.Action {
+func (env apiEnvironment) Report(raw json.RawMessage, doc mapstr.M, private any) poll.Action {
 	return func(poll.Enqueuer) error {
 		err := env.callback(env.toBeatEvent(raw, doc), private)
 		switch err {

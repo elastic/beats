@@ -25,31 +25,68 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/paths"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/paths"
 )
 
 var _ http.RoundTripper = (*LoggingRoundTripper)(nil)
 
-// IsPathInLogsFor returns whether path is a valid path for logs written by the
-// specified input after resolving symbolic links in path.
-func IsPathInLogsFor(input, path string) (ok bool, err error) {
-	root := paths.Resolve(paths.Logs, input)
-	if !filepath.IsAbs(path) && !isRooted(path) {
-		path = filepath.Join(root, path)
-	}
-	return IsPathIn(root, path)
-}
-
 // ResolvePathInLogsFor resolves path relative to the logs directory for the
 // specified input and reports whether the result is within that directory.
-func ResolvePathInLogsFor(input, path string) (resolved string, ok bool, err error) {
-	root := paths.Resolve(paths.Logs, input)
+// p must not be nil.
+func ResolvePathInLogsFor(p *paths.Path, input, path string) (resolved string, ok bool, err error) {
+	root := p.Resolve(paths.Logs, input)
 	if !filepath.IsAbs(path) && !isRooted(path) {
 		path = filepath.Join(root, path)
 	}
 	ok, err = IsPathIn(root, path)
 	return path, ok, err
+}
+
+// ResolveTraceFilename sanitises id and substitutes it into the tracer
+// filename's "*" placeholder, then resolves and validates the result against
+// the input's logs directory. It returns the resolved filename and an error
+// if the path escapes the permitted directory.
+func ResolveTraceFilename(p *paths.Path, input, id, filename string) (string, error) {
+	if filename == "" {
+		return "", nil
+	}
+	id = SanitizeFileName(id)
+	path := strings.ReplaceAll(filename, "*", id)
+	resolved, ok, err := ResolvePathInLogsFor(p, input, path)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", fmt.Errorf("request tracer path %q must be within %q path", path, p.Resolve(paths.Logs, input))
+	}
+	return resolved, nil
+}
+
+// lumberjackTimestamp is a glob expression matching the time format string used
+// by lumberjack when rolling over logs, "2006-01-02T15-04-05.000".
+// https://github.com/natefinch/lumberjack/blob/4cb27fcfbb0f35cb48c542c5ea80b7c1d18933d0/lumberjack.go#L39
+const lumberjackTimestamp = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]-[0-9][0-9]-[0-9][0-9].[0-9][0-9][0-9]"
+
+// CleanTraceFiles removes the primary trace log file and any lumberjack-
+// rotated variants. Errors are logged but not returned.
+func CleanTraceFiles(filename string, log *logp.Logger) {
+	err := os.Remove(filename)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		log.Errorw("failed to remove request trace log", "path", filename, "error", err)
+	}
+	ext := filepath.Ext(filename)
+	base := strings.TrimSuffix(filename, ext)
+	matches, err := filepath.Glob(base + "-" + lumberjackTimestamp + ext)
+	if err != nil {
+		log.Errorw("failed to collect request trace log path names", "error", err)
+	}
+	for _, p := range matches {
+		err = os.Remove(p)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			log.Errorw("failed to remove request trace log", "path", p, "error", err)
+		}
+	}
 }
 
 // isRooted reports whether path begins with a path separator, i.e. it is
@@ -106,10 +143,25 @@ func resolveSymlinks(path string) (string, error) {
 	return targ, nil
 }
 
+// SanitizeFileName returns name with ":" and path separators replaced with "_",
+// collapsing repeated separators. Input IDs may contain ":" which macOS Finder
+// treats as a path separator, producing confusing file paths in request-tracer
+// output.
+func SanitizeFileName(name string) string {
+	name = strings.ReplaceAll(name, ":", string(filepath.Separator))
+	name = filepath.Clean(name)
+	return strings.ReplaceAll(name, string(filepath.Separator), "_")
+}
+
 // NewLoggingRoundTripper returns a LoggingRoundTripper that logs requests and
 // responses to the provided logger. Transaction creation is logged to log.
-func NewLoggingRoundTripper(next http.RoundTripper, logger *zap.Logger, maxBodyLen int, log *logp.Logger) *LoggingRoundTripper {
+// The values of headers with names matching strings in sensitive, ignoring
+// case, are replaced. So are the values of well-known credential headers,
+// credential parameters in URL queries, credential fields in form and JSON
+// bodies, and the user info of URLs.
+func NewLoggingRoundTripper(next http.RoundTripper, logger *zap.Logger, maxBodyLen int, sensitive []string, log *logp.Logger) *LoggingRoundTripper {
 	return &LoggingRoundTripper{
+		mask:       newMasker(sensitive),
 		transport:  next,
 		maxBodyLen: maxBodyLen,
 		txLog:      logger,
@@ -120,12 +172,23 @@ func NewLoggingRoundTripper(next http.RoundTripper, logger *zap.Logger, maxBodyL
 
 // LoggingRoundTripper is an http.RoundTripper that logs requests and responses.
 type LoggingRoundTripper struct {
+	mask masker
+
 	transport   http.RoundTripper
 	maxBodyLen  int           // The maximum length of a body. Longer bodies will be truncated.
 	txLog       *zap.Logger   // Destination logger.
 	txBaseID    string        // Random value to make transaction IDs unique.
 	txIDCounter atomic.Uint64 // Transaction ID counter that is incremented for each request.
 	log         *logp.Logger
+}
+
+// SetSecrets sets secret values, such as a client secret or a password, that
+// are masked wherever they appear in the headers, URLs and bodies that rt logs.
+// Values shorter than eight characters are ignored, since masking them could
+// hide unrelated text. A secret is also masked as it is escaped in a URL.
+// SetSecrets must be called before rt is used.
+func (rt *LoggingRoundTripper) SetSecrets(secrets ...string) {
+	rt.mask.secrets = newSecretSet(secrets)
 }
 
 // RoundTrip implements the http.RoundTripper interface, logging
@@ -164,6 +227,11 @@ type LoggingRoundTripper struct {
 //
 // The trace.id and span.id fields are populated with IDs from the OTel span in
 // the request's context if the OTel span context exists.
+//
+// Credentials are masked before the body is truncated to the maximum body
+// length. The body.truncated fields report whether the logged content, after
+// masking, was cut. The body.bytes fields are the length of the body as it was
+// sent or received.
 func (rt *LoggingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	// Create a child logger for this request.
 	txID := rt.nextTxID()
@@ -179,7 +247,7 @@ func (rt *LoggingRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 		)
 	}
 
-	req, respParts, errorsMessages := logRequest(log, req, rt.maxBodyLen)
+	req, respParts, errorsMessages := logRequest(log, req, rt.maxBodyLen, rt.mask)
 
 	resp, err := rt.transport.RoundTrip(req)
 	if err != nil {
@@ -199,12 +267,13 @@ func (rt *LoggingRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 	if err != nil {
 		errorsMessages = append(errorsMessages, fmt.Sprintf("failed to read response body: %s", err))
 	}
+	logged := rt.mask.body(resp.Header.Get("Content-Type"), body)
 	respParts = append(respParts,
-		zap.ByteString("http.response.body.content", body[:min(len(body), rt.maxBodyLen)]),
-		zap.Bool("http.response.body.truncated", rt.maxBodyLen < len(body)),
+		zap.ByteString("http.response.body.content", logged[:min(len(logged), rt.maxBodyLen)]),
+		zap.Bool("http.response.body.truncated", rt.maxBodyLen < len(logged)),
 		zap.Int("http.response.body.bytes", len(body)),
 		zap.String("http.response.mime_type", resp.Header.Get("Content-Type")),
-		zap.Any("http.response.header", resp.Header),
+		zap.Any("http.response.header", rt.mask.header(resp.Header)),
 	)
 	switch len(errorsMessages) {
 	case 0:
@@ -237,22 +306,27 @@ func (rt *LoggingRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 //	http.request.header
 //
 // Additional fields in extra will also be logged.
-func LogRequest(log *zap.Logger, req *http.Request, maxBodyLen int, extra ...zapcore.Field) *http.Request {
-	req, _, _ = logRequest(log, req, maxBodyLen, extra...)
+// The values of headers with names matching strings in sensitive, ignoring
+// case, are replaced. So are the values of well-known credential headers,
+// credential parameters in the URL query, credential fields in form and JSON
+// bodies, and the user info of the URL.
+func LogRequest(log *zap.Logger, req *http.Request, sensitive []string, maxBodyLen int, extra ...zapcore.Field) *http.Request {
+	req, _, _ = logRequest(log, req, maxBodyLen, newMasker(sensitive), extra...)
 	return req
 }
 
-func logRequest(log *zap.Logger, req *http.Request, maxBodyLen int, extra ...zapcore.Field) (_ *http.Request, parts []zapcore.Field, errorsMessages []string) {
+func logRequest(log *zap.Logger, req *http.Request, maxBodyLen int, mask masker, extra ...zapcore.Field) (_ *http.Request, parts []zapcore.Field, errorsMessages []string) {
+	original, query := mask.url(req.URL)
 	reqParts := append([]zapcore.Field{
-		zap.String("url.original", req.URL.String()),
+		zap.String("url.original", original),
 		zap.String("url.scheme", req.URL.Scheme),
-		zap.String("url.path", req.URL.Path),
+		zap.String("url.path", mask.secrets.mask(req.URL.Path)),
 		zap.String("url.domain", req.URL.Hostname()),
 		zap.String("url.port", req.URL.Port()),
-		zap.String("url.query", req.URL.RawQuery),
+		zap.String("url.query", query),
 		zap.String("http.request.method", req.Method),
-		zap.Any("http.request.header", req.Header),
-		zap.String("user_agent.original", req.Header.Get("User-Agent")),
+		zap.Any("http.request.header", mask.header(req.Header)),
+		zap.String("user_agent.original", mask.secrets.mask(req.Header.Get("User-Agent"))),
 	}, extra...)
 
 	var (
@@ -263,9 +337,10 @@ func logRequest(log *zap.Logger, req *http.Request, maxBodyLen int, extra ...zap
 	if err != nil {
 		errorsMessages = append(errorsMessages, fmt.Sprintf("failed to read request body: %s", err))
 	}
+	logged := mask.body(req.Header.Get("Content-Type"), body)
 	reqParts = append(reqParts,
-		zap.ByteString("http.request.body.content", body[:min(len(body), maxBodyLen)]),
-		zap.Bool("http.request.body.truncated", maxBodyLen < len(body)),
+		zap.ByteString("http.request.body.content", logged[:min(len(logged), maxBodyLen)]),
+		zap.Bool("http.request.body.truncated", maxBodyLen < len(logged)),
 		zap.Int("http.request.body.bytes", len(body)),
 		zap.String("http.request.mime_type", req.Header.Get("Content-Type")),
 	)

@@ -13,29 +13,30 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
+	"math"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
 	"go.elastic.co/ecszap"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
-	"gopkg.in/natefinch/lumberjack.v2"
 
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/paths"
+	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/internal/collections"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider/azuread/authenticator"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider/azuread/fetcher"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/internal/httplog"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/paths"
-	"github.com/elastic/elastic-agent-libs/transport/httpcommon"
+	"github.com/elastic/lumberjack"
 )
 
 const (
@@ -51,7 +52,8 @@ const (
 	apiUserType   = "#microsoft.graph.user"
 	apiDeviceType = "#microsoft.graph.device"
 
-	mfaDetailsPath = "/reports/authenticationMethods/userRegistrationDetails"
+	mfaDetailsPath     = "/reports/authenticationMethods/userRegistrationDetails"
+	signInActivityPath = "/users"
 )
 
 // apiUserResponse matches the format of a user response from the Graph API.
@@ -79,6 +81,28 @@ type apiDeviceResponse struct {
 type apiMFAResponse struct {
 	NextLink string       `json:"@odata.nextLink"`
 	Details  []mfaDetails `json:"value"`
+}
+
+// apiSignInActivityResponse matches the format of a sign-in activity response from the Graph API.
+type apiSignInActivityResponse struct {
+	NextLink string              `json:"@odata.nextLink"`
+	Users    []signInActivityAPI `json:"value"`
+}
+
+// signInActivityAPI matches the format of a single user entry in a sign-in activity response.
+type signInActivityAPI struct {
+	ID             string                 `json:"id"`
+	SignInActivity *signInActivityDetails `json:"signInActivity"`
+}
+
+// signInActivityDetails matches the format of the signInActivity object from the API.
+type signInActivityDetails struct {
+	LastSignInDateTime                string `json:"lastSignInDateTime"`
+	LastSignInRequestId               string `json:"lastSignInRequestId"`
+	LastNonInteractiveSignInDateTime  string `json:"lastNonInteractiveSignInDateTime"`
+	LastNonInteractiveSignInRequestId string `json:"lastNonInteractiveSignInRequestId"`
+	LastSuccessfulSignInDateTime      string `json:"lastSuccessfulSignInDateTime"`
+	LastSuccessfulSignInRequestId     string `json:"lastSuccessfulSignInRequestId"`
 }
 
 // mfaDetails matches the format of a single userRegistrationDetails entry from the API.
@@ -166,13 +190,6 @@ func (c *tracerConfig) Validate() error {
 		// which is the minimum.
 		c.MaxSize = 1
 	}
-	ok, err := httplog.IsPathInLogsFor(inputName, c.Filename)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return fmt.Errorf("request tracer path must be within %q path", paths.Resolve(paths.Logs, inputName))
-	}
 	return nil
 }
 
@@ -204,6 +221,14 @@ type graph struct {
 	devicesURL         string
 	deviceOwnerUserURL string
 	mfaDetailsURL      string
+	signInActivityURL  string
+
+	// ownershipBudget limits the retries of registered owner and user
+	// requests, across all devices. A failed request leaves the device's
+	// stored owners and users in place, so while the endpoint keeps
+	// failing, retrying it in full for every device would only slow the
+	// sync down.
+	ownershipBudget *retryBudget
 }
 
 // SetLogger sets the logger on this fetcher.
@@ -226,7 +251,7 @@ func (f *graph) Groups(ctx context.Context, deltaLink string) ([]*fetcher.Group,
 	for {
 		var response apiGroupResponse
 
-		body, err := f.doRequest(ctx, http.MethodGet, fetchURL, nil)
+		body, err := f.doRequest(ctx, fetchURL, nil)
 		if err != nil {
 			return nil, "", fmt.Errorf("unable to fetch groups: %w", err)
 		}
@@ -263,6 +288,11 @@ func (f *graph) Groups(ctx context.Context, deltaLink string) ([]*fetcher.Group,
 // a full list of known users will be returned. In either case, a new delta link
 // will be returned as well.
 func (f *graph) Users(ctx context.Context, deltaLink string) ([]*fetcher.User, string, error) {
+	return f.users(ctx, deltaLink, nil)
+}
+
+// users is Users, with retries limited by budget, if it is not nil.
+func (f *graph) users(ctx context.Context, deltaLink string, budget *retryBudget) ([]*fetcher.User, string, error) {
 	var users []*fetcher.User
 
 	fetchURL := f.usersURL
@@ -273,7 +303,7 @@ func (f *graph) Users(ctx context.Context, deltaLink string) ([]*fetcher.User, s
 	for {
 		var response apiUserResponse
 
-		body, err := f.doRequest(ctx, http.MethodGet, fetchURL, nil)
+		body, err := f.doRequest(ctx, fetchURL, budget)
 		if err != nil {
 			return nil, "", fmt.Errorf("unable to fetch users: %w", err)
 		}
@@ -325,7 +355,7 @@ func (f *graph) Devices(ctx context.Context, deltaLink string) ([]*fetcher.Devic
 	for {
 		var response apiDeviceResponse
 
-		body, err := f.doRequest(ctx, http.MethodGet, fetchURL, nil)
+		body, err := f.doRequest(ctx, fetchURL, nil)
 		if err != nil {
 			return nil, "", fmt.Errorf("unable to fetch devices: %w", err)
 		}
@@ -345,8 +375,11 @@ func (f *graph) Devices(ctx context.Context, deltaLink string) ([]*fetcher.Devic
 			}
 			f.logger.Debugf("Got device %q from API", device.ID)
 
-			f.addRegistered(ctx, device, "registeredOwners", &device.RegisteredOwners)
-			f.addRegistered(ctx, device, "registeredUsers", &device.RegisteredUsers)
+			if !device.Deleted {
+				ownersOK := f.addRegistered(ctx, device, "registeredOwners", &device.RegisteredOwners)
+				usersOK := f.addRegistered(ctx, device, "registeredUsers", &device.RegisteredUsers)
+				device.RegisteredFetched = ownersOK && usersOK
+			}
 
 			devices = append(devices, device)
 		}
@@ -365,17 +398,20 @@ func (f *graph) Devices(ctx context.Context, deltaLink string) ([]*fetcher.Devic
 	}
 }
 
-// addRegistered adds registered owner or user UUIDs to the provided device.
-func (f *graph) addRegistered(ctx context.Context, device *fetcher.Device, typ string, set *collections.UUIDSet) {
+// addRegistered fetches registered owner or user UUIDs and adds them to set.
+// It returns true if the fetch completed without an unexpected error.
+func (f *graph) addRegistered(ctx context.Context, device *fetcher.Device, typ string, set *collections.UUIDSet) bool {
 	usersLink := fmt.Sprintf("%s/%s/%s", f.deviceOwnerUserURL, device.ID, typ) // ID here is the object ID.
-	users, _, err := f.Users(ctx, usersLink)
+	users, _, err := f.users(ctx, usersLink, f.ownershipBudget)
 	switch {
 	case err == nil, errors.Is(err, nextLinkLoopError{"users"}), errors.Is(err, missingLinkError{"users"}):
+		for _, u := range users {
+			set.Add(u.ID)
+		}
+		return true
 	default:
 		f.logger.Errorw("Failed to obtain some registered user data", "error", err)
-	}
-	for _, u := range users {
-		set.Add(u.ID)
+		return false
 	}
 }
 
@@ -389,7 +425,7 @@ func (f *graph) UserMFADetails(ctx context.Context) (map[uuid.UUID]*fetcher.MFAR
 	for {
 		var response apiMFAResponse
 
-		body, err := f.doRequest(ctx, http.MethodGet, fetchURL, nil)
+		body, err := f.doRequest(ctx, fetchURL, nil)
 		if err != nil {
 			return nil, fmt.Errorf("unable to fetch MFA registration details: %w", err)
 		}
@@ -402,7 +438,7 @@ func (f *graph) UserMFADetails(ctx context.Context) (map[uuid.UUID]*fetcher.MFAR
 		_ = body.Close()
 
 		for _, d := range response.Details {
-			id, err := uuid.FromString(d.ID)
+			id, err := uuid.Parse(d.ID)
 			if err != nil {
 				f.logger.Warnf("Skipping MFA entry with invalid user ID %q: %v", d.ID, err)
 				continue
@@ -433,52 +469,293 @@ func (f *graph) UserMFADetails(ctx context.Context) (map[uuid.UUID]*fetcher.MFAR
 	}
 }
 
-// doRequest is a convenience function for making HTTP requests to the Graph API.
-// It will automatically handle requesting a token using the authenticator attached
-// to this fetcher.
-func (f *graph) doRequest(ctx context.Context, method, url string, body io.Reader) (io.ReadCloser, error) {
-	req, err := http.NewRequestWithContext(ctx, method, url, body)
+// UserSignInActivity retrieves sign-in activity for all users from Azure
+// Active Directory using Microsoft's Graph API. Returns a map from user UUID
+// to SignInActivityDetails, or an error if a failure occurred.
+func (f *graph) UserSignInActivity(ctx context.Context) (map[uuid.UUID]*fetcher.SignInActivityDetails, error) {
+	result := make(map[uuid.UUID]*fetcher.SignInActivityDetails)
+	fetchURL := f.signInActivityURL
+
+	for {
+		nextLink, err := f.fetchSignInActivityPage(ctx, fetchURL, result)
+		if err != nil {
+			return nil, err
+		}
+		if nextLink == "" {
+			return result, nil
+		}
+		if nextLink == fetchURL {
+			return result, nextLinkLoopError{"sign_in_activity"}
+		}
+		fetchURL = nextLink
+	}
+}
+
+// fetchSignInActivityPage fetches one page of sign-in activity results and
+// merges them into result. It returns the next page URL, or an empty string
+// when all pages have been consumed.
+func (f *graph) fetchSignInActivityPage(ctx context.Context, fetchURL string, result map[uuid.UUID]*fetcher.SignInActivityDetails) (string, error) {
+	body, err := f.doRequest(ctx, fetchURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("unable to create request: %w", err)
+		return "", fmt.Errorf("unable to fetch sign-in activity: %w", err)
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	var response apiSignInActivityResponse
+	if err = json.NewDecoder(body).Decode(&response); err != nil {
+		return "", fmt.Errorf("unable to decode sign-in activity response: %w", err)
+	}
+
+	for _, u := range response.Users {
+		if u.SignInActivity == nil {
+			continue
+		}
+		id, err := uuid.Parse(u.ID)
+		if err != nil {
+			f.logger.Warnf("Skipping sign-in activity entry with invalid user ID %q: %v", u.ID, err)
+			continue
+		}
+		result[id] = &fetcher.SignInActivityDetails{
+			LastSignInDateTime:                u.SignInActivity.LastSignInDateTime,
+			LastSignInRequestId:               u.SignInActivity.LastSignInRequestId,
+			LastNonInteractiveSignInDateTime:  u.SignInActivity.LastNonInteractiveSignInDateTime,
+			LastNonInteractiveSignInRequestId: u.SignInActivity.LastNonInteractiveSignInRequestId,
+			LastSuccessfulSignInDateTime:      u.SignInActivity.LastSuccessfulSignInDateTime,
+			LastSuccessfulSignInRequestId:     u.SignInActivity.LastSuccessfulSignInRequestId,
+		}
+		f.logger.Debugf("Got sign-in activity for user %q from API", id)
+	}
+
+	return response.NextLink, nil
+}
+
+// doRequest makes a GET request for url to the Graph API, with a token from
+// the authenticator attached to this fetcher, and returns the body of the
+// response. It retries a request that fails with a network error, a server
+// error or a 429 (Too Many Requests) response, waiting for the time a
+// Retry-After header gives, up to maxRetryAfter, or else for longer after
+// each attempt. After a 401 (Unauthorized) response, it gets a new token
+// and tries once more. Retries are limited by budget, if it is not nil. If
+// the API no longer accepts a delta link in url, the error wraps
+// fetcher.ErrDeltaExpired.
+func (f *graph) doRequest(ctx context.Context, url string, budget *retryBudget) (io.ReadCloser, error) {
+	var (
+		err     error
+		renewed bool
+	)
+	for attempt := range maxRequestAttempts {
+		body, retry, wait, reqErr := f.request(ctx, url, attempt)
+		if errors.Is(reqErr, errUnauthorized) {
+			if renewed {
+				return nil, reqErr
+			}
+			renewed = true
+		}
+		if !retry {
+			return body, reqErr
+		}
+		err = reqErr
+		if attempt+1 == maxRequestAttempts {
+			break
+		}
+		// Trying again with a new token does not wait, so it is not
+		// limited by budget.
+		if budget != nil && !errors.Is(err, errUnauthorized) && !budget.take(time.Now()) {
+			return nil, fmt.Errorf("not retrying, retry budget spent: %w", err)
+		}
+		f.logger.Warnw("retrying request", "error", err, "retry", attempt+1, "max", maxRequestAttempts-1, "wait", wait)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(wait):
+		}
+	}
+	return nil, fmt.Errorf("giving up after %d attempts: %w", maxRequestAttempts, err)
+}
+
+// errUnauthorized is wrapped by the error for a 401 (Unauthorized) response.
+var errUnauthorized = errors.New("unauthorized")
+
+// maxRequestAttempts is the number of times doRequest makes a request
+// before it gives up.
+const maxRequestAttempts = 5
+
+// request makes the attempt'th request of doRequest. If the request should
+// be retried, it returns true, the error, and how long to wait first.
+func (f *graph) request(ctx context.Context, url string, attempt int) (_ io.ReadCloser, retry bool, wait time.Duration, _ error) {
+	wait = retryDelay(attempt)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, false, 0, fmt.Errorf("unable to create request: %w", err)
 	}
 	bearer, err := f.auth.Token(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("unable to get bearer token: %w", err)
+		return nil, false, 0, fmt.Errorf("unable to get bearer token: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+bearer)
 
 	res, err := f.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("request failed: %w", err)
+		err = fmt.Errorf("request failed: %w", err)
+		return nil, ctx.Err() == nil, wait, err
 	}
-	if res.StatusCode != http.StatusOK {
-		bodyData, err := io.ReadAll(res.Body)
-		_ = res.Body.Close()
-		if err != nil {
-			return nil, fmt.Errorf("unexpected status code: %d", res.StatusCode)
+	if res.StatusCode == http.StatusOK {
+		return res.Body, false, 0, nil
+	}
+	bodyData, readErr := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if readErr != nil {
+		err = fmt.Errorf("unexpected status code: %d", res.StatusCode)
+	} else {
+		err = fmt.Errorf("unexpected status code: %d body: %s", res.StatusCode, bodyData)
+	}
+	switch {
+	case res.StatusCode == http.StatusTooManyRequests, res.StatusCode == http.StatusServiceUnavailable:
+		if d, ok := retryAfter(res.Header.Get("Retry-After"), time.Now()); ok {
+			wait = min(d, maxRetryAfter)
 		}
-		return nil, fmt.Errorf("unexpected status code: %d body: %s", res.StatusCode, string(bodyData))
+		return nil, true, wait, err
+	case res.StatusCode == http.StatusUnauthorized:
+		// The token may have been revoked or have expired early, so get
+		// a new one at once.
+		f.auth.Expire()
+		return nil, true, 0, fmt.Errorf("%w: %w", errUnauthorized, err)
+	case deltaExpired(res.StatusCode, bodyData):
+		return nil, false, 0, fmt.Errorf("%w: %w", fetcher.ErrDeltaExpired, err)
+	case res.StatusCode >= http.StatusInternalServerError:
+		return nil, true, wait, err
+	default:
+		return nil, false, 0, err
 	}
+}
 
-	return res.Body, nil
+// retryDelay returns how long to wait before retrying after the attempt'th
+// request: retryBaseDelay doubled for each attempt, up to 30 seconds.
+func retryDelay(attempt int) time.Duration {
+	return min(retryBaseDelay<<attempt, 30*time.Second)
+}
+
+// retryBaseDelay is the wait before the first retry. It is a variable so
+// tests can shorten it.
+var retryBaseDelay = time.Second
+
+// maxRetryAfter is the longest wait doRequest takes for a Retry-After
+// header; after it, the request is tried again. It is a variable so tests
+// can shorten it.
+var maxRetryAfter = 30 * time.Minute
+
+// retryAfter returns the wait a Retry-After header value gives, in seconds
+// or as an HTTP date relative to now, and whether it gives one.
+func retryAfter(v string, now time.Time) (time.Duration, bool) {
+	if v == "" {
+		return 0, false
+	}
+	if v[0] >= '0' && v[0] <= '9' {
+		secs, err := strconv.ParseInt(v, 10, 64)
+		switch {
+		case err == nil:
+			// Bound secs so that the conversion does not overflow.
+			return time.Duration(min(secs, int64(math.MaxInt64/time.Second))) * time.Second, true
+		case errors.Is(err, strconv.ErrRange):
+			// Too many digits for an int64: longer than any wait taken.
+			return time.Duration(math.MaxInt64), true
+		default:
+			return 0, false
+		}
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		return max(t.Sub(now), 0), true
+	}
+	return 0, false
+}
+
+// deltaExpired returns whether a response with status and body says that a
+// delta link is no longer accepted. The Graph API asks for a full
+// synchronization with 410 (Gone), and answers an expired delta token with
+// a 4xx response and an error code such as syncStateNotFound. See
+// https://learn.microsoft.com/en-us/graph/delta-query-overview.
+func deltaExpired(status int, body []byte) bool {
+	if status == http.StatusGone {
+		return true
+	}
+	if status < 400 || status >= 500 {
+		return false
+	}
+	var e struct {
+		Error graphError `json:"error"`
+	}
+	if json.Unmarshal(body, &e) != nil {
+		return false
+	}
+	// Microsoft asks clients to check every nested error code.
+	for inner := &e.Error; inner != nil; inner = inner.InnerError {
+		for _, code := range []string{"syncStateNotFound", "syncStateInvalid", "resyncRequired"} {
+			if strings.EqualFold(inner.Code, code) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// graphError is a Graph API error, with its nested errors. See
+// https://learn.microsoft.com/en-us/graph/errors.
+type graphError struct {
+	Code       string      `json:"code"`
+	InnerError *graphError `json:"innerError"`
+}
+
+// Registered owner and user requests may be retried at most
+// ownershipRetryLimit times within any ownershipRetryWindow, across all
+// devices.
+const (
+	ownershipRetryLimit  = 20
+	ownershipRetryWindow = 5 * time.Minute
+)
+
+// retryBudget limits retries to limit within any window.
+type retryBudget struct {
+	limit  int
+	window time.Duration
+
+	mu    sync.Mutex
+	spent []time.Time // Times of the retries within the last window, oldest first.
+}
+
+// take spends a retry at now and returns true if the budget allows it, and
+// otherwise returns false.
+func (b *retryBudget) take(now time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	start := now.Add(-b.window)
+	i := 0
+	for i < len(b.spent) && !b.spent[i].After(start) {
+		i++
+	}
+	b.spent = b.spent[i:]
+	if len(b.spent) >= b.limit {
+		return false
+	}
+	b.spent = append(b.spent, now)
+	return true
 }
 
 // New creates a new instance of the graph fetcher.
-func New(ctx context.Context, id string, cfg *config.C, logger *logp.Logger, auth authenticator.Authenticator) (fetcher.Fetcher, error) {
-	var c graphConf
+func New(ctx context.Context, id string, cfg *config.C, logger *logp.Logger, auth authenticator.Authenticator, p *paths.Path) (fetcher.Fetcher, error) {
+	// Start from the default transport settings, so that requests time
+	// out unless timeout is set otherwise.
+	c := graphConf{Transport: httpcommon.DefaultHTTPTransportSettings()}
 	if err := cfg.Unpack(&c); err != nil {
 		return nil, fmt.Errorf("unable to unpack Graph API Fetcher config: %w", err)
 	}
 
-	if c.Tracer.enabled() {
-		id = sanitizeFileName(id)
-		path := strings.ReplaceAll(c.Tracer.Filename, "*", id)
-		resolved, ok, err := httplog.ResolvePathInLogsFor(inputName, path)
+	if c.Tracer != nil {
+		resolved, err := httplog.ResolveTraceFilename(p, inputName, id, c.Tracer.Filename)
 		if err != nil {
 			return nil, err
-		}
-		if !ok {
-			return nil, fmt.Errorf("request tracer path %q must be within %q path", path, paths.Resolve(paths.Logs, inputName))
 		}
 		c.Tracer.Filename = resolved
 	}
@@ -544,13 +821,17 @@ func New(ctx context.Context, id string, cfg *config.C, logger *logp.Logger, aut
 	}
 	f.mfaDetailsURL = mfaDetailsURL.String()
 
+	signInActivityURL, err := url.Parse(f.conf.APIEndpoint + signInActivityPath)
+	if err != nil {
+		return nil, fmt.Errorf("invalid sign-in activity URL endpoint: %w", err)
+	}
+	signInActivityURL.RawQuery = "$select=id,signInActivity"
+	f.signInActivityURL = signInActivityURL.String()
+
+	f.ownershipBudget = &retryBudget{limit: ownershipRetryLimit, window: ownershipRetryWindow}
+
 	return &f, nil
 }
-
-// lumberjackTimestamp is a glob expression matching the time format string used
-// by lumberjack when rolling over logs, "2006-01-02T15-04-05.000".
-// https://github.com/natefinch/lumberjack/blob/4cb27fcfbb0f35cb48c542c5ea80b7c1d18933d0/lumberjack.go#L39
-const lumberjackTimestamp = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]-[0-9][0-9]-[0-9][0-9].[0-9][0-9][0-9]"
 
 // requestTrace decorates cli with an httplog.LoggingRoundTripper if cfg.Tracer
 // is non-nil.
@@ -561,22 +842,7 @@ func requestTrace(ctx context.Context, cli *http.Client, cfg graphConf, log *log
 	if !cfg.Tracer.enabled() {
 		// We have a trace log name, but we are not enabled,
 		// so remove all trace logs we own.
-		err := os.Remove(cfg.Tracer.Filename)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			log.Errorw("failed to remove request trace log", "path", cfg.Tracer.Filename, "error", err)
-		}
-		ext := filepath.Ext(cfg.Tracer.Filename)
-		base := strings.TrimSuffix(cfg.Tracer.Filename, ext)
-		paths, err := filepath.Glob(base + "-" + lumberjackTimestamp + ext)
-		if err != nil {
-			log.Errorw("failed to collect request trace log path names", "error", err)
-		}
-		for _, p := range paths {
-			err = os.Remove(p)
-			if err != nil && !errors.Is(err, fs.ErrNotExist) {
-				log.Errorw("failed to remove request trace log", "path", p, "error", err)
-			}
-		}
+		httplog.CleanTraceFiles(cfg.Tracer.Filename, log)
 		return cli
 	}
 
@@ -594,18 +860,11 @@ func requestTrace(ctx context.Context, cli *http.Client, cfg graphConf, log *log
 	traceLogger := zap.New(core)
 
 	maxBodyLen := max(1, cfg.Tracer.MaxSize) * 1e6 / 10 // 10% of file max
-	cli.Transport = httplog.NewLoggingRoundTripper(cli.Transport, traceLogger, maxBodyLen, log)
+	// Tokens are requested by the authenticator with a client of its own,
+	// so the client secret does not pass through this tracer. The bearer
+	// token is in the Authorization header, which is masked by name.
+	cli.Transport = httplog.NewLoggingRoundTripper(cli.Transport, traceLogger, maxBodyLen, []string{"Authorization"}, log)
 	return cli
-}
-
-// sanitizeFileName returns name with ":" and "/" replaced with "_", removing
-// repeated instances. The request.tracer.filename may have ":" when an input
-// has cursor config and the macOS Finder will treat this as path-separator and
-// causes to show up strange filepaths.
-func sanitizeFileName(name string) string {
-	name = strings.ReplaceAll(name, ":", string(filepath.Separator))
-	name = filepath.Clean(name)
-	return strings.ReplaceAll(name, string(filepath.Separator), "_")
 }
 
 func formatQuery(name string, query []string, dflt string, expand map[string][]string) (string, error) {
@@ -641,7 +900,7 @@ func newUserFromAPI(u userAPI) (*fetcher.User, error) {
 
 	if idRaw, ok := newUser.Fields["id"]; ok {
 		idStr, _ := idRaw.(string)
-		if newUser.ID, err = uuid.FromString(idStr); err != nil {
+		if newUser.ID, err = uuid.Parse(idStr); err != nil {
 			return nil, fmt.Errorf("unable to unmarshal user, invalid ID: %w", err)
 		}
 		delete(newUser.Fields, "id")
@@ -695,7 +954,7 @@ func newDeviceFromAPI(d deviceAPI) (*fetcher.Device, error) {
 
 	if idRaw, ok := newDevice.Fields["id"]; ok {
 		idStr, _ := idRaw.(string)
-		if newDevice.ID, err = uuid.FromString(idStr); err != nil {
+		if newDevice.ID, err = uuid.Parse(idStr); err != nil {
 			return nil, fmt.Errorf("unable to unmarshal device, invalid ID: %w", err)
 		}
 		delete(newDevice.Fields, "id")

@@ -66,7 +66,7 @@ filebeat.inputs:
         when.not.regexp.message: '^iptables'
 ```
 
-Each example adds the `id` for the input to ensure the cursor is persisted to the registry with a unique ID. The ID should be unique among journald inputs. If you don’t specify and `id` then one is created for you by hashing the configuration. So when you modify the config this will result in a new ID and a fresh cursor.
+Each example adds the `id` for the input to ensure the cursor is persisted to the registry with a unique ID. The ID should be unique among journald inputs. If you don’t specify an `id`, then one is created for you by hashing the configuration. So when you modify the config this will result in a new ID and a fresh cursor.
 
 ## Configuration options [filebeat-input-journald-options]
 
@@ -75,7 +75,7 @@ The `journald` input supports the following configuration options plus the [Comm
 
 ### `id` [filebeat-input-journald-id]
 
-An unique identifier for the input. By providing a unique `id` you can operate multiple inputs on the same journal. This allows each input’s cursor to be persisted independently in the registry file. Each journald input must have an unique ID.
+A unique identifier for the input. By providing a unique `id` you can operate multiple inputs on the same journal. This allows each input’s cursor to be persisted independently in the registry file. Each journald input must have a unique ID.
 
 ```yaml
 filebeat.inputs:
@@ -444,6 +444,12 @@ You can use the following translated names in filter expressions to reference jo
 `COREDUMP_USER_UNIT`
 :   `journald.coredump.user_unit`
 
+`MESSAGE`
+:   `message`
+
+`MESSAGE_ID`
+:   `message_id`
+
 `OBJECT_AUDIT_LOGINUID`
 :   `journald.object.audit.login_uid`
 
@@ -451,13 +457,13 @@ You can use the following translated names in filter expressions to reference jo
 :   `journald.object.audit.session`
 
 `OBJECT_CMDLINE`
-:   `journald.object.cmd`
+:   `journald.object.process.command_line`
 
 `OBJECT_COMM`
-:   `journald.object.name`
+:   `journald.object.process.name`
 
 `OBJECT_EXE`
-:   `journald.object.executable`
+:   `journald.object.process.executable`
 
 `OBJECT_GID`
 :   `journald.object.gid`
@@ -480,41 +486,56 @@ You can use the following translated names in filter expressions to reference jo
 `OBJECT_UID`
 :   `journald.object.uid`
 
+`PRIORITY`
+:   `log.syslog.priority`
+
+`SYSLOG_FACILITY`
+:   `log.syslog.facility.code`
+
+`SYSLOG_IDENTIFIER`
+:   `log.syslog.appname`
+
+`SYSLOG_PID`
+:   `log.syslog.procid`
+
+`UNIT`
+:   `journald.unit`
+
 `_AUDIT_LOGINUID`
-:   `process.audit.login_uid`
+:   `journald.audit.login_uid`
 
 `_AUDIT_SESSION`
-:   `process.audit.session`
+:   `journald.audit.session`
 
 `_BOOT_ID`
-:   `host.boot_id`
+:   `journald.host.boot_id`
 
 `_CAP_EFFECTIVE`
-:   `process.capabilites`
+:   `journald.process.capabilities`
 
 `_CMDLINE`
-:   `process.cmd`
+:   `journald.process.command_line`
 
-`_CODE_FILE`
+`CODE_FILE`
 :   `journald.code.file`
 
-`_CODE_FUNC`
+`CODE_FUNC`
 :   `journald.code.func`
 
-`_CODE_LINE`
+`CODE_LINE`
 :   `journald.code.line`
 
 `_COMM`
-:   `process.name`
+:   `journald.process.name`
 
 `_EXE`
-:   `process.executable`
+:   `journald.process.executable`
 
 `_GID`
-:   `process.uid`
+:   `journald.gid`
 
 `_HOSTNAME`
-:   `host.name`
+:   `host.hostname`
 
 `_KERNEL_DEVICE`
 :   `journald.kernel.device`
@@ -525,23 +546,8 @@ You can use the following translated names in filter expressions to reference jo
 `_MACHINE_ID`
 :   `host.id`
 
-`_MESSAGE`
-:   `message`
-
 `_PID`
-:   `process.pid`
-
-`_PRIORITY`
-:   `logs.syslog.priority`
-
-`_SYSLOG_FACILITY`
-:   `logs.syslog.facility.code`
-
-`_SYSLOG_IDENTIFIER`
-:   `logs.syslog.identifier.appname`
-
-`_SYSLOG_PID`
-:   `log.syslog.procid`
+:   `journald.pid`
 
 `_SYSTEMD_CGROUP`
 :   `systemd.cgroup`
@@ -580,7 +586,7 @@ You can use the following translated names in filter expressions to reference jo
 :   `journald.kernel.device_name`
 
 `_UID`
-:   `process.uid`
+:   `journald.uid`
 
 The following translated fields for [Docker](https://docs.docker.com/config/containers/logging/journald/) are also available:
 

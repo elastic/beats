@@ -26,11 +26,11 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/common"
 	s "github.com/elastic/beats/v7/libbeat/common/schema"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestConversions(t *testing.T) {
-	input := map[string]interface{}{
+	input := map[string]any{
 		"testString":     "hello",
 		"testInt":        "42",
 		"testBool":       "true",
@@ -81,7 +81,7 @@ func TestKeyInErrors(t *testing.T) {
 	cases := []struct {
 		Description string
 		Schema      s.Schema
-		Input       map[string]interface{}
+		Input       map[string]any
 		Expected    string
 	}{
 		{
@@ -93,7 +93,7 @@ func TestKeyInErrors(t *testing.T) {
 					},
 				},
 			},
-			map[string]interface{}{},
+			map[string]any{},
 			`C`,
 		},
 		{
@@ -103,7 +103,7 @@ func TestKeyInErrors(t *testing.T) {
 					"bool": Bool("testBool"),
 				},
 			},
-			map[string]interface{}{
+			map[string]any{
 				"testBool": "foo",
 			},
 			`testBool`,
@@ -113,7 +113,7 @@ func TestKeyInErrors(t *testing.T) {
 			s.Schema{
 				"root": Str("Root"),
 			},
-			map[string]interface{}{},
+			map[string]any{},
 			`Root`,
 		},
 	}

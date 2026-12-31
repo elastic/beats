@@ -11,16 +11,16 @@ import (
 	"runtime"
 	"strconv"
 	"time"
+	"uuid"
 
 	"github.com/cespare/xxhash/v2"
-	"github.com/gofrs/uuid/v5"
 
 	"github.com/elastic/beats/v7/auditbeat/datastore"
 	"github.com/elastic/beats/v7/auditbeat/helper/hasher"
 	"github.com/elastic/beats/v7/libbeat/common/capabilities"
 	"github.com/elastic/beats/v7/metricbeat/mb"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/x-pack/auditbeat/cache"
-	"github.com/elastic/elastic-agent-libs/mapstr"
 	"github.com/elastic/go-sysinfo"
 	"github.com/elastic/go-sysinfo/types"
 )
@@ -80,7 +80,7 @@ func (p Process) toMapStr() mapstr.M {
 
 // NewFromSysInfo constructs a new MetricSet backed by go-sysinfo.
 func NewFromSysInfo(ms MetricSet) (mb.MetricSet, error) {
-	bucket, err := datastore.OpenBucket(bucketName, ms.paths)
+	bucket, err := datastore.OpenBucket(bucketName, ms.paths, ms.log)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open persistent datastore: %w", err)
 	}
@@ -167,10 +167,7 @@ func (ms *SysInfoMetricSet) reportState(report mb.ReporterV2) error {
 	}
 	ms.log.Debugf("Found %v processes", len(processes))
 
-	stateID, err := uuid.NewV4()
-	if err != nil {
-		return fmt.Errorf("error generating state ID: %w", err)
-	}
+	stateID := uuid.NewV4()
 	for _, p := range processes {
 		ms.enrichProcess(p)
 

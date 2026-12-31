@@ -26,8 +26,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/go-ucfg/yaml"
 )
 
@@ -207,7 +207,7 @@ func TestAnalyzer(t *testing.T) {
 			input: []byte(`{"name": "test", "analyzer": {"custom": {"type": "pattern", "pattern":"[\\W&&[^-]]+"}}}`),
 			output: Field{
 				Name:     "test",
-				Analyzer: Analyzer{Name: "custom", Definition: map[string]interface{}{"type": "pattern", "pattern": "[\\W\u0026\u0026[^-]]+"}},
+				Analyzer: Analyzer{Name: "custom", Definition: map[string]any{"type": "pattern", "pattern": "[\\W\u0026\u0026[^-]]+"}},
 			},
 			err: nil,
 		},

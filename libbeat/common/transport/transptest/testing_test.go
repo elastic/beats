@@ -29,7 +29,7 @@ import (
 	socks5 "github.com/armon/go-socks5"
 	"github.com/stretchr/testify/assert"
 
-	"github.com/elastic/elastic-agent-libs/transport"
+	"github.com/elastic/beats/v7/pkg/transport"
 )
 
 // netSOCKS5Proxy starts a new SOCKS5 proxy server that listens on localhost.
@@ -54,14 +54,12 @@ func newSOCKS5Proxy(t *testing.T) (net.Listener, func()) {
 
 	// Listen and serve
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		err := server.Serve(l)
 		if err != nil {
 			t.Logf("Server error (%T): %+v", err, err)
 		}
-	}()
+	})
 
 	cleanup := func() {
 		defer wg.Wait()

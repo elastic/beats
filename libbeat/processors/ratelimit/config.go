@@ -20,7 +20,7 @@ package ratelimit
 import (
 	"fmt"
 
-	cfg "github.com/elastic/elastic-agent-libs/config"
+	cfg "github.com/elastic/beats/v7/pkg/config"
 )
 
 // config for rate limit processor.
@@ -32,8 +32,8 @@ type config struct {
 
 func (c *config) setDefaults() error {
 	if c.Algorithm.Name() == "" {
-		cfg, err := cfg.NewConfigFrom(map[string]interface{}{
-			"token_bucket": map[string]interface{}{},
+		cfg, err := cfg.NewConfigFrom(map[string]any{
+			"token_bucket": map[string]any{},
 		})
 
 		if err != nil {

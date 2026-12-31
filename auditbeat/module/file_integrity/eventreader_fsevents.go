@@ -28,7 +28,7 @@ import (
 
 	"github.com/fsnotify/fsevents"
 
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 type fsEventsReader struct {
@@ -148,6 +148,12 @@ func (r *fsEventsReader) consumeEvents(done <-chan struct{}) {
 			return
 		case events := <-r.stream.Events:
 			for _, event := range events {
+				select {
+				case <-done:
+					r.log.Debug("FSEvents reader terminated")
+					return
+				default:
+				}
 				if !r.isWatched(event.Path) || r.config.IsExcludedPath(event.Path) ||
 					!r.config.IsIncludedPath(event.Path) {
 					continue
@@ -173,7 +179,12 @@ func (r *fsEventsReader) consumeEvents(done <-chan struct{}) {
 					r.config.MaxFileSizeBytes, r.config.HashTypes, r.parsers)
 
 				e.rtt = time.Since(start)
-				r.eventC <- e
+				select {
+				case r.eventC <- e:
+				case <-done:
+					r.log.Debug("FSEvents reader terminated")
+					return
+				}
 			}
 		}
 	}
@@ -205,7 +216,10 @@ func getFileInfo(path string) (os.FileInfo, error) {
 		path = resolved
 	}
 	info, err := os.Lstat(path)
-	return info, fmt.Errorf("failed to stat: %w", err)
+	if err != nil {
+		return nil, fmt.Errorf("failed to stat: %w", err)
+	}
+	return info, nil
 }
 
 func (r *fsEventsReader) isWatched(path string) bool {

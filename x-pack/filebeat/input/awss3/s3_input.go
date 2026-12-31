@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,14 +22,18 @@ import (
 	"github.com/elastic/beats/v7/libbeat/common/backoff"
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/libbeat/statestore"
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/x-pack/libbeat/statusreporterhelper"
-	"github.com/elastic/elastic-agent-libs/logp"
 	"github.com/elastic/go-concert/timed"
 )
 
-// var instead of const so it can be reduced during unit tests (instead of waiting
-// through 10 minutes of retry backoff)
-var readerLoopMaxCircuitBreaker = 10
+// vars instead of consts so unit tests can reduce them instead of waiting
+// through minutes of retry backoff.
+var (
+	readerLoopMaxCircuitBreaker = 10
+	errorBackoffInit            = time.Second
+	errorBackoffMax             = 120 * time.Second
+)
 
 type s3PollerInput struct {
 	log             *logp.Logger
@@ -80,8 +85,10 @@ func (in *s3PollerInput) Run(
 	in.pipeline = pipeline
 	var err error
 
-	// Load the persistent S3 polling state.
-	in.registry, err = newStateRegistry(in.log, in.store, in.config.BucketListPrefix, in.config.LexicographicalOrdering, in.config.LexicographicalLookbackKeys)
+	// Load the persistent S3 polling state, scoped to this input's bucket. The
+	// underlying store is shared by all aws-s3 inputs of the process.
+	bucketName := getBucketNameFromARN(in.config.getBucketARN())
+	in.registry, err = newStateRegistry(in.log, in.store, bucketName, in.config.BucketListPrefix, in.config.LexicographicalOrdering, in.config.LexicographicalLookbackKeys)
 	if err != nil {
 		err = fmt.Errorf("can not start persistent store: %w", err)
 		in.status.UpdateStatus(status.Failed, fmt.Sprintf("Setup failure: %s", err.Error()))
@@ -89,7 +96,7 @@ func (in *s3PollerInput) Run(
 	}
 	defer in.registry.Close()
 
-	ctx := v2.GoContextFromCanceler(inputContext.Cancelation)
+	ctx := inputContext.Cancelation
 	in.status.UpdateStatus(status.Configuring, "Configuring input")
 	in.s3, err = in.createS3API(ctx)
 	if err != nil {
@@ -139,11 +146,9 @@ func (in *s3PollerInput) runPoll(ctx context.Context) {
 
 	// Start the worker goroutines to listen on the work channel
 	for i := 0; i < in.config.NumberOfWorkers; i++ {
-		workerWg.Add(1)
-		go func() {
-			defer workerWg.Done()
+		workerWg.Go(func() {
 			in.workerLoop(ctx, workChan)
-		}()
+		})
 	}
 
 	// Start reading data and wait for its processing to be done
@@ -177,7 +182,7 @@ func (in *s3PollerInput) workerLoop(ctx context.Context, workChan <-chan state) 
 	defer client.Close()
 	defer acks.Close()
 
-	rateLimitWaiter := backoff.NewEqualJitterBackoff(ctx.Done(), 1, 120)
+	rateLimitWaiter := backoff.NewEqualJitterBackoff(errorBackoffInit, errorBackoffMax)
 	for _state := range workChan {
 		state := _state
 
@@ -215,7 +220,9 @@ func (in *s3PollerInput) workerLoop(ctx context.Context, workChan <-chan state) 
 			if err := in.registry.UnmarkObjectInFlight(state.Key); err != nil {
 				in.log.Errorf("failed to unmark object in-flight: %v", err)
 			}
-			rateLimitWaiter.Wait()
+			if downloadErrorNeedsBackoff(err) {
+				rateLimitWaiter.Wait(ctx)
+			}
 			continue
 		}
 		// Reset the rate limit delay on results that aren't download errors.
@@ -235,8 +242,18 @@ func (in *s3PollerInput) workerLoop(ctx context.Context, workChan <-chan state) 
 			state.Stored = true
 		}
 
+		finalize := objHandler.FinalizeS3Object
+
 		// Add the cleanup handling to the acks helper
 		acks.Add(publishCount, func() {
+			// Finalize the object (backup/delete) after all events are ACKed.
+			// Only successfully processed objects are finalized.
+			if state.Stored {
+				if err := finalize(); err != nil {
+					in.log.Errorf("failed finalizing S3 object key %q in bucket %q: %v", state.Key, state.Bucket, err)
+				}
+			}
+
 			err := in.registry.AddState(state)
 			if err != nil {
 				in.log.Errorf("saving completed object state: %v", err.Error())
@@ -259,8 +276,9 @@ func (in *s3PollerInput) readerLoop(ctx context.Context, workChan chan<- state) 
 	bucketName := getBucketNameFromARN(in.config.getBucketARN())
 
 	isStateValid := in.filterProvider.getApplierFunc()
+	excludePrefix := in.config.backupPrefixToExclude()
 
-	errorBackoff := backoff.NewEqualJitterBackoff(ctx.Done(), 1, 120)
+	errorBackoff := backoff.NewEqualJitterBackoff(errorBackoffInit, errorBackoffMax)
 	circuitBreaker := 0
 
 	startAfterKey := in.registry.GetStartAfterKey()
@@ -283,7 +301,7 @@ func (in *s3PollerInput) readerLoop(ctx context.Context, workChan chan<- state) 
 				}
 			}
 			// add a backoff delay and try again
-			errorBackoff.Wait()
+			errorBackoff.Wait(ctx)
 			continue
 		}
 		// Reset the circuit breaker and the error backoff if a read is successful
@@ -296,6 +314,10 @@ func (in *s3PollerInput) readerLoop(ctx context.Context, workChan chan<- state) 
 		// Metrics
 		in.metrics.s3ObjectsListedTotal.Add(uint64(totListedObjects))
 		for _, object := range page.Contents {
+			if excludePrefix != "" && strings.HasPrefix(*object.Key, excludePrefix) {
+				continue
+			}
+
 			state := newState(bucketName, *object.Key, *object.ETag, *object.LastModified)
 
 			if in.strategy.ShouldSkipObject(state, isStateValid) {

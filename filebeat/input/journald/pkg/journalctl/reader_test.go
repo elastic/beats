@@ -28,14 +28,16 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/elastic/beats/v7/filebeat/input/journald/pkg/journalfield"
-	input "github.com/elastic/beats/v7/filebeat/input/v2"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
+	"github.com/elastic/beats/v7/libbeat/management/status"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
 
 //go:embed testdata/corner-cases.json
@@ -55,13 +57,14 @@ func TestEventWithNonStringData(t *testing.T) {
 	for idx, rawEvent := range testCases {
 		t.Run(fmt.Sprintf("test %d", idx), func(t *testing.T) {
 			mock := JctlMock{
-				NextFunc: func(canceler input.Canceler) ([]byte, error) {
+				NextFunc: func(canceler context.Context) ([]byte, error) {
 					return rawEvent, nil
 				},
-				KillFunc: func() error { return nil },
+				KillFunc:            func() error { return nil },
+				SetReadDeadlineFunc: func(time.Time) bool { return true },
 			}
 			r := Reader{
-				logger: logp.L(),
+				logger: logptest.NewTestingLogger(t, ""),
 				jctl:   &mock,
 			}
 
@@ -81,14 +84,15 @@ func TestRestartsJournalctlOnError(t *testing.T) {
 	ctx := context.Background()
 
 	mock := JctlMock{
-		NextFunc: func(canceler input.Canceler) ([]byte, error) {
+		NextFunc: func(canceler context.Context) ([]byte, error) {
 			return jdEvent, errors.New("journalctl exited with code 42")
 		},
-		KillFunc: func() error { return nil },
+		KillFunc:            func() error { return nil },
+		SetReadDeadlineFunc: func(time.Time) bool { return true },
 	}
 
 	versionMock := JctlMock{
-		NextFunc: func(canceler input.Canceler) ([]byte, error) {
+		NextFunc: func(canceler context.Context) ([]byte, error) {
 			ret := "systemd 259 (259.3-1-arch)\n+PAM +AUDIT -SELINUX +APPARMOR"
 			return []byte(ret), nil
 		},
@@ -96,7 +100,7 @@ func TestRestartsJournalctlOnError(t *testing.T) {
 	}
 
 	factoryCalls := atomic.Uint32{}
-	factory := func(canceller input.Canceler, logger *logp.Logger, args ...string) (Jctl, error) {
+	factory := func(canceller context.Context, logger *logp.Logger, args ...string) (Jctl, error) {
 		if slices.Contains(args, "--version") {
 			return &versionMock, nil
 		}
@@ -112,7 +116,7 @@ func TestRestartsJournalctlOnError(t *testing.T) {
 
 		// If calls have been made, change the Next function to always succeed
 		// and return it
-		mock.NextFunc = func(canceler input.Canceler) ([]byte, error) {
+		mock.NextFunc = func(canceler context.Context) ([]byte, error) {
 			return jdEvent, nil
 		}
 
@@ -200,9 +204,9 @@ func TestRestartsJournalctlOnError(t *testing.T) {
 }
 
 func TestNewUsesMergeFlag(t *testing.T) {
-	f := func(_ input.Canceler, _ *logp.Logger, s ...string) (Jctl, error) {
+	f := func(_ context.Context, _ *logp.Logger, s ...string) (Jctl, error) {
 		return &JctlMock{
-			NextFunc: func(canceler input.Canceler) ([]byte, error) {
+			NextFunc: func(canceler context.Context) ([]byte, error) {
 				ret := "systemd 259 (259.3-1-arch)\n+PAM +AUDIT -SELINUX +APPARMOR"
 				return []byte(ret), nil
 			},
@@ -234,6 +238,100 @@ func TestNewUsesMergeFlag(t *testing.T) {
 
 	if !slices.Contains(r.args, "--merge") {
 		t.Fatalf("did not find '--merge' in the arguments to journalctl. Args: %s", r.args)
+	}
+}
+
+type statusUpdate struct {
+	status status.Status
+	msg    string
+}
+
+type mockStatusReporter struct {
+	mu      sync.Mutex
+	updates []statusUpdate
+}
+
+func (m *mockStatusReporter) UpdateStatus(s status.Status, msg string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.updates = append(m.updates, statusUpdate{s, msg})
+}
+
+func (m *mockStatusReporter) getUpdates() []statusUpdate {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.updates)
+}
+
+func TestReaderReportsDegradedOnRestartLoop(t *testing.T) {
+	versionMock := JctlMock{
+		NextFunc: func(canceler context.Context) ([]byte, error) {
+			return []byte("systemd 259 (259.3-1-arch)\n+PAM +AUDIT"), nil
+		},
+		KillFunc: func() error { return nil },
+	}
+
+	dataCalls := atomic.Uint32{}
+	factory := func(canceller context.Context, logger *logp.Logger, args ...string) (Jctl, error) {
+		if slices.Contains(args, "--version") {
+			return &versionMock, nil
+		}
+
+		id := dataCalls.Add(1)
+		return &JctlMock{
+			NextFunc: func(canceler context.Context) ([]byte, error) {
+				// The first two journalctl instances exit without delivering
+				// any data, the third one succeeds.
+				if id < 3 {
+					return nil, fmt.Errorf("journalctl %d exited with code 1", id)
+				}
+				return jdEvent, nil
+			},
+			KillFunc:            func() error { return nil },
+			SetReadDeadlineFunc: func(time.Time) bool { return true },
+		}, nil
+	}
+
+	reader, err := New(
+		logp.NewNopLogger(),
+		t.Context(),
+		nil,
+		nil,
+		nil,
+		journalfield.IncludeMatches{},
+		nil,
+		SeekHead,
+		"",
+		0,
+		"",
+		false,
+		factory)
+	if err != nil {
+		t.Fatalf("cannot instantiate journalctl reader: %s", err)
+	}
+
+	reporter := &mockStatusReporter{}
+	reader.SetStatusReporter(reporter)
+
+	// Next must block through both failed journalctl instances and only
+	// return once the third instance delivers an entry.
+	entry, err := reader.Next(t.Context())
+	if err != nil {
+		t.Fatalf("expecting no error, got: %s", err)
+	}
+	if len(entry.Fields) == 0 {
+		t.Fatal("expected a valid entry after journalctl recovered")
+	}
+
+	updates := reporter.getUpdates()
+	if len(updates) != 2 {
+		t.Fatalf("expecting exactly 2 status updates (Degraded, Running), got %d: %v", len(updates), updates)
+	}
+	if updates[0].status != status.Degraded {
+		t.Errorf("first status update must be Degraded, got %v (%q)", updates[0].status, updates[0].msg)
+	}
+	if updates[1].status != status.Running {
+		t.Errorf("second status update must be Running, got %v (%q)", updates[1].status, updates[1].msg)
 	}
 }
 
@@ -276,6 +374,53 @@ func TestJournalctlSupportsBootAll(t *testing.T) {
 			got := journalctlSupportsBootAll(logger.Logger, NewFactory("", path))
 			if got != tc.wantBootAll {
 				t.Errorf("version %d: wantBootAll=%v but got=%v", tc.version, tc.wantBootAll, got)
+			}
+		})
+	}
+}
+
+func TestFacilityArgs(t *testing.T) {
+	// Facilities are always passed as SYSLOG_FACILITY matches regardless of
+	// the journalctl version: `--facility` only exists on journalctl >= 245
+	// and is implemented as exactly these matches.
+	for _, version := range []int{239, 250} {
+		t.Run(fmt.Sprintf("version %d", version), func(t *testing.T) {
+			f := func(_ context.Context, _ *logp.Logger, s ...string) (Jctl, error) {
+				return &JctlMock{
+					NextFunc: func(canceler context.Context) ([]byte, error) {
+						ret := fmt.Sprintf("systemd %d (%d-test)\n+PAM +AUDIT", version, version)
+						return []byte(ret), nil
+					},
+					KillFunc: func() error { return nil },
+				}, nil
+			}
+
+			r, err := New(
+				logptest.NewTestingLogger(t, ""),
+				t.Context(),
+				nil,
+				nil,
+				nil,
+				journalfield.IncludeMatches{},
+				[]int{4, 10},
+				SeekHead,
+				"",
+				0,
+				"",
+				false,
+				f)
+			if err != nil {
+				t.Fatalf("did not expect an error when calling New: %s", err)
+			}
+
+			argsStr := strings.Join(r.args, " ")
+			for _, want := range []string{"SYSLOG_FACILITY=4", "SYSLOG_FACILITY=10"} {
+				if !strings.Contains(argsStr, want) {
+					t.Errorf("expected %q in args %q", want, argsStr)
+				}
+			}
+			if strings.Contains(argsStr, "--facility") {
+				t.Errorf("did not expect \"--facility\" in args %q", argsStr)
 			}
 		})
 	}

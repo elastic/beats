@@ -22,7 +22,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestOmitDocumentedField(t *testing.T) {
@@ -51,7 +51,7 @@ func TestDocumentedFieldCheck(t *testing.T) {
 	omitfields := []string{
 		"hello",
 	}
-	knownKeys := map[string]interface{}{
+	knownKeys := map[string]any{
 		"elasticsearch.stats": "key1",
 	}
 	err := documentedFieldCheck(foundKeys, knownKeys, omitfields)
@@ -63,7 +63,7 @@ func TestDocumentedFieldCheck(t *testing.T) {
 		"elasticsearch.metrics.requests.count": "requests2",
 	}
 
-	knownKeys = map[string]interface{}{
+	knownKeys = map[string]any{
 		"elasticsearch.stats.*":     "key1",
 		"elasticsearch.metrics.*.*": "hello1",
 	}
@@ -76,7 +76,7 @@ func TestDocumentedFieldCheck(t *testing.T) {
 		"elasticsearch.metrics.requests.count": "requests2",
 	}
 
-	knownKeys = map[string]interface{}{
+	knownKeys = map[string]any{
 		"elasticsearch.*":         "key1",
 		"elasticsearch.metrics.*": "hello1",
 	}

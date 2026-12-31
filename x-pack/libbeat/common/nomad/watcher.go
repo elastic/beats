@@ -10,7 +10,7 @@ import (
 
 	api "github.com/hashicorp/nomad/api"
 
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 // Max back off time for retries
@@ -276,10 +276,7 @@ func (w *watcher) fetchNodeID() (string, error) {
 }
 
 func backoff(failures uint) {
-	wait := 1 << failures * time.Second
-	if wait > maxBackoff {
-		wait = maxBackoff
-	}
+	wait := min(1<<failures*time.Second, maxBackoff)
 
 	time.Sleep(wait)
 }

@@ -22,11 +22,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/libbeat/management"
 	"github.com/elastic/beats/v7/libbeat/management/status"
-	"github.com/elastic/elastic-agent-libs/config"
+	"github.com/elastic/beats/v7/pkg/config"
 )
 
 type testManager struct {
@@ -36,7 +37,7 @@ type testManager struct {
 }
 
 func (tm testManager) UpdateStatus(_ status.Status, _ string) {}
-func (tm testManager) Enabled() bool                          { return tm.isEnabled }
+func (tm testManager) ConfigFromControlProtocol() bool        { return tm.isEnabled }
 func (tm testManager) Start() error                           { return nil }
 func (tm testManager) PreInit() error                         { return nil }
 func (tm testManager) PostInit()                              {}
@@ -48,36 +49,41 @@ func (tm testManager) SetStopCallback(_ func())             {}
 func (tm testManager) CheckRawConfig(_ *config.C) error     { return nil }
 func (tm testManager) RegisterAction(_ management.Action)   {}
 func (tm testManager) UnregisterAction(_ management.Action) {}
-func (tm testManager) SetPayload(_ map[string]interface{})  {}
+func (tm testManager) SetPayload(_ map[string]any)          {}
 func (tm testManager) RegisterDiagnosticHook(_ string, _ string, _ string, _ string, _ management.DiagnosticHook) {
 }
 
 func TestUserAgentString(t *testing.T) {
 	tests := []struct {
 		beat             *Beat
+		underAgent       bool
 		expectedComments []string
 		name             string
 	}{
 		{
-			name: "managed-unprivileged",
+			name:       "managed-unprivileged",
+			underAgent: true,
 			beat: &Beat{Info: Info{Beat: "testbeat"},
 				Manager: testManager{isEnabled: true, isUnpriv: true, mgmtMode: management.AgentManagedMode_MANAGED}},
 			expectedComments: []string{"Managed", "Unprivileged"},
 		},
 		{
-			name: "managed-privileged",
+			name:       "managed-privileged",
+			underAgent: true,
 			beat: &Beat{Info: Info{Beat: "testbeat"},
 				Manager: testManager{isEnabled: true, isUnpriv: false, mgmtMode: management.AgentManagedMode_MANAGED}},
 			expectedComments: []string{"Managed"},
 		},
 		{
-			name: "unmanaged-privileged",
+			name:       "unmanaged-privileged",
+			underAgent: true,
 			beat: &Beat{Info: Info{Beat: "testbeat"},
 				Manager: testManager{isEnabled: true, isUnpriv: false, mgmtMode: management.AgentManagedMode_STANDALONE}},
 			expectedComments: []string{"Unmanaged"},
 		},
 		{
-			name: "unmanaged-unprivileged",
+			name:       "unmanaged-unprivileged",
+			underAgent: true,
 			beat: &Beat{Info: Info{Beat: "testbeat"},
 				Manager: testManager{isEnabled: true, isUnpriv: true, mgmtMode: management.AgentManagedMode_STANDALONE}},
 			expectedComments: []string{"Unmanaged", "Unprivileged"},
@@ -113,6 +119,10 @@ func TestUserAgentString(t *testing.T) {
 	uaReg := regexp.MustCompile(`Elastic-testbeat/([\d.]+) \(([\w-:+; ]+)\)`)
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			previous := management.UnderAgent()
+			t.Cleanup(func() { management.SetUnderAgent(previous) })
+			management.SetUnderAgent(test.underAgent)
+
 			test.beat.GenerateUserAgent()
 			res := uaReg.FindAllStringSubmatch(test.beat.Info.UserAgent, -1)
 			// check to make sure the regex passed, then verify the comments section
@@ -130,4 +140,49 @@ func TestUserAgentString(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSetupPipelinesEnabled(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  *config.C
+		want bool
+	}{
+		{
+			name: "nil config defaults to enabled",
+			want: true,
+		},
+		{
+			name: "missing config defaults to enabled",
+			cfg:  config.NewConfig(),
+			want: true,
+		},
+		{
+			name: "explicitly enabled",
+			cfg: mustNewConfigFrom(t, map[string]any{
+				"setup.pipelines.enabled": true,
+			}),
+			want: true,
+		},
+		{
+			name: "explicitly disabled",
+			cfg: mustNewConfigFrom(t, map[string]any{
+				"setup.pipelines.enabled": false,
+			}),
+			want: false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.want, SetupPipelinesEnabled(test.cfg), "unexpected setup.pipelines.enabled value")
+		})
+	}
+}
+
+func mustNewConfigFrom(t *testing.T, from map[string]any) *config.C {
+	t.Helper()
+	cfg, err := config.NewConfigFrom(from)
+	require.NoError(t, err, "failed to create test config")
+	return cfg
 }

@@ -29,7 +29,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/gosigar"
 )
 
@@ -164,7 +164,7 @@ func getServiceHandleInformation(log *logp.Logger, service *Status, rawService *
 	if stat, ok := serviceStates[ServiceState(rawService.ServiceStatusProcess.CurrentState)]; ok {
 		state = stat
 	} else {
-		state = "Can not define State"
+		state = "Cannot determine state"
 	}
 	service.CurrentState = state
 

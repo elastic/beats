@@ -7,36 +7,28 @@ package osqreceiver
 import (
 	"context"
 	"fmt"
-	"sync"
 
 	xpInstance "github.com/elastic/beats/v7/x-pack/libbeat/cmd/instance"
 
 	"go.opentelemetry.io/collector/component"
-	"go.uber.org/zap"
 )
 
 type osquerybeatReceiver struct {
 	xpInstance.BeatReceiver
-	wg sync.WaitGroup
 }
 
 func (ob *osquerybeatReceiver) Start(ctx context.Context, host component.Host) error {
-	ob.wg.Add(1)
-	go func() {
-		defer ob.wg.Done()
-		ob.Logger.Info("starting osquerybeat receiver")
-		if err := ob.BeatReceiver.Start(host); err != nil {
-			ob.Logger.Error("error starting osquerybeat receiver", zap.Error(err))
-		}
-	}()
+	ob.Logger.Info("starting osquerybeat receiver")
+	if err := ob.BeatReceiver.Start(ctx, host); err != nil {
+		return fmt.Errorf("error starting osquerybeat receiver: %w", err)
+	}
 	return nil
 }
 
 func (ob *osquerybeatReceiver) Shutdown(ctx context.Context) error {
 	ob.Logger.Info("stopping osquerybeat receiver")
-	if err := ob.BeatReceiver.Shutdown(); err != nil {
+	if err := ob.BeatReceiver.Shutdown(ctx); err != nil {
 		return fmt.Errorf("error stopping osquerybeat receiver: %w", err)
 	}
-	ob.wg.Wait()
 	return nil
 }

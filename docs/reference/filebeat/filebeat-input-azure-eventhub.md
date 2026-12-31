@@ -120,6 +120,26 @@ filebeat.inputs:
 When using `managed_identity` authentication, the managed identity must have the appropriate Azure RBAC permissions. Refer to [Required permissions](#_required_permissions) for details.
 :::
 
+### Workload identity federation (processor v2)
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+Set `processor_version: v2` and `auth_type: workload_identity`. Check [Workload identity federation](#_workload_identity) for the required {{filebeat}} version and identity settings.
+
+```yaml
+filebeat.inputs:
+- type: azure-eventhub
+  processor_version: "v2"
+  auth_type: "workload_identity"
+  eventhub: "insights-operational-logs"
+  eventhub_namespace: "your-namespace.servicebus.windows.net"
+  consumer_group: "$Default"
+  storage_account: "your-storage-account"
+  storage_account_container: "your-storage-container"
+```
+
 ## Authentication [_authentication]
 
 The azure-eventhub input supports multiple authentication methods. The [`auth_type` configuration option](#_auth_type) controls the authentication method used for both Event Hub and Storage Account.
@@ -131,24 +151,47 @@ The following authentication types are supported:
 - **`connection_string`** (default if `auth_type` is not specified): Uses Azure Event Hubs and Storage Account connection strings.
 - {applies_to}`stack: ga 9.3.0` **`client_secret`**: Uses Azure Active Directory service principal with client secret credentials.
 - {applies_to}`stack: ga 9.2.6+` {applies_to}`stack: ga 8.19.12+` **`managed_identity`**: Uses Azure Managed Identity. Supports both system-assigned and user-assigned managed identities. Available starting from {{filebeat}} 9.2.6 and later, 9.3.1 and later, 9.4.0 and later, and {{stack}} 8.19.12 and later.
+- {applies_to}`stack: ga 9.5+` **`workload_identity`**: Uses a projected Kubernetes service account token for [workload identity federation](#_workload_identity). Requires processor v2.
+
+### Workload identity federation [_workload_identity]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+Workload identity federation lets {{filebeat}} running on Kubernetes use a projected service account token to authenticate to Azure. {{filebeat}} can then read events from Azure Event Hubs and write checkpoints to Azure Blob Storage without client secrets or connection strings. This works on Kubernetes clusters inside and outside Azure.
+
+Workload identity federation is available starting with {{filebeat}} 8.19.27, 9.5.8, and 9.6.1 in their respective release series, and in 9.7 and later. To use it, set `processor_version: v2` and `auth_type: workload_identity`.
+
+Before starting {{filebeat}}:
+
+1. Configure an Entra app registration or user-assigned managed identity to trust your cluster's OpenID Connect (OIDC) issuer, service account subject, and token audience. Follow the Kubernetes setup instructions for your identity type.
+
+   - [Configure an Entra app registration to trust a Kubernetes service account](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation-create-trust#kubernetes)
+   - [Configure a user-assigned managed identity to trust a Kubernetes service account](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation-create-trust-user-assigned-managed-identity#kubernetes-accessing-azure-resources)
+
+2. Project a Kubernetes service account token into the {{filebeat}} container. For Azure Public Cloud, use the `api://AzureADTokenExchange` audience. For sovereign clouds, use the audience required by your Microsoft Entra cloud. Set the same audience in the Kubernetes token projection and the Microsoft Entra federated credential. Kubernetes rotates the file as tokens expire, so keep it mounted for the lifetime of the input. For an example that uses `api://AzureADTokenExchangeUSGov`, refer to [Microsoft's Azure US Government OIDC example](https://learn.microsoft.com/en-us/azure/developer/github/connect-from-azure-openid-connect#connect-to-azure-government-clouds-and-azure-stack-hub-clouds).
+3. Grant the identity the [required Event Hubs and Blob Storage permissions](#_required_permissions).
+4. Set the identity values in the following table.
+
+For each identity value, provide either the input setting or its environment variable. A nonempty input setting takes precedence.
+
+| Input setting | Environment variable |
+| --- | --- |
+| [`tenant_id`](#_tenant_id) | `AZURE_TENANT_ID` |
+| [`client_id`](#_client_id) | `AZURE_CLIENT_ID` |
+| [`federated_token_file`](#_federated_token_file) | `AZURE_FEDERATED_TOKEN_FILE` |
+
+Both the Event Hubs consumer and Blob checkpoint storage use these identity settings. For sovereign clouds, set [`authority_host`](#_authority_host) to select the Microsoft Entra endpoint for token exchange.
+
+This authentication method uses the projected token directly and does not require a managed identity endpoint or sidecar.
 
 ### Required permissions [_required_permissions]
 
-When using `client_secret` or `managed_identity` authentication, the identity (service principal or managed identity) needs the following Azure RBAC permissions:
+Assign the following built-in Azure RBAC roles to the identity when you use credential-based authentication.
 
-**For Azure Event Hubs:**
-- `Azure Event Hubs Data Receiver` role on the Event Hubs namespace or Event Hub
-- Alternatively, a custom role with the following permissions:
-  - `Microsoft.EventHub/namespaces/eventhubs/read`
-  - `Microsoft.EventHub/namespaces/eventhubs/consumergroups/read`
-
-**For Azure Storage Account:**
-- `Storage Blob Data Contributor` role on the Storage Account or container
-- Alternatively, a custom role with the following permissions:
-  - `Microsoft.Storage/storageAccounts/blobServices/containers/read`
-  - `Microsoft.Storage/storageAccounts/blobServices/containers/write`
-  - `Microsoft.Storage/storageAccounts/blobServices/containers/delete`
-  - `Microsoft.Storage/storageAccounts/blobServices/generateUserDelegationKey/action`
+- Assign `Azure Event Hubs Data Receiver` at the Event Hub or Event Hubs namespace scope.
+- Assign `Storage Blob Data Contributor` at the checkpoint container or storage account scope. Container scope limits access to that container and its blobs. You can assign the role at the container scope before the container exists. The input creates the container if needed. Storage account scope grants access to all containers in the account.
 
 For detailed instructions on how to set up an Azure AD service principal and configure permissions, refer to the official Microsoft documentation:
 
@@ -182,6 +225,7 @@ Valid values include:
 - `connection_string` (default): Uses connection string authentication. You _must_ provide a [`connection_string`](#_connection_string).
 - `client_secret`: Uses Azure Active Directory service principal with client secret credentials.
 - {applies_to}`stack: ga 9.2.6+` {applies_to}`stack: ga 8.19.12+` `managed_identity`: Uses Azure Managed Identity. Ideal for workloads running on Azure infrastructure. Available starting from {{filebeat}} 9.2.6 and later, 9.3.1 and later, 9.4.0 and later, and {{stack}} 8.19.12 and later.
+- {applies_to}`stack: ga 9.5+` `workload_identity`: Uses [workload identity federation](#_workload_identity) for both Event Hubs and Blob Storage. Requires processor v2.
 
 ### `connection_string` [_connection_string]
 
@@ -200,7 +244,7 @@ A Blob Storage account is required to store, retrieve, or update the offset or s
 stack: ga 9.3.0
 ```
 
-The fully qualified namespace for the Event Hub. Required when using credential-based authentication methods (such as `client_secret` or `managed_identity`). Not required when using `connection_string` authentication, as the namespace is embedded in the connection string. Format: `your-eventhub-namespace.servicebus.windows.net`
+The fully qualified namespace for the Event Hub. Required when using credential-based authentication methods. Not required when using `connection_string` authentication, as the namespace is embedded in the connection string. Format: `your-eventhub-namespace.servicebus.windows.net`
 
 ### `tenant_id` [_tenant_id]
 
@@ -210,6 +254,8 @@ stack: ga 9.3.0
 
 The Azure Active Directory tenant ID. Required when using `client_secret` authentication for Event Hub or Storage Account.
 
+{applies_to}`stack: ga 9.5+` With `workload_identity`, refer to [identity settings](#_workload_identity).
+
 ### `client_id` [_client_id]
 
 ```{applies_to}
@@ -217,6 +263,16 @@ stack: ga 9.3.0
 ```
 
 The Azure Active Directory application (client) ID. Required when using `client_secret` authentication for Event Hub or Storage Account.
+
+{applies_to}`stack: ga 9.5+` With `workload_identity`, refer to [identity settings](#_workload_identity).
+
+### `federated_token_file` [_federated_token_file]
+
+```{applies_to}
+stack: ga 9.5+
+```
+
+The path to the projected Kubernetes service account token file inside the {{filebeat}} container. Used only with `auth_type: workload_identity`. If you don't set this option, {{filebeat}} reads the path from the `AZURE_FEDERATED_TOKEN_FILE` environment variable. For identity settings and deployment prerequisites, refer to [Workload identity federation](#_workload_identity).
 
 ### `client_secret` [_client_secret]
 
@@ -232,7 +288,7 @@ The Azure Active Directory application client secret. Required when using `clien
 stack: ga 9.3.0
 ```
 
-The Azure Active Directory authority host. Optional when using `client_secret` or `managed_identity` authentication. Defaults to Azure Public Cloud (`https://login.microsoftonline.com`).
+The Azure Active Directory authority host. Optional when using credential-based authentication. Defaults to Azure Public Cloud (`https://login.microsoftonline.com`).
 
 Supported values:
 - `https://login.microsoftonline.com` (Azure Public Cloud - default)
@@ -261,7 +317,9 @@ The name of the storage account. Required.
 
 ### `storage_account_key` [_storage_account_key]
 
-The storage account key, this key will be used to authorize access to data in your storage account, option is required.
+Required with `processor_version: v1` to authenticate to Azure Blob Storage. With processor v2, `storage_account_key` is deprecated. With processor v2 and `auth_type: connection_string`, set [`storage_account_connection_string`](#_storage_account_connection_string) directly. For backward compatibility, {{filebeat}} can build that connection string from `storage_account` and `storage_account_key` when you omit it.
+
+Omit `storage_account_key` when using processor v2 with [credential-based authentication](#_authentication).
 
 ### `storage_account_container` [_storage_account_container]
 
@@ -270,6 +328,62 @@ Optional, the name of the storage account container you would like to store the 
 ### `resource_manager_endpoint` [_resource_manager_endpoint]
 
 Optional, by default we are using the azure public environment, to override, users can provide a specific resource manager endpoint in order to use a different azure environment. Ex: [https://management.chinacloudapi.cn/](https://management.chinacloudapi.cn/) for azure ChinaCloud [https://management.microsoftazure.de/](https://management.microsoftazure.de/) for azure GermanCloud [https://management.azure.com/](https://management.azure.com/) for azure PublicCloud [https://management.usgovcloudapi.net/](https://management.usgovcloudapi.net/) for azure USGovernmentCloud Users can also use this in case of a Hybrid Cloud model, where one may define their own endpoints.
+
+This option applies to processor v1 only. Processor v2 derives the storage endpoint suffix from [`authority_host`](#_authority_host) instead.
+
+### `transport` [_transport]
+
+```{applies_to}
+stack: ga 9.4+
+```
+
+The transport protocol for the Event Hub connection. Default is `amqp`.
+
+Valid values:
+- `amqp` (default): standard AMQP 1.0 over TCP port 5671.
+- `websocket`: AMQP-over-WebSocket on port 443. Use this when connecting through HTTP proxies or firewalls that block port 5671.
+
+WebSocket transport requires processor v2. If `processor_version` is set to `v1`, validation rejects the configuration.
+
+### `proxy_url` [_proxy_url]
+
+```{applies_to}
+stack: ga 9.4+
+```
+
+URL of the HTTP proxy to use for outbound connections. Requires processor v2. Applies to the WebSocket Event Hub connection (when `transport` is `websocket`), blob storage requests, and Entra ID credential requests. When unset, proxy configuration falls back to the `HTTPS_PROXY` and `NO_PROXY` environment variables.
+
+:::{note}
+When `transport` is `amqp`, the AMQP connection to Event Hub on port 5671 does not use the proxy. Blob storage and Entra ID requests still use it. Set `transport` to `websocket` for full proxy support.
+:::
+
+### `proxy_disable` [_proxy_disable]
+
+```{applies_to}
+stack: ga 9.4+
+```
+
+If `true`, all proxy settings are ignored, including `proxy_url` and the `HTTPS_PROXY` environment variable. Requires processor v2. Default is `false`.
+
+### `processor_version` [_processor_version]
+
+Controls which event processor implementation to use. Default is `v2`.
+
+Valid values:
+- `v1`: legacy processor based on the older Azure Event Hub SDK.
+- `v2` (default): modern processor based on the current Azure Event Hub SDK.
+
+Switching from v1 to v2 changes the checkpoint storage layout. Existing v1 checkpoints are migrated automatically on first v2 start. Going back to v1 afterwards resumes from stale v1 checkpoints and may cause duplicate events.
+
+### `storage_account_connection_string` [_storage_account_connection_string]
+
+```{applies_to}
+stack: ga 9.4+
+```
+
+The Azure Blob Storage connection string for checkpoints when using processor v2 with `auth_type: connection_string`. If you omit this setting in that mode, {{filebeat}} builds the connection string from `storage_account` and [`storage_account_key`](#_storage_account_key) if you provide both.
+
+With processor v2 and credential-based authentication, including workload identity, {{filebeat}} uses the same identity for Event Hubs and Blob Storage. You can omit both this setting and [`storage_account_key`](#_storage_account_key).
 
 ## Metrics [_metrics_3]
 

@@ -2,26 +2,35 @@
 # TODO: Pre-cache beats-dev/golang-crossbuild container image
 
 env:
-  ASDF_MAGE_VERSION: 1.15.0
+  ASDF_MAGE_VERSION: 1.17.2
   AWS_ARM_INSTANCE_TYPE: "m6g.xlarge"
-  AWS_IMAGE_UBUNTU_ARM_64: "platform-ingest-beats-ubuntu-2204-aarch64-1776781006"
+  AWS_IMAGE_UBUNTU_ARM_64: "platform-ingest-beats-ubuntu-2204-aarch64-1795338029"
   GCP_DEFAULT_MACHINE_TYPE: "c2d-standard-8"
-  IMAGE_UBUNTU_X86_64: "platform-ingest-beats-ubuntu-2204-1776781006"
+  IMAGE_UBUNTU_X86_64: "platform-ingest-beats-ubuntu-2204-1795338029"
 
   PLATFORMS: "+all linux/amd64 windows/amd64 darwin/amd64"
   PLATFORMS_ARM: "+all linux/arm64 darwin/arm64 windows/arm64"
-  PLATFORMS_AMD64_FIPS: "+all linux/amd64"
-  PLATFORMS_ARM64_FIPS: "+all linux/arm64"
+  PLATFORMS_AMD64_FIPS: "+all linux/amd64 windows/amd64"
+  PLATFORMS_ARM64_FIPS: "+all linux/arm64 windows/arm64"
 
 # This section is used to define the plugins that will be used in the pipeline.
 # See https://buildkite.com/docs/pipelines/integrations/plugins/using#using-yaml-anchors-with-plugins
 common:
   - dockerhub_login_plugin: &dockerhub_login_plugin
-      elastic/vault-docker-login#v0.6.4:
+      elastic/vault-docker-login#v0.8.0:
         secret_path: 'kv/ci-shared/observability-github-secrets/shared/docker/dockerhub/observabilityrobots'
+        disable_logout: true
   - docker_elastic_login_plugin: &docker_elastic_login_plugin
-      elastic/vault-docker-login#v0.6.4:
+      elastic/vault-docker-login#v0.8.0:
         secret_path: 'kv/ci-shared/platform-ingest/elastic_docker_registry'
+        disable_logout: true
+  - google_oidc_plugin: &google_oidc_plugin
+      # See https://github.com/elastic/oblt-infra/blob/main/conf/resources/repos/elastic-agent/01-gcp-oidc.tf
+      # This plugin authenticates to Google Cloud using the OIDC token.
+      elastic/oblt-google-auth#v1.3.1:
+        lifetime: 10800 # seconds
+        project-id: "elastic-observability-ci"
+        project-number: "911195782929"
 
 steps:
   # we use concurrency gates (https://buildkite.com/blog/concurrency-gates)
@@ -70,6 +79,8 @@ steps:
           DEV: true
         artifact_paths:
           - build/distributions/**/*
+        plugins:
+          - *google_oidc_plugin
 
       - label: Staging dashboards
         # TODO remove OR clause below (see earlier comment)
@@ -94,6 +105,8 @@ steps:
           DEV: false
         artifact_paths:
           - build/distributions/**/*
+        plugins:
+          - *google_oidc_plugin
 
   - group: Packaging snapshot
     if: (build.branch =~ /^[0-9]+\.[0-9x]+\$/ || build.branch == 'main' || build.env('RUN_SNAPSHOT') == "true") && build.env('VERSION_QUALIFIER') == null
@@ -118,6 +131,7 @@ steps:
         artifact_paths:
           - build/distributions/**/*
         plugins:
+          - *google_oidc_plugin
           - *dockerhub_login_plugin
           - *docker_elastic_login_plugin
         matrix:
@@ -154,6 +168,7 @@ steps:
         artifact_paths:
           - build/distributions/**/*
         plugins:
+          - *google_oidc_plugin
           - *dockerhub_login_plugin
           - *docker_elastic_login_plugin
         matrix:
@@ -172,7 +187,7 @@ steps:
           - x-pack/packetbeat
           - x-pack/winlogbeat
 
-      - label: "SNAPSHOT: {{matrix}} Linux/amd64 FIPS"
+      - label: "SNAPSHOT: {{matrix}} Linux/amd64 and Windows/amd64 FIPS"
         env:
           PLATFORMS: "${PLATFORMS_AMD64_FIPS}"
           SNAPSHOT: true
@@ -191,14 +206,16 @@ steps:
         artifact_paths:
           - build/distributions/**/*
         plugins:
+          - *google_oidc_plugin
           - *dockerhub_login_plugin
           - *docker_elastic_login_plugin
         matrix:
           - x-pack/auditbeat
           - x-pack/filebeat
           - x-pack/metricbeat
+          - x-pack/osquerybeat
 
-      - label: "SNAPSHOT: {{matrix}} Linux/arm64 FIPS"
+      - label: "SNAPSHOT: {{matrix}} Linux/arm64 and Windows/arm64 FIPS"
         env:
           PLATFORMS: "${PLATFORMS_ARM64_FIPS}"
           SNAPSHOT: true
@@ -217,12 +234,14 @@ steps:
         artifact_paths:
           - build/distributions/**/*
         plugins:
+          - *google_oidc_plugin
           - *dockerhub_login_plugin
           - *docker_elastic_login_plugin
         matrix:
           - x-pack/auditbeat
           - x-pack/filebeat
           - x-pack/metricbeat
+          - x-pack/osquerybeat
 
   - group: Packaging Staging
     key: packaging-staging
@@ -249,6 +268,7 @@ steps:
         artifact_paths:
           - build/distributions/**/*
         plugins:
+          - *google_oidc_plugin
           - *dockerhub_login_plugin
           - *docker_elastic_login_plugin
         matrix:
@@ -286,6 +306,7 @@ steps:
         artifact_paths:
           - build/distributions/**/*
         plugins:
+          - *google_oidc_plugin
           - *dockerhub_login_plugin
           - *docker_elastic_login_plugin
         matrix:
@@ -304,7 +325,7 @@ steps:
           - x-pack/packetbeat
           - x-pack/winlogbeat
 
-      - label: "STAGING: {{matrix}} Linux/amd64 FIPS"
+      - label: "STAGING: {{matrix}} Linux/amd64 and Windows/amd64 FIPS"
         env:
           PLATFORMS: "${PLATFORMS_AMD64_FIPS}"
           SNAPSHOT: false
@@ -325,14 +346,16 @@ steps:
         artifact_paths:
           - build/distributions/**/*
         plugins:
+          - *google_oidc_plugin
           - *dockerhub_login_plugin
           - *docker_elastic_login_plugin
         matrix:
           - x-pack/auditbeat
           - x-pack/filebeat
           - x-pack/metricbeat
+          - x-pack/osquerybeat
 
-      - label: "STAGING: {{matrix}} Linux/arm64 FIPS"
+      - label: "STAGING: {{matrix}} Linux/arm64 and Windows/arm64 FIPS"
         env:
           PLATFORMS: "${PLATFORMS_ARM64_FIPS}"
           SNAPSHOT: false
@@ -353,58 +376,49 @@ steps:
         artifact_paths:
           - build/distributions/**/*
         plugins:
+          - *google_oidc_plugin
           - *dockerhub_login_plugin
           - *docker_elastic_login_plugin
         matrix:
           - x-pack/auditbeat
           - x-pack/filebeat
           - x-pack/metricbeat
+          - x-pack/osquerybeat
 
   - group: DRA publish
     key: dra
     steps:
-      - label: DRA Snapshot
+      - label: ":pipeline: DRA Prep (snapshot)"
         ## Only for release branches and main
         if: (build.branch =~ /^[0-9]+\.[0-9x]+\$/ || build.branch == 'main' || build.env('RUN_SNAPSHOT') == "true") && build.env('VERSION_QUALIFIER') == null
         key: dra-snapshot
-        env:
-          DRA_WORKFLOW: snapshot
         depends_on:
           - start-gate-snapshot
           - packaging-snapshot
           - dashboards-snapshot
-        command: |
-          buildkite-agent artifact download "build/**/*" .
-          .buildkite/scripts/packaging/prepare-release-manager.sh snapshot
-          .buildkite/scripts/dra.sh
         agents:
-          provider: gcp
-          image: "${IMAGE_UBUNTU_X86_64}"
-          machineType: "${GCP_DEFAULT_MACHINE_TYPE}"
-        plugins:
-          - *docker_elastic_login_plugin
+          provider: k8s
+        env:
+          WORKFLOW: "snapshot"
+        command: |
+          source .buildkite/scripts/packaging/resolve-dra-version.sh
+          buildkite-agent pipeline upload .buildkite/dra-prep-pipeline.yml
 
-      - label: DRA Staging
+      - label: ":pipeline: DRA Prep (staging)"
         # TODO remove OR clause below (see earlier comment)
         if: (build.branch =~ /^[0-9]+\.[0-9x]+\$/ || build.env('VERSION_QUALIFIER') != null) || build.env('RUN_STAGING') == "true"
         key: dra-staging
-        env:
-          DRA_WORKFLOW: staging
         depends_on:
           - start-gate-staging
           - packaging-staging
           - dashboards-staging
-        command: |
-          source .buildkite/scripts/version_qualifier.sh
-          buildkite-agent artifact download "build/**" .
-          .buildkite/scripts/packaging/prepare-release-manager.sh staging
-          .buildkite/scripts/dra.sh
         agents:
-          provider: gcp
-          image: "${IMAGE_UBUNTU_X86_64}"
-          machineType: "${GCP_DEFAULT_MACHINE_TYPE}"
-        plugins:
-          - *docker_elastic_login_plugin
+          provider: k8s
+        env:
+          WORKFLOW: "staging"
+        command: |
+          source .buildkite/scripts/packaging/resolve-dra-version.sh
+          buildkite-agent pipeline upload .buildkite/dra-prep-pipeline.yml
 
   - wait
 
@@ -419,3 +433,19 @@ steps:
     concurrency_group: "dra-gate-staging-$BUILDKITE_BRANCH"
     concurrency: 1
     key: end-gate-staging
+
+  - wait: ~
+
+  - label: ":wastebasket: Delete build artifacts"
+    key: "delete_build_artifacts"
+    if: build.env('RUN_SNAPSHOT') == "true" || build.env('RUN_STAGING') == "true" || build.branch =~ /^[0-9]+\.[0-9x]+\$/ || build.branch == 'main'
+    command: "true"
+    plugins:
+      - elastic/vault-secrets#v0.1.1:
+          path: "kv/ci-shared/manage-buildkite-artifacts/delete"
+          field: "token"
+          env_var: "BUILDKITE_API_TOKEN"
+      - elastic/delete-build-artifacts#v0.1.0:
+          continue-on-error: true
+    agents:
+      provider: k8s

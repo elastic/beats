@@ -21,15 +21,14 @@ import (
 	"github.com/elastic/beats/v7/libbeat/idxmgmt"
 	"github.com/elastic/beats/v7/libbeat/instrumentation"
 	"github.com/elastic/beats/v7/libbeat/management"
-	"github.com/elastic/beats/v7/libbeat/plugin"
 	"github.com/elastic/beats/v7/libbeat/publisher/pipeline"
 	"github.com/elastic/beats/v7/libbeat/publisher/processing"
 	"github.com/elastic/beats/v7/libbeat/version"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/keystore"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/paths"
 	"github.com/elastic/beats/v7/x-pack/otel/otelmanager"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/keystore"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/paths"
 	"github.com/elastic/go-sysinfo"
 	"github.com/elastic/go-ucfg"
 )
@@ -52,7 +51,12 @@ var fqdnOnce = sync.OnceValues(func() (string, error) {
 })
 
 // NewBeatForReceiver creates a Beat that will be used in the context of an otel receiver
-func NewBeatForReceiver(settings instance.Settings, receiverConfig map[string]any, consumer consumer.Logs, componentID string, core zapcore.Core) (*instance.Beat, error) {
+func NewBeatForReceiver(settings instance.Settings, receiverConfig map[string]any, consumer consumer.Logs, componentID string, core zapcore.Core, opts ...ReceiverOption) (*instance.Beat, error) {
+	var options receiverOptions
+	for _, opt := range opts {
+		opt(&options)
+	}
+
 	b, err := instance.NewBeat(settings.Name,
 		settings.IndexPrefix,
 		settings.Version,
@@ -73,10 +77,6 @@ func NewBeatForReceiver(settings instance.Settings, receiverConfig map[string]an
 	}
 
 	// begin code similar to configure
-	if err = plugin.Initialize(); err != nil {
-		return nil, fmt.Errorf("error initializing plugins: %w", err)
-	}
-
 	b.InputQueueSize = settings.InputQueueSize
 
 	cfOpts := []ucfg.Option{
@@ -97,31 +97,37 @@ func NewBeatForReceiver(settings instance.Settings, receiverConfig map[string]an
 		logger.Warnf("Output configuration is not supported by Beats receivers. Configure output behavior via exporter settings.")
 	}
 
+	// Set the default shutdown timeout to 5s. The beat default is 1s, which can be too short for the otel pipeline.
+	switch beatSection := receiverConfig[b.Info.Beat].(type) {
+	case map[string]any:
+		if _, alreadySet := beatSection["shutdown_timeout"]; !alreadySet {
+			beatSection["shutdown_timeout"] = receiverPublisherCloseTimeout.String()
+		}
+	case nil:
+		receiverConfig[b.Info.Beat] = map[string]any{
+			"shutdown_timeout": receiverPublisherCloseTimeout.String(),
+		}
+	}
+
 	tmp, err := ucfg.NewFrom(receiverConfig, cfOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("error converting receiver config to ucfg: %w", err)
 	}
 
 	cfg := (*config.C)(tmp)
-	if settings.Name == "filebeat" {
-		partialConfig := struct {
-			Path paths.Path `config:"path"`
-		}{}
+	partialConfig := struct {
+		Path paths.Path `config:"path"`
+	}{}
 
-		if err := cfg.Unpack(&partialConfig); err != nil {
-			return nil, fmt.Errorf("error extracting default paths: %w", err)
-		}
-		p := paths.New()
-		if err := p.InitPaths(&partialConfig.Path); err != nil {
-			return nil, fmt.Errorf("error initializing default paths: %w", err)
-		}
-		b.Info.Paths = p
-	} else {
-		if err := instance.InitPaths(cfg); err != nil {
-			return nil, fmt.Errorf("error initializing paths: %w", err)
-		}
-		b.Info.Paths = paths.Paths
+	if err := cfg.Unpack(&partialConfig); err != nil {
+		return nil, fmt.Errorf("error extracting default paths: %w", err)
 	}
+
+	p := paths.New()
+	if err := p.InitPaths(&partialConfig.Path); err != nil {
+		return nil, fmt.Errorf("error initializing default paths: %w", err)
+	}
+	b.Info.Paths = p
 
 	// We have to initialize the keystore before any unpack or merging the cloud
 	// options.
@@ -156,6 +162,12 @@ func NewBeatForReceiver(settings instance.Settings, receiverConfig map[string]an
 	}
 
 	b.RawConfig = cfg
+
+	// Periodic metrics snapshots are expensive to collect and mostly
+	// redundant under a receiver, where metrics are already exported
+	// through the otel telemetry provider. Default them off.
+	b.Config.MetricLogging = config.MustNewConfigFrom(map[string]any{"period": 0})
+
 	err = cfg.Unpack(&b.Config)
 	if err != nil {
 		return nil, fmt.Errorf("error unpacking config data: %w", err)
@@ -170,6 +182,9 @@ func NewBeatForReceiver(settings instance.Settings, receiverConfig map[string]an
 	if err := features.UpdateFromConfig(b.RawConfig); err != nil {
 		return nil, fmt.Errorf("could not parse features: %w", err)
 	}
+
+	b.ApplyHostname(b.Config.Hostname, "config hostname field")
+
 	b.RegisterHostname(features.FQDN())
 
 	b.Beat.Config = &b.Config.BeatConfig
@@ -193,23 +208,25 @@ func NewBeatForReceiver(settings instance.Settings, receiverConfig map[string]an
 
 	logger.Infof("Beat ID: %v", b.Info.ID)
 
-	// Try to get the host's FQDN and set it.
-	fqdn, err := fqdnOnce()
-	if err != nil {
-		// FQDN lookup is "best effort".  We log the error, fallback to
-		// the OS-reported hostname, and move on.
-		logger.Warnf("unable to lookup FQDN: %s, using hostname = %s as FQDN", err.Error(), b.Info.Hostname)
+	if b.HostnameOverride() == "" {
+		// Info.FQDN is only read when features.fqdn is enabled, so only look the
+		// FQDN up then. The lookup can wait up to a minute when the DNS server
+		// does not answer for the host name, and every receiver waits for it.
 		b.Info.FQDN = b.Info.Hostname
-	} else {
-		b.Info.FQDN = fqdn
+		if features.FQDN() {
+			fqdn, err := fqdnOnce()
+			if err != nil {
+				// FQDN lookup is "best effort".  We log the error, fallback to
+				// the OS-reported hostname, and move on.
+				logger.Warnf("unable to lookup FQDN: %s, using hostname = %s as FQDN", err.Error(), b.Info.Hostname)
+			} else {
+				b.Info.FQDN = fqdn
+			}
+		}
 	}
 
-	// register NewOtelManager
-	management.SetManagerFactory(otelmanager.NewOtelManager)
-
 	// initialize config manager
-	oCfg, _ := cfg.Child("management.otel", -1)
-	m, err := management.NewManager(oCfg, b.Registry, logger)
+	m, err := newReceiverManager(cfg, b, options, logger)
 	if err != nil {
 		return nil, fmt.Errorf("error creating new manager: %w", err)
 	}
@@ -228,9 +245,6 @@ func NewBeatForReceiver(settings instance.Settings, receiverConfig map[string]an
 		b.Info.Version = b.Manager.AgentInfo().Version
 		version.SetPackageVersion(b.Info.Version)
 	}
-
-	// build the user-agent string to be used by the outputs
-	b.GenerateUserAgent()
 
 	if err := b.Manager.CheckRawConfig(b.RawConfig); err != nil {
 		return nil, fmt.Errorf("error checking raw config: %w", err)
@@ -270,23 +284,13 @@ func NewBeatForReceiver(settings instance.Settings, receiverConfig map[string]an
 		Tracer:    b.Instrumentation.Tracer(),
 	}
 
-	var intakeQueueID string
-	if queueID, ok := receiverConfig["shared_intake_queue"]; ok {
-		if queueStrID, ok := queueID.(string); ok {
-			intakeQueueID = queueStrID
-		} else {
-			return nil, fmt.Errorf("shared_intake_queue must be a string")
-		}
-	}
-
 	pipelineSettings := pipeline.Settings{
 		Processors:     b.GetProcessors(),
 		InputQueueSize: b.InputQueueSize,
 		WaitCloseMode:  pipeline.WaitOnPipelineCloseThenForce,
 		WaitClose:      receiverPublisherCloseTimeout,
-		Paths:          b.Info.Paths,
 	}
-	publisher, err := pipeline.NewForReceiver(b.Info, monitors, b.Config.Pipeline.Queue, pipelineSettings, intakeQueueID)
+	publisher, err := pipeline.NewForReceiver(b.Info, monitors, b.Config.Pipeline.Queue, pipelineSettings)
 	if err != nil {
 		return nil, fmt.Errorf("error initializing publisher: %w", err)
 	}
@@ -320,4 +324,67 @@ func setLogger(b *instance.Beat, receiverConfig map[string]any, core zapcore.Cor
 	}
 
 	return nil
+}
+
+// ReceiverOption configures optional behaviour of NewBeatForReceiver.
+type ReceiverOption func(*receiverOptions)
+
+type receiverOptions struct {
+	agentConfigTransform otelmanager.UnitTransform
+}
+
+// WithAgentConfigTransform lets the receiver take its inputs from Elastic Agent
+// over the control protocol when the receiver config sets
+// management.agent.connection_secret. The transform turns input units into
+// beat input configs.
+func WithAgentConfigTransform(transform otelmanager.UnitTransform) ReceiverOption {
+	return func(o *receiverOptions) {
+		o.agentConfigTransform = transform
+	}
+}
+
+// agentControlConfig is the receiver config for taking inputs from Elastic
+// Agent over the control protocol.
+type agentControlConfig struct {
+	// ConnectionSecret is the base64-encoded connection info Elastic Agent gives
+	// the receiver, in the format beat processes read from stdin. It holds the
+	// receiver's TLS key and token.
+	ConnectionSecret string `config:"connection_secret"`
+}
+
+// newReceiverManager returns the manager for a beat receiver. By default this
+// is the OtelManager, where the receiver config holds the inputs. When the
+// config sets management.agent.connection_secret, it is the UnitsManager, which
+// gets the inputs as units from Elastic Agent over the control protocol.
+func newReceiverManager(cfg *config.C, b *instance.Beat, opts receiverOptions, logger *logp.Logger) (management.Manager, error) {
+	agentCfg := agentControlConfig{}
+	if sub, err := cfg.Child("management.agent", -1); err == nil {
+		if err := sub.Unpack(&agentCfg); err != nil {
+			return nil, fmt.Errorf("error unpacking management.agent: %w", err)
+		}
+	}
+
+	if agentCfg.ConnectionSecret == "" {
+		management.SetManagerFactory(otelmanager.NewOtelManager)
+		oCfg, _ := cfg.Child("management.otel", -1)
+		return management.NewManager(oCfg, b.Registry, logger)
+	}
+
+	if opts.agentConfigTransform == nil {
+		return nil, fmt.Errorf("the %s receiver does not support management.agent", b.Info.Beat)
+	}
+
+	agentClient, err := otelmanager.NewAgentClient(agentCfg.ConnectionSecret)
+	if err != nil {
+		return nil, err
+	}
+
+	// Unlike in a beat process, no output reloader is registered, so the output
+	// unit never reaches the beater, including b.OutputConfigReloader. The
+	// collector exporter owns the output, and anything else the receiver needs
+	// from it comes from the receiver config. Heartbeat, for one, builds an
+	// Elasticsearch client from the output config for its monitor state. As a
+	// receiver it builds that client from its monitor_state config instead, and
+	// passing it the output would replace that client with one nothing closes.
+	return otelmanager.NewUnitsManager(agentClient, b.Registry, opts.agentConfigTransform, logger), nil
 }

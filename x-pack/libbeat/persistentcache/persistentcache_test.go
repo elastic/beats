@@ -11,13 +11,13 @@ import (
 	"strconv"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
 
 func TestPutGet(t *testing.T) {
@@ -165,7 +165,7 @@ var benchmarkCacheSizes = []int{10, 100, 1000, 10000, 100000}
 
 func BenchmarkPut(b *testing.B) {
 	type cache interface {
-		Put(key string, value interface{}) error
+		Put(key string, value any) error
 		Close() error
 	}
 
@@ -191,7 +191,7 @@ func BenchmarkPut(b *testing.B) {
 				cache := c.factory(b, b.Name())
 				defer cache.Close()
 
-				value := uuid.Must(uuid.NewV4()).String()
+				value := uuid.NewV4().String()
 
 				b.ResetTimer()
 				for i := 0; i < b.N; i++ {
@@ -218,7 +218,7 @@ func BenchmarkPut(b *testing.B) {
 				cache := c.factory(b, b.Name())
 				defer cache.Close()
 
-				value := entry{ID: uuid.Must(uuid.NewV4()).String()}
+				value := entry{ID: uuid.NewV4().String()}
 
 				b.ResetTimer()
 				for i := 0; i < b.N; i++ {
@@ -241,7 +241,7 @@ func BenchmarkPut(b *testing.B) {
 				defer cache.Close()
 
 				value := map[string]string{
-					"id": uuid.Must(uuid.NewV4()).String(),
+					"id": uuid.NewV4().String(),
 				}
 
 				b.ResetTimer()
@@ -263,9 +263,9 @@ func BenchmarkPut(b *testing.B) {
 				Data [128]byte
 			}
 			objects := make([]entry, size)
-			for i := 0; i < size; i++ {
+			for i := range size {
 				objects[i] = entry{
-					ID: uuid.Must(uuid.NewV4()).String(),
+					ID: uuid.NewV4().String(),
 				}
 			}
 
@@ -289,7 +289,7 @@ func BenchmarkPut(b *testing.B) {
 
 func BenchmarkOpen(b *testing.B) {
 	type cache interface {
-		Put(key string, value interface{}) error
+		Put(key string, value any) error
 		Close() error
 	}
 
@@ -317,9 +317,9 @@ func BenchmarkOpen(b *testing.B) {
 			for _, c := range caches {
 				cacheName := b.Name()
 				cache := c.factory(b, cacheName)
-				for i := 0; i < size; i++ {
+				for range size {
 					e := entry{
-						ID: uuid.Must(uuid.NewV4()).String(),
+						ID: uuid.NewV4().String(),
 					}
 					err := cache.Put(e.ID, e)
 					require.NoError(b, err)
@@ -341,8 +341,8 @@ func BenchmarkOpen(b *testing.B) {
 
 func BenchmarkGet(b *testing.B) {
 	type cache interface {
-		Put(key string, value interface{}) error
-		Get(key string, value interface{}) error
+		Put(key string, value any) error
+		Get(key string, value any) error
 		Close() error
 	}
 
@@ -372,9 +372,9 @@ func BenchmarkGet(b *testing.B) {
 
 				objects := make([]entry, size)
 				cache := c.factory(b, cacheName)
-				for i := 0; i < size; i++ {
+				for i := range size {
 					e := entry{
-						ID: uuid.Must(uuid.NewV4()).String(),
+						ID: uuid.NewV4().String(),
 					}
 					objects[i] = e
 					err := cache.Put(e.ID, e)

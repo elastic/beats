@@ -23,9 +23,9 @@
 package journalctl
 
 import (
+	"context"
 	"sync"
-
-	input "github.com/elastic/beats/v7/filebeat/input/v2"
+	"time"
 )
 
 // Ensure, that JctlMock does implement Jctl.
@@ -41,8 +41,11 @@ var _ Jctl = &JctlMock{}
 //			KillFunc: func() error {
 //				panic("mock out the Kill method")
 //			},
-//			NextFunc: func(canceler input.Canceler) ([]byte, error) {
+//			NextFunc: func(canceler context.Context) ([]byte, error) {
 //				panic("mock out the Next method")
+//			},
+//			SetReadDeadlineFunc: func(t time.Time) bool {
+//				panic("mock out the SetReadDeadline method")
 //			},
 //		}
 //
@@ -55,7 +58,10 @@ type JctlMock struct {
 	KillFunc func() error
 
 	// NextFunc mocks the Next method.
-	NextFunc func(canceler input.Canceler) ([]byte, error)
+	NextFunc func(canceler context.Context) ([]byte, error)
+
+	// SetReadDeadlineFunc mocks the SetReadDeadline method.
+	SetReadDeadlineFunc func(t time.Time) bool
 
 	// calls tracks calls to the methods.
 	calls struct {
@@ -65,11 +71,17 @@ type JctlMock struct {
 		// Next holds details about calls to the Next method.
 		Next []struct {
 			// Canceler is the canceler argument value.
-			Canceler input.Canceler
+			Canceler context.Context
+		}
+		// SetReadDeadline holds details about calls to the SetReadDeadline method.
+		SetReadDeadline []struct {
+			// T is the t argument value.
+			T time.Time
 		}
 	}
-	lockKill sync.RWMutex
-	lockNext sync.RWMutex
+	lockKill            sync.RWMutex
+	lockNext            sync.RWMutex
+	lockSetReadDeadline sync.RWMutex
 }
 
 // Kill calls KillFunc.
@@ -100,12 +112,12 @@ func (mock *JctlMock) KillCalls() []struct {
 }
 
 // Next calls NextFunc.
-func (mock *JctlMock) Next(canceler input.Canceler) ([]byte, error) {
+func (mock *JctlMock) Next(canceler context.Context) ([]byte, error) {
 	if mock.NextFunc == nil {
 		panic("JctlMock.NextFunc: method is nil but Jctl.Next was just called")
 	}
 	callInfo := struct {
-		Canceler input.Canceler
+		Canceler context.Context
 	}{
 		Canceler: canceler,
 	}
@@ -120,13 +132,45 @@ func (mock *JctlMock) Next(canceler input.Canceler) ([]byte, error) {
 //
 //	len(mockedJctl.NextCalls())
 func (mock *JctlMock) NextCalls() []struct {
-	Canceler input.Canceler
+	Canceler context.Context
 } {
 	var calls []struct {
-		Canceler input.Canceler
+		Canceler context.Context
 	}
 	mock.lockNext.RLock()
 	calls = mock.calls.Next
 	mock.lockNext.RUnlock()
+	return calls
+}
+
+// SetReadDeadline calls SetReadDeadlineFunc.
+func (mock *JctlMock) SetReadDeadline(t time.Time) bool {
+	if mock.SetReadDeadlineFunc == nil {
+		panic("JctlMock.SetReadDeadlineFunc: method is nil but Jctl.SetReadDeadline was just called")
+	}
+	callInfo := struct {
+		T time.Time
+	}{
+		T: t,
+	}
+	mock.lockSetReadDeadline.Lock()
+	mock.calls.SetReadDeadline = append(mock.calls.SetReadDeadline, callInfo)
+	mock.lockSetReadDeadline.Unlock()
+	return mock.SetReadDeadlineFunc(t)
+}
+
+// SetReadDeadlineCalls gets all the calls that were made to SetReadDeadline.
+// Check the length with:
+//
+//	len(mockedJctl.SetReadDeadlineCalls())
+func (mock *JctlMock) SetReadDeadlineCalls() []struct {
+	T time.Time
+} {
+	var calls []struct {
+		T time.Time
+	}
+	mock.lockSetReadDeadline.RLock()
+	calls = mock.calls.SetReadDeadline
+	mock.lockSetReadDeadline.RUnlock()
 	return calls
 }
