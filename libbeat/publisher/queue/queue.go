@@ -54,6 +54,8 @@ type Queue[T any] interface {
 	// Done returns a channel that unblocks when the queue is closed and all
 	// its events are persisted or acknowledged. Once it is closed, no
 	// producer's ACK callback is running, and none will be called again.
+	// This holds after a force-close too, so an ACK callback that never
+	// returns keeps Done open.
 	Done() <-chan struct{}
 
 	QueueType() string
