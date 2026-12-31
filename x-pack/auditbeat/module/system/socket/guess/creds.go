@@ -8,6 +8,7 @@ package guess
 
 import (
 	"os"
+	"structs"
 	"syscall"
 	"unsafe"
 
@@ -19,6 +20,7 @@ import (
 )
 
 type MqAttr struct {
+	_       structs.HostLayout
 	_       int    // mq_flags
 	Maxmsg  int
 	Msgsize int
