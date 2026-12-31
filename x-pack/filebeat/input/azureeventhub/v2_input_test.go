@@ -14,15 +14,107 @@ import (
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/messaging/azeventhubs/v2"
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	inputv2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/management/status"
+	"github.com/elastic/beats/v7/pkg/config"
 	"github.com/elastic/beats/v7/pkg/logp/logptest"
 	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/pkg/monitoring"
 )
+
+func TestProcessorStartPosition(t *testing.T) {
+	tests := []struct {
+		name      string
+		config    string
+		want      azeventhubs.StartPosition
+		wantError string
+	}{
+		{
+			name: "default",
+			want: azeventhubs.StartPosition{Earliest: new(true)},
+		},
+		{
+			name:   "latest",
+			config: "processor_start_position: latest",
+			want:   azeventhubs.StartPosition{Latest: new(true)},
+		},
+		{
+			name:   "timestamp with time zone offset",
+			config: "processor_start_position: \"2026-01-15T20:00:00.123+01:00\"",
+			want: azeventhubs.StartPosition{
+				EnqueuedTime: new(time.Date(2026, 1, 15, 19, 0, 0, 123000000, time.UTC)),
+				Inclusive:    true,
+			},
+		},
+		{
+			name:   "timestamp between milliseconds",
+			config: "processor_start_position: \"2026-01-15T19:00:00.123456Z\"",
+			want: azeventhubs.StartPosition{
+				EnqueuedTime: new(time.Date(2026, 1, 15, 19, 0, 0, 123456000, time.UTC)),
+			},
+		},
+		{
+			name:      "invalid timestamp",
+			config:    "processor_start_position: \"2026-01-15T19:00:00\"",
+			wantError: "expected \"earliest\", \"latest\", or an RFC 3339 timestamp",
+		},
+		{
+			name:      "timestamp requires v2",
+			config:    "processor_version: v1\nprocessor_start_position: \"2026-01-15T19:00:00Z\"",
+			wantError: "a timestamp in processor_start_position requires processor_version \"v2\"",
+		},
+	}
+
+	manager := eventHubInputManager{log: logptest.NewTestingLogger(t, inputName)}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := config.NewConfigWithYAML([]byte(`
+eventhub: test-event-hub
+connection_string: "Endpoint=sb://test.servicebus.windows.net/;SharedAccessKeyName=test;SharedAccessKey=test"
+storage_account: teststorageaccount
+storage_account_key: test
+`+tt.config), "test")
+			require.NoError(t, err, "test configuration must be valid YAML")
+
+			input, err := manager.Create(cfg)
+			if tt.wantError != "" {
+				assert.ErrorContains(t, err, tt.wantError, "input creation should explain the invalid start position")
+				return
+			}
+			require.NoError(t, err, "input should accept the start position")
+			v2Input, ok := input.(*eventHubInputV2)
+			require.True(t, ok, "test requires processor v2")
+			options, err := createProcessorOptions(v2Input.config)
+			require.NoError(t, err, "processor options should accept the validated configuration")
+			positions := options.StartPositions
+			assert.Empty(t, cmp.Diff(tt.want, positions.Default), "SDK should receive only the requested start position")
+			assert.Empty(t, positions.PerPartition, "the start position should be a default for partitions without checkpoints")
+		})
+	}
+}
+
+func TestCreateProcessorOptionsWithoutValidation(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.ProcessorStartPosition = "2026-01-15T19:00:00Z"
+
+	options, err := createProcessorOptions(cfg)
+	require.NoError(t, err, "a valid timestamp should work without running config validation")
+	want := azeventhubs.StartPosition{
+		EnqueuedTime: new(time.Date(2026, 1, 15, 19, 0, 0, 0, time.UTC)),
+		Inclusive:    true,
+	}
+	assert.Empty(t, cmp.Diff(want, options.StartPositions.Default), "SDK should receive an enqueue-time start position")
+
+	cfg.ProcessorStartPosition = "invalid"
+	options, err = createProcessorOptions(cfg)
+	assert.ErrorContains(t, err, "invalid processor_start_position", "an invalid position should fail without running config validation")
+	assert.ErrorAs(t, err, new(*time.ParseError), "the option error should preserve the timestamp parse error")
+	assert.Nil(t, options, "an invalid position should not produce SDK options")
+}
 
 func TestRunUpdatesStatusToStartingAndFailed(t *testing.T) {
 	logger := logptest.NewTestingLogger(t, inputName)

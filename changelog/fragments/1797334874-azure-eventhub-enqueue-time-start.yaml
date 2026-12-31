@@ -1,0 +1,4 @@
+kind: enhancement
+summary: Allow the Azure Event Hubs input to start from an enqueue timestamp.
+component: filebeat
+issue: https://github.com/elastic/beats/issues/55317
