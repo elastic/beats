@@ -5,3 +5,11 @@ repos:
     -   id: check-merge-conflict
         args: ['--assume-in-merge']
         exclude: (^NOTICE.txt$)
+-   repo: https://github.com/hhatto/autopep8
+    rev: v2.3.2
+    hooks:
+    -   id: autopep8
+        args: ['--in-place', '--max-line-length=120']
+        additional_dependencies: ['pycodestyle==2.14.0']
+        # The extensionless Python scripts in dev-tools/ are not formatted yet.
+        files: \.py$

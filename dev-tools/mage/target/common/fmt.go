@@ -23,7 +23,7 @@ import (
 	devtools "github.com/elastic/beats/v7/dev-tools/mage"
 )
 
-// Fmt formats source code (.go and .py) and adds license headers.
+// Fmt formats Go source code and adds license headers.
 func Fmt() {
 	mg.Deps(devtools.Format)
 }

@@ -76,7 +76,7 @@ We use an [EditorConfig](http://editorconfig.org/) file in the beats repository 
 
 ## Update scripts [update-scripts]
 
-The Beats use a variety of scripts based on Python, make and mage to generate configuration files and documentation. Ensure to use the version of python listed in the [.python-version](https://github.com/elastic/beats/blob/main/.python-version) file.
+The Beats use make and mage to generate configuration files and documentation.
 
 The primary command for updating generated files is:
 
@@ -94,16 +94,12 @@ make fmt
 
 Both of these commands should be run before submitting a PR. You can view all the available make targets with `make help`.
 
-These commands have the following dependencies:
+`make update` and `make fmt` need [Mage](https://github.com/magefile/mage).
 
-* Python >= 3.7
-* Python [venv module](https://docs.python.org/3/library/venv.html)
-* [Mage](https://github.com/magefile/mage)
-
-Python venv module is included in the standard library in Python 3. On Debian/Ubuntu systems, you also need to install the `python3-venv` package, which includes additional support scripts:
+Python files are formatted with autopep8, which CI runs as a [pre-commit](https://pre-commit.com/) hook. To format your Python changes before you submit a PR, run:
 
 ```shell
-sudo apt-get install python3-venv
+pre-commit run autopep8 --all-files
 ```
 
 
