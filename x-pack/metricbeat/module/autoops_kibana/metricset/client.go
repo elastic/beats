@@ -18,9 +18,9 @@ import (
 	"k8s.io/client-go/transport"
 
 	"github.com/elastic/beats/v7/metricbeat/helper"
-	"github.com/elastic/beats/v7/metricbeat/helper/dialer"
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/transport/dialer"
 	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
 )
 

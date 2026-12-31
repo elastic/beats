@@ -21,7 +21,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/elastic/beats/v7/pkg/cloudid"
+	"github.com/elastic/beats/v7/libbeat/cloudid"
 	"github.com/elastic/beats/v7/pkg/config"
 )
 

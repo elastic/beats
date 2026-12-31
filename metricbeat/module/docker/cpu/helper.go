@@ -21,9 +21,9 @@ import (
 	"strconv"
 
 	"github.com/elastic/beats/v7/libbeat/common"
-	"github.com/elastic/beats/v7/libbeat/opt"
 	"github.com/elastic/beats/v7/metricbeat/module/docker"
 	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/opt"
 )
 
 type CPUStats struct {

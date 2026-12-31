@@ -27,9 +27,8 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/elastic/beats/v7/metricbeat/helper/windows/pdh"
-
 	"github.com/elastic/beats/v7/metricbeat/mb"
+	"github.com/elastic/beats/v7/pkg/helpers/windows/pdh"
 	"github.com/elastic/beats/v7/pkg/logp"
 )
 

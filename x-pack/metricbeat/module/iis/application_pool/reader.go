@@ -13,7 +13,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/elastic/beats/v7/metricbeat/helper/windows/pdh"
+	"github.com/elastic/beats/v7/pkg/helpers/windows/pdh"
 	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/go-sysinfo"
 
