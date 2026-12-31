@@ -228,13 +228,13 @@ func TestRunResetsReadBackoffAfterReadWithRecords(t *testing.T) {
 type scriptedRead struct {
 	records []Record
 	err     error
-	readAt  []time.Time
 }
 
 // scriptedReadEventLog returns a fixed sequence of Read results.
 type scriptedReadEventLog struct {
-	reads []scriptedRead
-	next  int
+	reads   []scriptedRead
+	next    int
+	readAt  []time.Time
 }
 
 func (l *scriptedReadEventLog) Open(_ checkpoint.EventLogState, _ *monitoring.Registry) error {
