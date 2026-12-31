@@ -55,8 +55,10 @@ type CommonConfig struct {
 type Config struct {
 	Suffix string
 
-	pCfg    CommonConfig
-	parsers []config.Namespace
+	pCfg CommonConfig
+	// parsers holds one unpacked and validated config per parser, in chain
+	// order. Parsers built by Create share them, so they must not be mutated.
+	parsers []any
 }
 
 func (c *Config) Unpack(cc *config.C) error {
@@ -86,130 +88,83 @@ func (c *Config) Unpack(cc *config.C) error {
 
 func NewConfig(pCfg CommonConfig, parsers []config.Namespace) (*Config, error) {
 	var suffix string
+	// gcs and azureblobstorage detect an unset reader config with
+	// reflect.DeepEqual, so "parsers: []" must stay distinct from no parsers.
+	var cfgs []any
+	if parsers != nil {
+		cfgs = make([]any, 0, len(parsers))
+	}
 	for _, ns := range parsers {
 		name := ns.Name()
+		var cfg any
 		switch name {
 		case "multiline":
-			var config multiline.Config
-			cfg := ns.Config()
-			err := cfg.Unpack(&config)
-			if err != nil {
-				return nil, fmt.Errorf("error while parsing multiline parser config: %w", err)
-			}
+			cfg = &multiline.Config{}
 		case "ndjson":
-			var config readjson.ParserConfig
-			cfg := ns.Config()
-			err := cfg.Unpack(&config)
-			if err != nil {
-				return nil, fmt.Errorf("error while parsing ndjson parser config: %w", err)
-			}
+			cfg = &readjson.ParserConfig{}
 		case "container":
-			config := readjson.DefaultContainerConfig()
-			cfg := ns.Config()
-			err := cfg.Unpack(&config)
-			if err != nil {
-				return nil, fmt.Errorf("error while parsing container parser config: %w", err)
-			}
-			if config.Stream != readjson.All {
-				if suffix != "" {
-					return nil, fmt.Errorf("only one stream selection is allowed")
-				}
-				suffix = config.Stream.String()
-			}
+			c := readjson.DefaultContainerConfig()
+			cfg = &c
 		case "syslog":
-			config := syslog.DefaultConfig()
-			cfg := ns.Config()
-			err := cfg.Unpack(&config)
-			if err != nil {
-				return nil, fmt.Errorf("error while parsing syslog parser config: %w", err)
-			}
+			c := syslog.DefaultConfig()
+			cfg = &c
 		case "include_message":
-			config := filter.DefaultConfig()
-			cfg := ns.Config()
-			err := cfg.Unpack(&config)
-			if err != nil {
-				return nil, fmt.Errorf("error while parsing include_message parser config: %w", err)
-			}
+			c := filter.DefaultConfig()
+			cfg = &c
 		case "auditd":
-			config := auditd.DefaultConfig()
-			cfg := ns.Config()
-			err := cfg.Unpack(&config)
-			if err != nil {
-				return nil, fmt.Errorf("error while parsing auditd parser config: %w", err)
-			}
+			c := auditd.DefaultConfig()
+			cfg = &c
 		default:
 			return nil, fmt.Errorf("%s: %w", name, ErrNoSuchParser)
 		}
+
+		if err := ns.Config().Unpack(cfg); err != nil {
+			return nil, fmt.Errorf("error while parsing %s parser config: %w", name, err)
+		}
+
+		if c, ok := cfg.(*readjson.ContainerJSONConfig); ok && c.Stream != readjson.All {
+			if suffix != "" {
+				return nil, fmt.Errorf("only one stream selection is allowed")
+			}
+			suffix = c.Stream.String()
+		}
+
+		cfgs = append(cfgs, cfg)
 	}
 
 	return &Config{
 		Suffix:  suffix,
 		pCfg:    pCfg,
-		parsers: parsers,
+		parsers: cfgs,
 	}, nil
-
 }
 
-func (c *Config) Create(in reader.Reader, log *logp.Logger) Parser {
+// Create builds the configured parser chain on top of in. It is safe for
+// concurrent use. On error, in is left open for the caller to close.
+func (c *Config) Create(in reader.Reader, log *logp.Logger) (Parser, error) {
 	p := in
-	for _, ns := range c.parsers {
-		name := ns.Name()
-		switch name {
-		case "multiline":
-			var config multiline.Config
-			cfg := ns.Config()
-			err := cfg.Unpack(&config)
+	for _, cfg := range c.parsers {
+		switch cfg := cfg.(type) {
+		case *multiline.Config:
+			var err error
+			p, err = multiline.New(p, "\n", int(c.pCfg.MaxBytes), cfg, log)
 			if err != nil {
-				return p
+				return nil, fmt.Errorf("error while creating multiline parser: %w", err)
 			}
-			p, err = multiline.New(p, "\n", int(c.pCfg.MaxBytes), &config, log)
-			if err != nil {
-				return p
-			}
-		case "ndjson":
-			var config readjson.ParserConfig
-			cfg := ns.Config()
-			err := cfg.Unpack(&config)
-			if err != nil {
-				return p
-			}
-			p = readjson.NewJSONParser(p, &config, log)
-		case "container":
-			config := readjson.DefaultContainerConfig()
-			cfg := ns.Config()
-			err := cfg.Unpack(&config)
-			if err != nil {
-				return p
-			}
-			p = readjson.NewContainerParser(p, &config, int(c.pCfg.MaxBytes), log)
-		case "syslog":
-			config := syslog.DefaultConfig()
-			cfg := ns.Config()
-			err := cfg.Unpack(&config)
-			if err != nil {
-				return p
-			}
-			p = syslog.NewParser(p, &config, log)
-		case "include_message":
-			config := filter.DefaultConfig()
-			cfg := ns.Config()
-			err := cfg.Unpack(&config)
-			if err != nil {
-				return p
-			}
-			p = filter.NewParser(p, &config, log)
-		case "auditd":
-			config := auditd.DefaultConfig()
-			cfg := ns.Config()
-			err := cfg.Unpack(&config)
-			if err != nil {
-				return p
-			}
-			p = auditd.NewParser(p, config, log)
+		case *readjson.ParserConfig:
+			p = readjson.NewJSONParser(p, cfg, log)
+		case *readjson.ContainerJSONConfig:
+			p = readjson.NewContainerParser(p, cfg, int(c.pCfg.MaxBytes), log)
+		case *syslog.Config:
+			p = syslog.NewParser(p, cfg, log)
+		case *filter.Config:
+			p = filter.NewParser(p, cfg, log)
+		case *auditd.Config:
+			p = auditd.NewParser(p, *cfg, log)
 		default:
-			return p
+			return nil, fmt.Errorf("unsupported parser config type %T", cfg)
 		}
 	}
 
-	return p
+	return p, nil
 }

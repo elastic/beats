@@ -109,7 +109,8 @@ func TestParsersExampleInline(t *testing.T) {
 			err := cfg.Unpack(&c)
 			require.NoError(t, err)
 
-			p := c.Parsers.Create(testReader(test.lines), logptest.NewTestingLogger(t, ""))
+			p, err := c.Parsers.Create(testReader(test.lines), logptest.NewTestingLogger(t, ""))
+			require.NoError(t, err, "creating parsers")
 
 			i := 0
 			msg, err := p.Next()

@@ -1,0 +1,3 @@
+kind: enhancement
+summary: Reduce CPU and memory used to set up parsers in the filestream and aws-s3 inputs.
+component: filebeat

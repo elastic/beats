@@ -233,13 +233,18 @@ func (inp *journald) Run(
 
 	defer reader.Close()
 
-	parser := inp.Parsers.Create(
+	parser, err := inp.Parsers.Create(
 		&readerAdapter{
 			r:                  reader,
 			converter:          journalfield.NewConverter(ctx.Logger, nil),
 			canceler:           ctx.Cancelation,
 			saveRemoteHostname: inp.SaveRemoteHostname,
 		}, logger)
+	if err != nil {
+		wrappedErr := fmt.Errorf("could not create parsers: %w", err)
+		ctx.UpdateStatus(status.Failed, wrappedErr.Error())
+		return wrappedErr
+	}
 
 	ctx.UpdateStatus(status.Running, "Running")
 	for {

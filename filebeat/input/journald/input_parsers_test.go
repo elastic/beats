@@ -153,7 +153,8 @@ func TestMultilineParserPreservesJournaldCheckpoint(t *testing.T) {
 		},
 	}).Unpack(&parserCfg))
 
-	p := parserCfg.Create(ra, logp.NewNopLogger())
+	p, err := parserCfg.Create(ra, logp.NewNopLogger())
+	require.NoError(t, err, "creating parsers")
 	t.Cleanup(func() { require.NoError(t, p.Close()) })
 
 	msg, err := p.Next()
