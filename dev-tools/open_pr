@@ -28,6 +28,7 @@ The title and message of the PR are taken from the _last_ commit in the
 PR.
 """
 
+
 def main():
     parser = argparse.ArgumentParser(
         description="Creates a PR against a given branch",
@@ -73,7 +74,6 @@ def main():
     # push branch
     check_call("git push --set-upstream {} {}"
                .format(args.remote, local_branch), shell=True)
-
 
     # open PR
     token = open(expanduser("~/.elastic/github.token"), "r").read().strip()

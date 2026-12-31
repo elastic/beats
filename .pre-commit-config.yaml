@@ -11,5 +11,3 @@ repos:
     -   id: autopep8
         args: ['--in-place', '--max-line-length=120']
         additional_dependencies: ['pycodestyle==2.14.0']
-        # The extensionless Python scripts in dev-tools/ are not formatted yet.
-        files: \.py$

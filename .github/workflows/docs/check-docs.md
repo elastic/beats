@@ -22,13 +22,13 @@ Runs the configured `check` job(s) for **check-docs**. The checked-in source doe
 
 | Job | Runs when / runner | Depends on | Configured work |
 | --- | --- | --- | --- |
-| check | runner `ubuntu-latest` | None declared | Step uses `actions/checkout@v7`; Step uses `actions/setup-go@v7`; Step input names `["go-version-file"]`; Update package lists runs a shell command; Install libpcap-dev runs a shell command; Install libsystemd-dev runs a shell command; Install librpm-dev runs a shell command; Fix Code is not compatible with Python 3.12 uses `actions/setup-python@v7`; Fix Code is not compatible with Python 3.12 input names `["python-version"]`; Run check runs a shell command |
+| check | runner `ubuntu-latest` | None declared | Step uses `actions/checkout@v7`; Step uses `actions/setup-go@v7`; Step input names `["go-version-file"]`; Update package lists runs a shell command; Install libpcap-dev runs a shell command; Install libsystemd-dev runs a shell command; Install librpm-dev runs a shell command; Run check runs a shell command |
 
 ## Inputs, outputs, and access
 
 | Item | Details |
 | --- | --- |
-| Inputs | actions/setup-go@v7 input names: go-version-file; Fix Code is not compatible with Python 3.12 input names: python-version |
+| Inputs | actions/setup-go@v7 input names: go-version-file |
 | Outputs | No job outputs, artifact upload, or cache action declared in this workflow. |
 | Permissions | workflow: `{"contents": "read", "pull-requests": "read"}` |
 | Secrets | No secret references found in this workflow file. |

@@ -3,6 +3,7 @@ import os
 import argparse
 from subprocess import check_call
 
+
 def main():
     parser = argparse.ArgumentParser(
         description="Builds all the Beats artifacts")
@@ -20,6 +21,7 @@ def main():
     else:
         check_call("make snapshot", shell=True)
     print("All done")
+
 
 if __name__ == "__main__":
     main()

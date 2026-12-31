@@ -58,5 +58,6 @@ def main():
                .format(remote, tmp_branch), shell=True)
     print("Done. Go to Github and open the PR")
 
+
 if __name__ == "__main__":
     sys.exit(main())

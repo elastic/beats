@@ -16,19 +16,19 @@ Runs the configured `check` job(s) for **check-dev-tools**. The checked-in sourc
 
 ## When it runs
 
-- `pull_request`: paths: `[".github/workflows/check-dev-tools.yml", "dev-tools/**", "libbeat/scripts/Makefile", ".python-version"]`
+- `pull_request`: paths: `[".github/workflows/check-dev-tools.yml", "dev-tools/**", "libbeat/scripts/Makefile"]`
 
 ## Execution flow
 
 | Job | Runs when / runner | Depends on | Configured work |
 | --- | --- | --- | --- |
-| check | runner `ubuntu-latest` | None declared | Step uses `actions/checkout@v7`; Step uses `actions/setup-go@v7`; Step input names `["go-version-file"]`; Step uses `actions/setup-python@v7`; Step input names `["cache", "python-version-file"]`; Run check/update runs a shell command |
+| check | runner `ubuntu-latest` | None declared | Step uses `actions/checkout@v7`; Step uses `actions/setup-go@v7`; Step input names `["go-version-file"]`; Run check/update runs a shell command |
 
 ## Inputs, outputs, and access
 
 | Item | Details |
 | --- | --- |
-| Inputs | actions/setup-go@v7 input names: go-version-file; actions/setup-python@v7 input names: cache, python-version-file |
+| Inputs | actions/setup-go@v7 input names: go-version-file |
 | Outputs | No job outputs, artifact upload, or cache action declared in this workflow. |
 | Permissions | workflow: `{"contents": "read"}` |
 | Secrets | No secret references found in this workflow file. |
