@@ -374,3 +374,59 @@ func (noOpPublisher) Publish([]Record) error {
 type noOpStatusReporter struct{}
 
 func (noOpStatusReporter) UpdateStatus(status.Status, string) {}
+
+type cancelingPublisher struct {
+	cancel context.CancelFunc
+	ctx    context.Context
+	err    error
+}
+
+func (p cancelingPublisher) Publish(_ []Record) error {
+	p.cancel()
+	if p.err != nil {
+		return p.err
+	}
+	return p.ctx.Err()
+}
+
+type statusRecorder struct {
+	statuses []status.Status
+}
+
+func (r *statusRecorder) UpdateStatus(s status.Status, _ string) {
+	r.statuses = append(r.statuses, s)
+}
+
+func TestRunPublishErrorOnStop(t *testing.T) {
+	tests := []struct {
+		name       string
+		err        error // nil means return ctx.Err()
+		wantFailed bool
+	}{
+		{name: "context canceled during stop is not a failure"},
+		{name: "other publish error during stop is a failure", err: errors.New("publish failed"), wantFailed: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			api := &scriptedReadEventLog{reads: []scriptedRead{{records: []Record{{}}}, {records: []Record{{}}}}}
+			rec := &statusRecorder{}
+
+			err := Run(rec, ctx, monitoring.NewRegistry(), api,
+				checkpoint.EventLogState{Name: "System"},
+				cancelingPublisher{cancel: cancel, ctx: ctx, err: tc.err},
+				logp.NewLogger("eventlog_runner_test"))
+
+			require.NotEmpty(t, rec.statuses, "statuses must be reported")
+			last := rec.statuses[len(rec.statuses)-1]
+			if tc.wantFailed {
+				require.Error(t, err, "a real publish error must be returned")
+				require.Equal(t, status.Failed, last, "a real publish error must report Failed")
+				return
+			}
+			require.NoError(t, err, "a stop during publish must not return an error")
+			require.NotEqual(t, status.Failed, last, "a stop during publish must not report Failed")
+		})
+	}
+}
