@@ -219,9 +219,9 @@ func getAdditionalServiceInfo(serviceHandle windows.Handle, service *Status) err
 	}
 
 	buffer := make([]byte, bytesNeeded)
-	serviceQueryConfig := (*windows.QUERY_SERVICE_CONFIG)(unsafe.Pointer(&buffer[0]))
 
 	for {
+	    serviceQueryConfig := (*windows.QUERY_SERVICE_CONFIG)(unsafe.Pointer(&buffer[0]))
 		if err := windows.QueryServiceConfig(serviceHandle, serviceQueryConfig, uint32(len(buffer)), &bytesNeeded); err != nil {
 			if err == windows.ERROR_INSUFFICIENT_BUFFER {
 				// Increase buffer size and retry.
