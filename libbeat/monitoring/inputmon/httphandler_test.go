@@ -18,7 +18,10 @@
 package inputmon
 
 import (
+	"compress/gzip"
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +31,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/pkg/logp/logptest"
 	"github.com/elastic/beats/v7/pkg/monitoring"
@@ -38,17 +42,22 @@ type TestCase struct {
 	status  int
 	method  string
 	body    string
+	allow   string
+	vary    string
 }
 
+// The test client sends "Accept-Encoding: gzip".
 var testCases = []TestCase{
-	{request: "/inputs/", status: http.StatusOK, body: `[{"gauge":13344,"id":"123abc","input":"foo"}]`},
-	{request: "/inputs", status: http.StatusOK},
-	{request: "/inputs/", method: "POST", status: http.StatusMethodNotAllowed},
+	{request: "/inputs/", status: http.StatusOK, body: `[{"gauge":13344,"id":"123abc","input":"foo"}]`, vary: "Accept-Encoding"},
+	{request: "/inputs", status: http.StatusOK, vary: "Accept-Encoding"},
+	{request: "/inputs/", method: "POST", status: http.StatusMethodNotAllowed, allow: "GET"},
+	{request: "/inputs/", method: "HEAD", status: http.StatusMethodNotAllowed, allow: "GET"},
+	{request: "/inputs/", method: "OPTIONS", status: http.StatusOK, allow: "GET"},
 	{request: "/inputs/?XX", status: http.StatusBadRequest},
-	{request: "/inputs/?pretty", status: http.StatusOK},
-	{request: "/inputs/?type", status: http.StatusBadRequest},
-	{request: "/inputs/?type=udp", status: http.StatusOK, body: `[]`},
-	{request: "/inputs/?type=FOO", status: http.StatusOK, body: `[{"gauge":13344,"id":"123abc","input":"foo"}]`},
+	{request: "/inputs/?pretty", status: http.StatusOK, vary: "Accept-Encoding"},
+	{request: "/inputs/?type", status: http.StatusBadRequest, vary: "Accept-Encoding"},
+	{request: "/inputs/?type=udp", status: http.StatusOK, body: `[]`, vary: "Accept-Encoding"},
+	{request: "/inputs/?type=FOO", status: http.StatusOK, body: `[{"gauge":13344,"id":"123abc","input":"foo"}]`, vary: "Accept-Encoding"},
 	{request: "/inputs/XX", status: http.StatusNotFound},
 }
 
@@ -105,7 +114,62 @@ func TestHandler(t *testing.T) {
 			if tc.body != "" {
 				assert.JSONEq(t, tc.body, string(body))
 			}
+			assert.Equal(t, tc.allow, resp.Header.Get("Allow"), "unexpected Allow header")
+			assert.Equal(t, tc.vary, resp.Header.Get("Vary"), "unexpected Vary header")
 		})
+	}
+}
+
+func TestHandlerCompression(t *testing.T) {
+	encodings := []struct {
+		acceptEncoding  string
+		contentEncoding string
+	}{
+		{acceptEncoding: "gzip", contentEncoding: "gzip"},
+		{acceptEncoding: "zstd, gzip", contentEncoding: "gzip"},
+		{acceptEncoding: "zstd", contentEncoding: ""},
+		{acceptEncoding: "deflate", contentEncoding: ""},
+	}
+
+	// A single input gives a response of a few dozen bytes, 100 inputs several KiB.
+	for _, inputs := range []int{1, 100} {
+		parent := monitoring.NewRegistry()
+		log := logptest.NewTestingLogger(t, "")
+		for i := range inputs {
+			reg := NewMetricsRegistry("id-"+strconv.Itoa(i), "foo", parent, log)
+			monitoring.NewInt(reg, "gauge").Set(int64(i))
+		}
+
+		r := http.NewServeMux()
+		require.NoError(t, attachHandler(r, parent, nil), "attaching the handler should succeed")
+		s := httptest.NewServer(r)
+		t.Cleanup(s.Close)
+
+		for _, enc := range encodings {
+			t.Run(fmt.Sprintf("inputs=%d,accept=%s", inputs, enc.acceptEncoding), func(t *testing.T) {
+				req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, s.URL+"/inputs/", nil)
+				require.NoError(t, err, "creating the request should succeed")
+				// Setting the header explicitly disables the transparent
+				// decompression of the client, so the raw response can be checked.
+				req.Header.Set("Accept-Encoding", enc.acceptEncoding)
+				resp, err := s.Client().Do(req)
+				require.NoError(t, err, "request should succeed")
+				defer resp.Body.Close()
+
+				assert.Equal(t, http.StatusOK, resp.StatusCode, "unexpected status code")
+				assert.Equal(t, enc.contentEncoding, resp.Header.Get("Content-Encoding"), "unexpected Content-Encoding header")
+				assert.Equal(t, []string{"Accept-Encoding"}, resp.Header.Values("Vary"), "unexpected Vary header")
+
+				body := io.Reader(resp.Body)
+				if enc.contentEncoding == "gzip" {
+					body, err = gzip.NewReader(resp.Body)
+					require.NoError(t, err, "response should be valid gzip")
+				}
+				var got []map[string]any
+				require.NoError(t, json.NewDecoder(body).Decode(&got), "body should be JSON")
+				assert.Len(t, got, inputs, "all inputs should be reported")
+			})
+		}
 	}
 }
 

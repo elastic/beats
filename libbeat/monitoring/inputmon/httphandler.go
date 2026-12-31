@@ -20,11 +20,12 @@ package inputmon
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"strings"
 
-	"github.com/gorilla/handlers"
+	"github.com/klauspost/compress/gzhttp"
 
 	"github.com/elastic/beats/v7/pkg/monitoring"
 )
@@ -57,7 +58,12 @@ func AttachHandler(
 
 func attachHandler(r *http.ServeMux, global *monitoring.Registry, local *monitoring.Registry) error {
 	h := &handler{globalReg: global, localReg: local}
-	r.Handle(route, validationHandler("GET", []string{"pretty", "type"}, h.allInputs))
+	// Compress at any size so the Content-Encoding does not depend on how many inputs run.
+	compress, err := gzhttp.NewWrapper(gzhttp.EnableZstd(false), gzhttp.MinSize(0))
+	if err != nil {
+		return fmt.Errorf("creating compression handler: %w", err)
+	}
+	r.Handle(route, validationHandler("GET", []string{"pretty", "type"}, compress(http.HandlerFunc(h.allInputs))))
 	return nil
 }
 
@@ -220,10 +226,17 @@ func (h queryParamHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	h.next.ServeHTTP(w, req)
 }
 
-func validationHandler(method string, queryParams []string, h http.HandlerFunc) http.Handler {
-	var next http.Handler = h
-	next = handlers.CompressHandler(next)
-	next = newQueryParamHandler(queryParams, next)
-	next = handlers.MethodHandler{method: next}
-	return next
+func validationHandler(method string, queryParams []string, h http.Handler) http.Handler {
+	h = newQueryParamHandler(queryParams, h)
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != method {
+			w.Header().Set("Allow", method)
+			if req.Method == http.MethodOptions {
+				return
+			}
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		h.ServeHTTP(w, req)
+	})
 }
