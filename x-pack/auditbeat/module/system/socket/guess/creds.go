@@ -19,10 +19,11 @@ import (
 )
 
 type MqAttr struct {
-	_       int
+	_       int    // mq_flags
 	Maxmsg  int
 	Msgsize int
-	_       int
+	_       int    // mq_curmsgs
+	_       [4]int // __reserved
 }
 
 /*
