@@ -23,6 +23,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -228,6 +230,72 @@ func TestProcessCgroupPathsV2(t *testing.T) {
 	assert.Equal(t, "testdata/docker/sys/fs/cgroup/system.slice/docker-1c8fa019edd4b9d4b2856f4932c55929c5c118c808ed5faee9a135ca6e84b039.scope", paths.V2["cpu"].FullPath)
 	assert.Equal(t, "testdata/docker/sys/fs/cgroup/system.slice/docker-1c8fa019edd4b9d4b2856f4932c55929c5c118c808ed5faee9a135ca6e84b039.scope", paths.V2["io"].FullPath)
 	assert.Equal(t, "testdata/docker/sys/fs/cgroup/system.slice/docker-1c8fa019edd4b9d4b2856f4932c55929c5c118c808ed5faee9a135ca6e84b039.scope", paths.V2["memory"].FullPath)
+}
+
+func TestProcessCgroupPathsV2CacheEviction(t *testing.T) {
+	// TestMountpointsV2 overrides this, but here we are not in a private cgroup namespace.
+	origNSStateFetch := cgroupNSStateFetch
+	cgroupNSStateFetch = func(*logp.Logger) bool { return false }
+	t.Cleanup(func() { cgroupNSStateFetch = origNSStateFetch })
+
+	// Fake cgroup v2 host where every PID runs in its own container cgroup.
+	const containers = 10
+	rootfs := t.TempDir()
+	cgroupRoot := filepath.Join(rootfs, "sys", "fs", "cgroup")
+	writeTestFile(t, filepath.Join(rootfs, "proc", "cgroups"), "#subsys_name\thierarchy\tnum_cgroups\tenabled\n")
+	writeTestFile(t, filepath.Join(rootfs, "proc", "self", "mountinfo"),
+		fmt.Sprintf("35 24 0:30 / %s rw,nosuid,nodev,noexec,relatime shared:9 - cgroup2 cgroup2 rw\n", cgroupRoot))
+	for pid := 1; pid <= containers; pid++ {
+		scope := fmt.Sprintf("/system.slice/docker-%d.scope", pid)
+		writeTestFile(t, filepath.Join(rootfs, "proc", strconv.Itoa(pid), "cgroup"), "0::"+scope+"\n")
+		writeTestFile(t, filepath.Join(cgroupRoot, scope, "cpu.stat"), "")
+		writeTestFile(t, filepath.Join(cgroupRoot, scope, "memory.stat"), "")
+	}
+
+	reader, err := NewReaderOptions(ReaderOptions{
+		RootfsMountpoint: resolve.NewTestResolver(rootfs),
+		Logger:           logptest.NewTestingLogger(t, ""),
+	})
+	require.NoError(t, err, "error in NewReaderOptions")
+
+	cache := &reader.v2ControllerPathCache
+	cacheLen := func() int {
+		cache.RLock()
+		defer cache.RUnlock()
+		return len(cache.cache)
+	}
+
+	// The first half of the containers is seen once and then exits.
+	for pid := 1; pid <= containers/2; pid++ {
+		_, err := reader.ProcessCgroupPaths(pid)
+		require.NoError(t, err, "error in ProcessCgroupPaths for pid %d", pid)
+	}
+	assert.Equal(t, containers/2, cacheLen(), "every new cgroup should be cached")
+
+	// Pretend the cache TTL has passed.
+	cache.Lock()
+	for path, entry := range cache.cache {
+		entry.added = entry.added.Add(-v2ControllerPathCacheTTL)
+		cache.cache[path] = entry
+	}
+	cache.lastEviction = cache.lastEviction.Add(-v2ControllerPathCacheTTL)
+	cache.Unlock()
+
+	// New containers start; the exited ones are never looked up again.
+	for pid := containers/2 + 1; pid <= containers; pid++ {
+		paths, err := reader.ProcessCgroupPaths(pid)
+		require.NoError(t, err, "error in ProcessCgroupPaths for pid %d", pid)
+		scopePath := filepath.Join(cgroupRoot, "system.slice", fmt.Sprintf("docker-%d.scope", pid))
+		assert.Equal(t, scopePath, paths.V2["cpu"].FullPath, "unexpected cpu controller path for pid %d", pid)
+		assert.Equal(t, scopePath, paths.V2["memory"].FullPath, "unexpected memory controller path for pid %d", pid)
+	}
+	assert.Equal(t, containers/2, cacheLen(), "expired entries of cgroups that are not looked up again should be evicted")
+}
+
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755), "error creating dir for %s", path)
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o644), "error writing %s", path)
 }
 
 func TestMountpointsV2(t *testing.T) {
