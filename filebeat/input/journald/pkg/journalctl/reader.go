@@ -15,22 +15,35 @@
 // specific language governing permissions and limitations
 // under the License.
 
+// This file was contributed to by generative AI
+
 //go:build linux
 
 package journalctl
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/elastic/beats/v7/filebeat/input/journald/pkg/journalfield"
-	input "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/common/backoff"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/libbeat/management/status"
+	"github.com/elastic/beats/v7/libbeat/reader"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
+
+// degradedRestartsThreshold is the number of consecutive journalctl
+// restarts, with no data delivered in between, after which the reader
+// reports a Degraded status. A single restart can happen during normal
+// operation (e.g. journal rotation), but repeated restarts without any
+// data being read indicate journalctl cannot run successfully.
+const degradedRestartsThreshold = 2
 
 // LocalSystemJournalID is the ID of the local system journal.
 const localSystemJournalID = "LOCAL_SYSTEM_JOURNAL"
@@ -54,30 +67,27 @@ type JournalEntry struct {
 
 // JctlFactory is a function that returns an instance of journalctl ready to use.
 // It exists to allow testing
-type JctlFactory func(canceller input.Canceler, logger *logp.Logger, binary string, args ...string) (Jctl, error)
+type JctlFactory func(canceller context.Context, logger *logp.Logger, args ...string) (Jctl, error)
 
 // Jctl abstracts the call to journalctl, it exists only for testing purposes
 //
 //go:generate moq --fmt gofmt -out jctlmock_test.go . Jctl
 type Jctl interface {
+	// journalctl always honors read deadlines (its read is a channel receive)
+	reader.DeadlineSetter
+
 	// Next returns the next journal entry. If there is no entry available
 	// next will block until there is an entry or cancel is cancelled.
 	//
 	// If cancel is cancelled, Next returns a zero value JournalEntry
 	// and ErrCancelled.
-	//
-	// If finished is true, then journalctl returned all messages
-	// and exited successfully
-	Next(input.Canceler) (data []byte, finished bool, err error)
+	Next(context.Context) (data []byte, err error)
+
+	// Kill terminates the journalctl process and blocks until all
+	// background goroutines (stdout/stderr readers and the process-wait
+	// goroutine) have exited.
 	Kill() error
 }
-
-type readerState uint8
-
-const (
-	readingOldEntriesState readerState = iota
-	followingState
-)
 
 // Reader reads entries from journald by calling `jouranlctl`
 // and reading its output.
@@ -102,43 +112,126 @@ type Reader struct {
 	// like the message filters, format, etc
 	args []string
 
-	// firstRunArgs are the arguments used in the first call to
+	// extraArgs are the arguments used in the first call to
 	// journalctl that will be replaced by the cursor argument
 	// once data has been ingested
-	firstRunArgs []string
+	extraArgs []string
 
 	// cursor is the jornalctl cursor, it is also stored in Filebeat's registry
 	cursor string
 
-	canceler input.Canceler
+	canceler context.Context
 
 	jctl        Jctl
 	jctlFactory JctlFactory
 
+	// supportsBootAll indicates whether the running journalctl supports
+	// `--boot all` (introduced in systemd/journalctl v242).
+	supportsBootAll bool
+
 	backoff backoff.Backoff
-	state   readerState
+
+	// deadline is the current read deadline. The Reader never blocks on it
+	// itself; it applies it to the underlying journalctl before each read so the
+	// deadline survives journalctl restarts.
+	deadline reader.Deadline
+
+	// statusReporter, when set, is used to report the reader's health:
+	// Degraded when journalctl keeps exiting without delivering any data,
+	// Running when it recovers.
+	statusReporter status.StatusReporter
+
+	// consecutiveRestarts counts journalctl restarts with no data read
+	// in between, it is reset whenever an entry is successfully read.
+	consecutiveRestarts int
+
+	// degraded tracks whether a Degraded status has been reported, so
+	// status updates are only sent on transitions.
+	degraded bool
+}
+
+// SetStatusReporter sets the status reporter used to report the reader's
+// health. It must be called before the first call to Next.
+func (r *Reader) SetStatusReporter(reporter status.StatusReporter) {
+	r.statusReporter = reporter
+}
+
+// updateStatus reports the status via the statusReporter, it is safe to
+// call when no statusReporter is set.
+func (r *Reader) updateStatus(s status.Status, msg string) {
+	if r.statusReporter == nil {
+		return
+	}
+	r.statusReporter.UpdateStatus(s, msg)
+}
+
+// maybeAddBootAll appends "--boot", "all" to args only when boot-all is
+// supported by the running journalctl.
+func maybeAddBootAll(args []string, supportsBootAll bool) []string {
+	if !supportsBootAll {
+		return args
+	}
+
+	return append(args, "--boot", "all")
+}
+
+// journalctlSupportsBootAll reports whether `--boot all` should be used.
+// On any detection failure, it safely falls back to false.
+func journalctlSupportsBootAll(logger *logp.Logger, factory JctlFactory) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second*2)
+	defer cancel()
+	jctl, err := factory(ctx, logger, "--version")
+	if err != nil {
+		logger.Warnf("cannot call journalctl to get its version: %s. Omitting '--boot all'", err)
+		return false
+	}
+
+	defer jctl.Kill() //nolint:errcheck // there is nothing we can do with this error
+
+	out, err := jctl.Next(ctx)
+	if err != nil {
+		logger.Warnf("cannot read journalctl output: %s", err)
+		return false
+	}
+	// first line: "systemd 239 (239-82.el8_10.2)"
+	firstLine := strings.SplitN(string(out), "\n", 2)[0]
+	fields := strings.Fields(firstLine)
+	if len(fields) < 2 {
+		logger.Warnf("journalctl version invalid format: %q", strings.TrimSpace(string(out)))
+		return false
+	}
+
+	version, err := strconv.Atoi(fields[1])
+	if err != nil {
+		logger.Warnf("cannot convert journalctl version to int: %s", err)
+		return false
+	}
+
+	logger.Debugf("journalctl version: %d", version)
+	return version >= 242
 }
 
 // handleSeekAndCursor returns the correct arguments for seek and cursor.
 // If there is a cursor, only the cursor is used, seek is ignored.
-// If there is no cursor, then seek is used
-// The bool parameter indicates whether there might be messages from
-// the previous boots
-func handleSeekAndCursor(mode SeekMode, since time.Duration, cursor string) ([]string, bool) {
+// If there is no cursor, then seek is used.
+// --boot all is only added when the journalctl version supports it (>= 242).
+func handleSeekAndCursor(mode SeekMode, since time.Duration, cursor string, supportsBootAll bool) []string {
 	if cursor != "" {
-		return []string{"--after-cursor", cursor}, true
+		return maybeAddBootAll([]string{"--after-cursor", cursor}, supportsBootAll)
 	}
 
 	switch mode {
 	case SeekSince:
-		return []string{"--since", time.Now().Add(since).Format(sinceTimeFormat)}, true
+		return maybeAddBootAll([]string{
+			"--since", time.Now().Add(since).Format(sinceTimeFormat),
+		}, supportsBootAll)
 	case SeekTail:
-		return []string{"--since", "now"}, false
+		return []string{"--since", "now"}
 	case SeekHead:
-		return []string{"--no-tail"}, true
+		return maybeAddBootAll([]string{"--no-tail"}, supportsBootAll)
 	default:
 		// That should never happen
-		return []string{}, false
+		return []string{}
 	}
 }
 
@@ -167,7 +260,7 @@ func handleSeekAndCursor(mode SeekMode, since time.Duration, cursor string) ([]s
 // calls to `Next` will return an error.
 func New(
 	logger *logp.Logger,
-	canceler input.Canceler,
+	canceler context.Context,
 	units []string,
 	syslogIdentifiers []string,
 	transports []string,
@@ -177,15 +270,31 @@ func New(
 	cursor string,
 	since time.Duration,
 	file string,
+	merge bool,
 	newJctl JctlFactory,
 ) (*Reader, error) {
 
 	logger = logger.Named("reader")
 
-	args := []string{"--utc", "--output=json", "--no-pager"}
+	args := []string{"--utc", "--output=json", "--no-pager", "--all", "--follow"}
 
 	if file != "" && file != localSystemJournalID {
-		args = append(args, "--file", file)
+
+		st, err := os.Stat(file)
+		if err != nil {
+			logger.Debugf("cannot stat file: %s. Using '--file %s'", err, file)
+			args = append(args, "--file", file)
+		} else {
+			if st.IsDir() {
+				args = append(args, "--directory", file)
+			} else {
+				args = append(args, "--file", file)
+			}
+		}
+	}
+
+	if merge {
+		args = append(args, "--merge")
 	}
 
 	for _, u := range units {
@@ -204,32 +313,30 @@ func New(
 		args = append(args, fmt.Sprintf("_TRANSPORT=%s", m))
 	}
 
+	// SYSLOG_FACILITY matches are used instead of `--facility` because the
+	// flag only exists on journalctl >= 245 and is implemented as exactly
+	// these matches. Matches on the same field are ORed by journalctl, which
+	// is the same semantics as repeated `--facility` flags.
 	for _, facility := range facilities {
-		args = append(args, "--facility", fmt.Sprintf("%d", facility))
+		args = append(args, fmt.Sprintf("SYSLOG_FACILITY=%d", facility))
 	}
 
-	firstRunArgs, prevBoots := handleSeekAndCursor(mode, since, cursor)
-	state := readingOldEntriesState // Initial state
-	if !prevBoots {
-		state = followingState
-	}
+	supportsBootAll := journalctlSupportsBootAll(logger, newJctl)
+	extraArgs := handleSeekAndCursor(mode, since, cursor, supportsBootAll)
 
 	r := Reader{
-		logger:     logger,
-		jctlLogger: logger.Named("journalctl-runner"),
-
-		args:         args,
-		firstRunArgs: firstRunArgs,
-
-		state:  state,
-		cursor: cursor,
-
-		canceler:    canceler,
-		jctlFactory: newJctl,
-		backoff:     backoff.NewExpBackoff(canceler.Done(), 100*time.Millisecond, 2*time.Second),
+		logger:          logger,
+		jctlLogger:      logger.Named("journalctl-runner"),
+		args:            args,
+		extraArgs:       extraArgs,
+		cursor:          cursor,
+		canceler:        canceler,
+		jctlFactory:     newJctl,
+		supportsBootAll: supportsBootAll,
+		backoff:         backoff.NewExpBackoff(100*time.Millisecond, 2*time.Second),
 	}
 
-	if err := r.newJctl(firstRunArgs...); err != nil {
+	if err := r.newJctl(extraArgs...); err != nil {
 		return &Reader{}, err
 	}
 
@@ -239,15 +346,15 @@ func New(
 func (r *Reader) newJctl(extraArgs ...string) error {
 	args := append(r.args, extraArgs...)
 
-	jctl, err := r.jctlFactory(r.canceler, r.jctlLogger, "journalctl", args...)
+	jctl, err := r.jctlFactory(r.canceler, r.jctlLogger, args...)
 	r.jctl = jctl
 
 	return err
 }
 
-// Close stops the `journalctl` process and waits for all
-// goroutines to return, the canceller passed to `New` should
-// be cancelled before `Close` is called
+// Close stops the `journalctl` process and waits for all goroutines to
+// return. The canceller passed to `New` should be cancelled before `Close`
+// is called so that the reader goroutines can drain.
 func (r *Reader) Close() error {
 	r.logger.Infof("shutting down journalctl, waiting up to: %s", time.Minute)
 
@@ -258,100 +365,116 @@ func (r *Reader) Close() error {
 	return nil
 }
 
+// SetReadDeadline bounds how long the next read waits for an entry (see
+// reader.DeadlineSetter). It is forwarded to journalctl, which honors it.
+func (r *Reader) SetReadDeadline(t time.Time) bool {
+	return r.deadline.SetReadDeadline(t)
+}
+
+// next reads the next entry from journalctl. It handles any errors from
+// journalctl restarting it as necessary with a backoff strategy. It either
+// returns a valid journald entry or ErrCancelled when the input is cancelled.
+func (r *Reader) next(ctx context.Context) ([]byte, error) {
+	// Apply the current read deadline to the (possibly restarted) journalctl.
+	r.jctl.SetReadDeadline(r.deadline.ReadDeadline())
+
+	msg, err := r.jctl.Next(ctx)
+
+	// Check if the input has been cancelled
+	if ctx.Err() != nil {
+		// The caller is responsible for calling Reader.Close to terminate
+		// journalctl. Cancelling this canceller only means this Next call was
+		// cancelled. Because the input has been cancelled, we ignore the message
+		// and any error it might have returned.
+		return nil, ErrCancelled
+	}
+
+	// Two options:
+	//   - No error, return the message
+	//   - Error, journalctl exited with an error, restart with
+	//     backoff if necessary.
+	if err == nil {
+		r.consecutiveRestarts = 0
+		if r.degraded {
+			r.degraded = false
+			r.updateStatus(status.Running, "journalctl recovered and is delivering data")
+		}
+		return msg, nil
+	}
+	if errors.Is(err, reader.ErrReadDeadline) {
+		// The read deadline elapsed (multiline timeout) — not a journalctl
+		// failure, so propagate it without restarting.
+		return nil, err
+	}
+	r.logger.Warnf("reader error: '%s', restarting...", err)
+
+	r.consecutiveRestarts++
+	if r.consecutiveRestarts >= degradedRestartsThreshold && !r.degraded {
+		r.degraded = true
+		r.updateStatus(status.Degraded,
+			fmt.Sprintf("journalctl keeps exiting without delivering any data, last error: %s", err))
+	}
+
+	// Handle backoff
+	//
+	// If the last restart (if any) was more than 5s ago,
+	// recreate the backoff and do not wait.
+	// We recreate the backoff so r.backoff.Last().IsZero()
+	// will return true next time it's called making us to
+	// wait in case jouranlctl crashes in less than 5s.
+	if !r.backoff.Last().IsZero() && time.Since(r.backoff.Last()) > 5*time.Second {
+		r.backoff = backoff.NewExpBackoff(100*time.Millisecond, 2*time.Second)
+	} else {
+		r.backoff.Wait(ctx)
+	}
+
+	var extraArgs []string
+	// Corner case: journalctl exited with an error before reading the
+	// 1st message. This means we don't have a cursor and need to restart
+	// it with the initial arguments.
+	if r.cursor == "" {
+		extraArgs = r.extraArgs
+	} else {
+		// We have a cursor, set it instead of the other options that select
+		// where in the journal to start reading because they are incompatible
+		// with setting the cursor.
+		extraArgs = maybeAddBootAll([]string{"--after-cursor", r.cursor}, r.supportsBootAll)
+	}
+
+	if err := r.newJctl(extraArgs...); err != nil {
+		// If we cannot restart journalct, there is nothing we can do.
+		return nil, fmt.Errorf("cannot restart journalctl: %w", err)
+	}
+
+	// Return an empty message and wait for the caller to call us again
+	return nil, ErrRestarting
+}
+
 // Next returns the next journal entry. If there is no entry available
 // next will block until there is an entry or cancel is cancelled.
 //
 // If cancel is cancelled, Next returns a zero value JournalEntry
 // and ErrCancelled.
-func (r *Reader) Next(cancel input.Canceler) (JournalEntry, error) {
-	msg, finished, err := r.jctl.Next(cancel)
-
-	// Check if the input has been cancelled
-	select {
-	case <-cancel.Done():
-		// The caller is responsible for calling Reader.Close to terminate
-		// journalctl. Cancelling this canceller only means this Next call was
-		// cancelled. Because the input has been cancelled, we ignore the message
-		// and any error it might have returned.
-		return JournalEntry{}, ErrCancelled
-	default:
-		// Three options:
-		//   - Journalctl finished reading messages from previous boots
-		//       successfully, restart it with --follow flag.
-		//   - Error, journalctl exited with an error, restart it in the same
-		//       mode it was running.
-		//   - No error, skip the default block and go parse the message
-
-		var extraArgs []string
-		var restart bool
-
-		// First of all: handle the error, if any
+func (r *Reader) Next(cancel context.Context) (JournalEntry, error) {
+	// r.next returns ErrRestarting when journalctl is restarting,
+	// this happens in two situations:
+	//  - When the reader first starts, it runs journalctl without the follow
+	//    flat to read messages from all previous boots, journalctl exits once
+	//    all messages are read.
+	//  - journalctl exited unexpectedly and was restarted.
+	// On both cases Readr.Next must block until we have a valid journal entry
+	// or the input is cancelled.
+	for {
+		msg, err := r.next(cancel)
 		if err != nil {
-			r.logger.Warnf("reader error: '%s', restarting...", err)
-			restart = true
-
-			if r.cursor == "" && r.state == readingOldEntriesState {
-				// Corner case: journalctl exited with an error before reading the
-				// 1st message. This means we don't have a cursor and need to restart
-				// it with the initial arguments.
-				extraArgs = append(extraArgs, r.firstRunArgs...)
-			} else if r.cursor != "" {
-				// There is a cursor, so just append it to our arguments
-				extraArgs = append(extraArgs, "--after-cursor", r.cursor)
-
-				// Last, but not least, add "--follow" if we're in following mode
-				if r.state == followingState {
-					extraArgs = append(extraArgs, "--follow")
-				}
+			if errors.Is(err, ErrRestarting) {
+				continue
 			}
-
-			// Handle backoff
-			//
-			// If the last restart (if any) was more than 5s ago,
-			// recreate the backoff and do not wait.
-			// We recreate the backoff so r.backoff.Last().IsZero()
-			// will return true next time it's called making us to
-			// wait in case jouranlctl crashes in less than 5s.
-			if !r.backoff.Last().IsZero() && time.Since(r.backoff.Last()) > 5*time.Second {
-				r.backoff = backoff.NewExpBackoff(cancel.Done(), 100*time.Millisecond, 2*time.Second)
-			} else {
-				r.backoff.Wait()
-			}
+			return JournalEntry{}, err
 		}
 
-		// If journalctl finished reading the messages from previous boots
-		// and exited successfully
-		if finished {
-			restart = true
-			extraArgs = append(extraArgs, "--follow")
-			if r.cursor != "" {
-				// If there is a cursor, only use the cursor and the follow argument
-				extraArgs = append(extraArgs, "--after-cursor", r.cursor)
-			} else {
-				// If there is no cursor, it means the first successfully run
-				// did not return any event, so we have to restart with the
-				// --follow and all the initial args.
-
-				extraArgs = append(extraArgs, r.firstRunArgs...)
-			}
-
-			r.state = followingState
-			r.logger.Info("finished reading journal entries from all boots, restarting journalctl with follow flag")
-		}
-
-		// Restart journalctl if needed
-		if restart {
-			if err := r.newJctl(extraArgs...); err != nil {
-				// If we cannot restart journalct, there is nothing we can do.
-				return JournalEntry{}, fmt.Errorf("cannot restart journalctl: %w", err)
-			}
-
-			// Return an empty message and wait for the input to call us again
-			return JournalEntry{}, ErrRestarting
-		}
+		return r.handleMessage(msg)
 	}
-
-	return r.handleMessage(msg)
 }
 
 func (r *Reader) handleMessage(msg []byte) (JournalEntry, error) {

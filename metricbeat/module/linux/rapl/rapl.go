@@ -22,7 +22,6 @@ package rapl
 import (
 	"errors"
 	"fmt"
-	"io/ioutil"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -36,9 +35,8 @@ import (
 	"github.com/elastic/beats/v7/libbeat/common"
 	"github.com/elastic/beats/v7/libbeat/common/cfgwarn"
 	"github.com/elastic/beats/v7/metricbeat/mb"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-system-metrics/metric/system/resolve"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/resolve"
 )
 
 // init registers the MetricSet with the central registry as soon as the program
@@ -76,14 +74,17 @@ type energyUsage struct {
 // New creates a new instance of the MetricSet. New is responsible for unpacking
 // any MetricSet specific configuration options if there are any.
 func New(base mb.BaseMetricSet) (mb.MetricSet, error) {
-	cfgwarn.Beta("The linux rapl metricset is beta.")
+	base.Logger().Warn(cfgwarn.Beta("The linux rapl metricset is beta."))
 
 	config := config{}
 	if err := base.Module().UnpackConfig(&config); err != nil {
 		return nil, err
 	}
 
-	sys := base.Module().(resolve.Resolver)
+	sys, ok := base.Module().(resolve.Resolver)
+	if !ok {
+		return nil, fmt.Errorf("module %T does not implement resolve.Resolver", base.Module())
+	}
 	CPUList, err := getMSRCPUs(sys)
 	if err != nil {
 		return nil, fmt.Errorf("error getting list of CPUs to query: %w", err)
@@ -172,11 +173,11 @@ func (m *MetricSet) updatePower() map[int]map[rapl.RAPLDomain]energyUsage {
 			joules, err := handler.ReadEnergyStatus(domain)
 			// This is a bit hard to check for, as many of the registers are model-specific
 			// Unless we want to maintain a map of every CPU, we sort of have to play it fast and loose.
-			if err == rapl.ErrMSRDoesNotExist {
+			if errors.Is(err, rapl.ErrMSRDoesNotExist) {
 				continue
 			}
 			if err != nil {
-				logp.L().Infof("Error reading MSR from domain %s: %s skipping.", domain, err)
+				m.Logger().Infof("Error reading MSR from domain %s: %s skipping.", domain.Name, err)
 				continue
 			}
 			domainList[domain] = energyTrack{joules: joules, time: time.Now()}
@@ -231,7 +232,7 @@ func topoPkgCPUMap(hostfs resolve.Resolver) (map[int][]int, error) {
 	sysdir := "/sys/devices/system/cpu/"
 	cpuMap := make(map[int][]int)
 
-	files, err := ioutil.ReadDir(hostfs.ResolveHostFS(sysdir))
+	files, err := os.ReadDir(hostfs.ResolveHostFS(sysdir))
 	if err != nil {
 		return nil, err
 	}
@@ -242,7 +243,7 @@ func topoPkgCPUMap(hostfs resolve.Resolver) (map[int][]int, error) {
 		if file.IsDir() && re.MatchString(file.Name()) {
 
 			fullPkg := hostfs.ResolveHostFS(filepath.Join(sysdir, file.Name(), "/topology/physical_package_id"))
-			dat, err := ioutil.ReadFile(fullPkg)
+			dat, err := os.ReadFile(fullPkg)
 			if err != nil {
 				return nil, fmt.Errorf("error reading file %s: %w", fullPkg, err)
 			}

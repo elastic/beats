@@ -20,7 +20,6 @@
 package log
 
 import (
-	"io/ioutil"
 	"os"
 	"path"
 	"sync"
@@ -28,6 +27,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/filebeat/channel"
 	"github.com/elastic/beats/v7/filebeat/input"
@@ -35,10 +35,66 @@ import (
 	"github.com/elastic/beats/v7/filebeat/input/inputtest"
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common/match"
+	"github.com/elastic/beats/v7/libbeat/management"
 	"github.com/elastic/beats/v7/libbeat/tests/resources"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
+
+func TestDeprecatedUse(t *testing.T) {
+	cases := []struct {
+		name     string
+		yaml     string
+		expected bool
+	}{
+		{
+			name: "allow when the input configuration has the flag",
+			yaml: `
+type: "log"
+allow_deprecated_use: true
+`,
+			expected: true,
+		},
+		{
+			name: "ignore a non-boolean value",
+			yaml: `
+type: "log"
+allow_deprecated_use: "string"
+`,
+			expected: false,
+		},
+		{
+			name: "allow if the input is created by a module",
+			yaml: `
+type: "log"
+_module_name: "module"
+`,
+			expected: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := conf.NewConfigFrom(tc.yaml)
+			require.NoError(t, err)
+			require.Equal(t, AllowDeprecatedUse(cfg), tc.expected)
+		})
+	}
+
+	t.Run("allowed under the agent", func(t *testing.T) {
+		currentMode := management.UnderAgent()
+		t.Cleanup(func() {
+			management.SetUnderAgent(currentMode)
+		})
+		yaml := `type: "log"`
+		cfg, err := conf.NewConfigFrom(yaml)
+		require.NoError(t, err)
+		require.False(t, AllowDeprecatedUse(cfg), "Not in Fleet mode")
+		management.SetUnderAgent(true)
+		require.True(t, AllowDeprecatedUse(cfg), "Should be allowed in Fleet mode")
+	})
+}
 
 func TestInputFileExclude(t *testing.T) {
 	p := Input{
@@ -134,19 +190,20 @@ func testInputLifecycle(t *testing.T, context input.Context, closer func(input.C
 	defer goroutines.Check(t)
 
 	// Prepare a log file
-	tmpdir, err := ioutil.TempDir(os.TempDir(), "input-test")
+	tmpdir, err := os.MkdirTemp(os.TempDir(), "input-test")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(tmpdir)
 	logs := []byte("some log line\nother log line\n")
-	err = ioutil.WriteFile(path.Join(tmpdir, "some.log"), logs, 0o644)
+	err = os.WriteFile(path.Join(tmpdir, "some.log"), logs, 0o644)
 	assert.NoError(t, err)
 
 	// Setup the input
 	config, _ := conf.NewConfigFrom(mapstr.M{
-		"paths":     path.Join(tmpdir, "*.log"),
-		"close_eof": true,
+		allowDeprecatedUseField: true,
+		"paths":                 path.Join(tmpdir, "*.log"),
+		"close_eof":             true,
 	})
 
 	events := make(chan beat.Event, 100)
@@ -157,7 +214,8 @@ func testInputLifecycle(t *testing.T, context input.Context, closer func(input.C
 		return channel.SubOutlet(capturer), nil
 	})
 
-	input, err := NewInput(config, connector, context)
+	logger := logptest.NewTestingLogger(t, "")
+	input, err := NewInput(config, connector, context, logger)
 	if err != nil {
 		t.Error(err)
 		return
@@ -188,7 +246,8 @@ func testInputLifecycle(t *testing.T, context input.Context, closer func(input.C
 
 func TestNewInputDone(t *testing.T) {
 	config := mapstr.M{
-		"paths": path.Join(os.TempDir(), "logs", "*.log"),
+		allowDeprecatedUseField: true,
+		"paths":                 path.Join(os.TempDir(), "logs", "*.log"),
 	}
 	inputtest.AssertNotStartedInputCanBeDone(t, NewInput, &config)
 }
@@ -205,7 +264,8 @@ func TestNewInputError(t *testing.T) {
 
 	context := input.Context{}
 
-	_, err := NewInput(config, connector, context)
+	logger := logptest.NewTestingLogger(t, "")
+	_, err := NewInput(config, connector, context, logger)
 	assert.Error(t, err)
 }
 
@@ -273,7 +333,7 @@ func (t TestFileInfo) Size() int64        { return 0 }
 func (t TestFileInfo) Mode() os.FileMode  { return 0 }
 func (t TestFileInfo) ModTime() time.Time { return t.time }
 func (t TestFileInfo) IsDir() bool        { return false }
-func (t TestFileInfo) Sys() interface{}   { return nil }
+func (t TestFileInfo) Sys() any           { return nil }
 
 type eventCapturer struct {
 	closed    bool

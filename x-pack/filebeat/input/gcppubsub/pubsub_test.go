@@ -2,32 +2,29 @@
 // or more contributor license agreements. Licensed under the Elastic License;
 // you may not use this file except in compliance with the Elastic License.
 
+//go:build !requirefips
+
 package gcppubsub
 
 import (
 	"context"
-	"errors"
-	"io"
-	"net/http"
-	"os"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"cloud.google.com/go/pubsub"
+	"cloud.google.com/go/pubsub/v2"
 	"github.com/stretchr/testify/assert"
 	"golang.org/x/sync/errgroup"
-	"google.golang.org/api/iterator"
 
 	"github.com/elastic/beats/v7/filebeat/channel"
 	"github.com/elastic/beats/v7/filebeat/input"
 	"github.com/elastic/beats/v7/libbeat/beat"
-	"github.com/elastic/beats/v7/libbeat/tests/compose"
 	"github.com/elastic/beats/v7/libbeat/tests/resources"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/x-pack/filebeat/input/gcppubsub/testutil"
 )
 
 const (
@@ -35,158 +32,6 @@ const (
 	emulatorTopic        = "test-topic-foo"
 	emulatorSubscription = "test-subscription-bar"
 )
-
-var once sync.Once
-
-func testSetup(t *testing.T) (*pubsub.Client, context.CancelFunc) {
-	t.Helper()
-
-	var host string
-	if isInDockerIntegTestEnv() {
-		// We're running inside out integration test environment so
-		// make sure that that googlepubsub container is running.
-		host = compose.EnsureUp(t, "googlepubsub").Host()
-		os.Setenv("PUBSUB_EMULATOR_HOST", host)
-	} else {
-		host = os.Getenv("PUBSUB_EMULATOR_HOST")
-		if host == "" {
-			t.Skip("PUBSUB_EMULATOR_HOST is not set in environment. You can start " +
-				"the emulator with \"docker-compose up\" from the _meta directory. " +
-				"The default address is PUBSUB_EMULATOR_HOST=localhost:8432")
-		}
-	}
-
-	once.Do(func() {
-		logp.TestingSetup()
-
-		// Disable HTTP keep-alives to ensure no extra goroutines hang around.
-		httpClient := http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
-
-		// Sanity check the emulator.
-		//nolint:noctx // this is just for the tests
-		resp, err := httpClient.Get("http://" + host)
-		if err != nil {
-			t.Fatalf("pubsub emulator at %s is not healthy: %v", host, err)
-		}
-		defer resp.Body.Close()
-
-		_, err = io.ReadAll(resp.Body)
-		if err != nil {
-			t.Fatal("failed to read response", err)
-		}
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("pubsub emulator is not healthy, got status code %d", resp.StatusCode)
-		}
-	})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	client, err := pubsub.NewClient(ctx, emulatorProjectID)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	resetPubSub(t, client)
-	return client, cancel
-}
-
-func resetPubSub(t *testing.T, client *pubsub.Client) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	// Clear topics.
-	topics := client.Topics(ctx)
-	for {
-		topic, err := topics.Next()
-		if errors.Is(err, iterator.Done) {
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err = topic.Delete(ctx); err != nil {
-			t.Fatalf("failed to delete topic %v: %v", topic.ID(), err)
-		}
-	}
-
-	// Clear subscriptions.
-	subs := client.Subscriptions(ctx)
-	for {
-		sub, err := subs.Next()
-		if errors.Is(err, iterator.Done) {
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		if err = sub.Delete(ctx); err != nil {
-			t.Fatalf("failed to delete subscription %v: %v", sub.ID(), err)
-		}
-	}
-}
-
-func createTopic(t *testing.T, client *pubsub.Client) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	topic := client.Topic(emulatorTopic)
-	exists, err := topic.Exists(ctx)
-	if err != nil {
-		t.Fatalf("failed to check if topic exists: %v", err)
-	}
-	if !exists {
-		if topic, err = client.CreateTopic(ctx, emulatorTopic); err != nil {
-			t.Fatalf("failed to create the topic: %v", err)
-		}
-		t.Log("Topic created:", topic.ID())
-	}
-}
-
-func publishMessages(t *testing.T, client *pubsub.Client, numMsgs int) []string {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	topic := client.Topic(emulatorTopic)
-	defer topic.Stop()
-
-	messageIDs := make([]string, numMsgs)
-	for i := 0; i < numMsgs; i++ {
-		result := topic.Publish(ctx, &pubsub.Message{
-			Data: []byte(time.Now().UTC().Format(time.RFC3339Nano) + ": hello world " + strconv.Itoa(i)),
-		})
-
-		// Wait for message to publish and get assigned ID.
-		id, err := result.Get(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		messageIDs[i] = id
-	}
-	t.Logf("Published %d messages to topic %v. ID range: [%v, %v]", len(messageIDs), topic.ID(), messageIDs[0], messageIDs[len(messageIDs)-1])
-	return messageIDs
-}
-
-func createSubscription(t *testing.T, client *pubsub.Client) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	sub := client.Subscription(emulatorSubscription)
-	exists, err := sub.Exists(ctx)
-	if err != nil {
-		t.Fatalf("failed to check if sub exists: %v", err)
-	}
-	if exists {
-		return
-	}
-
-	sub, err = client.CreateSubscription(ctx, emulatorSubscription, pubsub.SubscriptionConfig{
-		Topic: client.Topic(emulatorTopic),
-	})
-	if err != nil {
-		t.Fatalf("failed to create subscription: %v", err)
-	}
-	t.Log("New subscription created:", sub.ID())
-}
 
 func ifNotDone(ctx context.Context, f func()) func() {
 	return func() {
@@ -200,10 +45,10 @@ func ifNotDone(ctx context.Context, f func()) func() {
 }
 
 func defaultTestConfig() *conf.C {
-	return conf.MustNewConfigFrom(map[string]interface{}{
+	return conf.MustNewConfigFrom(map[string]any{
 		"project_id": emulatorProjectID,
 		"topic":      emulatorTopic,
-		"subscription": map[string]interface{}{
+		"subscription": map[string]any{
 			"name":   emulatorSubscription,
 			"create": true,
 		},
@@ -211,22 +56,18 @@ func defaultTestConfig() *conf.C {
 	})
 }
 
-func isInDockerIntegTestEnv() bool {
-	return os.Getenv("BEATS_INSIDE_INTEGRATION_TEST_ENV") != ""
-}
-
 func runTest(t *testing.T, cfg *conf.C, run func(client *pubsub.Client, input *pubsubInput, out *stubOutleter, t *testing.T)) {
 	runTestWithACKer(t, cfg, ackEvent, run)
 }
 
 func runTestWithACKer(t *testing.T, cfg *conf.C, onEvent eventHandler, run func(client *pubsub.Client, input *pubsubInput, out *stubOutleter, t *testing.T)) {
-	if !isInDockerIntegTestEnv() {
+	if !testutil.IsInDockerIntegTestEnv() {
 		// Don't test goroutines when using our compose.EnsureUp.
 		defer resources.NewGoroutinesChecker().Check(t)
 	}
 
 	// Create pubsub client for setting up and communicating to emulator.
-	client, clientCancel := testSetup(t)
+	client, clientCancel := testutil.TestSetup(t)
 	defer clientCancel()
 	defer client.Close()
 
@@ -243,12 +84,15 @@ func runTestWithACKer(t *testing.T, cfg *conf.C, onEvent eventHandler, run func(
 		return eventOutlet, nil
 	})
 
-	in, err := NewInput(cfg, connector, inputCtx)
+	logger := logptest.NewTestingLogger(t, "")
+	in, err := NewInput(cfg, connector, inputCtx, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
 	//nolint:errcheck // ignore
 	pubsubInput := in.(*pubsubInput)
+	// Initialize metrics explicitly for tests
+	pubsubInput.metrics = newInputMetrics("", nil, logp.NewNopLogger())
 	defer pubsubInput.Stop()
 
 	run(client, pubsubInput, eventOutlet, t)
@@ -303,10 +147,7 @@ func (o *stubOutleter) waitForEvents(numEvents int) ([]beat.Event, bool) {
 		o.cond.Wait()
 	}
 
-	size := numEvents
-	if size >= len(o.Events) {
-		size = len(o.Events)
-	}
+	size := min(numEvents, len(o.Events))
 
 	out := make([]beat.Event, size)
 	copy(out, o.Events)
@@ -351,7 +192,7 @@ func TestSubscriptionDoesNotExistError(t *testing.T) {
 	_ = cfg.SetBool("subscription.create", -1, false)
 
 	runTest(t, cfg, func(client *pubsub.Client, input *pubsubInput, out *stubOutleter, t *testing.T) {
-		createTopic(t, client)
+		testutil.CreateTopic(t, client)
 
 		err := input.run()
 		if assert.Error(t, err) {
@@ -364,9 +205,9 @@ func TestSubscriptionExists(t *testing.T) {
 	cfg := defaultTestConfig()
 
 	runTest(t, cfg, func(client *pubsub.Client, input *pubsubInput, out *stubOutleter, t *testing.T) {
-		createTopic(t, client)
-		createSubscription(t, client)
-		publishMessages(t, client, 5)
+		testutil.CreateTopic(t, client)
+		testutil.CreateSubscription(t, emulatorSubscription, client)
+		testutil.PublishMessages(t, client, 5)
 
 		var group errgroup.Group
 		group.Go(input.run)
@@ -388,12 +229,12 @@ func TestSubscriptionCreate(t *testing.T) {
 	cfg := defaultTestConfig()
 
 	runTest(t, cfg, func(client *pubsub.Client, input *pubsubInput, out *stubOutleter, t *testing.T) {
-		createTopic(t, client)
+		testutil.CreateTopic(t, client)
 
 		group, ctx := errgroup.WithContext(context.Background())
 		group.Go(input.run)
 
-		time.AfterFunc(1*time.Second, ifNotDone(ctx, func() { publishMessages(t, client, 5) }))
+		time.AfterFunc(1*time.Second, ifNotDone(ctx, func() { testutil.PublishMessages(t, client, 5) }))
 		time.AfterFunc(10*time.Second, func() { out.Close() })
 
 		events, ok := out.waitForEvents(5)
@@ -438,14 +279,14 @@ func TestEndToEndACK(t *testing.T) {
 	}
 
 	runTestWithACKer(t, cfg, halfAcker, func(client *pubsub.Client, input *pubsubInput, out *stubOutleter, t *testing.T) {
-		createTopic(t, client)
-		createSubscription(t, client)
+		testutil.CreateTopic(t, client)
+		testutil.CreateSubscription(t, emulatorSubscription, client)
 
 		group, _ := errgroup.WithContext(context.Background())
 		group.Go(input.run)
 
 		const numMsgs = 10
-		publishMessages(t, client, numMsgs)
+		testutil.PublishMessages(t, client, numMsgs)
 		events, ok := out.waitForEvents(numMsgs)
 		if !ok {
 			t.Fatalf("Expected %d events, but got %d.", 1, len(events))
@@ -470,6 +311,45 @@ func TestEndToEndACK(t *testing.T) {
 		out.Close()
 		if err := group.Wait(); err != nil {
 			t.Fatal(err)
+		}
+	})
+}
+
+func TestAPIEndpointOverride(t *testing.T) {
+	cfg := defaultTestConfig()
+	err := cfg.SetString("api_endpoint", -1, "invalid-custom-endpoint.example.com:443")
+	assert.NoError(t, err, "failed to set api_endpoint configuration")
+
+	runTest(t, cfg, func(client *pubsub.Client, input *pubsubInput, out *stubOutleter, t *testing.T) {
+		err := input.run()
+		assert.Error(t, err, "expected input.run() to fail when using an unreachable custom API endpoint")
+	})
+}
+
+func TestAPIEndpointOverrideSuccess(t *testing.T) {
+	host := testutil.EnsureEmulator(t)
+
+	cfg := defaultTestConfig()
+	err := cfg.SetString("api_endpoint", -1, host)
+	assert.NoError(t, err, "failed to set api_endpoint configuration")
+
+	runTest(t, cfg, func(client *pubsub.Client, input *pubsubInput, out *stubOutleter, t *testing.T) {
+		testutil.CreateTopic(t, client)
+		testutil.CreateSubscription(t, emulatorSubscription, client)
+		testutil.PublishMessages(t, client, 5)
+
+		var group errgroup.Group
+		group.Go(input.run)
+
+		time.AfterFunc(10*time.Second, func() { out.Close() })
+		events, ok := out.waitForEvents(5)
+		if !ok {
+			t.Errorf("Expected 5 events, but got %d.", len(events))
+		}
+		input.Stop()
+
+		if err := group.Wait(); err != nil {
+			t.Errorf("unexpected error from errgroup: %v", err)
 		}
 	})
 }

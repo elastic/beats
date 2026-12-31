@@ -26,13 +26,12 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/joeshaw/multierror"
-	"gopkg.in/yaml.v2"
+	"go.yaml.in/yaml/v2"
 
 	"github.com/elastic/beats/v7/filebeat/fileset"
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/esleg/eslegclient"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 // PipelinesFS is used from the x-pack/packetbeat code to inject modules. The
@@ -41,11 +40,9 @@ var PipelinesFS *embed.FS
 
 var errNoFS = errors.New("no embedded file system")
 
-const logName = "pipeline"
-
 type pipeline struct {
 	id       string
-	contents map[string]interface{}
+	contents map[string]any
 }
 
 // UploadPipelines reads all pipelines embedded in the Packetbeat executable
@@ -57,7 +54,7 @@ func UploadPipelines(info beat.Info, esClient *eslegclient.Connection, overwrite
 	if err != nil {
 		return nil, err
 	}
-	return load(esClient, pipelines, overwritePipelines)
+	return load(esClient, pipelines, overwritePipelines, info.Logger.Named("pipeline"))
 }
 
 // readAll reads pipelines from the the embedded filesystem and
@@ -128,11 +125,9 @@ func readFile(filename string, info beat.Info) (p pipeline, err error) {
 // load will only overwrite existing pipelines if overwritePipelines is
 // true. An error in loading one of the pipelines will cause the
 // successfully loaded ones to be deleted.
-func load(esClient *eslegclient.Connection, pipelines []pipeline, overwritePipelines bool) (loaded []string, err error) {
-	log := logp.NewLogger(logName)
-
+func load(esClient *eslegclient.Connection, pipelines []pipeline, overwritePipelines bool, logger *logp.Logger) (loaded []string, err error) {
 	for _, pipeline := range pipelines {
-		err = fileset.LoadPipeline(esClient, pipeline.id, pipeline.contents, overwritePipelines, log)
+		err = fileset.LoadPipeline(esClient, pipeline.id, pipeline.contents, overwritePipelines, logger)
 		if err != nil {
 			err = fmt.Errorf("error loading pipeline %s: %w", pipeline.id, err)
 			break
@@ -141,21 +136,21 @@ func load(esClient *eslegclient.Connection, pipelines []pipeline, overwritePipel
 	}
 
 	if err != nil {
-		errs := multierror.Errors{err}
+		errs := []error{err}
 		for _, id := range loaded {
 			err = fileset.DeletePipeline(esClient, id)
 			if err != nil {
 				errs = append(errs, err)
 			}
 		}
-		return nil, errs.Err()
+		return nil, errors.Join(errs...)
 	}
 	return loaded, nil
 }
 
-func applyTemplates(prefix string, version string, filename string, original []byte) (converted map[string]interface{}, err error) {
-	vars := map[string]interface{}{
-		"builtin": map[string]interface{}{
+func applyTemplates(prefix string, version string, filename string, original []byte) (converted map[string]any, err error) {
+	vars := map[string]any{
+		"builtin": map[string]any{
 			"prefix":      prefix,
 			"module":      "",
 			"fileset":     "",
@@ -168,7 +163,7 @@ func applyTemplates(prefix string, version string, filename string, original []b
 		return nil, fmt.Errorf("failed to apply template: %w", err)
 	}
 
-	var content map[string]interface{}
+	var content map[string]any
 	switch extension := strings.ToLower(filepath.Ext(filename)); extension {
 	case ".json":
 		if err = json.Unmarshal([]byte(encodedString), &content); err != nil {
@@ -182,7 +177,8 @@ func applyTemplates(prefix string, version string, filename string, original []b
 		if err != nil {
 			return nil, fmt.Errorf("failed to sanitize the YAML pipeline file: %s: %w", filename, err)
 		}
-		content = newContent.(map[string]interface{})
+		//nolint:errcheck // ignore
+		content = newContent.(map[string]any)
 	default:
 		return nil, fmt.Errorf("unsupported extension '%s' for pipeline file: %s", extension, filename)
 	}

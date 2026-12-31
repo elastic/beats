@@ -22,6 +22,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
 
 func TestProcNetUDP(t *testing.T) {
@@ -80,7 +82,7 @@ func TestProcNetUDP(t *testing.T) {
 			addr := []string{"FOO:BAR", "BAR:BAZ"}
 			hasUnspecified, addrIsUnspecified, bad := containsUnspecifiedAddr(addr)
 			_, _, err := procNetUDP(path, addr, hasUnspecified, addrIsUnspecified)
-			assert.EqualValues(t, addr, bad)
+			assert.Equal(t, addr, bad)
 			if assert.Error(t, err) {
 				assert.Contains(t, err.Error(), "entry not found")
 			}
@@ -142,10 +144,26 @@ func TestProcNetUDP(t *testing.T) {
 			addr := []string{"FOO:BAR", "BAR:BAZ"}
 			hasUnspecified, addrIsUnspecified, bad := containsUnspecifiedAddr(addr)
 			_, _, err := procNetUDP(path, addr, hasUnspecified, addrIsUnspecified)
-			assert.EqualValues(t, addr, bad)
+			assert.Equal(t, addr, bad)
 			if assert.Error(t, err) {
 				assert.Contains(t, err.Error(), "entry not found")
 			}
 		})
 	})
+}
+
+// TestProcNetUDPDualStack checks that the addresses for a listener on 0.0.0.0
+// match its entries in /proc/net/udp6, which is where dual-stack sockets are
+// listed.
+func TestProcNetUDPDualStack(t *testing.T) {
+	_, addr6, err := addrs("0.0.0.0:7101", "", logptest.NewTestingLogger(t, ""))
+	assert.NoError(t, err)
+
+	hasUnspecified6, addrIsUnspecified6, bad := containsUnspecifiedAddr(addr6)
+	assert.Nil(t, bad)
+	rx6, drops6, err := procNetUDP("testdata/proc_net_udp6.txt", addr6, hasUnspecified6, addrIsUnspecified6)
+	assert.NoError(t, err)
+	assert.EqualValues(t, 2, rx6)
+	assert.EqualValues(t, 2*475174, drops6)
+
 }

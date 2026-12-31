@@ -21,27 +21,31 @@ import (
 	"context"
 	"errors"
 	"io"
-	"math/rand"
+	"maps"
+	"math/rand/v2"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
+	"github.com/elastic/beats/v7/libbeat/beatmonitoring"
 	"github.com/elastic/beats/v7/libbeat/common"
 	"github.com/elastic/beats/v7/libbeat/esleg/eslegclient"
 	"github.com/elastic/beats/v7/libbeat/monitoring/report"
 	"github.com/elastic/beats/v7/libbeat/outputs"
 	"github.com/elastic/beats/v7/libbeat/publisher/pipeline"
 	"github.com/elastic/beats/v7/libbeat/publisher/processing"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/monitoring"
-	"github.com/elastic/elastic-agent-libs/transport/httpcommon"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/monitoring"
+	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
 )
 
 type reporter struct {
-	done   *stopper
-	logger *logp.Logger
+	done       *stopper
+	logger     *logp.Logger
+	monitoring beatmonitoring.Monitoring
 
 	checkRetry time.Duration
 
@@ -54,6 +58,7 @@ type reporter struct {
 	client   beat.Client
 
 	out []outputs.NetworkClient
+	wg  sync.WaitGroup
 }
 
 const logSelector = "monitoring"
@@ -96,8 +101,8 @@ func defaultConfig(settings report.Settings) config {
 	return c
 }
 
-func makeReporter(beat beat.Info, settings report.Settings, cfg *conf.C) (report.Reporter, error) {
-	log := logp.NewLogger(logSelector)
+func makeReporter(beat beat.Info, mon beatmonitoring.Monitoring, settings report.Settings, cfg *conf.C) (report.Reporter, error) {
+	log := beat.Logger.Named(logSelector)
 	config := defaultConfig(settings)
 	if err := cfg.Unpack(&config); err != nil {
 		return nil, err
@@ -135,8 +140,6 @@ func makeReporter(beat beat.Info, settings report.Settings, cfg *conf.C) (report
 		clients[i] = client
 	}
 
-	monitoring := monitoring.Default.GetRegistry("monitoring")
-
 	outClient := outputs.NewFailoverClient(clients)
 	outClient = outputs.WithBackoff(outClient, config.Backoff.Init, config.Backoff.Max)
 
@@ -146,7 +149,7 @@ func makeReporter(beat beat.Info, settings report.Settings, cfg *conf.C) (report
 	}
 
 	queueConfig := conf.Namespace{}
-	conf, err := conf.NewConfigFrom(map[string]interface{}{
+	conf, err := conf.NewConfigFrom(map[string]any{
 		"mem.events":           32,
 		"mem.flush.min_events": 1,
 	})
@@ -161,7 +164,7 @@ func makeReporter(beat beat.Info, settings report.Settings, cfg *conf.C) (report
 	pipeline, err := pipeline.New(
 		beat,
 		pipeline.Monitors{
-			Metrics: monitoring,
+			Metrics: mon.StatsRegistry().GetOrCreateRegistry("monitoring"),
 			Logger:  log,
 		},
 		queueConfig,
@@ -181,12 +184,13 @@ func makeReporter(beat beat.Info, settings report.Settings, cfg *conf.C) (report
 
 	pipeConn, err := pipeline.Connect()
 	if err != nil {
-		pipeline.Close()
+		pipeline.Disconnect(context.Background())
 		return nil, err
 	}
 
 	r := &reporter{
 		logger:     log,
+		monitoring: mon,
 		done:       newStopper(),
 		beatMeta:   makeMeta(beat),
 		tags:       config.Tags,
@@ -195,6 +199,7 @@ func makeReporter(beat beat.Info, settings report.Settings, cfg *conf.C) (report
 		client:     pipeConn,
 		out:        clients,
 	}
+	r.wg.Add(1)
 	go r.initLoop(config)
 	return r, nil
 }
@@ -202,12 +207,16 @@ func makeReporter(beat beat.Info, settings report.Settings, cfg *conf.C) (report
 func (r *reporter) Stop() {
 	r.done.Stop()
 	r.client.Close()
-	r.pipeline.Close()
+	r.pipeline.Disconnect(context.Background())
+	r.wg.Wait()
 }
 
 func (r *reporter) initLoop(c config) {
 	r.logger.Debug("Start monitoring endpoint init loop.")
-	defer r.logger.Debug("Finish monitoring endpoint init loop.")
+	defer func() {
+		r.logger.Debug("Finish monitoring endpoint init loop.")
+		r.wg.Done()
+	}()
 
 	log := r.logger
 
@@ -217,7 +226,7 @@ func (r *reporter) initLoop(c config) {
 		// Select one configured endpoint by random and check if xpack is available
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		client := r.out[rand.Intn(len(r.out))]
+		client := r.out[rand.IntN(len(r.out))]
 		err := client.Connect(ctx)
 		if err == nil {
 			closing(log, client)
@@ -240,12 +249,12 @@ func (r *reporter) initLoop(c config) {
 	log.Info("Successfully connected to X-Pack Monitoring endpoint.")
 
 	// Start collector and send loop if monitoring endpoint has been found.
-	go r.snapshotLoop("state", "state", c.StatePeriod, c.ClusterUUID)
+	go r.snapshotLoop(r.monitoring.StateRegistry(), "state", "state", c.StatePeriod, c.ClusterUUID)
 	// For backward compatibility stats is named to metrics.
-	go r.snapshotLoop("stats", "metrics", c.MetricsPeriod, c.ClusterUUID)
+	go r.snapshotLoop(r.monitoring.StatsRegistry(), "stats", "metrics", c.MetricsPeriod, c.ClusterUUID)
 }
 
-func (r *reporter) snapshotLoop(namespace, prefix string, period time.Duration, clusterUUID string) {
+func (r *reporter) snapshotLoop(registry *monitoring.Registry, namespace, prefix string, period time.Duration, clusterUUID string) {
 	ticker := time.NewTicker(period)
 	defer ticker.Stop()
 
@@ -263,7 +272,7 @@ func (r *reporter) snapshotLoop(namespace, prefix string, period time.Duration, 
 		case ts = <-ticker.C:
 		}
 
-		snapshot := makeSnapshot(monitoring.GetNamespace(namespace).GetRegistry())
+		snapshot := makeSnapshot(registry)
 		if snapshot == nil {
 			log.Debug("Empty snapshot.")
 			continue
@@ -285,7 +294,7 @@ func (r *reporter) snapshotLoop(namespace, prefix string, period time.Duration, 
 		}
 
 		if clusterUUID == "" {
-			clusterUUID = getClusterUUID()
+			clusterUUID = getClusterUUID(r.monitoring)
 		}
 		if clusterUUID != "" {
 			_, _ = meta.Put("cluster_uuid", clusterUUID)
@@ -316,12 +325,12 @@ func makeClient(host string, params map[string]string, config *config, beat beat
 		CompressionLevel: config.CompressionLevel,
 		Transport:        config.Transport,
 		UserAgent:        beat.UserAgent,
-	})
+	}, beat.Logger)
 	if err != nil {
 		return nil, err
 	}
 
-	return newPublishClient(esClient, params)
+	return newPublishClient(esClient, params, beat.Logger)
 }
 
 func closing(log *logp.Logger, c io.Closer) {
@@ -340,8 +349,8 @@ func makeMeta(beat beat.Info) mapstr.M {
 	}
 }
 
-func getClusterUUID() string {
-	stateRegistry := monitoring.GetNamespace("state").GetRegistry()
+func getClusterUUID(mon beatmonitoring.Monitoring) string {
+	stateRegistry := mon.StateRegistry()
 	outputsRegistry := stateRegistry.GetRegistry("outputs")
 	if outputsRegistry == nil {
 		return ""
@@ -359,9 +368,7 @@ func getClusterUUID() string {
 func makeClientParams(config config) map[string]string {
 	params := map[string]string{}
 
-	for k, v := range config.Params {
-		params[k] = v
-	}
+	maps.Copy(params, config.Params)
 
 	return params
 }

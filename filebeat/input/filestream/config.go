@@ -18,41 +18,94 @@
 package filestream
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/dustin/go-humanize"
 
+	loginp "github.com/elastic/beats/v7/filebeat/input/filestream/internal/input-logfile"
+	"github.com/elastic/beats/v7/libbeat/common/cfgwarn"
 	"github.com/elastic/beats/v7/libbeat/common/match"
 	"github.com/elastic/beats/v7/libbeat/reader/parser"
 	"github.com/elastic/beats/v7/libbeat/reader/readfile"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
-// Config stores the options of a file stream.
+// Compression mode constants
+const (
+	// CompressionNone disables compression handling; all files are treated as
+	// plain text.
+	CompressionNone = ""
+	// CompressionGZIP treats all files as gzip compressed.
+	CompressionGZIP = "gzip"
+	// CompressionAuto auto-detects gzip files and decompresses them.
+	CompressionAuto = "auto"
+)
+
+// config stores the options of a file stream.
 type config struct {
 	Reader readerConfig `config:",inline"`
 
-	ID           string          `config:"id"`
-	Paths        []string        `config:"paths"`
-	Close        closerConfig    `config:"close"`
-	FileWatcher  *conf.Namespace `config:"prospector"`
-	FileIdentity *conf.Namespace `config:"file_identity"`
+	ID           string                    `config:"id"`
+	Paths        []string                  `config:"paths"`
+	Close        closerConfig              `config:"close"`
+	ReadUntilEOF loginp.ReadUntilEOFConfig `config:"read_until_eof"`
 
-	// -1 means that registry will never be cleaned
+	FileWatcher  fileWatcherConfig `config:"prospector.scanner"`
+	FileIdentity *conf.Namespace   `config:"file_identity"`
+
+	// Compression specifies how file compression is handled.
+	// Valid values: "" (none), "gzip" (all files are gzip), "auto"
+	// (auto-detect).
+	Compression string `config:"compression"`
+
+	// GZIPExperimental is deprecated and is ignored. Use Compression instead.
+	// Deprecated.
+	GZIPExperimental *bool `config:"gzip_experimental"`
+
+	// Whether to add the file owner name and group to the event metadata.
+	// Disabled by default.
+	IncludeFileOwnerName      bool `config:"include_file_owner_name"`
+	IncludeFileOwnerGroupName bool `config:"include_file_owner_group_name"`
+	// IncludeFileFingerprint controls whether log.file.fingerprint is added
+	// to published events. Enabled by default.
+	IncludeFileFingerprint bool `config:"include_file_fingerprint"`
+
+	// -1 means that registry will never be cleaned, disabling clean_inactive.
+	// Setting it to 0 also disables clean_inactive
+	// "clean_inactive" is parsed, again, and used by internal/input-logfile/manager.go
 	CleanInactive  time.Duration      `config:"clean_inactive" validate:"min=-1"`
 	CleanRemoved   bool               `config:"clean_removed"`
 	HarvesterLimit uint32             `config:"harvester_limit" validate:"min=0"`
 	IgnoreOlder    time.Duration      `config:"ignore_older"`
 	IgnoreInactive ignoreInactiveType `config:"ignore_inactive"`
 	Rotation       *conf.Namespace    `config:"rotation"`
-	TakeOver       bool               `config:"take_over"`
+	Delete         deleterConfig      `config:"delete"`
 
+	// TakeOver is also independently parsed by InputManager.Create
+	// (see internal/input-logfile/manager.go).
+	TakeOver loginp.TakeOverConfig `config:"take_over"`
 	// AllowIDDuplication is used by InputManager.Create
 	// (see internal/input-logfile/manager.go).
 	AllowIDDuplication bool `config:"allow_deprecated_id_duplication"`
+
+	// LegacyCleanInactive disables the clean_inactive validation,
+	// and allows it to be set to 0, re-ingesting all files on restart,
+	// effectively preserving the old, buggy, behaviour.
+	// (see internal/input-logfile/manager.go)
+	LegacyCleanInactive bool `config:"legacy_clean_inactive"`
+}
+
+type deleterConfig struct {
+	Enabled     bool          `config:"enabled"`
+	GracePeriod time.Duration `config:"grace_period"`
+
+	// configurable for testing
+	retries      int           `config:"-"`
+	retryBackoff time.Duration `config:"-"`
 }
 
 type closerConfig struct {
@@ -66,15 +119,15 @@ type readerCloserConfig struct {
 }
 
 type stateChangeCloserConfig struct {
-	CheckInterval time.Duration `config:"check_interval" validate:"nonzero"`
+	CheckInterval time.Duration `config:"check_interval" validate:"nonzero,positive"`
 	Inactive      time.Duration `config:"inactive"`
 	Removed       bool          `config:"removed"`
 	Renamed       bool          `config:"renamed"`
 }
 
 type readerConfig struct {
-	Backoff        backoffConfig           `config:"backoff"`
-	BufferSize     int                     `config:"buffer_size"`
+	Backoff        loginp.BackoffConfig    `config:"backoff"`
+	BufferSize     int                     `config:"buffer_size" validate:"min=0,nonzero"`
 	Encoding       string                  `config:"encoding"`
 	ExcludeLines   []match.Matcher         `config:"exclude_lines"`
 	IncludeLines   []match.Matcher         `config:"include_lines"`
@@ -83,11 +136,6 @@ type readerConfig struct {
 	Tail           bool                    `config:"seek_to_tail"`
 
 	Parsers parser.Config `config:",inline"`
-}
-
-type backoffConfig struct {
-	Init time.Duration `config:"init" validate:"nonzero"`
-	Max  time.Duration `config:"max" validate:"nonzero"`
 }
 
 type rotationConfig struct {
@@ -103,21 +151,27 @@ type copyTruncateConfig commonRotationConfig
 
 func defaultConfig() config {
 	return config{
-		Reader:         defaultReaderConfig(),
-		Paths:          []string{},
-		Close:          defaultCloserConfig(),
-		CleanInactive:  -1,
-		CleanRemoved:   true,
-		HarvesterLimit: 0,
-		IgnoreOlder:    0,
+		Reader:                    defaultReaderConfig(),
+		Paths:                     []string{},
+		Close:                     defaultCloserConfig(),
+		ReadUntilEOF:              loginp.DefaultReadUntilEOFConfig(),
+		IncludeFileOwnerName:      false,
+		IncludeFileOwnerGroupName: false,
+		IncludeFileFingerprint:    true,
+		CleanInactive:             -1,
+		CleanRemoved:              true,
+		HarvesterLimit:            0,
+		IgnoreOlder:               0,
+		Delete:                    defaultDeleterConfig(),
+		FileWatcher:               defaultFileWatcherConfig(), // Config key: prospector.scanner
 	}
 }
 
 func defaultCloserConfig() closerConfig {
 	return closerConfig{
 		OnStateChange: stateChangeCloserConfig{
-			CheckInterval: 5 * time.Second,
-			Removed:       true, // TODO check clean_removed option
+			CheckInterval: loginp.DefaultStateCheckInterval,
+			Removed:       defaultCloserOnStateChangeRemoved(),
 			Inactive:      5 * time.Minute,
 			Renamed:       false,
 		},
@@ -130,14 +184,19 @@ func defaultCloserConfig() closerConfig {
 
 func defaultReaderConfig() readerConfig {
 	return readerConfig{
-		Backoff: backoffConfig{
-			Init: 2 * time.Second,
-			Max:  10 * time.Second,
-		},
+		Backoff:        loginp.DefaultBackoffConfig(),
 		BufferSize:     16 * humanize.KiByte,
 		LineTerminator: readfile.AutoLineTerminator,
 		MaxBytes:       10 * humanize.MiByte,
 		Tail:           false,
+	}
+}
+
+func defaultDeleterConfig() deleterConfig {
+	return deleterConfig{
+		GracePeriod:  30 * time.Minute,
+		retries:      5,
+		retryBackoff: 2 * time.Second,
 	}
 }
 
@@ -146,14 +205,69 @@ func (c *config) Validate() error {
 		return fmt.Errorf("no path is configured")
 	}
 
+	if !c.LegacyCleanInactive {
+		// clean_inactive can only be used if ignore_older is enabled
+		if c.IgnoreOlder == 0 && c.CleanInactive > 0 {
+			return errors.New("clean_inactive can only be enabled if ignore_older is also enabled")
+		}
+
+		// clean_inactive is only enabled if clean_inactive > 0
+		if c.CleanInactive > 0 {
+			if c.CleanInactive <= c.IgnoreOlder+c.FileWatcher.Interval {
+				return fmt.Errorf("clean_inactive must be greater than ignore_older + "+
+					"prospector.scanner.check_interval, however %s <= %s + %s",
+					c.CleanInactive.String(),
+					c.IgnoreOlder.String(),
+					c.FileWatcher.Interval.String())
+			}
+		}
+
+		if c.AllowIDDuplication && c.TakeOver.Enabled {
+			return errors.New("allow_deprecated_id_duplication and take_over " +
+				"cannot be enabled at the same time")
+		}
+	}
+
+	switch c.Compression {
+	case CompressionNone:
+		// no validation needed
+	case CompressionGZIP, CompressionAuto:
+		if c.FileIdentity != nil && c.FileIdentity.Name() != fingerprintName {
+			return fmt.Errorf(
+				"compression='%s' requires 'file_identity' to be 'fingerprint'. Current file_identity is '%s'",
+				c.Compression, c.FileIdentity.Name())
+		}
+	default:
+		return fmt.Errorf("invalid compression value %q, must be one of: %q, %q, %q",
+			c.Compression, CompressionNone, CompressionGZIP, CompressionAuto)
+	}
+
+	if c.ID == "" && c.TakeOver.Enabled {
+		return errors.New("'take_over' mode is only allowed if an input ID is set")
+	}
+
+	return nil
+}
+
+// checkUnsupportedParams checks if unsupported/deprecated/discouraged parameters are set and logs a warning
+func (c config) checkUnsupportedParams(logger *logp.Logger) {
 	if c.AllowIDDuplication {
-		logp.L().Named("input.filestream").Warn(
+		logger.Named("filestream").Warn(
 			"setting `allow_deprecated_id_duplication` will lead to data " +
 				"duplication and incomplete input metrics, it's use is " +
 				"highly discouraged.")
 	}
-
-	return nil
+	if c.GZIPExperimental != nil {
+		if c.Compression != CompressionNone {
+			logger.Named("filestream").Warn(cfgwarn.Deprecate(
+				"",
+				"'gzip_experimental' is deprecated and ignored. 'compression' is set, using it instead"))
+		} else {
+			logger.Named("filestream").Warn(cfgwarn.Deprecate(
+				"",
+				"'gzip_experimental' is deprecated and ignored, set 'compression' instead"))
+		}
+	}
 }
 
 // ValidateInputIDs checks all filestream inputs to ensure all input IDs are
@@ -196,12 +310,12 @@ func ValidateInputIDs(inputs []*conf.C, logger *logp.Logger) error {
 	return nil
 }
 
-func collectOffendingInputs(duplicates []string, ids map[string][]*conf.C) []map[string]interface{} {
-	var cfgs []map[string]interface{}
+func collectOffendingInputs(duplicates []string, ids map[string][]*conf.C) []map[string]any {
+	var cfgs []map[string]any
 
 	for _, id := range duplicates {
 		for _, dupcfgs := range ids[id] {
-			toJson := map[string]interface{}{}
+			toJson := map[string]any{}
 			err := dupcfgs.Unpack(&toJson)
 			if err != nil {
 				toJson[id] = fmt.Sprintf("failed to unpack config: %v", err)

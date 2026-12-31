@@ -23,10 +23,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io/ioutil"
-	"math/rand"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -41,13 +41,11 @@ import (
 	"github.com/elastic/beats/v7/libbeat/esleg/eslegtest"
 	"github.com/elastic/beats/v7/libbeat/idxmgmt/lifecycle"
 	"github.com/elastic/beats/v7/libbeat/version"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/transport/httpcommon"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/paths"
+	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
 )
-
-func init() {
-	rand.Seed(time.Now().UnixNano())
-}
 
 type testTemplate struct {
 	t      *testing.T
@@ -73,7 +71,8 @@ func newTestSetup(t *testing.T, cfg TemplateConfig) *testSetup {
 		t.Fatal(err)
 	}
 	handler := &mockClientHandler{serverless: false, mode: lifecycle.ILM}
-	loader, err := NewESLoader(client, handler)
+	logger := logptest.NewTestingLogger(t, "")
+	loader, err := NewESLoader(client, handler, logger, paths.New())
 	require.NoError(t, err)
 	s := testSetup{t: t, client: client, loader: loader, config: cfg}
 	// don't care if the cleanup fails, since they might just return a 404
@@ -90,7 +89,8 @@ func newTestSetupWithESClient(t *testing.T, client ESClient, cfg TemplateConfig)
 		cfg.Name = fmt.Sprintf("load-test-%+v", rand.Int())
 	}
 	handler := &mockClientHandler{serverless: false, mode: lifecycle.ILM}
-	loader, err := NewESLoader(client, handler)
+	logger := logptest.NewTestingLogger(t, "")
+	loader, err := NewESLoader(client, handler, logger, paths.New())
 	require.NoError(t, err)
 	return &testSetup{t: t, client: client, loader: loader, config: cfg}
 }
@@ -156,13 +156,13 @@ func (ts *testSetup) requireDataStreamDoesNotExist(name string) {
 }
 
 func (ts *testSetup) sendTestEvent() {
-	evt := map[string]interface{}{
+	evt := map[string]any{
 		"@timestamp": "2099-11-15T13:12:00",
 		"message":    "my super important message",
 	}
 	c, _, err := ts.client.Request(http.MethodPut, "/"+ts.config.Name+"/_create/1", "", nil, evt)
 	require.NoError(ts.t, err)
-	require.Equal(ts.t, c, http.StatusCreated, "document must be created with id 1")
+	require.Equal(ts.t, http.StatusCreated, c, "document must be created with id 1")
 
 	// refresh index so the event becomes available immediately
 	_, _, err = ts.client.Request(http.MethodPost, "/"+ts.config.Name+"/_refresh", "", nil, nil)
@@ -255,13 +255,13 @@ func TestESLoader_Load(t *testing.T) {
 		setup.mustLoad(nil)
 
 		// Add custom settings
-		setup.config.Settings = TemplateSettings{Source: map[string]interface{}{"enabled": false}}
+		setup.config.Settings = TemplateSettings{Source: map[string]any{"enabled": false}}
 
 		t.Run("disabled", func(t *testing.T) {
 			err := setup.load(nil)
 			require.NoError(t, err)
 			tmpl := getTemplate(t, setup.client, setup.config.Name)
-			assert.Equal(t, true, tmpl.SourceEnabled())
+			assert.True(t, tmpl.SourceEnabled())
 		})
 
 		t.Run("enabled", func(t *testing.T) {
@@ -269,11 +269,11 @@ func TestESLoader_Load(t *testing.T) {
 			err := setup.load(nil)
 			require.NoError(t, err)
 			tmpl := getTemplate(t, setup.client, setup.config.Name)
-			assert.Equal(t, false, tmpl.SourceEnabled())
+			assert.False(t, tmpl.SourceEnabled())
 		})
 
 		t.Run("preserve existing data stream even if overwriting templates is allowed", func(t *testing.T) {
-			fields, err := ioutil.ReadFile(path(t, []string{"testdata", "default_fields.yml"}))
+			fields, err := os.ReadFile(path(t, []string{"testdata", "default_fields.yml"}))
 			require.NoError(t, err)
 			setup := newTestSetup(t, TemplateConfig{Enabled: true, Overwrite: true})
 			setup.mustLoad(fields)
@@ -313,7 +313,7 @@ func TestESLoader_Load(t *testing.T) {
 	})
 
 	t.Run("load template successful", func(t *testing.T) {
-		fields, err := ioutil.ReadFile(path(t, []string{"testdata", "default_fields.yml"}))
+		fields, err := os.ReadFile(path(t, []string{"testdata", "default_fields.yml"}))
 		require.NoError(t, err)
 		for run, data := range map[string]struct {
 			cfg        TemplateConfig
@@ -370,7 +370,7 @@ func TestESLoader_Load(t *testing.T) {
 					assert.Error(t, err)
 				} else {
 					require.NoError(t, err)
-					p, ok := val.(map[string]interface{})
+					p, ok := val.(map[string]any)
 					require.True(t, ok)
 					properties := make([]string, 0, len(p))
 					for k := range p {
@@ -396,7 +396,7 @@ func TestLoadInvalidTemplate(t *testing.T) {
 	setup := newTestSetup(t, TemplateConfig{})
 
 	// Try to load invalid template
-	template := map[string]interface{}{"json": "invalid"}
+	template := map[string]any{"json": "invalid"}
 	err := setup.loader.loadTemplate(setup.config.Name, template)
 	assert.Error(t, err)
 	setup.requireTemplateDoesNotExist("")
@@ -425,7 +425,7 @@ func TestTemplateSettings(t *testing.T) {
 	// Check that it contains the mapping
 	templateJSON := getTemplate(t, setup.client, setup.config.Name)
 	assert.Equal(t, 1, templateJSON.NumberOfShards())
-	assert.Equal(t, false, templateJSON.SourceEnabled())
+	assert.False(t, templateJSON.SourceEnabled())
 }
 
 var dataTests = []struct {
@@ -477,12 +477,12 @@ func TestTemplateWithData(t *testing.T) {
 	setup := newTestSetup(t, TemplateConfig{Enabled: true})
 	setup.mustLoadFromFile([]string{"testdata", "fields.yml"})
 
-	esClient := setup.client.(*eslegclient.Connection)
+	esClient, ok := setup.client.(*eslegclient.Connection)
+	assert.True(t, ok)
 	for _, test := range dataTests {
 		_, _, err := esClient.Index(setup.config.Name, "_doc", "", nil, test.data)
 		if test.error {
 			assert.Error(t, err)
-
 		} else {
 			assert.NoError(t, err)
 		}
@@ -492,7 +492,7 @@ func TestTemplateWithData(t *testing.T) {
 func getTemplate(t *testing.T, client ESClient, templateName string) testTemplate {
 	status, body, err := client.Request("GET", "/_index_template/"+templateName, "", nil, nil)
 	require.NoError(t, err)
-	require.Equal(t, status, 200)
+	require.Equal(t, 200, status)
 
 	var response mapstr.M
 	err = json.Unmarshal(body, &response)
@@ -500,13 +500,14 @@ func getTemplate(t *testing.T, client ESClient, templateName string) testTemplat
 	require.NotNil(t, response)
 
 	templates, _ := response.GetValue("index_templates")
-	templatesList, _ := templates.([]interface{})
-	templateElem := templatesList[0].(map[string]interface{})
+	templatesList, _ := templates.([]any)
+	templateElem, ok := templatesList[0].(map[string]any)
+	require.True(t, ok)
 
 	return testTemplate{
 		t:      t,
 		client: client,
-		M:      mapstr.M(templateElem["index_template"].(map[string]interface{})),
+		M:      mapstr.M(templateElem["index_template"].(map[string]any)), //nolint:errcheck //This is a test file
 	}
 }
 
@@ -525,14 +526,14 @@ func (tt *testTemplate) SourceEnabled() bool {
 		tt.t.Fatalf("failed to read '%v' in %s", key, doc)
 	}
 
-	return val.(bool)
+	return val.(bool) //nolint:errcheck //This is a test file
 }
 
 func (tt *testTemplate) NumberOfShards() int {
 	val, err := tt.GetValue("template.settings.index.number_of_shards")
 	require.NoError(tt.t, err)
 
-	i, err := strconv.Atoi(val.(string))
+	i, err := strconv.Atoi(val.(string)) //nolint:errcheck //safe to ignore
 	require.NoError(tt.t, err)
 	return i
 }
@@ -543,13 +544,13 @@ func path(t *testing.T, fileElems []string) string {
 	return fieldsPath
 }
 
-func getTestingElasticsearch(t eslegtest.TestLogger) *eslegclient.Connection {
+func getTestingElasticsearch(t *testing.T) *eslegclient.Connection {
 	conn, err := eslegclient.NewConnection(eslegclient.ConnectionSettings{
 		URL:       eslegtest.GetURL(),
 		Transport: httpcommon.DefaultHTTPTransportSettings(),
 		Username:  eslegtest.GetUser(),
 		Password:  eslegtest.GetPass(),
-	})
+	}, logptest.NewTestingLogger(t, ""))
 	if err != nil {
 		t.Fatal(err)
 		panic(err) // panic in case TestLogger did not stop test
@@ -589,7 +590,7 @@ func getMockElasticsearchClient(t *testing.T, method, endpoint string, code int,
 	conn, err := eslegclient.NewConnection(eslegclient.ConnectionSettings{
 		URL:       server.URL,
 		Transport: httpcommon.DefaultHTTPTransportSettings(),
-	})
+	}, logptest.NewTestingLogger(t, ""))
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)

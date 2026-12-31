@@ -90,9 +90,7 @@ func GenRootCmdWithSettings(beatCreator beat.Creator, settings instance.Settings
 	rootCmd.PersistentFlags().AddGoFlag(flag.CommandLine.Lookup("path.logs"))
 	rootCmd.PersistentFlags().AddGoFlag(flag.CommandLine.Lookup("path.home"))
 	rootCmd.PersistentFlags().AddGoFlag(flag.CommandLine.Lookup("strict.perms"))
-	if f := flag.CommandLine.Lookup("plugin"); f != nil {
-		rootCmd.PersistentFlags().AddGoFlag(f)
-	}
+	rootCmd.PersistentFlags().StringVar(&instance.HostnameFlag, "hostname", "", "Override the detected hostname")
 
 	// Inherit root flags from run command
 	// TODO deprecate when root command no longer executes run (7.0)
@@ -105,7 +103,9 @@ func GenRootCmdWithSettings(beatCreator beat.Creator, settings instance.Settings
 	rootCmd.AddCommand(rootCmd.CompletionCmd)
 	rootCmd.AddCommand(rootCmd.ExportCmd)
 	rootCmd.AddCommand(rootCmd.TestCmd)
-	rootCmd.AddCommand(rootCmd.KeystoreCmd)
+	if rootCmd.KeystoreCmd != nil {
+		rootCmd.AddCommand(rootCmd.KeystoreCmd)
+	}
 
 	return rootCmd
 }

@@ -25,8 +25,8 @@ import (
 
 	"go.mongodb.org/mongo-driver/bson"
 
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 var (
@@ -34,13 +34,22 @@ var (
 	mutex          sync.Mutex
 )
 
-func mongodbMessageParser(s *stream) (bool, bool) {
+// mongoHeaderSize is the minimum size of a MongoDB wire protocol message header.
+// Header consists of: messageLength (4) + requestID (4) + responseTo (4) + opCode (4) = 16 bytes.
+const mongoHeaderSize = 16
+
+func mongodbMessageParser(s *stream, logger *logp.Logger) (bool, bool) {
 	d := newDecoder(s.data)
 
 	length, err := d.readInt32()
 	if err != nil {
 		// Not even enough data to parse length of message
 		return true, false
+	}
+
+	if length < mongoHeaderSize {
+		logger.Debugf("Invalid MongoDB message length: %d", length)
+		return false, false
 	}
 
 	if int(length) > len(s.data) {
@@ -65,7 +74,7 @@ func mongodbMessageParser(s *stream) (bool, bool) {
 		mutex.Lock()
 		defer mutex.Unlock()
 		if _, reported := unknownOpcodes[opCode]; !reported {
-			logp.Err("Unknown operation code: %d (%v)", opCode, opCode)
+			logger.Errorf("Unknown operation code: %d (%v)", opCode, opCode)
 			unknownOpcodes[opCode] = struct{}{}
 		}
 		return false, false
@@ -73,7 +82,7 @@ func mongodbMessageParser(s *stream) (bool, bool) {
 
 	s.message.opCode = opCode
 	s.message.isResponse = false // default is that the message is a request. If not opReplyParse will set this to true
-	debugf("opCode = %d (%v)", s.message.opCode, s.message.opCode)
+	logger.Debugf("opCode = %d (%v)", s.message.opCode, s.message.opCode)
 
 	// then split depending on operation type
 	s.message.event = mapstr.M{}
@@ -81,24 +90,24 @@ func mongodbMessageParser(s *stream) (bool, bool) {
 	switch s.message.opCode {
 	case opReply:
 		s.message.isResponse = true
-		return opReplyParse(d, s.message)
+		return opReplyParse(d, s.message, logger)
 	case opMsgLegacy:
 		s.message.method = "msg"
-		return opMsgLegacyParse(d, s.message)
+		return opMsgLegacyParse(d, s.message, logger)
 	case opUpdate:
 		s.message.method = "update"
-		return opUpdateParse(d, s.message)
+		return opUpdateParse(d, s.message, logger)
 	case opInsert:
 		s.message.method = "insert"
-		return opInsertParse(d, s.message)
+		return opInsertParse(d, s.message, logger)
 	case opQuery:
-		return opQueryParse(d, s.message)
+		return opQueryParse(d, s.message, logger)
 	case opGetMore:
 		s.message.method = "getMore"
-		return opGetMoreParse(d, s.message)
+		return opGetMoreParse(d, s.message, logger)
 	case opDelete:
 		s.message.method = "delete"
-		return opDeleteParse(d, s.message)
+		return opDeleteParse(d, s.message, logger)
 	case opKillCursor:
 		s.message.method = "killCursors"
 		return opKillCursorsParse(d, s.message)
@@ -109,45 +118,58 @@ func mongodbMessageParser(s *stream) (bool, bool) {
 		if s.message.responseTo > 0 {
 			s.message.isResponse = true
 		}
-		return opMsgParse(d, s.message)
+		return opMsgParse(d, s.message, logger)
 	}
 
 	return false, false
 }
 
 // see http://docs.mongodb.org/meta-driver/latest/legacy/mongodb-wire-protocol/#op-reply
-func opReplyParse(d *decoder, m *mongodbMessage) (bool, bool) {
+func opReplyParse(d *decoder, m *mongodbMessage, logger *logp.Logger) (bool, bool) {
 	_, err := d.readInt32() // ignore flags for now
 	if err != nil {
-		logp.Err("An error occurred while parsing OP_REPLY message: %s", err)
+		logger.Errorf("An error occurred while parsing OP_REPLY message: %s", err)
 		return false, false
 	}
 	m.event["cursorId"], err = d.readInt64()
 	if err != nil {
-		logp.Err("An error occurred while parsing OP_REPLY message: %s", err)
+		logger.Errorf("An error occurred while parsing OP_REPLY message: %s", err)
 		return false, false
 	}
 	m.event["startingFrom"], err = d.readInt32()
 	if err != nil {
-		logp.Err("An error occurred while parsing OP_REPLY message: %s", err)
+		logger.Errorf("An error occurred while parsing OP_REPLY message: %s", err)
 		return false, false
 	}
 
 	numberReturned, err := d.readInt32()
 	if err != nil {
-		logp.Err("An error occurred while parsing OP_REPLY message: %s", err)
+		logger.Errorf("An error occurred while parsing OP_REPLY message: %s", err)
 		return false, false
 	}
+
+	if numberReturned < 0 {
+		logger.Debugf("OP_REPLY has invalid negative numberReturned: %d", numberReturned)
+		return false, false
+	}
+	remainingBytes := len(d.in) - d.i
+	maxPossibleDocs := remainingBytes / minBSONDocSize
+	if int(numberReturned) > maxPossibleDocs {
+		logger.Debugf("OP_REPLY numberReturned (%d) exceeds maximum possible documents (%d) in remaining %d bytes",
+			numberReturned, maxPossibleDocs, remainingBytes)
+		return false, false
+	}
+
 	m.event["numberReturned"] = numberReturned
 
-	debugf("Prepare to read %d document from reply", m.event["numberReturned"])
+	logger.Debugf("Prepare to read %d document from reply", m.event["numberReturned"])
 
-	documents := make([]interface{}, numberReturned)
-	for i := int32(0); i < numberReturned; i++ {
+	documents := make([]any, numberReturned)
+	for i := range numberReturned {
 		var document bson.M
-		document, err = d.readDocument()
+		document, err = d.readDocument(logger)
 		if err != nil {
-			logp.Err("An error occurred while parsing OP_REPLY message: %s", err)
+			logger.Errorf("An error occurred while parsing OP_REPLY message: %s", err)
 			return false, false
 		}
 
@@ -156,7 +178,7 @@ func opReplyParse(d *decoder, m *mongodbMessage) (bool, bool) {
 			if mongoError, present := document["$err"]; present {
 				m.error, err = doc2str(mongoError)
 				if err != nil {
-					logp.Err("An error occurred while parsing OP_REPLY message: %s", err)
+					logger.Errorf("An error occurred while parsing OP_REPLY message: %s", err)
 					return false, false
 				}
 			}
@@ -164,7 +186,7 @@ func opReplyParse(d *decoder, m *mongodbMessage) (bool, bool) {
 			if writeErrors, present := document["writeErrors"]; present {
 				m.error, err = doc2str(writeErrors)
 				if err != nil {
-					logp.Err("An error occurred while parsing OP_REPLY message: %s", err)
+					logger.Errorf("An error occurred while parsing OP_REPLY message: %s", err)
 					return false, false
 				}
 			}
@@ -177,50 +199,50 @@ func opReplyParse(d *decoder, m *mongodbMessage) (bool, bool) {
 	return true, true
 }
 
-func opMsgLegacyParse(d *decoder, m *mongodbMessage) (bool, bool) {
+func opMsgLegacyParse(d *decoder, m *mongodbMessage, logger *logp.Logger) (bool, bool) {
 	var err error
 	m.event["message"], err = d.readCStr()
 	if err != nil {
-		logp.Err("An error occurred while parsing OP_MSG message: %s", err)
+		logger.Errorf("An error occurred while parsing OP_MSG message: %s", err)
 		return false, false
 	}
 	return true, true
 }
 
-func opUpdateParse(d *decoder, m *mongodbMessage) (bool, bool) {
+func opUpdateParse(d *decoder, m *mongodbMessage, logger *logp.Logger) (bool, bool) {
 	_, err := d.readInt32() // always ZERO, a slot reserved in the protocol for future use
 	if err != nil {
-		logp.Err("An error occurred while parsing OP_UPDATE message: %s", err)
+		logger.Errorf("An error occurred while parsing OP_UPDATE message: %s", err)
 		return false, false
 	}
 	m.event["fullCollectionName"], err = d.readCStr()
 	if err != nil {
-		logp.Err("An error occurred while parsing OP_UPDATE message: %s", err)
+		logger.Errorf("An error occurred while parsing OP_UPDATE message: %s", err)
 		return false, false
 	}
 	_, err = d.readInt32() // ignore flags for now
 	if err != nil {
-		logp.Err("An error occurred while parsing OP_UPDATE message: %s", err)
+		logger.Errorf("An error occurred while parsing OP_UPDATE message: %s", err)
 		return false, false
 	}
-	m.event["selector"], err = d.readDocumentStr()
+	m.event["selector"], err = d.readDocumentStr(logger)
 	if err != nil {
-		logp.Err("An error occurred while parsing OP_UPDATE message: %s", err)
+		logger.Errorf("An error occurred while parsing OP_UPDATE message: %s", err)
 		return false, false
 	}
-	m.event["update"], err = d.readDocumentStr()
+	m.event["update"], err = d.readDocumentStr(logger)
 	if err != nil {
-		logp.Err("An error occurred while parsing OP_UPDATE message: %s", err)
+		logger.Errorf("An error occurred while parsing OP_UPDATE message: %s", err)
 		return false, false
 	}
 
 	return true, true
 }
 
-func opInsertParse(d *decoder, m *mongodbMessage) (bool, bool) {
+func opInsertParse(d *decoder, m *mongodbMessage, logger *logp.Logger) (bool, bool) {
 	_, err := d.readInt32() // ignore flags for now
 	if err != nil {
-		logp.Err("An error occurred while parsing OP_INSERT message: %s", err)
+		logger.Errorf("An error occurred while parsing OP_INSERT message: %s", err)
 		return false, false
 	}
 	m.event["fullCollectionName"], err = d.readCStr()
@@ -230,7 +252,7 @@ func opInsertParse(d *decoder, m *mongodbMessage) (bool, bool) {
 	// Find an old client to generate a pcap with legacy protocol ?
 
 	if err != nil {
-		logp.Err("An error occurred while parsing OP_INSERT message: %s", err)
+		logger.Errorf("An error occurred while parsing OP_INSERT message: %s", err)
 		return false, false
 	}
 
@@ -239,7 +261,7 @@ func opInsertParse(d *decoder, m *mongodbMessage) (bool, bool) {
 
 // Try to guess whether this key:value pair found in
 // the query represents a command.
-func isDatabaseCommand(key string, val interface{}) bool {
+func isDatabaseCommand(key string, val any) bool {
 	nameExists := false
 	for _, cmd := range databaseCommands {
 		if strings.EqualFold(cmd, key) {
@@ -259,33 +281,41 @@ func isDatabaseCommand(key string, val interface{}) bool {
 	return false
 }
 
-func opQueryParse(d *decoder, m *mongodbMessage) (bool, bool) {
+func opQueryParse(d *decoder, m *mongodbMessage, logger *logp.Logger) (bool, bool) {
 	_, err := d.readInt32() // ignore flags for now
 	if err != nil {
-		logp.Err("An error occurred while parsing OP_QUERY message: %s", err)
+		logger.Errorf("An error occurred while parsing OP_QUERY message: %s", err)
 		return false, false
 	}
 	fullCollectionName, err := d.readCStr()
 	if err != nil {
-		logp.Err("An error occurred while parsing OP_QUERY message: %s", err)
+		logger.Errorf("An error occurred while parsing OP_QUERY message: %s", err)
 		return false, false
 	}
 	m.event["fullCollectionName"] = fullCollectionName
 
 	m.event["numberToSkip"], err = d.readInt32()
 	if err != nil {
-		logp.Err("An error occurred while parsing OP_QUERY message: %s", err)
+		logger.Errorf("An error occurred while parsing OP_QUERY message: %s", err)
 		return false, false
 	}
 	m.event["numberToReturn"], err = d.readInt32()
 	if err != nil {
-		logp.Err("An error occurred while parsing OP_QUERY message: %s", err)
+		logger.Errorf("An error occurred while parsing OP_QUERY message: %s", err)
 		return false, false
 	}
 
-	query, err := d.readDocument()
+	query, err := d.readDocument(logger)
+	if err != nil {
+		logger.Errorf("An error occurred while parsing OP_QUERY message: %s", err)
+		return false, false
+	}
 	if d.i < len(d.in) {
-		m.event["returnFieldsSelector"], err = d.readDocumentStr()
+		m.event["returnFieldsSelector"], err = d.readDocumentStr(logger)
+		if err != nil {
+			logger.Errorf("An error occurred while parsing OP_QUERY returnFieldsSelector: %s", err)
+			return false, false
+		}
 	}
 
 	// Actual method is either a 'find' or a command passing through a query
@@ -293,9 +323,9 @@ func opQueryParse(d *decoder, m *mongodbMessage) (bool, bool) {
 		m.method = "otherCommand"
 		m.resource = fullCollectionName
 		for key, val := range query {
-			debugf("key=%v val=%s", key, val)
+			logger.Debugf("key=%v val=%s", key, val)
 			if isDatabaseCommand(key, val) {
-				debugf("is db command")
+				logger.Debugf("is db command")
 				col, ok := val.(string)
 				if ok {
 					// replace $cmd with the actual collection name
@@ -312,57 +342,52 @@ func opQueryParse(d *decoder, m *mongodbMessage) (bool, bool) {
 
 	m.params = query
 
-	if err != nil {
-		logp.Err("An error occurred while parsing OP_QUERY message: %s", err)
-		return false, false
-	}
-
 	return true, true
 }
 
-func opGetMoreParse(d *decoder, m *mongodbMessage) (bool, bool) {
+func opGetMoreParse(d *decoder, m *mongodbMessage, logger *logp.Logger) (bool, bool) {
 	_, err := d.readInt32() // always ZERO, a slot reserved in the protocol for future use
 	if err != nil {
-		logp.Err("An error occurred while parsing OP_GET_MORE message: %s", err)
+		logger.Errorf("An error occurred while parsing OP_GET_MORE message: %s", err)
 		return false, false
 	}
 	m.event["fullCollectionName"], err = d.readCStr()
 	if err != nil {
-		logp.Err("An error occurred while parsing OP_GET_MORE message: %s", err)
+		logger.Errorf("An error occurred while parsing OP_GET_MORE message: %s", err)
 		return false, false
 	}
 	m.event["numberToReturn"], err = d.readInt32()
 	if err != nil {
-		logp.Err("An error occurred while parsing OP_GET_MORE message: %s", err)
+		logger.Errorf("An error occurred while parsing OP_GET_MORE message: %s", err)
 		return false, false
 	}
 	m.event["cursorId"], err = d.readInt64()
 	if err != nil {
-		logp.Err("An error occurred while parsing OP_GET_MORE message: %s", err)
+		logger.Errorf("An error occurred while parsing OP_GET_MORE message: %s", err)
 		return false, false
 	}
 	return true, true
 }
 
-func opDeleteParse(d *decoder, m *mongodbMessage) (bool, bool) {
+func opDeleteParse(d *decoder, m *mongodbMessage, logger *logp.Logger) (bool, bool) {
 	_, err := d.readInt32() // always ZERO, a slot reserved in the protocol for future use
 	if err != nil {
-		logp.Err("An error occurred while parsing OP_DELETE message: %s", err)
+		logger.Errorf("An error occurred while parsing OP_DELETE message: %s", err)
 		return false, false
 	}
 	m.event["fullCollectionName"], err = d.readCStr()
 	if err != nil {
-		logp.Err("An error occurred while parsing OP_DELETE message: %s", err)
+		logger.Errorf("An error occurred while parsing OP_DELETE message: %s", err)
 		return false, false
 	}
 	_, err = d.readInt32() // ignore flags for now
 	if err != nil {
-		logp.Err("An error occurred while parsing OP_DELETE message: %s", err)
+		logger.Errorf("An error occurred while parsing OP_DELETE message: %s", err)
 		return false, false
 	}
-	m.event["selector"], err = d.readDocumentStr()
+	m.event["selector"], err = d.readDocumentStr(logger)
 	if err != nil {
-		logp.Err("An error occurred while parsing OP_DELETE message: %s", err)
+		logger.Errorf("An error occurred while parsing OP_DELETE message: %s", err)
 		return false, false
 	}
 
@@ -374,11 +399,11 @@ func opKillCursorsParse(d *decoder, m *mongodbMessage) (bool, bool) {
 	return true, true
 }
 
-func opMsgParse(d *decoder, m *mongodbMessage) (bool, bool) {
+func opMsgParse(d *decoder, m *mongodbMessage, logger *logp.Logger) (bool, bool) {
 	// ignore flagbits
 	flagBits, err := d.readInt32()
 	if err != nil {
-		logp.Err("An error occurred while parsing OP_MSG message: %s", err)
+		logger.Errorf("An error occurred while parsing OP_MSG message: %s", err)
 		return false, false
 	}
 
@@ -387,37 +412,48 @@ func opMsgParse(d *decoder, m *mongodbMessage) (bool, bool) {
 	// read sections
 	kind, err := d.readByte()
 	if err != nil {
-		logp.Err("An error occurred while parsing OP_MSG message: %s", err)
+		logger.Errorf("An error occurred while parsing OP_MSG message: %s", err)
 		return false, false
 	}
 
 	switch msgKind(kind) {
 	case msgKindBody:
-		document, err := d.readDocument()
+		document, err := d.readDocument(logger)
 		if err != nil {
-			logp.Err("An error occurred while parsing OP_MSG message: %s", err)
+			logger.Errorf("An error occurred while parsing OP_MSG message: %s", err)
 			return false, false
 		}
-		m.documents = []interface{}{document}
+		m.documents = []any{document}
 
 	case msgKindDocumentSequence:
 		start := d.i
 		size, err := d.readInt32()
 		if err != nil {
-			logp.Err("An error occurred while parsing OP_MSG message: %s", err)
+			logger.Errorf("An error occurred while parsing OP_MSG message: %s", err)
 			return false, false
 		}
+
+		if size < 0 {
+			logger.Errorf("OP_MSG has invalid negative document sequence size: %d", size)
+			return false, false
+		}
+		end := start + int(size)
+		if end < start || end > len(d.in) {
+			logger.Errorf("OP_MSG document sequence size %d exceeds buffer bounds", size)
+			return false, false
+		}
+
 		cstring, err := d.readCStr()
 		if err != nil {
-			logp.Err("An error occurred while parsing OP_MSG message: %s", err)
+			logger.Errorf("An error occurred while parsing OP_MSG message: %s", err)
 			return false, false
 		}
 		m.event["message"] = cstring
-		var documents []interface{}
+		var documents []any
 		for d.i < start+int(size) {
-			document, err := d.readDocument()
+			document, err := d.readDocument(logger)
 			if err != nil {
-				logp.Err("An error occurred while parsing OP_MSG message: %s", err)
+				logger.Errorf("An error occurred while parsing OP_MSG message: %s", err)
 				return false, false
 			}
 			documents = append(documents, document)
@@ -426,7 +462,7 @@ func opMsgParse(d *decoder, m *mongodbMessage) (bool, bool) {
 	case msgKindInternal:
 		// Ignore the internal purposes section
 	default:
-		logp.Err("Unknown message kind: %v", kind)
+		logger.Errorf("Unknown message kind: %v", kind)
 		return false, false
 	}
 
@@ -480,6 +516,7 @@ func (d *decoder) readInt32() (int32, error) {
 		return 0, err
 	}
 
+	//nolint:gosec // G115: intentional uint32->int32 conversion for BSON signed integer decoding
 	return int32((uint32(b[0]) << 0) |
 		(uint32(b[1]) << 8) |
 		(uint32(b[2]) << 16) |
@@ -492,6 +529,7 @@ func (d *decoder) readInt64() (int64, error) {
 		return 0, err
 	}
 
+	//nolint:gosec // G115: intentional uint64->int64 conversion for BSON signed integer decoding
 	return int64((uint64(b[0]) << 0) |
 		(uint64(b[1]) << 8) |
 		(uint64(b[2]) << 16) |
@@ -502,37 +540,49 @@ func (d *decoder) readInt64() (int64, error) {
 		(uint64(b[7]) << 56)), nil
 }
 
-func (d *decoder) readDocument() (bson.M, error) {
+// minBSONDocSize is the minimum valid BSON document size.
+// A BSON document has at least: length (4 bytes) + null terminator (1 byte) = 5 bytes.
+const minBSONDocSize = 5
+
+func (d *decoder) readDocument(logger *logp.Logger) (bson.M, error) {
 	start := d.i
 	documentLength, err := d.readInt32()
 	if err != nil {
+		logger.Errorf("An error occurred while parsing BSON document: %s", err)
 		return nil, err
 	}
-	d.i = start + int(documentLength)
-	if len(d.in) < d.i {
+
+	if documentLength < minBSONDocSize {
+		logger.Errorf("Invalid BSON document length: %d", documentLength)
+		return nil, errors.New("invalid BSON document length")
+	}
+
+	end := start + int(documentLength)
+	if end < start || end > len(d.in) {
 		return nil, errors.New("document out of bounds")
 	}
 
 	documentMap := bson.M{}
 
-	debugf("Parse %d bytes document from remaining %d bytes", documentLength, len(d.in)-start)
-	err = bson.Unmarshal(d.in[start:d.i], documentMap)
+	logger.Debugf("Parse %d bytes document from remaining %d bytes", documentLength, len(d.in)-start)
+	err = bson.Unmarshal(d.in[start:end], documentMap)
 
 	if err != nil {
-		debugf("Unmarshall error %v", err)
+		logger.Debugf("Unmarshall error %v", err)
 		return nil, err
 	}
 
-	return documentMap, err
+	d.i = end
+	return documentMap, nil
 }
 
-func doc2str(documentMap interface{}) (string, error) {
+func doc2str(documentMap any) (string, error) {
 	document, err := json.Marshal(documentMap)
 	return string(document), err
 }
 
-func (d *decoder) readDocumentStr() (string, error) {
-	documentMap, err := d.readDocument()
+func (d *decoder) readDocumentStr(logger *logp.Logger) (string, error) {
+	documentMap, err := d.readDocument(logger)
 	if err != nil {
 		return "", err
 	}
@@ -541,10 +591,13 @@ func (d *decoder) readDocumentStr() (string, error) {
 }
 
 func (d *decoder) readBytes(length int32) ([]byte, error) {
+	if length < 0 {
+		return nil, errors.New("invalid negative length")
+	}
 	start := d.i
 	d.i += int(length)
 	if d.i > len(d.in) {
-		return *new([]byte), errors.New("no byte to read")
+		return nil, errors.New("no byte to read")
 	}
 	return d.in[start : start+int(length)], nil
 }

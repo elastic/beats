@@ -25,11 +25,18 @@ import (
 // based on the retrieved information about the configured paths.
 // It also updates the statestore with the meta data of the running harvesters.
 type Prospector interface {
-	// Init runs the cleanup processes before starting the prospector.
-	Init(c, g ProspectorCleaner, newID func(Source) string) error
+	// Init updates the store before starting the prospector.
+	// It cleans up the store and migrates file identities.
+	// It receives two StoreUpdater: one global and another local
+	// to this prospector instance.
+	Init(local, global StoreUpdater, newID func(Source) string) error
+	// TakeOver migrates states from other inputs (Log input or other Filestream
+	// inputs) to this prospector's input. It must be called after Init and
+	// before Run, so that it is not triggered during CheckConfig validation.
+	TakeOver(local StoreUpdater, newID func(Source) string) error
 	// Run starts the event loop and handles the incoming events
 	// either by starting/stopping a harvester, or updating the statestore.
-	Run(input.Context, StateMetadataUpdater, HarvesterGroup)
+	Run(input.Context, StateMetadataUpdater, HarvesterGroup, *Metrics)
 	// Test checks if the Prospector is able to run the configuration
 	// specified by the user.
 	Test() error
@@ -38,30 +45,47 @@ type Prospector interface {
 // StateMetadataUpdater updates and removes the state information for a given Source.
 type StateMetadataUpdater interface {
 	// FindCursorMeta retrieves and unpacks the cursor metadata of an entry of the given Source.
-	FindCursorMeta(s Source, v interface{}) error
+	FindCursorMeta(s Source, v any) error
 	// UpdateMetadata updates the source metadata of a registry entry of a given Source.
-	UpdateMetadata(s Source, v interface{}) error
+	UpdateMetadata(s Source, v any) error
 	// Remove marks a state for deletion of a given Source.
 	Remove(s Source) error
 	// ResetCursor resets the cursor in the registry and drops previous state
 	// updates that are not yet ACKed.
-	ResetCursor(s Source, cur interface{}) error
+	ResetCursor(s Source, cur any) error
+
+	// IterateOnPrefix iterates over all entries that match this input's prefix.
+	// The callback receives the key and cursor metadata for each entry.
+	IterateOnPrefix(fn func(key string, meta any))
+
+	// UpdateKey updates an entry from oldKey to newKey with updated metadata.
+	// This is used by the growing fingerprint migration to update the registry
+	// key when a file's fingerprint grows.
+	UpdateKey(oldKey, newKey string, meta any) error
+
+	// KeyExists returns true if the given key already has an entry in the
+	// store. This is a fast O(1) lookup with no side effects (no Retain/Release).
+	KeyExists(key string) bool
 }
 
-// ProspectorCleaner cleans the state store before it starts running.
-type ProspectorCleaner interface {
+// StoreUpdater allows manipulation of the state store
+type StoreUpdater interface {
 	// CleanIf removes an entry if the function returns true
 	CleanIf(func(v Value) bool)
 	// UpdateIdentifiers updates ID in the registry.
 	// The function passed to UpdateIdentifiers must return an empty string if the key
 	// remains the same.
-	UpdateIdentifiers(func(v Value) (string, interface{}))
+	UpdateIdentifiers(func(v Value) (string, any))
+	// TakeOver takes over states from other inputs. This allows a Filestream
+	// input to take over states from the Log input or other Filestream
+	// inputs with different IDs.
+	TakeOver(func(v TakeOverState) (string, any))
 }
 
 // Value contains the cursor metadata.
 type Value interface {
 	// UnpackCursorMeta returns the cursor metadata required by the prospector.
-	UnpackCursorMeta(to interface{}) error
+	UnpackCursorMeta(to any) error
 
 	// Key return the registry's key for this resource
 	Key() string

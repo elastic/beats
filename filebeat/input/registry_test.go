@@ -23,10 +23,11 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/elastic/beats/v7/filebeat/channel"
-	conf "github.com/elastic/elastic-agent-libs/config"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
-var fakeFactory = func(_ *conf.C, _ channel.Connector, _ Context) (Input, error) {
+var fakeFactory = func(_ *conf.C, _ channel.Connector, _ Context, _ *logp.Logger) (Input, error) {
 	return nil, nil
 }
 
@@ -68,6 +69,6 @@ func TestGetNonExistentFactory(t *testing.T) {
 	f, err := GetFactory("noSuchFactory")
 	assert.Nil(t, f)
 	if assert.Error(t, err) {
-		assert.Equal(t, "Error creating input. No such input type exist: 'noSuchFactory'", err.Error())
+		assert.Equal(t, "Error creating input. No such input type exists: 'noSuchFactory'", err.Error())
 	}
 }

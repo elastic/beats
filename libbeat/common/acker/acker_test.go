@@ -18,8 +18,13 @@
 package acker
 
 import (
+	"runtime"
+	"slices"
+	"sync/atomic"
 	"testing"
+	"weak"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
@@ -118,43 +123,88 @@ func TestTracking(t *testing.T) {
 func TestEventPrivateReporter(t *testing.T) {
 	t.Run("dropped event is acked immediately if empty", func(t *testing.T) {
 		var acked int
-		var data []interface{}
-		acker := EventPrivateReporter(func(a int, d []interface{}) { acked, data = a, d })
+		var data []any
+		acker := EventPrivateReporter(func(a int, d []any) { acked, data = a, slices.Clone(d) })
 		acker.AddEvent(beat.Event{Private: 1}, false)
 		require.Equal(t, 0, acked)
-		require.Equal(t, []interface{}{1}, data)
+		require.Equal(t, []any{1}, data)
 	})
 
 	t.Run("no dropped events", func(t *testing.T) {
 		var acked int
-		var data []interface{}
-		acker := EventPrivateReporter(func(a int, d []interface{}) { acked, data = a, d })
+		var data []any
+		acker := EventPrivateReporter(func(a int, d []any) { acked, data = a, slices.Clone(d) })
 		acker.AddEvent(beat.Event{Private: 1}, true)
 		acker.AddEvent(beat.Event{Private: 2}, true)
 		acker.AddEvent(beat.Event{Private: 3}, true)
 		acker.ACKEvents(3)
 		require.Equal(t, 3, acked)
-		require.Equal(t, []interface{}{1, 2, 3}, data)
+		require.Equal(t, []any{1, 2, 3}, data)
 	})
 
 	t.Run("private of dropped events is included", func(t *testing.T) {
 		var acked int
-		var data []interface{}
-		acker := EventPrivateReporter(func(a int, d []interface{}) { acked, data = a, d })
+		var data []any
+		acker := EventPrivateReporter(func(a int, d []any) { acked, data = a, slices.Clone(d) })
 		acker.AddEvent(beat.Event{Private: 1}, true)
 		acker.AddEvent(beat.Event{Private: 2}, false)
 		acker.AddEvent(beat.Event{Private: 3}, true)
 		acker.ACKEvents(2)
 		require.Equal(t, 2, acked)
-		require.Equal(t, []interface{}{1, 2, 3}, data)
+		require.Equal(t, []any{1, 2, 3}, data)
+	})
+
+	t.Run("ACKed private data is released", func(t *testing.T) {
+		acker := EventPrivateReporter(func(int, []any) {})
+		privates := make([]weak.Pointer[[64]byte], 3)
+		for i := range privates {
+			private := new([64]byte)
+			privates[i] = weak.Make(private)
+			acker.AddEvent(beat.Event{Private: private}, true)
+		}
+		acker.ACKEvents(len(privates))
+
+		runtime.GC()
+		for i, p := range privates {
+			assert.Nilf(t, p.Value(), "private %d is still reachable after its event was ACKed", i)
+		}
+		runtime.KeepAlive(acker)
+	})
+
+	t.Run("concurrent publish and ACK", func(t *testing.T) {
+		const events = 10000
+		var got []any
+		acker := EventPrivateReporter(func(_ int, d []any) { got = append(got, d...) })
+
+		var published atomic.Int64
+		go func() {
+			for i := range events {
+				acker.AddEvent(beat.Event{Private: i}, true)
+				published.Add(1)
+			}
+		}()
+		for acked := 0; acked < events; {
+			if n := int(published.Load()) - acked; n > 0 {
+				acker.ACKEvents(n)
+				acked += n
+			} else {
+				runtime.Gosched()
+			}
+		}
+
+		want := make([]any, events)
+		for i := range want {
+			want[i] = i
+		}
+		assert.Equal(t, want, got, "every private must be reported once, in publish order")
 	})
 }
 
 func TestLastEventPrivateReporter(t *testing.T) {
 	t.Run("dropped event with private is acked immediately if empty", func(t *testing.T) {
 		var acked int
-		var datum interface{}
-		acker := LastEventPrivateReporter(func(a int, d interface{}) { acked, datum = a, d })
+		var datum any
+		acker := LastEventPrivateReporter(func(a int, d any) { acked, datum = a, d })
 		acker.AddEvent(beat.Event{Private: 1}, false)
 		require.Equal(t, 0, acked)
 		require.Equal(t, 1, datum)
@@ -162,15 +212,15 @@ func TestLastEventPrivateReporter(t *testing.T) {
 
 	t.Run("dropped event without private is ignored", func(t *testing.T) {
 		var called bool
-		acker := LastEventPrivateReporter(func(_ int, _ interface{}) { called = true })
+		acker := LastEventPrivateReporter(func(_ int, _ any) { called = true })
 		acker.AddEvent(beat.Event{Private: nil}, false)
 		require.False(t, called)
 	})
 
 	t.Run("no dropped events", func(t *testing.T) {
 		var acked int
-		var data interface{}
-		acker := LastEventPrivateReporter(func(a int, d interface{}) { acked, data = a, d })
+		var data any
+		acker := LastEventPrivateReporter(func(a int, d any) { acked, data = a, d })
 		acker.AddEvent(beat.Event{Private: 1}, true)
 		acker.AddEvent(beat.Event{Private: 2}, true)
 		acker.AddEvent(beat.Event{Private: 3}, true)

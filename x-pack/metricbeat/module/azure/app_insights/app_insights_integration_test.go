@@ -2,7 +2,7 @@
 // or more contributor license agreements. Licensed under the Elastic License;
 // you may not use this file except in compliance with the Elastic License.
 
-//go:build integration && azure
+//go:build !requirefips && integration && azure
 
 package app_insights
 
@@ -16,7 +16,7 @@ import (
 	mbtest "github.com/elastic/beats/v7/metricbeat/mb/testing"
 )
 
-var metrics = []map[string]interface{}{{
+var metrics = []map[string]any{{
 	"id": "requests/count",
 }}
 

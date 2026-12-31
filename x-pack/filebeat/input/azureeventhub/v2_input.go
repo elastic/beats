@@ -2,6 +2,8 @@
 // or more contributor license agreements. Licensed under the Elastic License;
 // you may not use this file except in compliance with the Elastic License.
 
+// This file was contributed to by generative AI
+
 //go:build !aix
 
 package azureeventhub
@@ -10,14 +12,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"slices"
+	"strings"
+	"sync"
 	"time"
 
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud"
+	"github.com/coder/websocket"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
-	"github.com/Azure/azure-sdk-for-go/sdk/messaging/azeventhubs"
-	"github.com/Azure/azure-sdk-for-go/sdk/messaging/azeventhubs/checkpoints"
+	"github.com/Azure/azure-sdk-for-go/sdk/messaging/azeventhubs/v2"
+	"github.com/Azure/azure-sdk-for-go/sdk/messaging/azeventhubs/v2/checkpoints"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/bloberror"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/container"
 
@@ -25,15 +30,18 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common/acker"
 	"github.com/elastic/beats/v7/libbeat/common/backoff"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/libbeat/management/status"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
+	"github.com/elastic/beats/v7/x-pack/libbeat/statusreporterhelper"
 )
 
 const (
 	// startPositionEarliest lets the processor start from the earliest
 	// available event from the event hub retention period.
 	startPositionEarliest = "earliest"
-	// startPositionEarliest lets the processor start from the latest
+	// startPositionLatest lets the processor start from the latest
 	// available event from the event hub retention period.
 	startPositionLatest = "latest"
 	// processorRestartBackoff is the initial backoff time before
@@ -42,6 +50,10 @@ const (
 	// processorRestartMaxBackoff is the maximum backoff time before
 	// restarting the processor.
 	processorRestartMaxBackoff = 120 * time.Second
+	// AMQP transport for Event Hub connection.
+	transportAmqp = "amqp"
+	// WebSocket transport for Event Hub connection.
+	transportWebsocket = "websocket"
 )
 
 // azureInputConfig the Azure Event Hub input v2,
@@ -55,15 +67,25 @@ type eventHubInputV2 struct {
 	pipeline           beat.Pipeline
 	messageDecoder     messageDecoder
 	migrationAssistant *migrationAssistant
+	setupFn            func(ctx context.Context) error
+	status             status.StatusReporter
+}
+
+// checkpointMetadata excludes payloads and AMQP metadata from pending acknowledgments.
+type checkpointMetadata struct {
+	offset         string
+	sequenceNumber int64
 }
 
 // newEventHubInputV2 creates a new instance of the Azure Event Hub input v2,
 // that uses the modern Azure Event Hub SDK for Go.
 func newEventHubInputV2(config azureInputConfig, log *logp.Logger) (v2.Input, error) {
-	return &eventHubInputV2{
+	in := &eventHubInputV2{
 		config: config,
 		log:    log.Named(inputName),
-	}, nil
+	}
+	in.setupFn = in.setup
+	return in, nil
 }
 
 func (in *eventHubInputV2) Name() string {
@@ -81,16 +103,25 @@ func (in *eventHubInputV2) Run(
 ) error {
 	var err error
 
-	ctx := v2.GoContextFromCanceler(inputContext.Cancelation)
+	// Setting up the status reporter helper
+	in.status = statusreporterhelper.New(inputContext, in.log, "Azure Event Hub")
+
+	// When the input is initializing before attempting to connect to Azure Event Hub.
+	in.status.UpdateStatus(status.Starting, "Input starting")
+
+	ctx := inputContext.Cancelation
 
 	// Setup input metrics
-	inputMetrics := newInputMetrics(inputContext.ID, nil)
-	defer inputMetrics.Close()
+	inputMetrics := newInputMetrics(inputContext.MetricsRegistry, in.log)
 	in.metrics = inputMetrics
 
+	// When setting up Azure Event Hub client and validating configuration.
+	in.status.UpdateStatus(status.Configuring, "Configuring input")
+
 	// Initialize the components needed to process events.
-	err = in.setup(ctx)
+	err = in.setupFn(ctx)
 	if err != nil {
+		in.status.UpdateStatus(status.Failed, fmt.Sprintf("Failed to set up input: %s", err.Error()))
 		return err
 	}
 	defer in.teardown(ctx)
@@ -100,9 +131,17 @@ func (in *eventHubInputV2) Run(
 	// partition.
 	in.pipeline = pipeline
 
-	// Start the main run loop
-	in.run(ctx)
-
+	// Start the main run loop (blocking call).
+	// Update input status to running.
+	in.status.UpdateStatus(status.Running, "Input is running")
+	err = in.run(ctx)
+	if err != nil {
+		// for future failures outside of the errored processor state
+		in.status.UpdateStatus(status.Failed, fmt.Sprintf("Run failed: %s", err.Error()))
+		return err
+	}
+	// did not error out, but the run loop finished
+	in.status.UpdateStatus(status.Stopped, "")
 	return nil
 }
 
@@ -122,17 +161,17 @@ func (in *eventHubInputV2) setup(ctx context.Context) error {
 		sanitizers: sanitizers,
 	}
 
-	containerClient, err := container.NewClientFromConnectionString(
-		in.config.SAConnectionString,
-		in.config.SAContainer,
-		&container.ClientOptions{
-			ClientOptions: azcore.ClientOptions{
-				// FIXME: check more pipelineClient creation options.
-				Cloud: cloud.AzurePublic,
-			},
-		},
-	)
+	// Create the event hub consumer client
+	consumerClient, err := CreateEventHubConsumerClient(&in.config, in.log)
 	if err != nil {
+		in.status.UpdateStatus(status.Failed, fmt.Sprintf("Setup failed on creating consumer client: %s", err.Error()))
+		return fmt.Errorf("failed to create consumer client: %w", err)
+	}
+
+	// Create the container client
+	containerClient, err := CreateStorageAccountContainerClient(&in.config, in.log)
+	if err != nil {
+		in.status.UpdateStatus(status.Failed, fmt.Sprintf("Setup failed on creating blob container client: %s", err.Error()))
 		return fmt.Errorf("failed to create blob container client: %w", err)
 	}
 
@@ -145,6 +184,11 @@ func (in *eventHubInputV2) setup(ctx context.Context) error {
 	// We need to ensure it exists before we can use it.
 	err = in.ensureContainerExists(ctx, containerClient)
 	if err != nil {
+		var respError *azcore.ResponseError
+		if errors.As(err, &respError) && respError != nil && respError.StatusCode == 403 {
+			in.status.UpdateStatus(status.Failed, fmt.Sprintf("Setup failed due to authentication error: %s", err.Error()))
+			return fmt.Errorf("authentication error: %w", err)
+		}
 		return fmt.Errorf("failed to ensure blob container exists: %w", err)
 	}
 
@@ -158,22 +202,12 @@ func (in *eventHubInputV2) setup(ctx context.Context) error {
 		return fmt.Errorf("failed to create checkpoint store: %w", err)
 	}
 	in.checkpointStore = checkpointStore
-
-	// Create the event hub consumerClient to receive events.
-	consumerClient, err := azeventhubs.NewConsumerClientFromConnectionString(
-		in.config.ConnectionString,
-		in.config.EventHubName,
-		in.config.ConsumerGroup,
-		nil,
-	)
-	if err != nil {
-		return fmt.Errorf("failed to create consumer client: %w", err)
-	}
 	in.consumerClient = consumerClient
 
 	// Manage the migration of the checkpoint information
 	// from the old Event Hub SDK to the new Event Hub SDK.
 	in.migrationAssistant = newMigrationAssistant(
+		in.config,
 		in.log,
 		consumerClient,
 		containerClient,
@@ -199,19 +233,16 @@ func (in *eventHubInputV2) teardown(ctx context.Context) {
 }
 
 // run starts the main loop for processing events.
-func (in *eventHubInputV2) run(ctx context.Context) {
+func (in *eventHubInputV2) run(ctx context.Context) error {
 	if in.config.MigrateCheckpoint {
 		in.log.Infow("checkpoint migration is enabled")
 		// Check if we need to migrate the checkpoint store.
 		err := in.migrationAssistant.checkAndMigrate(
 			ctx,
-			in.config.ConnectionString,
-			in.config.EventHubName,
 			in.config.ConsumerGroup,
 		)
 		if err != nil {
-			in.log.Errorw("error migrating checkpoint store", "error", err)
-			// FIXME: should we return here?
+			return fmt.Errorf("checkpoint migration failed: %w", err)
 		}
 	}
 
@@ -219,7 +250,6 @@ func (in *eventHubInputV2) run(ctx context.Context) {
 	// transient errors (network failures) and we need to
 	// restart it.
 	processorRunBackoff := backoff.NewEqualJitterBackoff(
-		ctx.Done(),
 		processorRestartBackoff,    // initial backoff
 		processorRestartMaxBackoff, // max backoff
 	)
@@ -240,24 +270,34 @@ func (in *eventHubInputV2) run(ctx context.Context) {
 		)
 		if err != nil {
 			in.log.Errorw("error creating processor", "error", err)
-			return
+			in.status.UpdateStatus(status.Failed, fmt.Sprintf("Error creating processor. Error: %s", err))
+			return err
 		}
 
 		// Launch one goroutines for each partition
 		// to process events.
 		go in.workersLoop(ctx, processor)
 
-		// Run the processor to start processing events.
+		// Run the processor to start processing events (blocking call).
 		//
-		// This is a blocking call.
-		//
-		// It will return when the processor stops due to:
-		//  - an error
-		//	- when the context is cancelled.
+		// Run handles the load balancing loop, blocking until the passed in context
+		// is cancelled or it encounters an unrecoverable error.
 		//
 		// On cancellation, it will return a nil error.
 		if err := processor.Run(ctx); err != nil {
-			in.log.Errorw("processor exited with a non-nil error", "error", err)
+			// The processor encountered an unrecoverable error.
+			in.log.Errorw("processor stopped with error; restarting after backoff", "error", err)
+
+			// The underlying error type for authentication is internal so we can't cast to it.
+			// Instead, we'll check the error message for the status code.
+			if strings.Contains(err.Error(), "status code 401") {
+				in.status.UpdateStatus(status.Degraded, fmt.Sprintf("Authentication error: %s", err.Error()))
+			} else if strings.Contains(err.Error(), "no such host") {
+				in.status.UpdateStatus(status.Degraded, fmt.Sprintf("Event Hub not found, although cause could be network partition: %s", err.Error()))
+			} else {
+				// Update input status to degraded with a more generic issue
+				in.status.UpdateStatus(status.Degraded, fmt.Sprintf("Error in event processing: %s", err))
+			}
 
 			in.log.Infow("waiting before retrying starting the processor")
 
@@ -265,7 +305,7 @@ func (in *eventHubInputV2) run(ctx context.Context) {
 			// unrecoverable.
 			//
 			// We wait before retrying to start the processor.
-			processorRunBackoff.Wait()
+			processorRunBackoff.Wait(ctx)
 
 			// Update input metrics.
 			in.metrics.processorRestarts.Inc()
@@ -276,6 +316,7 @@ func (in *eventHubInputV2) run(ctx context.Context) {
 			"context_error", ctx.Err(),
 		)
 	}
+	return nil
 }
 
 // createProcessorOptions creates the processor options using the input configuration.
@@ -296,9 +337,9 @@ func createProcessorOptions(config azureInputConfig) *azeventhubs.ProcessorOptio
 
 	switch config.ProcessorStartPosition {
 	case startPositionEarliest:
-		defaultStartPosition.Earliest = to.Ptr(true)
+		defaultStartPosition.Earliest = new(true)
 	case startPositionLatest:
-		defaultStartPosition.Latest = to.Ptr(true)
+		defaultStartPosition.Latest = new(true)
 	}
 
 	return &azeventhubs.ProcessorOptions{
@@ -372,7 +413,7 @@ func (in *eventHubInputV2) containerExists(ctx context.Context, blobContainerCli
 		return false, nil
 	}
 
-	return false, fmt.Errorf("failed to check if blob container exists: %w", err)
+	return false, err
 }
 
 // workersLoop starts a goroutine for each partition to process events.
@@ -386,6 +427,7 @@ func (in *eventHubInputV2) workersLoop(ctx context.Context, processor *azeventhu
 			// return `nil` (signals the processor has stopped).
 			break
 		}
+		in.status.UpdateStatus(status.Running, "Input is running")
 
 		partitionID := processorPartitionClient.PartitionID()
 
@@ -457,7 +499,6 @@ func (in *eventHubInputV2) processEventsForPartition(ctx context.Context, partit
 
 				return nil
 			}
-
 			return err
 		}
 
@@ -504,7 +545,26 @@ func (in *eventHubInputV2) processReceivedEvents(receivedEvents []*azeventhubs.R
 		// We create a new event for each record.
 		records := in.messageDecoder.Decode(receivedEventData.Body)
 
-		for _, record := range records {
+		// Only the last record of a message carries checkpoint metadata.
+		// The acker reports completed events in publish order, so this
+		// marker is reported only after every record of the message has
+		// been acknowledged by the output or filtered by processors. This
+		// prevents writing a checkpoint for a partially delivered message,
+		// and it limits checkpoint writes to one per message when drop_event
+		// discards records (each dropped record is acknowledged immediately).
+		//
+		// Only checkpoint metadata is retained until acknowledgment, so the
+		// message body and AMQP metadata can be collected sooner.
+		checkpoint := &checkpointMetadata{
+			offset:         receivedEventData.Offset,
+			sequenceNumber: receivedEventData.SequenceNumber,
+		}
+
+		for i, record := range records {
+			var private any
+			if i == len(records)-1 {
+				private = checkpoint
+			}
 
 			event := beat.Event{
 				// this is the default value for the @timestamp field; usually the ingest
@@ -512,9 +572,12 @@ func (in *eventHubInputV2) processReceivedEvents(receivedEvents []*azeventhubs.R
 				Timestamp: processingStartTime,
 				Fields: mapstr.M{
 					"message": record,
-					"azure":   eventHubMetadata,
+					// Each event needs its own copy: event normalization is
+					// disabled, so published events reference this map directly
+					// and outputs may read it on other goroutines.
+					"azure": eventHubMetadata.Clone(),
 				},
-				Private: receivedEventData,
+				Private: private,
 			}
 
 			// Publish the event to the Beats pipeline.
@@ -526,8 +589,10 @@ func (in *eventHubInputV2) processReceivedEvents(receivedEvents []*azeventhubs.R
 
 		// Update input metrics.
 		in.metrics.processedMessages.Inc()
-		in.metrics.processingTime.Update(time.Since(processingStartTime).Nanoseconds())
 	}
+
+	// Update input metrics.
+	in.metrics.processingTime.Update(time.Since(processingStartTime).Nanoseconds())
 
 	return nil
 }
@@ -535,53 +600,97 @@ func (in *eventHubInputV2) processReceivedEvents(receivedEvents []*azeventhubs.R
 // initializePartitionResources initializes any partition specific resources for your application.
 //
 // Sets up a pipelineClient for publishing events and receive notification of their ACKs.
-func initializePartitionResources(ctx context.Context, partitionClient *azeventhubs.ProcessorPartitionClient, pipeline beat.Pipeline, log *logp.Logger) (beat.Client, error) {
-	// initialize things that might be partition specific, like a
-	// database connection.
+func initializePartitionResources(ctx context.Context, partitionClient partitionCheckpointer, pipeline beat.Pipeline, log *logp.Logger) (beat.Client, error) {
+	writeCheckpoint := newCheckpointWriter(ctx, partitionClient, log)
+
 	return pipeline.ConnectWith(beat.ClientConfig{
-		EventListener: acker.LastEventPrivateReporter(func(acked int, data any) {
-			// Update the checkpoint for the given partition.
-			//
-			// The pipeline calls this function when events have been
-			// successfully published and acknowledged by the output.
-			//
-			// The data parameter contains the private data of the last
-			// acknowledged event.
-			receivedEventData, ok := data.(*azeventhubs.ReceivedEventData)
-			if !ok {
-				log.Errorw(
-					"error updating checkpoint",
-					"partition_id", partitionClient.PartitionID(),
-					"acked", acked,
-					"error", "invalid data type",
-					"type", fmt.Sprintf("%T", data),
-				)
+		EventListener: acker.EventPrivateReporter(func(acked int, data []any) {
+			// The pipeline calls this function with the private data of
+			// a contiguous run of completed events, in publish order.
+			// Only the last record of each message carries checkpoint
+			// metadata, so the newest marker in the run identifies the
+			// latest fully completed message.
+			var checkpoint *checkpointMetadata
+			for _, value := range slices.Backward(data) {
+				if value == nil {
+					continue
+				}
+				var ok bool
+				checkpoint, ok = value.(*checkpointMetadata)
+				if !ok {
+					log.Errorw(
+						"error updating checkpoint",
+						"partition_id", partitionClient.PartitionID(),
+						"acked", acked,
+						"error", "invalid data type",
+						"type", fmt.Sprintf("%T", value),
+					)
+					return
+				}
+				break
+			}
+			if checkpoint == nil {
+				// The run ended in the middle of a message.
 				return
 			}
 
-			err := partitionClient.UpdateCheckpoint(ctx, receivedEventData, nil)
-			if err != nil {
-				log.Errorw(
-					"error updating checkpoint",
-					"error", err,
-				)
-			}
-
-			log.Debugw(
-				"checkpoint updated",
-				"partition_id", partitionClient.PartitionID(),
-				"acked", acked,
-				"sequence_number", receivedEventData.SequenceNumber,
-				"offset", receivedEventData.Offset,
-				"enqueued_time", receivedEventData.EnqueuedTime,
-			)
+			writeCheckpoint(acked, checkpoint)
 		}),
 		Processing: beat.ProcessingConfig{
 			// This input only produces events with basic types so normalization
 			// is not required.
-			EventNormalization: to.Ptr(false),
+			EventNormalization: new(false),
 		},
 	})
+}
+
+// newCheckpointWriter serializes writes for one partition client and ignores
+// markers at or behind the last successfully persisted message.
+func newCheckpointWriter(ctx context.Context, partitionClient partitionCheckpointer, log *logp.Logger) func(int, *checkpointMetadata) {
+	// The pipeline runs ACK callbacks on the queue's ACK goroutine, while
+	// records dropped by processors are acknowledged synchronously inside
+	// Publish when nothing is in flight. The two can overlap, so writes are
+	// serialized and a delayed callback must never move the persisted
+	// checkpoint backwards.
+	var checkpointMu sync.Mutex
+	var lastCheckpoint *checkpointMetadata
+
+	return func(acked int, checkpoint *checkpointMetadata) {
+		checkpointMu.Lock()
+		defer checkpointMu.Unlock()
+		if lastCheckpoint != nil && checkpoint.sequenceNumber <= lastCheckpoint.sequenceNumber {
+			return
+		}
+
+		err := partitionClient.UpdateCheckpoint(ctx, &azeventhubs.ReceivedEventData{
+			Offset:         checkpoint.offset,
+			SequenceNumber: checkpoint.sequenceNumber,
+		}, nil)
+		if err != nil {
+			log.Errorw(
+				"error updating checkpoint",
+				"partition_id", partitionClient.PartitionID(),
+				"error", err,
+			)
+			return
+		}
+		lastCheckpoint = checkpoint
+
+		log.Debugw(
+			"checkpoint updated",
+			"partition_id", partitionClient.PartitionID(),
+			"acked", acked,
+			"sequence_number", checkpoint.sequenceNumber,
+			"offset", checkpoint.offset,
+		)
+	}
+}
+
+// partitionCheckpointer is the subset of *azeventhubs.ProcessorPartitionClient
+// used by the ACK callback, so tests can replace Azure checkpoint writes.
+type partitionCheckpointer interface {
+	PartitionID() string
+	UpdateCheckpoint(context.Context, *azeventhubs.ReceivedEventData, *azeventhubs.UpdateCheckpointOptions) error
 }
 
 func shutdownPartitionResources(ctx context.Context, partitionClient *azeventhubs.ProcessorPartitionClient, pipelineClient beat.Client) {
@@ -592,4 +701,28 @@ func shutdownPartitionResources(ctx context.Context, partitionClient *azeventhub
 	// Closing the pipeline since we're done
 	// processing events for this partition.
 	defer pipelineClient.Close()
+}
+
+// newWebSocketDialer returns a WebSocket dialer for AMQP-over-WebSocket transport.
+// The returned function captures the given proxy settings so that per-policy
+// proxy_url configuration is forwarded to the WebSocket HTTP upgrade request.
+// When proxy settings are at their defaults, the dialer inherits proxy
+// configuration from environment variables (HTTPS_PROXY, NO_PROXY).
+func newWebSocketDialer(proxy httpcommon.HTTPClientProxySettings) func(ctx context.Context, args azeventhubs.WebSocketConnParams) (net.Conn, error) {
+	client := proxyHTTPClient(proxy)
+	return func(ctx context.Context, args azeventhubs.WebSocketConnParams) (net.Conn, error) {
+		opts := &websocket.DialOptions{
+			Subprotocols: []string{"amqp"},
+			HTTPClient:   client,
+		}
+
+		wssConn, _, err := websocket.Dial(ctx, args.Host, opts) //nolint:bodyclose // resp.Body is nil on success; coder/websocket hijacks the conn and nils the body (dial.go:148).
+		if err != nil {
+			return nil, err
+		}
+
+		// NetConn uses its context for all reads and writes. The SDK's dial
+		// context can end after the handshake while the connection is in use.
+		return websocket.NetConn(context.WithoutCancel(ctx), wssConn, websocket.MessageBinary), nil
+	}
 }

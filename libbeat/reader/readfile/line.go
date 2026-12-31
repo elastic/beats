@@ -19,17 +19,20 @@ package readfile
 
 import (
 	"bytes"
+	"compress/gzip"
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"sync"
+	"time"
 
 	"golang.org/x/text/transform"
 
 	"github.com/elastic/beats/v7/libbeat/common/streambuf"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/libbeat/reader"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
-
-const unlimited = 0
 
 // LineReader reads lines from underlying reader, decoding the input stream
 // using the configured codec. The reader keeps track of bytes consumed
@@ -50,10 +53,14 @@ type LineReader struct {
 	decoder      transform.Transformer
 	tempBuffer   []byte
 	logger       *logp.Logger
+
+	// mu serializes Next against Close, which can run on different goroutines.
+	mu     sync.Mutex
+	closed bool
 }
 
 // NewLineReader creates a new reader object
-func NewLineReader(input io.ReadCloser, config Config) (*LineReader, error) {
+func NewLineReader(input io.ReadCloser, config Config, logger *logp.Logger) (*LineReader, error) {
 	encoder := config.Codec.NewEncoder()
 
 	// Create newline char based on encoding
@@ -76,8 +83,8 @@ func NewLineReader(input io.ReadCloser, config Config) (*LineReader, error) {
 		collectOnEOF: config.CollectOnEOF,
 		inBuffer:     streambuf.New(nil),
 		outBuffer:    streambuf.New(nil),
-		tempBuffer:   make([]byte, config.BufferSize),
-		logger:       logp.NewLogger("reader_line"),
+		tempBuffer:   getTempBuffer(config.BufferSize),
+		logger:       logger,
 	}, nil
 }
 
@@ -86,8 +93,18 @@ func NewLineReader(input io.ReadCloser, config Config) (*LineReader, error) {
 // value n is the number of bytes that were consumed from the
 // underlying reader to read the next line.  If the LineReader is
 // configured with maxBytes n may be larger than the length of b due
-// to skipped lines.
+// to skipped lines. Once the LineReader is closed, Next returns
+// os.ErrClosed, even if complete lines are still buffered.
 func (r *LineReader) Next() (b []byte, n int, err error) {
+	// Hold mu for the duration of the read so a concurrent Close cannot recycle
+	// tempBuffer out from under us. mu is only contended while Close runs.
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.closed {
+		return nil, 0, os.ErrClosed
+	}
+
 	// This loop is need in case advance detects an line ending which turns out
 	// not to be one when decoded. If that is the case, reading continues.
 	for {
@@ -184,8 +201,9 @@ func (r *LineReader) advance() error {
 		// Try to read more bytes into buffer
 		n, err := r.reader.Read(r.tempBuffer)
 
-		if errors.Is(err, io.EOF) && n > 0 {
-			// Continue processing the returned bytes. The next call will yield EOF with 0 bytes.
+		if (errors.Is(err, io.EOF) || errors.Is(err, gzip.ErrChecksum)) && n > 0 {
+			// Continue processing the returned bytes. The next call will yield
+			// EOF with 0 bytes.
 			err = nil
 		}
 
@@ -244,11 +262,9 @@ func (r *LineReader) advance() error {
 	r.inBuffer.Reset()
 
 	// Continue scanning input buffer from last position + 1
-	r.inOffset = idx + 1 - sz
-	if r.inOffset < 0 {
+	r.inOffset = max(idx+1-sz,
 		// Fix inOffset if newline has encoding > 8bits + firl line has been decoded
-		r.inOffset = 0
-	}
+		0)
 
 	return err
 }
@@ -326,5 +342,29 @@ func (r *LineReader) decode(end int) (int, error) {
 }
 
 func (r *LineReader) Close() error {
-	return r.reader.Close()
+	// Close the underlying reader first. If a Next is in flight on another
+	// goroutine, closing the source unblocks its pending Read so that Next
+	// returns and releases r.mu.
+	err := r.reader.Close()
+
+	// Now reclaim the scratch buffer. Taking r.mu guarantees no Next is still
+	// reading tempBuffer before we return it to the pool. Its contents have
+	// always been copied into the streambufs, so nothing downstream references
+	// it.
+	r.mu.Lock()
+	r.closed = true
+	putTempBuffer(r.tempBuffer)
+	r.tempBuffer = nil
+	r.mu.Unlock()
+
+	return err
+}
+
+// SetReadDeadline delegates to the wrapped io.Reader if it honors deadlines, so
+// a synchronous timeout can bound the underlying blocking read.
+func (r *LineReader) SetReadDeadline(t time.Time) bool {
+	if d, ok := r.reader.(reader.DeadlineSetter); ok {
+		return d.SetReadDeadline(t)
+	}
+	return false
 }

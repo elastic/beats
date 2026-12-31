@@ -27,9 +27,9 @@ import (
 	"strings"
 	"time"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 type provider struct {
@@ -45,7 +45,7 @@ type provider struct {
 }
 
 type metadataFetcher interface {
-	fetchMetadata(context.Context, http.Client) result
+	fetchMetadata(context.Context, http.Client, *logp.Logger) result
 }
 
 // result is the result of a query for a specific hosting provider's metadata.
@@ -58,7 +58,6 @@ type result struct {
 var cloudMetaProviders = map[string]provider{
 	"alibaba":       alibabaCloudMetadataFetcher,
 	"ecs":           alibabaCloudMetadataFetcher,
-	"azure":         azureVMMetadataFetcher,
 	"digitalocean":  doMetadataFetcher,
 	"aws":           ec2MetadataFetcher,
 	"ec2":           ec2MetadataFetcher,
@@ -78,7 +77,7 @@ var cloudMetaProviders = map[string]provider{
 // or other common endpoints. For example, Openstack supports EC2 compliant metadata endpoint. Thus adding possibility to
 // conflict metadata between EC2/AWS and Openstack.
 var priorityProviders = []string{
-	"aws", "ec2", "azure",
+	"aws", "ec2",
 }
 
 func selectProviders(configList providerList, providers map[string]provider) map[string]provider {
@@ -91,7 +90,7 @@ func providersFilter(configList providerList, allProviders map[string]provider) 
 		// this environment variable as a workaround in case the
 		// configured/default providers misbehave.
 		configList = nil
-		for _, name := range strings.Split(v, ",") {
+		for name := range strings.SplitSeq(v, ",") {
 			configList = append(configList, strings.TrimSpace(name))
 		}
 		if len(configList) == 0 {
@@ -125,7 +124,7 @@ func filterMetaProviders(filter func(string) bool, fetchers map[string]provider)
 	return out
 }
 
-func setupFetchers(providers map[string]provider, c *conf.C) ([]metadataFetcher, error) {
+func setupFetchers(providers map[string]provider, c *conf.C, logger *logp.Logger) ([]metadataFetcher, error) {
 	mf := make([]metadataFetcher, 0, len(providers))
 	visited := map[string]bool{}
 
@@ -154,89 +153,84 @@ func setupFetchers(providers map[string]provider, c *conf.C) ([]metadataFetcher,
 // hosting providers supported by this processor. It will wait for the results to
 // be returned or for a timeout to occur then returns the first result that
 // completed in time.
-func (p *addCloudMetadata) fetchMetadata() *result {
+func (p *addCloudMetadata) fetchMetadata(ctx context.Context) *result {
 	p.logger.Debugf("add_cloud_metadata: starting to fetch metadata, timeout=%v", p.initData.timeout)
 	start := time.Now()
 	defer func() {
 		p.logger.Debugf("add_cloud_metadata: fetchMetadata ran for %v", time.Since(start))
 	}()
 
-	// Create HTTP client with our timeouts and keep-alive disabled.
-	client := http.Client{
-		Timeout: p.initData.timeout,
-		Transport: &http.Transport{
-			DisableKeepAlives: true,
-			DialContext: (&net.Dialer{
-				Timeout:   p.initData.timeout,
-				KeepAlive: 0,
-			}).DialContext,
-			TLSClientConfig: p.initData.tlsConfig.ToConfig(),
-		},
-	}
-
 	// Create context to enable explicit cancellation of the http requests.
-	ctx, cancel := context.WithTimeout(context.TODO(), p.initData.timeout)
+	ctx, cancel := context.WithTimeout(ctx, p.initData.timeout)
 	defer cancel()
 
 	results := make(chan result)
 	for _, fetcher := range p.initData.fetchers {
-		fetcher := fetcher
 		go func() {
+			// Create an HTTP client with our timeouts and keep-alive disabled. We cannot share the client: net/http
+			// mutates the Transport's *tls.Config on first use, racing the concurrent fetchers.
+			client := http.Client{
+				Timeout: p.initData.timeout,
+				Transport: &http.Transport{
+					DisableKeepAlives: true,
+					DialContext: (&net.Dialer{
+						Timeout:   p.initData.timeout,
+						KeepAlive: 0,
+					}).DialContext,
+					TLSClientConfig: p.initData.tlsConfig.ToConfig(),
+				},
+			}
+
 			select {
 			case <-ctx.Done():
-			case results <- fetcher.fetchMetadata(ctx, client):
+			case results <- fetcher.fetchMetadata(ctx, client, p.logger):
 			}
 		}()
 	}
 
-	var responses []result
+	return acceptFirstPriorityResult(ctx, p.logger, start, results)
+}
 
-	for ctx.Err() == nil {
+func acceptFirstPriorityResult(
+	ctx context.Context,
+	logger *logp.Logger,
+	startTime time.Time,
+	results chan result,
+) *result {
+	var response *result
+
+	done := false
+	for !done {
 		select {
 		case result := <-results:
-			p.logger.Debugf("add_cloud_metadata: received disposition for %v after %v. %v",
-				result.provider, time.Since(start), result)
+			logger.Debugf("add_cloud_metadata: received disposition for %v after %v. %v",
+				result.provider, time.Since(startTime), result)
 
 			if result.err == nil && result.metadata != nil {
-				responses = append(responses, result)
+				if slices.Contains(priorityProviders, result.provider) {
+					// We got a valid response from a priority provider, we don't need
+					// to wait for the rest.
+					response = &result
+					done = true
+				} else if response == nil {
+					// For non-priority providers, only set the response if it's currently
+					// empty.
+					response = &result
+				}
 			}
 
 			if result.err != nil {
-				p.logger.Debugf("add_cloud_metadata: received error for provider %s: %v", result.provider, result.err)
+				logger.Debugf("add_cloud_metadata: received error for provider %s: %v", result.provider, result.err)
 			}
 		case <-ctx.Done():
-			p.logger.Debugf("add_cloud_metadata: timed-out waiting for responses")
+			done = true
 		}
 	}
 
-	return priorityResult(responses, p.logger)
-}
-
-// priorityResult is a helper to extract correct result (if multiple exist) based on priorityProviders
-func priorityResult(responses []result, logger *logp.Logger) *result {
-	if len(responses) == 0 {
-		return nil
+	if response != nil {
+		logger.Debugf("add_cloud_metadata: using provider %s metadata based on priority", response.provider)
+	} else {
+		logger.Debugf("add_cloud_metadata: timed-out waiting for responses")
 	}
-
-	if len(responses) == 1 {
-		return &responses[0]
-	}
-
-	logger.Debugf("add_cloud_metadata: multiple responses were received, filtering based on priority")
-	var prioritizedResponses []result
-	for _, r := range responses {
-		if slices.Contains(priorityProviders, r.provider) {
-			prioritizedResponses = append(prioritizedResponses, r)
-		}
-	}
-
-	// simply send the first entry of prioritized response
-	if len(prioritizedResponses) != 0 {
-		pr := prioritizedResponses[0]
-		logger.Debugf("add_cloud_metadata: using provider %s metadata based on priority", pr.provider)
-		return &pr
-	}
-
-	// else send the first from bulk of response
-	return &responses[0]
+	return response
 }

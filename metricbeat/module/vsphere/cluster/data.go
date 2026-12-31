@@ -20,7 +20,7 @@ package cluster
 import (
 	"github.com/vmware/govmomi/vim25/mo"
 
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func (m *ClusterMetricSet) mapEvent(cl mo.ClusterComputeResource, data *metricData) mapstr.M {
@@ -39,6 +39,12 @@ func (m *ClusterMetricSet) mapEvent(cl mo.ClusterComputeResource, data *metricDa
 			"names": data.assetNames.outputNetworkNames,
 		},
 		"name": cl.Name,
+	}
+
+	if cl.ResourcePool != nil {
+		event["resourcepool"] = mapstr.M{
+			"id": cl.ResourcePool.Value,
+		}
 	}
 
 	if len(data.triggeredAlarms) > 0 {

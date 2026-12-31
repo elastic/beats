@@ -30,7 +30,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/heartbeat/config"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	"github.com/elastic/beats/v7/heartbeat/monitors/maintwin"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 // The runAt in the island of tarawa 🏝. Good test TZ because it's pretty rare for a local box
@@ -45,7 +47,7 @@ func tarawaTime() *time.Location {
 }
 
 func TestNewWithLocation(t *testing.T) {
-	scheduler := Create(123, monitoring.NewRegistry(), tarawaTime(), nil, false)
+	scheduler := Create(123, monitoring.NewRegistry(), tarawaTime(), nil, false, logptest.NewTestingLogger(t, ""))
 	assert.Equal(t, int64(123), scheduler.limit)
 	assert.Equal(t, tarawaTime(), scheduler.location)
 }
@@ -80,13 +82,16 @@ func testTaskTimes(limit uint32, fn TaskFunc) TaskFunc {
 func TestSchedulerRun(t *testing.T) {
 	// We use tarawa runAt because it could expose some weird runAt math if by accident some code
 	// relied on the local TZ.
-	s := Create(10, monitoring.NewRegistry(), tarawaTime(), nil, false)
+	s := Create(10, monitoring.NewRegistry(), tarawaTime(), nil, false, logptest.NewTestingLogger(t, ""))
 	defer s.Stop()
+
+	mainWin := maintwin.ParsedMaintWin{}
+	mainWins := []maintwin.ParsedMaintWin{mainWin}
 
 	executed := make(chan string)
 
 	initialEvents := uint32(10)
-	_, err := s.Add(testSchedule{0}, "add", testTaskTimes(initialEvents, func(_ context.Context) []TaskFunc {
+	_, err := s.Add(testSchedule{0}, mainWins, "add", testTaskTimes(initialEvents, func(_ context.Context) []TaskFunc {
 		executed <- "initial"
 		cont := func(_ context.Context) []TaskFunc {
 			executed <- "initialCont"
@@ -109,13 +114,13 @@ func TestSchedulerRun(t *testing.T) {
 	}
 	// Attempt to execute this twice to see if remove() had any effect
 	removeMtx.Lock()
-	remove, err = s.Add(testSchedule{}, "removed", testTaskTimes(removedEvents+1, testFn), "http")
+	remove, err = s.Add(testSchedule{}, mainWins, "removed", testTaskTimes(removedEvents+1, testFn), "http")
 	require.NoError(t, err)
 	require.NotNil(t, remove)
 	removeMtx.Unlock()
 
 	postRemoveEvents := uint32(10)
-	_, err = s.Add(testSchedule{}, "postRemove", testTaskTimes(postRemoveEvents, func(_ context.Context) []TaskFunc {
+	_, err = s.Add(testSchedule{}, mainWins, "postRemove", testTaskTimes(postRemoveEvents, func(_ context.Context) []TaskFunc {
 		executed <- "postRemove"
 		cont := func(_ context.Context) []TaskFunc {
 			executed <- "postRemoveCont"
@@ -155,13 +160,16 @@ func TestSchedulerRun(t *testing.T) {
 }
 
 func TestScheduler_WaitForRunOnce(t *testing.T) {
-	s := Create(10, monitoring.NewRegistry(), tarawaTime(), nil, true)
+	s := Create(10, monitoring.NewRegistry(), tarawaTime(), nil, true, logptest.NewTestingLogger(t, ""))
 
 	defer s.Stop()
 
+	mainWin := maintwin.ParsedMaintWin{}
+	mainWins := []maintwin.ParsedMaintWin{mainWin}
+
 	executed := new(uint32)
 
-	_, err := s.Add(testSchedule{0}, "runOnce", func(_ context.Context) []TaskFunc {
+	_, err := s.Add(testSchedule{0}, mainWins, "runOnce", func(_ context.Context) []TaskFunc {
 		cont := func(_ context.Context) []TaskFunc {
 			// Make sure we actually wait for the task!
 			time.Sleep(time.Millisecond * 250)
@@ -177,13 +185,15 @@ func TestScheduler_WaitForRunOnce(t *testing.T) {
 }
 
 func TestScheduler_Stop(t *testing.T) {
-	s := Create(10, monitoring.NewRegistry(), tarawaTime(), nil, false)
+	s := Create(10, monitoring.NewRegistry(), tarawaTime(), nil, false, logptest.NewTestingLogger(t, ""))
 
 	executed := make(chan struct{})
+	mainWin := maintwin.ParsedMaintWin{}
+	mainWins := []maintwin.ParsedMaintWin{mainWin}
 
 	s.Stop()
 
-	_, err := s.Add(testSchedule{}, "testPostStop", testTaskTimes(1, func(_ context.Context) []TaskFunc {
+	_, err := s.Add(testSchedule{}, mainWins, "testPostStop", testTaskTimes(1, func(_ context.Context) []TaskFunc {
 		executed <- struct{}{}
 		return nil
 	}), "http")
@@ -250,7 +260,7 @@ func TestSchedTaskLimits(t *testing.T) {
 					jobType: {Limit: tt.limit},
 				}
 			}
-			s := Create(math.MaxInt64, monitoring.NewRegistry(), tarawaTime(), jobConfigByType, false)
+			s := Create(math.MaxInt64, monitoring.NewRegistry(), tarawaTime(), jobConfigByType, false, logptest.NewTestingLogger(t, ""))
 			var taskArr []int
 			mtx := sync.Mutex{}
 			wg := sync.WaitGroup{}
@@ -264,7 +274,7 @@ func TestSchedTaskLimits(t *testing.T) {
 					taskArr = append(taskArr, num)
 				})
 				go func(tff TaskFunc) {
-					sj := newSchedJob(context.Background(), s, "myid", jobType, tff)
+					sj := newSchedJob(context.Background(), s, "myid", jobType, tff, logptest.NewTestingLogger(t, ""))
 					sj.run()
 					wg.Done()
 				}(tf)
@@ -276,13 +286,15 @@ func TestSchedTaskLimits(t *testing.T) {
 }
 
 func BenchmarkScheduler(b *testing.B) {
-	s := Create(0, monitoring.NewRegistry(), tarawaTime(), nil, false)
+	s := Create(0, monitoring.NewRegistry(), tarawaTime(), nil, false, logptest.NewTestingLogger(b, ""))
 
 	sched := testSchedule{0}
+	mainWin := maintwin.ParsedMaintWin{}
+	mainWins := []maintwin.ParsedMaintWin{mainWin}
 
 	executed := make(chan struct{})
-	for i := 0; i < 1024; i++ {
-		_, err := s.Add(sched, "testPostStop", func(_ context.Context) []TaskFunc {
+	for range 1024 {
+		_, err := s.Add(sched, mainWins, "testPostStop", func(_ context.Context) []TaskFunc {
 			executed <- struct{}{}
 			return nil
 		}, "http")

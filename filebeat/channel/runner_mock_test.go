@@ -18,12 +18,14 @@
 package channel
 
 import (
+	"context"
+	"reflect"
 	"testing"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/cfgfile"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
+	conf "github.com/elastic/beats/v7/pkg/config"
 
 	"github.com/stretchr/testify/require"
 )
@@ -69,6 +71,10 @@ func (r runnerFactoryMock) Assert(t *testing.T) {
 	// we need to make sure `Assert` is called after `Create`
 	require.Len(t, r.cfgs, r.clientCount)
 
+	sameBacking := func(a, b any) bool {
+		return reflect.ValueOf(a).UnsafePointer() == reflect.ValueOf(b).UnsafePointer()
+	}
+
 	t.Run("new processing configuration each time", func(t *testing.T) {
 		for i, c1 := range r.cfgs {
 			for j, c2 := range r.cfgs {
@@ -76,30 +82,16 @@ func (r runnerFactoryMock) Assert(t *testing.T) {
 					continue
 				}
 
-				require.NotSamef(t, c1.Processing, c2.Processing, "processing configuration cannot be re-used")
-				require.NotSamef(t, c1.Processing.Meta, c2.Processing.Meta, "`Processing.Meta` cannot be re-used")
-				require.NotSamef(t, c1.Processing.Fields, c2.Processing.Fields, "`Processing.Fields` cannot be re-used")
-				require.NotSamef(t, c1.Processing.Processor, c2.Processing.Processor, "`Processing.Processor` cannot be re-used")
+				require.Falsef(t, sameBacking(c1.Processing.Meta, c2.Processing.Meta), "`Processing.Meta` cannot be re-used")
+				require.Falsef(t, sameBacking(c1.Processing.Fields, c2.Processing.Fields), "`Processing.Fields` cannot be re-used")
 			}
 		}
 	})
 
-	t.Run("new processors each time", func(t *testing.T) {
-		var processors []beat.Processor
+	t.Run("close processor groups", func(t *testing.T) {
+		// Close every processor group to release shared references.
 		for _, c := range r.cfgs {
-			processors = append(processors, c.Processing.Processor.All()...)
-		}
-
-		require.NotEmptyf(t, processors, "for this test the list of processors cannot be empty")
-
-		for i, p1 := range processors {
-			for j, p2 := range processors {
-				if i == j {
-					continue
-				}
-
-				require.NotSamef(t, p1, p2, "processors must not be re-used")
-			}
+			require.NoError(t, c.Processing.Processor.Close())
 		}
 	})
 }
@@ -123,4 +115,8 @@ func (pipelineConnectorMock) ConnectWith(cfg beat.ClientConfig) (beat.Client, er
 
 func (pipelineConnectorMock) Connect() (beat.Client, error) {
 	return &clientMock{}, nil
+}
+
+func (pipelineConnectorMock) Disconnect(ctx context.Context) error {
+	return nil
 }

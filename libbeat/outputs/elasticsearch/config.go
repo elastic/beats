@@ -22,8 +22,8 @@ import (
 	"time"
 
 	"github.com/elastic/beats/v7/libbeat/common/transport/kerberos"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/transport/httpcommon"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
 )
 
 type ElasticsearchConfig struct {
@@ -74,7 +74,8 @@ var (
 			Init: 1 * time.Second,
 			Max:  60 * time.Second,
 		},
-		Transport: esDefaultTransportSettings(),
+		BulkMaxSize: defaultBulkSize,
+		Transport:   ESDefaultTransportSettings(),
 	}
 )
 
@@ -82,7 +83,7 @@ func DefaultConfig() ElasticsearchConfig {
 	return defaultConfig
 }
 
-func esDefaultTransportSettings() httpcommon.HTTPTransportSettings {
+func ESDefaultTransportSettings() httpcommon.HTTPTransportSettings {
 	transport := httpcommon.DefaultHTTPTransportSettings()
 	// The ES output differs from the common transport settings by having
 	// a 3-second idle timeout

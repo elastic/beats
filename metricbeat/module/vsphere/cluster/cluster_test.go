@@ -21,7 +21,7 @@ import (
 	"testing"
 
 	mbtest "github.com/elastic/beats/v7/metricbeat/mb/testing"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -51,7 +51,7 @@ func TestFetchEventContents(t *testing.T) {
 
 	testEvent := mapstr.M{
 		"name": "DC0_C0",
-		"id":   "domain-c29",
+		"id":   "domain-c28",
 		"host": mapstr.M{
 			"count": 3,
 			"names": []string{"DC0_C0_H0", "DC0_C0_H1", "DC0_C0_H2"},
@@ -62,11 +62,14 @@ func TestFetchEventContents(t *testing.T) {
 		},
 		"network": mapstr.M{
 			"count": 3,
-			"names": []string{"VM Network", "DVS0-DVUplinks-9", "DC0_DVPG0"},
+			"names": []string{"VM Network", "DVS0-DVUplinks-8", "DC0_DVPG0"},
+		},
+		"resourcepool": mapstr.M{
+			"id": "resgroup-27",
 		},
 	}
 
-	assert.Exactly(t, event, testEvent)
+	assert.Exactly(t, testEvent, event)
 }
 
 func TestClusterMetricSetData(t *testing.T) {
@@ -84,10 +87,10 @@ func TestClusterMetricSetData(t *testing.T) {
 	assert.NoError(t, err, "failed to write events with reporter")
 }
 
-func getConfig(ts *simulator.Server) map[string]interface{} {
+func getConfig(ts *simulator.Server) map[string]any {
 	urlSimulator := ts.URL.Scheme + "://" + ts.URL.Host + ts.URL.Path
 
-	return map[string]interface{}{
+	return map[string]any{
 		"module":     "vsphere",
 		"metricsets": []string{"cluster"},
 		"hosts":      []string{urlSimulator},

@@ -22,9 +22,9 @@ package memory
 import (
 	"fmt"
 
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 
-	"github.com/docker/docker/client"
+	dockerclient "github.com/moby/moby/client"
 
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	"github.com/elastic/beats/v7/metricbeat/module/docker"
@@ -41,7 +41,7 @@ func init() {
 type MetricSet struct {
 	mb.BaseMetricSet
 	memoryService *MemoryService
-	dockerClient  *client.Client
+	dockerClient  *dockerclient.Client
 	dedot         bool
 	podman        bool
 	logger        *logp.Logger
@@ -49,13 +49,13 @@ type MetricSet struct {
 
 // New creates a new instance of the docker memory MetricSet.
 func New(base mb.BaseMetricSet) (mb.MetricSet, error) {
-	logger := logp.NewLogger("docker.memory")
+	logger := base.Logger().Named("docker.memory")
 	config := docker.DefaultConfig()
 	if err := base.Module().UnpackConfig(&config); err != nil {
 		return nil, err
 	}
 
-	dockerClient, err := docker.NewDockerClient(base.HostData().URI, config)
+	dockerClient, err := docker.NewDockerClient(base.HostData().URI, config, logger)
 	if err != nil {
 		return nil, err
 	}

@@ -19,17 +19,20 @@ package redis
 
 import (
 	"bytes"
+	"errors"
 	"time"
 
 	"github.com/elastic/beats/v7/libbeat/common"
 	"github.com/elastic/beats/v7/libbeat/common/streambuf"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 type parser struct {
 	parseOffset int
 	// bytesReceived int
 	message *redisMessage
+
+	logger *logp.Logger
 }
 
 type redisMessage struct {
@@ -301,9 +304,7 @@ func (p *parser) dispatch(depth int, buf *streambuf.Buffer) (common.NetString, b
 		iserror = true
 		value, ok, complete = p.parseSimpleString(buf)
 	default:
-		if isDebug {
-			debugf("Unexpected message starting with %s", buf.Bytes()[0])
-		}
+		p.logger.Debugf("Unexpected message starting with %d", buf.Bytes()[0])
 		return empty, false, false, false
 	}
 
@@ -317,7 +318,7 @@ func (p *parser) parseInt(buf *streambuf.Buffer) (common.NetString, bool, bool) 
 	value, ok, complete := p.parseSimpleString(buf)
 	if ok && complete {
 		if _, err := parseInt(value); err != nil {
-			logp.Err("Failed to read integer reply: %s", err)
+			p.logger.Errorf("Failed to read integer reply: %s", err)
 		}
 	}
 	return value, ok, complete
@@ -344,13 +345,19 @@ func (p *parser) parseString(buf *streambuf.Buffer) (common.NetString, bool, boo
 
 	length, err := parseInt(line[1:])
 	if err != nil {
-		logp.Err("Failed to read bulk message: %s", err)
+		p.logger.Errorf("Failed to read bulk message: %s", err)
+		return empty, false, false
+	}
+
+	// RESP defines -1 as nil (handled above). Other negative lengths
+	// are malformed and can cause invalid slice bounds in CollectWithSuffix.
+	if length < 0 {
 		return empty, false, false
 	}
 
 	content, err := buf.CollectWithSuffix(int(length), []byte("\r\n"))
 	if err != nil {
-		if err != streambuf.ErrNoMoreBytes {
+		if !errors.Is(err, streambuf.ErrNoMoreBytes) {
 			return common.NetString{}, false, false
 		}
 		return common.NetString{}, true, false
@@ -359,17 +366,19 @@ func (p *parser) parseString(buf *streambuf.Buffer) (common.NetString, bool, boo
 	return common.NetString(content), true, true
 }
 
+// maxArrayDepth is the maximum number of nested arrays the parser accepts.
+// Real Redis traffic nests only a few levels. Without a limit, a stream of
+// repeated "*1\r\n" would recur once per 4 bytes until the goroutine stack
+// overflows, which is a fatal error that cannot be recovered.
+const maxArrayDepth = 32
+
 func (p *parser) parseArray(depth int, buf *streambuf.Buffer) (common.NetString, bool, bool, bool) {
 	line, err := buf.UntilCRLF()
 	if err != nil {
-		if isDebug {
-			debugf("End of line not found, waiting for more data")
-		}
-		return empty, false, false, false
+		p.logger.Debugf("End of line not found, waiting for more data")
+		return empty, false, true, false
 	}
-	if isDebug {
-		debugf("line %s: %d", line, buf.BufferConsumed())
-	}
+	p.logger.Debugf("line %s: %d", line, buf.BufferConsumed())
 
 	if len(line) == 3 && line[1] == '-' && line[2] == '1' {
 		return nilStr, false, true, true
@@ -381,14 +390,23 @@ func (p *parser) parseArray(depth int, buf *streambuf.Buffer) (common.NetString,
 
 	count, err := parseInt(line[1:])
 	if err != nil {
-		logp.Err("Failed to read number of bulk messages: %s", err)
+		p.logger.Errorf("Failed to read number of bulk messages: %s", err)
 		return empty, false, false, false
 	}
+	// RESP defines *-1 as nil (handled above). Other negative lengths
+	// are malformed and must be rejected, matching bulk-string handling.
 	if count < 0 {
-		return nilStr, false, true, true
+		return empty, false, false, false
 	} else if count == 0 {
 		// should not happen, but handle just in case ParseInt did return 0
 		return emptyArr, false, true, true
+	}
+
+	// Nil and empty arrays above do not recur, so only a non-empty array
+	// is limited.
+	if depth >= maxArrayDepth {
+		p.logger.Debugf("Array nesting exceeds the maximum depth of %d", maxArrayDepth)
+		return empty, false, false, false
 	}
 
 	// invariant: count > 0
@@ -413,9 +431,7 @@ func (p *parser) parseArray(depth int, buf *streambuf.Buffer) (common.NetString,
 
 		value, iserror, ok, complete := p.dispatch(depth+1, buf)
 		if !ok || !complete {
-			if isDebug {
-				debugf("Array incomplete")
-			}
+			p.logger.Debug("Array incomplete")
 			return empty, iserror, ok, complete
 		}
 
@@ -425,8 +441,12 @@ func (p *parser) parseArray(depth int, buf *streambuf.Buffer) (common.NetString,
 
 	// handle top-level request command
 	var oneWordCommand, twoWordsCommand bool
+	var twoWordMethod []byte
 	oneWordCommand = isRedisCommand(content[0])
-	twoWordsCommand = count > 1 && isRedisCommand(bytes.Join(content[0:2], []byte(" ")))
+	if !oneWordCommand && count > 1 {
+		twoWordMethod = bytes.Join(content[0:2], []byte(" "))
+		twoWordsCommand = isRedisCommand(twoWordMethod)
+	}
 
 	if depth == 0 && (oneWordCommand || twoWordsCommand) {
 		p.message.isRequest = true
@@ -436,7 +456,7 @@ func (p *parser) parseArray(depth int, buf *streambuf.Buffer) (common.NetString,
 				p.message.path = content[1]
 			}
 		} else if twoWordsCommand {
-			p.message.method = bytes.Join(content[0:2], []byte(" "))
+			p.message.method = twoWordMethod
 			if len(content) > 2 {
 				p.message.path = content[2]
 			}

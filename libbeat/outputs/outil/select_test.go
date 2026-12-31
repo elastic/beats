@@ -25,11 +25,12 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
-type node map[string]interface{}
+type node map[string]any
 
 func TestSelector(t *testing.T) {
 	useLowerCase := func(s Settings) Settings {
@@ -286,7 +287,7 @@ func TestSelector(t *testing.T) {
 				settings = test.settings(settings)
 			}
 
-			sel, err := BuildSelectorFromConfig(cfg, settings)
+			sel, err := BuildSelectorFromConfig(cfg, settings, logptest.NewTestingLogger(t, ""))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -360,7 +361,7 @@ func TestSelectorInitFail(t *testing.T) {
 				MultiKey:         "keys",
 				EnableSingleOnly: true,
 				FailEmpty:        true,
-			})
+			}, logptest.NewTestingLogger(t, ""))
 
 			assert.Error(t, err)
 			t.Log(err)

@@ -26,7 +26,7 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/mitchellh/hashstructure"
+	"github.com/gohugoio/hashstructure"
 
 	"github.com/stretchr/testify/assert"
 
@@ -69,7 +69,7 @@ func TestMetricSet(t *testing.T, module, metricset string, cases TestCases) {
 		server.Start()
 		defer server.Close()
 
-		config := map[string]interface{}{
+		config := map[string]any{
 			"module":     module,
 			"metricsets": []string{metricset},
 			"hosts":      []string{server.URL},

@@ -21,8 +21,7 @@ import (
 	"fmt"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 // FileClientHandler implements the Loader interface for writing to a file.
@@ -63,7 +62,7 @@ func NewFileClientHandler(c FileClient, info beat.Info, cfg RawConfig) (*FileCli
 		lifecycleCfg = DefaultILMConfig(info).ILM
 		err = cfg.ILM.Unpack(&lifecycleCfg)
 	} else {
-		logp.L().Infof("No lifecycle config has been explicitly enabled, defauling to ILM")
+		info.Logger.Infof("No lifecycle config has been explicitly enabled, defaulting to ILM")
 	}
 
 	if err != nil {
@@ -113,7 +112,7 @@ func (h *FileClientHandler) CheckEnabled() (bool, error) {
 func (h *FileClientHandler) CreatePolicy(policy Policy) error {
 	str := fmt.Sprintf("%s\n", policy.Body.StringToPrint())
 	if err := h.client.Write("policy", policy.Name, str); err != nil {
-		return fmt.Errorf("error printing policy : %w", err)
+		return fmt.Errorf("error printing policy: %w", err)
 	}
 	return nil
 }

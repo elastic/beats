@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//go:build !requirefips
+
 package postgresql
 
 import (
@@ -23,7 +25,6 @@ import (
 	"fmt"
 
 	"github.com/elastic/beats/v7/metricbeat/mb"
-	"github.com/elastic/elastic-agent-libs/logp"
 
 	// Register postgresql database/sql driver
 	_ "github.com/lib/pq"
@@ -53,7 +54,7 @@ func (ms *MetricSet) DB(ctx context.Context) (*sql.Conn, error) {
 }
 
 // QueryStats makes the database call for a given metric
-func (ms *MetricSet) QueryStats(ctx context.Context, query string) ([]map[string]interface{}, error) {
+func (ms *MetricSet) QueryStats(ctx context.Context, query string) ([]map[string]any, error) {
 	db, err := ms.DB(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to obtain a connection with the database: %w", err)
@@ -70,12 +71,12 @@ func (ms *MetricSet) QueryStats(ctx context.Context, query string) ([]map[string
 		return nil, fmt.Errorf("scanning columns: %w", err)
 	}
 	vals := make([][]byte, len(columns))
-	valPointers := make([]interface{}, len(columns))
+	valPointers := make([]any, len(columns))
 	for i := range vals {
 		valPointers[i] = &vals[i]
 	}
 
-	results := []map[string]interface{}{}
+	results := []map[string]any{}
 
 	for rows.Next() {
 		err = rows.Scan(valPointers...)
@@ -83,12 +84,12 @@ func (ms *MetricSet) QueryStats(ctx context.Context, query string) ([]map[string
 			return nil, fmt.Errorf("scanning row: %w", err)
 		}
 
-		result := map[string]interface{}{}
+		result := map[string]any{}
 		for i, col := range columns {
 			result[col] = string(vals[i])
 		}
 
-		logp.Debug("postgresql", "Result: %v", result)
+		ms.Logger().Named("postgresql").Debugf("Result: %v", result)
 		results = append(results, result)
 	}
 	return results, nil

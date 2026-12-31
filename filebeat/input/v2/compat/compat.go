@@ -25,17 +25,17 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
-	"github.com/mitchellh/hashstructure"
+	"github.com/gohugoio/hashstructure"
 
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/cfgfile"
 	"github.com/elastic/beats/v7/libbeat/management/status"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/go-concert/ctxtool"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 // factory implements the cfgfile.RunnerFactory interface and wraps the
@@ -44,6 +44,8 @@ type factory struct {
 	log    *logp.Logger
 	info   beat.Info
 	loader *v2.Loader
+
+	rootInputsRegistry *monitoring.Registry
 }
 
 // runner wraps a v2.Input, starting a go-routine
@@ -52,25 +54,27 @@ type factory struct {
 // On stop the runner triggers the shutdown signal and waits until the input
 // has returned.
 type runner struct {
-	id             string
-	log            *logp.Logger
-	agent          *beat.Info
-	wg             sync.WaitGroup
-	sig            ctxtool.CancelContext
-	input          v2.Input
-	connector      beat.PipelineConnector
-	statusReporter status.StatusReporter
+	id                 string
+	log                *logp.Logger
+	agent              *beat.Info
+	wg                 sync.WaitGroup
+	ctx                context.Context
+	cancel             context.CancelFunc
+	input              v2.Input
+	connector          beat.PipelineConnector
+	statusReporter     status.StatusReporter
+	rootInputsRegistry *monitoring.Registry
 }
 
 // RunnerFactory creates a cfgfile.RunnerFactory from an input Loader that is
 // compatible with config file based input reloading, autodiscovery, and filebeat modules.
 // The RunnerFactory is can be used to integrate v2 inputs into existing Beats.
 func RunnerFactory(
-	log *logp.Logger,
 	info beat.Info,
+	rootInputsRegistry *monitoring.Registry,
 	loader *v2.Loader,
 ) cfgfile.RunnerFactory {
-	return &factory{log: log, info: info, loader: loader}
+	return &factory{log: info.Logger, info: info, rootInputsRegistry: rootInputsRegistry, loader: loader}
 }
 
 func (f *factory) CheckConfig(cfg *conf.C) error {
@@ -109,13 +113,17 @@ func (f *factory) Create(
 		return nil, err
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
+
 	return &runner{
-		id:        id,
-		log:       f.log.Named(input.Name()).With("id", id),
-		agent:     &f.info,
-		sig:       ctxtool.WithCancelContext(context.Background()),
-		input:     input,
-		connector: p,
+		id:                 id,
+		log:                f.log.Named(input.Name()).With("id", id),
+		agent:              &f.info,
+		ctx:                ctx,
+		cancel:             cancel,
+		input:              input,
+		connector:          p,
+		rootInputsRegistry: f.rootInputsRegistry,
 	}, nil
 }
 
@@ -133,32 +141,49 @@ func (r *runner) Start() {
 	go func() {
 		defer r.wg.Done()
 		log.Infof("Input '%s' starting", name)
-		err := r.input.Run(
-			v2.Context{
-				ID:             r.id,
-				IDWithoutName:  r.id,
-				Agent:          *r.agent,
-				Logger:         log,
-				Cancelation:    r.sig,
-				StatusReporter: r.statusReporter,
-			},
+
+		reg, pc, cancelMetrics := v2.PrepareInputMetrics(
+			r.id,
+			r.input.Name(),
+			r.rootInputsRegistry,
 			r.connector,
-		)
+			r.log)
+		defer cancelMetrics()
+
+		ctx := v2.Context{
+			ID:              r.id,
+			IDWithoutName:   r.id,
+			Name:            r.input.Name(),
+			Agent:           *r.agent,
+			Cancelation:     r.ctx,
+			MetricsRegistry: reg,
+			Logger:          log,
+		}
+		ctx = ctx.WithStatusReporter(r.statusReporter)
+
+		err := r.input.Run(ctx, pc)
 		if err != nil && !errors.Is(err, context.Canceled) {
-			log.Errorf("Input '%s' failed with: %+v", name, err)
+			errMsg := fmt.Sprintf("Input '%s' failed with: %+v", name, err)
+			log.Error(errMsg)
+			ctx.UpdateStatus(status.Failed, errMsg)
 		} else {
 			log.Infof("Input '%s' stopped (goroutine)", name)
+			ctx.UpdateStatus(status.Stopped, "")
 		}
 	}()
 }
 
 func (r *runner) Stop() {
-	r.sig.Cancel()
+	r.cancel()
 	r.wg.Wait()
 	r.log.Infof("Input '%s' stopped (runner)", r.input.Name())
 	r.statusReporter = nil
 }
 
+// configID extracts or generates an ID for a configuration.
+// If the "id" is present in config and is non-empty, it is returned.
+// If the "id" is absent or empty, the function calculates a hash of the
+// entire configuration and returns it as a hexadecimal string as the ID.
 func configID(config *conf.C) (string, error) {
 	tmp := struct {
 		ID string `config:"id"`
@@ -170,7 +195,7 @@ func configID(config *conf.C) (string, error) {
 		return tmp.ID, nil
 	}
 
-	var h map[string]interface{}
+	var h map[string]any
 	err := config.Unpack(&h)
 	if err != nil {
 		return "", fmt.Errorf("could not unpack config into %T: unpack failed: %w",
@@ -192,18 +217,19 @@ func (f *factory) generateCheckConfig(config *conf.C) (*conf.C, error) {
 		return nil, fmt.Errorf("failed to create new config: %w", err)
 	}
 
-	// let's try to override the `id` field, if it fails, give up
-	inputID, err := testCfg.String("id", -1)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get 'id': %w", err)
+	uid := uuid.NewV4()
+	finalID := uid.String()
+	// if 'id' is present, use it as a prefix
+	if testCfg.HasField("id") {
+		inputID, err := testCfg.String("id", -1)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get 'id': %w", err)
+		}
+
+		finalID = inputID + "-" + finalID
 	}
 
-	id, err := uuid.NewV4()
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate check congig id: %w", err)
-	}
-	err = testCfg.SetString("id", -1, inputID+"-"+id.String())
-	if err != nil {
+	if err := testCfg.SetString("id", -1, finalID); err != nil {
 		return nil, fmt.Errorf("failed to set 'id': %w", err)
 	}
 

@@ -10,7 +10,7 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/outputs"
 	"github.com/elastic/beats/v7/libbeat/outputs/outil"
-	"github.com/elastic/elastic-agent-libs/config"
+	"github.com/elastic/beats/v7/pkg/config"
 )
 
 // IdxSupport is a supporter type used by libbeat to manage index support
@@ -31,10 +31,10 @@ func newIndexSupporter(info beat.Info) *IdxSupport {
 func (s *IdxSupport) BuildSelector(cfg *config.C) (outputs.IndexSelector, error) {
 	//copy the config object we get before we send it to the BuildSelector
 	bsCfg := config.NewConfig()
-	if cfg.HasField("indicies") {
+	if cfg.HasField("indices") {
 		sub, err := cfg.Child("indices", -1)
 		if err != nil {
-			return nil, fmt.Errorf("error getting indicies field: %w", err)
+			return nil, fmt.Errorf("error getting indices field: %w", err)
 		}
 		bsCfg.SetChild("indices", -1, sub)
 	}
@@ -60,7 +60,7 @@ func (s *IdxSupport) BuildSelector(cfg *config.C) (outputs.IndexSelector, error)
 		FailEmpty:        true,
 	}
 
-	indexSel, err := outil.BuildSelectorFromConfig(bsCfg, buildSettings)
+	indexSel, err := outil.BuildSelectorFromConfig(bsCfg, buildSettings, s.beatInfo.Logger)
 	if err != nil {
 		return nil, fmt.Errorf("error creating build Selector: %w", err)
 	}

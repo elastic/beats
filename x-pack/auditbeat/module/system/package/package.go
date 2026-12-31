@@ -22,19 +22,18 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"uuid"
 
 	"github.com/cespare/xxhash/v2"
-	"github.com/gofrs/uuid/v5"
-	"github.com/joeshaw/multierror"
 	"go.etcd.io/bbolt"
 
 	"github.com/elastic/beats/v7/auditbeat/ab"
 	"github.com/elastic/beats/v7/auditbeat/datastore"
 	"github.com/elastic/beats/v7/metricbeat/mb"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/x-pack/auditbeat/cache"
 	"github.com/elastic/beats/v7/x-pack/auditbeat/module/system"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
 )
 
 const (
@@ -106,7 +105,7 @@ type MetricSet struct {
 	system.SystemMetricSet
 	config    config
 	log       *logp.Logger
-	cache     *cache.Cache
+	cache     *cache.Cache[*Package]
 	bucket    datastore.Bucket
 	lastState time.Time
 
@@ -208,54 +207,55 @@ func New(base mb.BaseMetricSet) (mb.MetricSet, error) {
 		return nil, fmt.Errorf("failed to unpack the %v/%v config: %w", system.ModuleName, metricsetName, err)
 	}
 
-	if err := datastore.Update(migrateDatastoreSchema); err != nil {
-		return nil, fmt.Errorf("datastore schema migration failed: %w", err)
+	// Validate config before opening the datastore
+	if config.PackageSuidDrop != nil && os.Getuid() != 0 && *config.PackageSuidDrop != int64(os.Getuid()) {
+		return nil, fmt.Errorf("package.rpm_drop_to_suid is set to %d, but we're running as a different non-root user", *config.PackageSuidDrop)
 	}
 
-	bucket, err := datastore.OpenBucket(bucketNameV2)
+	log := base.Logger().Named(metricsetName)
+
+	bucket, err := datastore.OpenBucketWithMigration(bucketNameV2, base.GetPath(), log, migrateDatastoreSchema)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open persistent datastore: %w", err)
 	}
 
-	ms := &MetricSet{
-		SystemMetricSet: system.NewSystemMetricSet(base),
-		config:          config,
-		log:             logp.NewLogger(metricsetName),
-		cache:           cache.New(),
-		bucket:          bucket,
-	}
-
-	ms.lastState, err = loadStateTimestamp(bucket)
+	lastState, err := loadStateTimestamp(bucket)
 	if err != nil {
+		_ = bucket.Close()
 		return nil, fmt.Errorf("failed to load state timestamp from bucket %v: %w", bucketNameV2, err)
 	}
-	if !ms.lastState.IsZero() {
-		ms.log.Debugf("Last state was sent at %v. Next state update by %v.", ms.lastState, ms.lastState.Add(ms.config.effectiveStatePeriod()))
+	if !lastState.IsZero() {
+		log.Debugf("Last state was sent at %v. Next state update by %v.", lastState, lastState.Add(config.effectiveStatePeriod()))
 	} else {
-		ms.log.Debug("No state timestamp found.")
+		log.Debug("No state timestamp found.")
 	}
-
 	if config.PackageSuidDrop != nil {
-		if os.Getuid() != 0 && int(*ms.config.PackageSuidDrop) != os.Getuid() {
-			return nil, fmt.Errorf("package.rpm_drop_to_suid is set to %d, but we're running as a different non-root user", *config.PackageSuidDrop)
-		}
-		ms.log.Debugf("Dropping to EUID %d from UID %d for RPM API calls", *ms.config.PackageSuidDrop, os.Getuid())
+		log.Debugf("Dropping to EUID %d from UID %d for RPM API calls", *config.PackageSuidDrop, os.Getuid())
 	}
 
-	packages, err := loadPackages(ms.bucket)
+	packages, err := loadPackages(bucket)
 	if err != nil {
+		_ = bucket.Close()
 		return nil, fmt.Errorf("failed to load persisted package metadata from disk: %w", err)
 	}
-	ms.log.Debugf("Loaded %d packages from disk", len(packages))
+	log.Debugf("Loaded %d packages from disk", len(packages))
 
-	ms.cache.DiffAndUpdateCache(convertToCacheable(packages))
+	pkgCache := cache.New[*Package]()
+	pkgCache.DiffAndUpdateCache(packages)
 
-	return ms, nil
+	return &MetricSet{
+		SystemMetricSet: system.NewSystemMetricSet(base),
+		config:          config,
+		log:             log,
+		cache:           pkgCache,
+		bucket:          bucket,
+		lastState:       lastState,
+	}, nil
 }
 
 // Close cleans up the MetricSet when it finishes.
 func (ms *MetricSet) Close() error {
-	var errs multierror.Errors
+	var errs []error
 
 	errs = append(errs, closeDataset())
 
@@ -263,7 +263,7 @@ func (ms *MetricSet) Close() error {
 		errs = append(errs, ms.bucket.Close())
 	}
 
-	return errs.Err()
+	return errors.Join(errs...)
 }
 
 // Fetch collects data about the host. It is invoked periodically.
@@ -295,10 +295,7 @@ func (ms *MetricSet) reportState(report mb.ReporterV2) error {
 		return fmt.Errorf("failed to get packages: %w", err)
 	}
 
-	stateID, err := uuid.NewV4()
-	if err != nil {
-		return fmt.Errorf("error generating state ID: %w", err)
-	}
+	stateID := uuid.NewV4()
 
 	for _, pkg := range packages {
 		event := ms.packageEvent(pkg, eventTypeState, eventActionExistingPackage)
@@ -307,7 +304,7 @@ func (ms *MetricSet) reportState(report mb.ReporterV2) error {
 	}
 
 	// This will initialize the cache with the current packages
-	ms.cache.DiffAndUpdateCache(convertToCacheable(packages))
+	ms.cache.DiffAndUpdateCache(packages)
 
 	if err = storeStateTimestamp(ms.bucket, ms.lastState); err != nil {
 		return fmt.Errorf("error persisting state timestamp: %w", err)
@@ -322,9 +319,7 @@ func (ms *MetricSet) reportChanges(report mb.ReporterV2) error {
 		return fmt.Errorf("failed to get packages: %w", err)
 	}
 
-	newInCache, missingFromCache := ms.cache.DiffAndUpdateCache(convertToCacheable(packages))
-	newPackages := convertToPackage(newInCache)
-	missingPackages := convertToPackage(missingFromCache)
+	newPackages, missingPackages := ms.cache.DiffAndUpdateCache(packages)
 
 	// Package names of updated packages
 	updated := make(map[string]struct{})
@@ -359,16 +354,6 @@ func (ms *MetricSet) reportChanges(report mb.ReporterV2) error {
 	}
 
 	return nil
-}
-
-func convertToPackage(cacheValues []interface{}) []*Package {
-	packages := make([]*Package, 0, len(cacheValues))
-
-	for _, c := range cacheValues {
-		packages = append(packages, c.(*Package))
-	}
-
-	return packages
 }
 
 func (ms *MetricSet) packageEvent(pkg *Package, eventType string, action eventAction) mb.Event {
@@ -415,16 +400,6 @@ func packageMessage(pkg *Package, action eventAction) string {
 
 	return fmt.Sprintf("Package %v (%v) %v",
 		pkg.Name, pkg.Version, actionString)
-}
-
-func convertToCacheable(packages []*Package) []cache.Cacheable {
-	c := make([]cache.Cacheable, 0, len(packages))
-
-	for _, p := range packages {
-		c = append(c, p)
-	}
-
-	return c
 }
 
 // loadStateTimestamp loads state timestamp from a bucket. This is the time
@@ -740,7 +715,7 @@ type packageV1 struct {
 //
 // It performs the migration entirely within the given write transaction such
 // that if any problems occur the changes are rolled back.
-func migrateDatastoreSchema(tx *bbolt.Tx) error {
+func migrateDatastoreSchema(tx *bbolt.Tx, logger *logp.Logger) error {
 	const bucketNameV1 = "package.v1"
 
 	v2Bucket := tx.Bucket([]byte(bucketNameV2))
@@ -755,13 +730,8 @@ func migrateDatastoreSchema(tx *bbolt.Tx) error {
 		return nil
 	}
 
-	log := logp.NewLogger(metricsetName)
+	log := logger.Named(metricsetName)
 	log.Debugf("Migrating data from %v to %v bucket.", bucketNameV1, bucketNameV2)
-
-	var timestampGob []byte
-	if timestampGob = v1Bucket.Get([]byte(bucketKeyStateTimestamp)); len(timestampGob) == 0 {
-		return fmt.Errorf("error migrating %v data: no timestamp found", bucketNameV1)
-	}
 
 	var packages []*Package
 	if data := v1Bucket.Get([]byte(bucketKeyPackages)); len(data) > 0 {
@@ -795,8 +765,11 @@ func migrateDatastoreSchema(tx *bbolt.Tx) error {
 		return fmt.Errorf("error migrating data: failed to create %v bucket: %w", bucketNameV2, err)
 	}
 
-	if err = v2Bucket.Put([]byte(bucketKeyStateTimestamp), timestampGob); err != nil {
-		return fmt.Errorf("error migrating data: failed to write %v to %v bucket: %w", bucketKeyStateTimestamp, bucketNameV2, err)
+	// Copy the gob encoded state timestamp from the v1 bucket to the v2 bucket.
+	if timestampGob := v1Bucket.Get([]byte(bucketKeyStateTimestamp)); timestampGob != nil {
+		if err = v2Bucket.Put([]byte(bucketKeyStateTimestamp), timestampGob); err != nil {
+			return fmt.Errorf("error migrating data: failed to write %v to %v bucket: %w", bucketKeyStateTimestamp, bucketNameV2, err)
+		}
 	}
 
 	builder, release := fbGetBuilder()

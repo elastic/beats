@@ -15,7 +15,7 @@ import (
 
 	"github.com/go-ldap/ldap/v3"
 
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 var logResponses = flag.Bool("log_response", false, "use to log users/groups returned from the API")
@@ -56,7 +56,7 @@ func TestActiveDirectoryDoFetch(t *testing.T) {
 			Password: pass,
 		},
 		baseDN: base,
-		logger: logp.L(),
+		logger: logp.NewNopLogger(),
 	}
 
 	ss, err := newStateStore(store)

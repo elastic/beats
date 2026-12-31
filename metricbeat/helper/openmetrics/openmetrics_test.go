@@ -28,8 +28,8 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	mbtest "github.com/elastic/beats/v7/metricbeat/mb/testing"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 const (
@@ -201,7 +201,7 @@ func (m mockFetcher) FetchResponse() (*http.Response, error) {
 
 func TestOpenMetrics(t *testing.T) {
 
-	p := &openmetrics{mockFetcher{response: openMetricsTestSamples}, logp.NewLogger("test")}
+	p := &openmetrics{mockFetcher{response: openMetricsTestSamples}, logptest.NewTestingLogger(t, "test")}
 
 	tests := []struct {
 		mapping  *MetricsMapping
@@ -579,7 +579,7 @@ func TestOpenMetrics(t *testing.T) {
 			sort.Slice(res, func(i, j int) bool {
 				return res[i].MetricSetFields.String() < res[j].MetricSetFields.String()
 			})
-			assert.Equal(t, len(test.expected), len(res))
+			assert.Len(t, res, len(test.expected))
 			for j, ev := range res {
 				assert.Equal(t, test.expected[j], ev.MetricSetFields, test.msg)
 			}
@@ -1057,7 +1057,7 @@ func TestOpenMetricsKeyLabels(t *testing.T) {
 
 	for _, tc := range testCases {
 		r := &mbtest.CapturingReporterV2{}
-		p := &openmetrics{mockFetcher{response: tc.openmetricsResponse}, logp.NewLogger("test")}
+		p := &openmetrics{mockFetcher{response: tc.openmetricsResponse}, logptest.NewTestingLogger(t, "test")}
 		_ = p.ReportProcessedMetrics(tc.mapping, r)
 		if !assert.Nil(t, r.GetErrors(),
 			"error reporting/processing metrics, at %q", tc.testName) {
@@ -1065,7 +1065,7 @@ func TestOpenMetricsKeyLabels(t *testing.T) {
 		}
 
 		events := r.GetEvents()
-		if !assert.Equal(t, len(tc.expectedEvents), len(events),
+		if !assert.Len(t, events, len(tc.expectedEvents),
 			"number of returned events doesn't match expected, at %q", tc.testName) {
 			continue
 		}
@@ -1085,5 +1085,40 @@ func TestOpenMetricsKeyLabels(t *testing.T) {
 				continue
 			}
 		}
+	}
+}
+
+func TestOpLabelKeyPrefixRemover(t *testing.T) {
+	testCases := []struct {
+		name     string
+		prefix   string
+		labels   mapstr.M
+		expected mapstr.M
+	}{
+		{
+			name:     "prefix shorter than six with a short key",
+			prefix:   "ex_",
+			labels:   mapstr.M{"ex_j": "v"},
+			expected: mapstr.M{"j": "v"},
+		},
+		{
+			name:     "short key without the prefix is left untouched",
+			prefix:   "ex_",
+			labels:   mapstr.M{"ab": "v"},
+			expected: mapstr.M{"ab": "v"},
+		},
+		{
+			name:     "prefix longer than six",
+			prefix:   "prefixed_",
+			labels:   mapstr.M{"prefixed_name": "v"},
+			expected: mapstr.M{"name": "v"},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, labels := OpLabelKeyPrefixRemover(tc.prefix).Process("", nil, tc.labels)
+			assert.Equal(t, tc.expected, labels)
+		})
 	}
 }

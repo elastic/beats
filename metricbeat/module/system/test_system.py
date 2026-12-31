@@ -3,6 +3,7 @@ Metricbeat system module tests
 """
 import getpass
 import os
+import platform
 import re
 import sys
 import unittest
@@ -36,6 +37,16 @@ SYSTEM_CPU_ALL[metricbeat.P_LINUX] = SYSTEM_CPU[metricbeat.P_LINUX] + ["idle.tic
                                                                        "system.norm.pct", "user.norm.pct",
                                                                        "total.norm.pct", "total.value"]
 
+# metrics from /proc/cpuinfo are platform dependent and only
+# reliably available on Linux x86-like platforms
+
+
+def is_cpuinfo_supported():
+    return platform.machine() in {'i386', 'i686', 'x86_64', 'amd64'}
+
+
+SYSTEM_CORE_CPUINFO_FIELDS = ["model_name", "model_number", "mhz",
+                              "core_id", "physical_id"]
 
 SYSTEM_CORE = {
     metricbeat.P_WIN: ["id", "idle.pct",
@@ -43,9 +54,10 @@ SYSTEM_CORE = {
 }
 SYSTEM_CORE[metricbeat.P_DARWIN] = SYSTEM_CORE[metricbeat.P_WIN] + ["nice.pct"]
 SYSTEM_CORE[metricbeat.P_LINUX] = SYSTEM_CORE[metricbeat.P_DARWIN] + \
-    ["iowait.pct", "irq.pct", "softirq.pct", "steal.pct",
-     "model_name", "model_number", "mhz",
-     "core_id", "physical_id"]
+    ["iowait.pct", "irq.pct", "softirq.pct", "steal.pct"]
+
+if is_cpuinfo_supported():
+    SYSTEM_CORE[metricbeat.P_LINUX].extend(SYSTEM_CORE_CPUINFO_FIELDS)
 
 SYSTEM_CORE_ALL = {
     metricbeat.P_WIN: SYSTEM_CORE[metricbeat.P_WIN] + ["idle.ticks", "system.ticks", "user.ticks",
@@ -90,7 +102,7 @@ SYSTEM_MEMORY = {
                        "actual.used.pct"]
 }
 SYSTEM_MEMORY[metricbeat.P_LINUX] = SYSTEM_MEMORY[metricbeat.P_DEF] + \
-    ["cached", "hugepages", "page_stats"]
+    ["cached", "hugepages", "page_stats", "zswap"]
 
 SYSTEM_MEMORY_FIELDS_LINUX = ["swap", "actual.free", "free", "total", "cached", "used.bytes", "used.pct", "actual.used.bytes",
                               "actual.used.pct"]
@@ -142,7 +154,10 @@ class Test(metricbeat.BaseTest):
             cpu = evt["system"]["cpu"]
             self.assert_fields_for_platform(SYSTEM_CPU, cpu)
         else:
-            host_cpu = evt["host"]["cpu"]
+            host_cpu = evt.get("host", {}).get("cpu")
+            self.assertIsNotNone(
+                host_cpu,
+                "Expected 'system.cpu' or 'host.cpu' in event, got: {}".format(sorted(evt.keys())))
             self.assertCountEqual(self.de_dot(
                 SYSTEM_CPU_HOST_FIELDS), host_cpu.keys())
 
@@ -166,6 +181,7 @@ class Test(metricbeat.BaseTest):
 
         for evt in output:
             self.assert_fields_are_documented(evt)
+            self.assertIn("system", evt, f"expected 'system' key in event, got: {list(evt.keys())}")
             cpu_stats = evt["system"]["cpu"]
             self.assert_fields_for_platform(SYSTEM_CPU_ALL, cpu_stats)
 
@@ -186,7 +202,11 @@ class Test(metricbeat.BaseTest):
 
         for evt in output:
             self.assert_fields_are_documented(evt)
+            self.assertIn("system", evt, f"expected 'system' key in event, got: {list(evt.keys())}")
             core_stats = evt["system"]["core"]
+            if sys.platform == metricbeat.P_LINUX and not is_cpuinfo_supported():
+                for f in SYSTEM_CORE_CPUINFO_FIELDS:
+                    core_stats.pop(f, None)
             self.assert_fields_for_platform(SYSTEM_CORE, core_stats)
 
     @unittest.skipUnless(re.match("(?i)win|linux|darwin|freebsd|openbsd", sys.platform), "os")
@@ -209,7 +229,11 @@ class Test(metricbeat.BaseTest):
 
         for evt in output:
             self.assert_fields_are_documented(evt)
+            self.assertIn("system", evt, f"expected 'system' key in event, got: {list(evt.keys())}")
             core_stats = evt["system"]["core"]
+            if sys.platform == metricbeat.P_LINUX and not is_cpuinfo_supported():
+                for f in SYSTEM_CORE_CPUINFO_FIELDS:
+                    core_stats.pop(f, None)
             self.assert_fields_for_platform(SYSTEM_CORE_ALL, core_stats)
 
     @unittest.skipUnless(re.match("(?i)linux|darwin|freebsd|openbsd", sys.platform), "os")
@@ -228,6 +252,7 @@ class Test(metricbeat.BaseTest):
         self.assertEqual(len(output), 1)
         evt = output[0]
         self.assert_fields_are_documented(evt)
+        self.assertIn("system", evt, f"expected 'system' key in event, got: {list(evt.keys())}")
 
         cpu = evt["system"]["load"]
         self.assertCountEqual(self.de_dot(SYSTEM_LOAD_FIELDS), cpu.keys())
@@ -285,6 +310,7 @@ class Test(metricbeat.BaseTest):
 
         for evt in output:
             self.assert_fields_are_documented(evt)
+            self.assertIn("system", evt, f"expected 'system' key in event, got: {list(evt.keys())}")
             filesystem = evt["system"]["filesystem"]
             self.assert_fields_for_platform(SYSTEM_FILESYSTEM, filesystem)
 
@@ -304,6 +330,7 @@ class Test(metricbeat.BaseTest):
         self.assertEqual(len(output), 1)
         evt = output[0]
         self.assert_fields_are_documented(evt)
+        self.assertIn("system", evt, f"expected 'system' key in event, got: {list(evt.keys())}")
 
         fsstat = evt["system"]["fsstat"]
         self.assertCountEqual(SYSTEM_FSSTAT_FIELDS, fsstat.keys())
@@ -324,6 +351,7 @@ class Test(metricbeat.BaseTest):
         self.assertEqual(len(output), 1)
         evt = output[0]
         self.assert_fields_are_documented(evt)
+        self.assertIn("system", evt, f"expected 'system' key in event, got: {list(evt.keys())}")
 
         memory = evt["system"]["memory"]
         # these fields may not be on the event depending on the host system
@@ -333,6 +361,8 @@ class Test(metricbeat.BaseTest):
         if re.match("(?i)linux", sys.platform) and not "page_stats" in memory:
             # Ensure presence of page_stats only in Linux
             memory["page_stats"] = None
+        if re.match("(?i)linux", sys.platform) and not "zswap" in memory:
+            memory["zswap"] = None
 
         self.assert_fields_for_platform(SYSTEM_MEMORY, memory)
 
@@ -399,6 +429,7 @@ class Test(metricbeat.BaseTest):
             # we've encoutered an event. Turn off the flag
             only_errors_encountered = False
 
+            self.assertIn("system", evt, f"expected 'system' key in event, got: {list(evt.keys())}")
             summary = evt["system"]["process"]["summary"]
             assert isinstance(summary["total"], int)
 
@@ -444,6 +475,7 @@ class Test(metricbeat.BaseTest):
             # we've encoutered an event. Turn off the flag
             only_errors_encountered = False
 
+            self.assertIn("system", evt, f"expected 'system' key in event, got: {list(evt.keys())}")
             process = evt["system"]["process"]
             # Not all process will have 'cmdline' due to permission issues,
             # especially on Windows. Therefore we ensure at least some of
@@ -517,6 +549,7 @@ class Test(metricbeat.BaseTest):
 
             found_cwd |= "working_directory" in evt["process"]
 
+            self.assertIn("system", evt, f"expected 'system' key in event, got: {list(evt.keys())}")
             process = evt["system"]["process"]
             found_fd |= "fd" in process
             found_env |= "env" in process
@@ -589,6 +622,7 @@ class Test(metricbeat.BaseTest):
 
         for evt in output:
             self.assert_fields_are_documented(evt)
+            self.assertIn("system", evt, f"expected 'system' key in event, got: {list(evt.keys())}")
 
             summary = evt["system"]["socket"]["summary"]
             a = summary["all"]

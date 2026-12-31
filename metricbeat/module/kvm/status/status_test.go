@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//go:build !requirefips
+
 package status
 
 import (
@@ -59,14 +61,14 @@ func TestFetchEventContents(t *testing.T) {
 
 	statName, err := e.MetricSetFields.GetValue("state")
 	if err == nil {
-		assert.EqualValues(t, statName.(string), "running")
+		assert.Equal(t, "running", statName.(string))
 	} else {
 		t.Errorf("error while getting value from event: %v", err)
 	}
 }
 
-func getConfig(host string) map[string]interface{} {
-	return map[string]interface{}{
+func getConfig(host string) map[string]any {
+	return map[string]any{
 		"module":     "kvm",
 		"metricsets": []string{"status"},
 		"hosts":      []string{host},

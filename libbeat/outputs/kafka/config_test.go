@@ -23,12 +23,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/internal/testutil"
 	"github.com/elastic/beats/v7/libbeat/management"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/sarama"
 )
 
 func TestConfigAcceptValid(t *testing.T) {
@@ -43,42 +46,20 @@ func TestConfigAcceptValid(t *testing.T) {
 			"version":     "1.0.0",
 			"topic":       "foo",
 		},
-		"Kerberos with keytab": mapstr.M{
-			"topic": "foo",
-			"kerberos": mapstr.M{
-				"auth_type":    "keytab",
-				"username":     "elastic",
-				"keytab":       "/etc/krb5kcd/kafka.keytab",
-				"config_path":  "/etc/path/config",
-				"service_name": "HTTP/elastic@ELASTIC",
-				"realm":        "ELASTIC",
-			},
-		},
-		"Kerberos with user and password pair": mapstr.M{
-			"topic": "foo",
-			"kerberos": mapstr.M{
-				"auth_type":    "password",
-				"username":     "elastic",
-				"password":     "changeme",
-				"config_path":  "/etc/path/config",
-				"service_name": "HTTP/elastic@ELASTIC",
-				"realm":        "ELASTIC",
-			},
-		},
 	}
 
 	for name, test := range tests {
-		test := test
 		t.Run(name, func(t *testing.T) {
 			c := config.MustNewConfigFrom(test)
+			logger := logptest.NewTestingLogger(t, "")
 			if err := c.SetString("hosts", 0, "localhost"); err != nil {
 				t.Fatalf("could not set 'hosts' on config: %s", err)
 			}
-			cfg, err := readConfig(c)
+			cfg, err := ReadConfig(c)
 			if err != nil {
 				t.Fatalf("Can not create test configuration: %v", err)
 			}
-			if _, err := newSaramaConfig(logp.L(), cfg); err != nil {
+			if _, err := newSaramaConfig(logger, cfg); err != nil {
 				t.Fatalf("Failure creating sarama config: %v", err)
 			}
 		})
@@ -97,16 +78,25 @@ func TestConfigInvalid(t *testing.T) {
 		},
 		// The default config does not set `topic` nor `topics`.
 		"No topics or topic provided": mapstr.M{},
+		"password without username": mapstr.M{
+			"password": "secret",
+			"topic":    "foo",
+		},
+		"OAUTHBEARER with username and password": mapstr.M{
+			"sasl":     mapstr.M{"mechanism": "OAUTHBEARER"},
+			"username": "user",
+			"password": "secret",
+			"topic":    "foo",
+		},
 	}
 
 	for name, test := range tests {
-		test := test
 		t.Run(name, func(t *testing.T) {
 			c := config.MustNewConfigFrom(test)
 			if err := c.SetString("hosts", 0, "localhost"); err != nil {
 				t.Fatalf("could not set 'hosts' on config: %s", err)
 			}
-			_, err := readConfig(c)
+			_, err := ReadConfig(c)
 			if err == nil {
 				t.Fatalf("Can create test configuration from invalid input")
 			}
@@ -157,14 +147,13 @@ func TestConfigUnderElasticAgent(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		test := test
 		t.Run(test.name, func(t *testing.T) {
 			c := config.MustNewConfigFrom(test.cfg)
 			if err := c.SetString("hosts", 0, "localhost"); err != nil {
 				t.Fatalf("could not set 'hosts' on config: %s", err)
 			}
 
-			_, err := readConfig(c)
+			_, err := ReadConfig(c)
 
 			if test.expectError && err == nil {
 				t.Fatalf("invalid configuration must not be created")
@@ -175,6 +164,121 @@ func TestConfigUnderElasticAgent(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIdempotentConfig(t *testing.T) {
+	tests := []struct {
+		name        string
+		cfg         mapstr.M
+		expectError bool
+	}{
+		{
+			name: "valid idempotent config",
+			cfg: mapstr.M{
+				"topic":         "foo",
+				"idempotent":    true,
+				"required_acks": -1,
+			},
+		},
+		{
+			name: "idempotent allows infinite retries",
+			cfg: mapstr.M{
+				"topic":         "foo",
+				"idempotent":    true,
+				"required_acks": -1,
+				"max_retries":   -1,
+			},
+		},
+		{
+			name: "idempotent rejects required_acks 1",
+			cfg: mapstr.M{
+				"topic":         "foo",
+				"idempotent":    true,
+				"required_acks": 1,
+			},
+			expectError: true,
+		},
+		{
+			name: "idempotent rejects missing required_acks",
+			cfg: mapstr.M{
+				"topic":      "foo",
+				"idempotent": true,
+			},
+			expectError: true,
+		},
+		{
+			name: "idempotent rejects kafka version below 0.11",
+			cfg: mapstr.M{
+				"topic":         "foo",
+				"idempotent":    true,
+				"required_acks": -1,
+				"version":       "0.10",
+			},
+			expectError: true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			c := config.MustNewConfigFrom(test.cfg)
+			assert.NoError(t, c.SetString("hosts", 0, "localhost"), "setting hosts should succeed")
+
+			cfg, err := ReadConfig(c)
+			if test.expectError {
+				assert.Error(t, err, "expected invalid idempotent config to be rejected")
+				return
+			}
+			assert.NoError(t, err, "expected valid idempotent config to unpack")
+
+			sc, err := newSaramaConfig(logptest.NewTestingLogger(t, ""), cfg)
+			assert.NoError(t, err, "expected sarama config creation to succeed")
+			assert.True(t, sc.Producer.Idempotent, "Producer.Idempotent should be enabled")
+			assert.Equal(t, 1, sc.Net.MaxOpenRequests, "MaxOpenRequests must be 1 when idempotent")
+			assert.Equal(t, sarama.WaitForAll, sc.Producer.RequiredAcks, "RequiredAcks must be WaitForAll")
+		})
+	}
+}
+
+func TestConfig_defaults(t *testing.T) {
+	t.Run("SingleFlightOn_is_set", func(t *testing.T) {
+		c := config.MustNewConfigFrom(`
+hosts: localhost
+topic: foo`)
+		logger := logptest.NewTestingLogger(t, "")
+
+		cfg, err := ReadConfig(c)
+		if err != nil {
+			t.Fatalf("Can not create test configuration: %v", err)
+		}
+
+		sc, err := newSaramaConfig(logger, cfg)
+		if err != nil {
+			t.Fatalf("Failure creating sarama config: %v", err)
+		}
+
+		assert.True(t, sc.Metadata.SingleFlight,
+			"Metadata.SingleFlight should be set to true")
+	})
+
+	t.Run("ApiVersionsRequest_is_disabled", func(t *testing.T) {
+		c := config.MustNewConfigFrom(`
+hosts: localhost
+topic: foo`)
+		logger := logptest.NewTestingLogger(t, "")
+
+		cfg, err := ReadConfig(c)
+		if err != nil {
+			t.Fatalf("Can not create test configuration: %v", err)
+		}
+
+		sc, err := newSaramaConfig(logger, cfg)
+		if err != nil {
+			t.Fatalf("Failure creating sarama config: %v", err)
+		}
+
+		assert.False(t, sc.ApiVersionsRequest,
+			"ApiVersionsRequest should be false")
+	})
 }
 
 func TestBackoffFunc(t *testing.T) {
@@ -209,39 +313,39 @@ func TestBackoffFunc(t *testing.T) {
 
 func TestTopicSelection(t *testing.T) {
 	cases := map[string]struct {
-		cfg   map[string]interface{}
+		cfg   map[string]any
 		event beat.Event
 		want  string
 	}{
 		"topic configured": {
-			cfg:  map[string]interface{}{"topic": "test"},
+			cfg:  map[string]any{"topic": "test"},
 			want: "test",
 		},
 		"topic must keep case": {
-			cfg:  map[string]interface{}{"topic": "Test"},
+			cfg:  map[string]any{"topic": "Test"},
 			want: "Test",
 		},
 		"topics setting": {
-			cfg: map[string]interface{}{
-				"topics": []map[string]interface{}{{"topic": "test"}},
+			cfg: map[string]any{
+				"topics": []map[string]any{{"topic": "test"}},
 			},
 			want: "test",
 		},
 		"topics setting must keep case": {
-			cfg: map[string]interface{}{
-				"topics": []map[string]interface{}{{"topic": "Test"}},
+			cfg: map[string]any{
+				"topics": []map[string]any{{"topic": "Test"}},
 			},
 			want: "Test",
 		},
 		"use event field": {
-			cfg: map[string]interface{}{"topic": "test-%{[field]}"},
+			cfg: map[string]any{"topic": "test-%{[field]}"},
 			event: beat.Event{
 				Fields: mapstr.M{"field": "from-event"},
 			},
 			want: "test-from-event",
 		},
 		"use event field must keep case": {
-			cfg: map[string]interface{}{"topic": "Test-%{[field]}"},
+			cfg: map[string]any{"topic": "Test-%{[field]}"},
 			event: beat.Event{
 				Fields: mapstr.M{"field": "From-Event"},
 			},
@@ -252,7 +356,7 @@ func TestTopicSelection(t *testing.T) {
 	for name, test := range cases {
 		t.Run(name, func(t *testing.T) {
 			test := test
-			selector, err := buildTopicSelector(config.MustNewConfigFrom(test.cfg))
+			selector, err := buildTopicSelector(config.MustNewConfigFrom(test.cfg), logptest.NewTestingLogger(t, ""))
 			if err != nil {
 				t.Fatalf("Failed to parse configuration: %v", err)
 			}

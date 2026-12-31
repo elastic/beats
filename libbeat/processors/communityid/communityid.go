@@ -27,9 +27,9 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common/flowhash"
 	"github.com/elastic/beats/v7/libbeat/processors"
-	jsprocessor "github.com/elastic/beats/v7/libbeat/processors/script/javascript/module/processor"
-	cfg "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	jsprocessor "github.com/elastic/beats/v7/libbeat/processors/script/javascript/module/processor/registry"
+	cfg "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 const logName = "processor.community_id"
@@ -56,24 +56,21 @@ type processor struct {
 //
 // Other IP-borne protocols:
 // IP src / IP dst / IP proto
-func New(cfg *cfg.C) (beat.Processor, error) {
+func New(cfg *cfg.C, log *logp.Logger) (beat.Processor, error) {
 	c := defaultConfig()
 	if err := cfg.Unpack(&c); err != nil {
 		return nil, fmt.Errorf("fail to unpack the community_id configuration: %w", err)
 	}
 
-	return newFromConfig(c)
+	return newFromConfig(c, log)
 }
 
-func newFromConfig(c config) (*processor, error) {
-	hasher := flowhash.CommunityID
-	if c.Seed != 0 {
-		hasher = flowhash.NewCommunityID(c.Seed, flowhash.Base64Encoding, crypto.SHA1)
-	}
+func newFromConfig(c config, log *logp.Logger) (*processor, error) {
+	hasher := flowhash.NewCommunityID(c.Seed, flowhash.Base64Encoding, crypto.SHA1)
 
 	return &processor{
 		config: c,
-		log:    logp.NewLogger(logName),
+		log:    log.Named(logName),
 		hasher: hasher,
 	}, nil
 }
@@ -199,7 +196,7 @@ func getICMPTypeCode(event *beat.Event, typeField, codeField string) (t, c uint8
 	return t, c, true
 }
 
-func tryToIP(from interface{}) (net.IP, bool) {
+func tryToIP(from any) (net.IP, bool) {
 	switch v := from.(type) {
 	case net.IP:
 		return v, true
@@ -213,7 +210,7 @@ func tryToIP(from interface{}) (net.IP, bool) {
 
 // tryToUint tries to coerce the given interface to an uint16. On success it
 // returns the int value and true.
-func tryToUint(from interface{}) (uint, bool) {
+func tryToUint(from any) (uint, bool) {
 	switch v := from.(type) {
 	case int:
 		return uint(v), true
@@ -246,7 +243,7 @@ func tryToUint(from interface{}) (uint, bool) {
 	}
 }
 
-func tryToUint8(from interface{}) (uint8, bool) {
+func tryToUint8(from any) (uint8, bool) {
 	to, ok := tryToUint(from)
 	return uint8(to), ok
 }
@@ -278,7 +275,7 @@ var transports = map[string]uint8{
 	"sctp":      sctpProtocol,
 }
 
-func tryToIANATransportProtocol(from interface{}) (uint8, bool) {
+func tryToIANATransportProtocol(from any) (uint8, bool) {
 	switch v := from.(type) {
 	case string:
 		transport, found := transports[v]

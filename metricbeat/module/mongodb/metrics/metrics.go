@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//go:build !requirefips
+
 package metrics
 
 import (
@@ -58,7 +60,7 @@ func New(base mb.BaseMetricSet) (mb.MetricSet, error) {
 // format. It publishes the event which is then forwarded to the output. In case
 // of an error set the Error field of mb.Event or simply call report.Error().
 func (m *MetricSet) Fetch(reporter mb.ReporterV2) error {
-	client, err := mongodb.NewClient(m.Metricset.Config, m.HostData().URI, m.Module().Config().Timeout, 0)
+	client, err := mongodb.NewClient(m.Config, m.HostData().URI, m.Module().Config().Timeout, 0, m.Logger())
 	if err != nil {
 		return fmt.Errorf("could not create mongodb client: %w", err)
 	}
@@ -71,7 +73,7 @@ func (m *MetricSet) Fetch(reporter mb.ReporterV2) error {
 
 	db := client.Database("admin")
 
-	result := map[string]interface{}{}
+	result := map[string]any{}
 	res := db.RunCommand(context.Background(), bson.D{bson.E{Key: "serverStatus", Value: 1}})
 	if err = res.Err(); err != nil {
 		return fmt.Errorf("failed to retrieve data from 'serverStatus' command: %w", err)

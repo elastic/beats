@@ -21,7 +21,7 @@ import (
 	"crypto/tls"
 
 	"github.com/elastic/beats/v7/metricbeat/mb"
-	"github.com/elastic/elastic-agent-libs/transport/tlscommon"
+	"github.com/elastic/beats/v7/pkg/transport/tlscommon"
 )
 
 // MetricSet is the base metricset for all Kafka metricsets
@@ -42,7 +42,7 @@ func NewMetricSet(base mb.BaseMetricSet, options MetricSetOptions) (*MetricSet, 
 		return nil, err
 	}
 
-	tlsCfg, err := tlscommon.LoadTLSConfig(config.TLS)
+	tlsCfg, err := tlscommon.LoadTLSConfig(config.TLS, base.Logger())
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +69,7 @@ func NewMetricSet(base mb.BaseMetricSet, options MetricSetOptions) (*MetricSet, 
 
 	return &MetricSet{
 		BaseMetricSet: base,
-		broker:        NewBroker(base.Host(), cfg),
+		broker:        NewBroker(base.Host(), base.Logger(), cfg),
 	}, nil
 
 }

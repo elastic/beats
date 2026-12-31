@@ -6,6 +6,7 @@
 package browser
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"path"
@@ -14,19 +15,21 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/x-pack/heartbeat/monitors/browser/source"
 	"github.com/elastic/beats/v7/x-pack/heartbeat/monitors/browser/synthexec"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/mapstr"
 )
 
 func TestValidLocal(t *testing.T) {
 	timeout := 30
 	_, filename, _, _ := runtime.Caller(0)
 	path := path.Join(filepath.Dir(filename), "source/fixtures/todos")
-	testParams := map[string]interface{}{
+	testParams := map[string]any{
 		"key1": "value1",
 		"key2": "value2",
 	}
@@ -45,14 +48,14 @@ func TestValidLocal(t *testing.T) {
 		},
 		"timeout": timeout,
 	})
-	_, e := NewSourceJob(cfg)
+	_, e := NewSourceJob(cfg, logptest.NewTestingLogger(t, ""))
 	require.Error(t, e)
 }
 
 func TestValidInline(t *testing.T) {
 	timeout := 30
 	script := "a script"
-	testParams := map[string]interface{}{
+	testParams := map[string]any{
 		"key1": "value1",
 		"key2": "value2",
 	}
@@ -67,11 +70,11 @@ func TestValidInline(t *testing.T) {
 		},
 		"timeout": timeout,
 	})
-	s, e := NewSourceJob(cfg)
+	s, e := NewSourceJob(cfg, logptest.NewTestingLogger(t, ""))
 	require.NoError(t, e)
 	require.NotNil(t, s)
 	require.Equal(t, script, s.browserCfg.Source.Inline.Script)
-	require.Equal(t, "", s.Workdir())
+	require.Empty(t, s.Workdir())
 	require.Equal(t, testParams, s.Params())
 
 	e = s.Close()
@@ -87,7 +90,7 @@ func TestNameRequired(t *testing.T) {
 			},
 		},
 	})
-	_, e := NewSourceJob(cfg)
+	_, e := NewSourceJob(cfg, logptest.NewTestingLogger(t, ""))
 	require.Regexp(t, ErrNameRequired, e)
 }
 
@@ -100,7 +103,7 @@ func TestIDRequired(t *testing.T) {
 			},
 		},
 	})
-	_, e := NewSourceJob(cfg)
+	_, e := NewSourceJob(cfg, logptest.NewTestingLogger(t, ""))
 	require.Regexp(t, ErrIdRequired, e)
 }
 
@@ -108,16 +111,16 @@ func TestEmptySource(t *testing.T) {
 	cfg := conf.MustNewConfigFrom(mapstr.M{
 		"source": mapstr.M{},
 	})
-	s, e := NewSourceJob(cfg)
+	s, e := NewSourceJob(cfg, logptest.NewTestingLogger(t, ""))
 
 	require.Regexp(t, ErrBadConfig(source.ErrInvalidSource), e)
 	require.Nil(t, s)
 }
 
 func TestExtraArgs(t *testing.T) {
-	playWrightOpts := map[string]interface{}{
+	playWrightOpts := map[string]any{
 		"simpleOption": "simpleValue",
-		"extraHTTPHeaders": map[string]interface{}{
+		"extraHTTPHeaders": map[string]any{
 			"foo": "bar",
 		},
 	}
@@ -167,7 +170,7 @@ func TestExtraArgs(t *testing.T) {
 		},
 		{
 			"override throttling - JSON format",
-			&Config{Throttling: map[string]interface{}{
+			&Config{Throttling: map[string]any{
 				"download": 10,
 				"upload":   3,
 				"latency":  20,
@@ -179,6 +182,28 @@ func TestExtraArgs(t *testing.T) {
 			"ignore_https_errors",
 			&Config{IgnoreHTTPSErrors: true},
 			[]string{"--ignore-https-errors"},
+			false,
+		},
+		{
+			"certificate_error_spki_allowlist",
+			&Config{CertificateErrorSpkiAllowlist: []string{
+				"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----",
+				"/path/to/server.crt",
+			}},
+			[]string{
+				"--certificate-error-spki-allowlist",
+				"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----",
+				"/path/to/server.crt",
+			},
+			false,
+		},
+		{
+			"certificate_error_spki_allowlist is omitted for API journeys",
+			&Config{
+				Type:                          "api",
+				CertificateErrorSpkiAllowlist: []string{"/path/to/server.crt"},
+			},
+			[]string{},
 			false,
 		},
 		{
@@ -249,7 +274,7 @@ func TestEmptyTimeout(t *testing.T) {
 			},
 		},
 	})
-	s, e := NewSourceJob(cfg)
+	s, e := NewSourceJob(cfg, logptest.NewTestingLogger(t, ""))
 
 	require.NoError(t, e)
 	require.NotNil(t, s)
@@ -265,7 +290,7 @@ func TestFilterDevFlags(t *testing.T) {
 	variadicGen := func(flag string, n int) []string {
 		params := []string{"dummy"}
 		params = append(params, flag)
-		for i := 0; i < n; i++ {
+		for i := range n {
 			params = append(params, fmt.Sprintf("flag-%d", i))
 		}
 
@@ -354,4 +379,162 @@ func TestFilterDevFlags(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSourceDecoding(t *testing.T) {
+	script := "a script"
+	encoded := base64.StdEncoding.EncodeToString([]byte(script))
+	timeout := 30
+	cfg := conf.MustNewConfigFrom(mapstr.M{
+		"name": "My Name",
+		"id":   "myId",
+		"source": mapstr.M{
+			"inline": mapstr.M{
+				"script":   encoded,
+				"encoding": "base64",
+			},
+		},
+		"timeout": timeout,
+	})
+	s, e := NewSourceJob(cfg, logptest.NewTestingLogger(t, ""))
+	require.NoError(t, e)
+	require.NotNil(t, s)
+	require.Equal(t, script, s.browserCfg.Source.Inline.Script)
+	require.Empty(t, s.Workdir())
+
+	e = s.Close()
+	require.NoError(t, e)
+}
+
+func TestDisabledSourceDecoding(t *testing.T) {
+	script := "a script"
+	encoded := base64.StdEncoding.EncodeToString([]byte(script))
+	timeout := 30
+	cfg := conf.MustNewConfigFrom(mapstr.M{
+		"name": "My Name",
+		"id":   "myId",
+		"source": mapstr.M{
+			"inline": mapstr.M{
+				"script": encoded,
+			},
+		},
+		"timeout": timeout,
+	})
+	s, e := NewSourceJob(cfg, logptest.NewTestingLogger(t, ""))
+	require.NoError(t, e)
+	require.NotNil(t, s)
+	require.Equal(t, encoded, s.browserCfg.Source.Inline.Script)
+	require.Empty(t, s.Workdir())
+
+	e = s.Close()
+	require.NoError(t, e)
+}
+
+func TestUpdateParams(t *testing.T) {
+	timeout := 30
+	script := "a script"
+	testParams := map[string]any{
+		"key1": "value1",
+		"key2": "value2",
+	}
+	cfg := conf.MustNewConfigFrom(mapstr.M{
+		"name":   "My Name",
+		"id":     "myId",
+		"params": testParams,
+		"source": mapstr.M{
+			"inline": mapstr.M{
+				"script": script,
+			},
+		},
+		"timeout": timeout,
+	})
+	s, e := NewSourceJob(cfg, logptest.NewTestingLogger(t, ""))
+	require.NoError(t, e)
+	require.NotNil(t, s)
+	require.Equal(t, testParams, s.Params())
+
+	// Check params are updated when reevaluated
+	testParams["key3"] = "value3"
+	e = s.Update(conf.MustNewConfigFrom(mapstr.M{
+		"name":   "My Name",
+		"id":     "myId",
+		"params": testParams,
+		"source": mapstr.M{
+			"inline": mapstr.M{
+				"script": script,
+			},
+		},
+		"timeout": timeout,
+	}))
+	require.NoError(t, e)
+	require.Equal(t, testParams, s.Params())
+
+	e = s.Close()
+	require.NoError(t, e)
+}
+
+// extraArgs must elide browser-only CLI flags for `api` monitors (and its
+// Fleet-emitted alias `synthetics/api`) while still forwarding flags that
+// apply to both types.
+func TestExtraArgsForAPIMonitor(t *testing.T) {
+	for _, monType := range []string{"api", "synthetics/api"} {
+		t.Run(monType, func(t *testing.T) {
+			cfg := conf.MustNewConfigFrom(mapstr.M{
+				"type":     monType,
+				"name":     "My API monitor",
+				"id":       "myApiId",
+				"schedule": "@every 1m",
+				"source": mapstr.M{
+					"inline": mapstr.M{
+						"script": "// api journey",
+					},
+				},
+				// Browser-only — should NOT make it into the CLI invocation.
+				"sandbox":     true,
+				"screenshots": "on",
+				"throttling":  false,
+				// Honored for both types.
+				"ignore_https_errors": true,
+				"playwright_options":  mapstr.M{"ignoreHTTPSErrors": true},
+			})
+
+			sj, err := NewSourceJob(cfg, logptest.NewTestingLogger(t, ""))
+			require.NoError(t, err)
+			args := sj.extraArgs(false)
+
+			assert.NotContains(t, args, "--sandbox", "api journeys must not receive --sandbox")
+			assert.NotContains(t, args, "--screenshots", "api journeys must not receive --screenshots")
+			assert.NotContains(t, args, "--no-throttling", "api journeys must not receive --no-throttling")
+			assert.NotContains(t, args, "--throttling", "api journeys must not receive --throttling")
+
+			assert.Contains(t, args, "--ignore-https-errors", "api journeys must still honor --ignore-https-errors")
+			assert.Contains(t, args, "--playwright-options", "api journeys must still receive --playwright-options")
+		})
+	}
+}
+
+// Browser monitors must keep receiving all existing flags (regression guard).
+func TestExtraArgsForBrowserMonitorUnchanged(t *testing.T) {
+	cfg := conf.MustNewConfigFrom(mapstr.M{
+		"type":        "browser",
+		"name":        "My Browser monitor",
+		"id":          "myBrowserId",
+		"schedule":    "@every 1m",
+		"sandbox":     true,
+		"screenshots": "on",
+		"throttling":  false,
+		"source": mapstr.M{
+			"inline": mapstr.M{
+				"script": "// browser journey",
+			},
+		},
+	})
+
+	sj, err := NewSourceJob(cfg, logptest.NewTestingLogger(t, ""))
+	require.NoError(t, err)
+	args := sj.extraArgs(false)
+
+	assert.Contains(t, args, "--sandbox")
+	assert.Contains(t, args, "--screenshots")
+	assert.Contains(t, args, "--no-throttling")
 }

@@ -11,20 +11,25 @@ import (
 	"github.com/godror/godror"
 	"github.com/godror/godror/dsn"
 
+	sqlhelper "github.com/elastic/beats/v7/metricbeat/helper/sql"
 	"github.com/elastic/beats/v7/metricbeat/mb"
 )
 
 // ConnectionDetails contains all possible data that can be used to create a connection with
 // an Oracle db
 type ConnectionDetails struct {
-	Username string        `config:"username"`
-	Password string        `config:"password"`
-	Patterns []interface{} `config:"patterns"`
+	Username string `config:"username"`
+	Password string `config:"password"`
+	Patterns []any  `config:"patterns"`
 }
 
 // HostParser parses host and extracts connection information and returns it to HostData
 // HostData can then be used to make connection to SQL
-func HostParser(mod mb.Module, rawURL string) (mb.HostData, error) {
+func HostParser(mod mb.Module, rawURL string) (_ mb.HostData, parseErr error) {
+	defer func() {
+		parseErr = sqlhelper.SanitizeError(parseErr, rawURL)
+	}()
+
 	params, err := godror.ParseDSN(rawURL)
 	if err != nil {
 		return mb.HostData{}, fmt.Errorf("error trying to parse connection string in field 'hosts': %w", err)
@@ -40,7 +45,7 @@ func HostParser(mod mb.Module, rawURL string) (mb.HostData, error) {
 	}
 
 	if params.Password.Secret() == "" {
-		params.StandaloneConnection = true
+		params.StandaloneConnection = godror.Bool(true)
 		params.Password = dsn.NewPassword(config.Password)
 	}
 

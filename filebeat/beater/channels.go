@@ -24,12 +24,16 @@ import (
 	"github.com/elastic/beats/v7/filebeat/registrar"
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/publisher/pipetool"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 type registrarLogger struct {
-	done chan struct{}
-	ch   chan<- []file.State
+	log       *logp.Logger
+	done      chan struct{}
+	closeOnce sync.Once
+	start     func() error
+	ch        chan<- []file.State
 }
 
 type finishedLogger struct {
@@ -56,19 +60,29 @@ type countingClientListener struct {
 	wgEvents *eventCounter
 }
 
-type combinedClientListener struct {
-	a, b beat.ClientListener
-}
-
-func newRegistrarLogger(reg *registrar.Registrar) *registrarLogger {
+func newRegistrarLogger(reg *registrar.Registrar, log *logp.Logger) *registrarLogger {
 	return &registrarLogger{
-		done: make(chan struct{}),
-		ch:   reg.Channel,
+		log:   log,
+		done:  make(chan struct{}),
+		start: reg.Start,
+		ch:    reg.Channel,
 	}
 }
 
-func (l *registrarLogger) Close() { close(l.done) }
+func (l *registrarLogger) Close() { l.closeOnce.Do(func() { close(l.done) }) }
 func (l *registrarLogger) Published(states []file.State) {
+	select {
+	case <-l.done:
+		l.ch = nil
+		return
+	default:
+	}
+
+	if err := l.start(); err != nil {
+		l.log.Errorf("Could not start registrar: %v; dropping file state updates", err)
+		l.Close()
+	}
+
 	select {
 	case <-l.done:
 		// set ch to nil, so no more events will be send after channel close signal
@@ -85,7 +99,7 @@ func newFinishedLogger(wg *eventCounter) *finishedLogger {
 }
 
 func (l *finishedLogger) Published(n int) bool {
-	for i := 0; i < n; i++ {
+	for range n {
 		l.wg.Done()
 	}
 	return true
@@ -115,7 +129,8 @@ func withPipelineEventCounter(pipeline beat.PipelineConnector, counter *eventCou
 
 	pipeline = pipetool.WithClientConfigEdit(pipeline, func(config beat.ClientConfig) (beat.ClientConfig, error) {
 		if evts := config.ClientListener; evts != nil {
-			config.ClientListener = &combinedClientListener{evts, counterListener}
+			config.ClientListener = &beat.CombinedClientListener{
+				A: evts, B: counterListener}
 		} else {
 			config.ClientListener = counterListener
 		}
@@ -147,28 +162,10 @@ func (c *countingClient) Close() error {
 
 func (*countingClientListener) Closing()   {}
 func (*countingClientListener) Closed()    {}
+func (*countingClientListener) NewEvent()  {}
+func (*countingClientListener) Filtered()  {}
 func (*countingClientListener) Published() {}
 
 func (c *countingClientListener) DroppedOnPublish(_ beat.Event) {
 	c.wgEvents.Done()
-}
-
-func (c *combinedClientListener) Closing() {
-	c.a.Closing()
-	c.b.Closing()
-}
-
-func (c *combinedClientListener) Closed() {
-	c.a.Closed()
-	c.b.Closed()
-}
-
-func (c *combinedClientListener) Published() {
-	c.a.Published()
-	c.b.Published()
-}
-
-func (c *combinedClientListener) DroppedOnPublish(event beat.Event) {
-	c.a.DroppedOnPublish(event)
-	c.b.DroppedOnPublish(event)
 }

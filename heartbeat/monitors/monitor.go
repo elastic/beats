@@ -23,10 +23,10 @@ import (
 
 	"github.com/elastic/beats/v7/heartbeat/monitors/wrappers/monitorstate"
 
-	"github.com/mitchellh/hashstructure"
+	"github.com/gohugoio/hashstructure"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 
 	"github.com/elastic/beats/v7/heartbeat/monitors/jobs"
 	"github.com/elastic/beats/v7/heartbeat/monitors/plugin"
@@ -51,13 +51,10 @@ const (
 type Monitor struct {
 	stdFields      stdfields.StdMonitorFields
 	pluginName     string
-	config         *conf.C
 	addTask        scheduler.AddTask
 	configuredJobs []*configuredJob
 	enabled        bool
 	state          int
-	// endpoints is a count of endpoints this monitor measures.
-	endpoints int
 	// internalsMtx is used to synchronize access to critical
 	// internal datastructures
 	internalsMtx sync.Mutex
@@ -73,7 +70,12 @@ type Monitor struct {
 
 	monitorStateTracker *monitorstate.Tracker
 	statusReporter      status.StatusReporter
+	plugin              plugin.Plugin
+	logger              *logp.Logger
 }
+
+// PluginFactoryWrapper returns a PluginFactory decorating the plugins of pf.
+type PluginFactoryWrapper func(pf plugin.PluginFactory) plugin.PluginFactory
 
 func (m *Monitor) SetStatusReporter(statusReporter status.StatusReporter) {
 	m.statusReporter = statusReporter
@@ -85,8 +87,8 @@ func (m *Monitor) String() string {
 	return fmt.Sprintf("Monitor<pluginName: %s, enabled: %t>", m.stdFields.Name, m.enabled)
 }
 
-func checkMonitorConfig(config *conf.C, registrar *plugin.PluginsReg) error {
-	_, err := newMonitor(config, registrar, nil, nil, monitorstate.NilStateLoader, nil)
+func checkMonitorConfig(config *conf.C, registrar *plugin.PluginsReg, info beat.Info) error {
+	_, err := newMonitor(config, registrar, nil, nil, monitorstate.NilStateLoader, info, nil, nil)
 
 	return err
 }
@@ -99,9 +101,11 @@ func newMonitor(
 	pubClient beat.Client,
 	taskAdder scheduler.AddTask,
 	stateLoader monitorstate.StateLoader,
+	info beat.Info,
 	onStop func(*Monitor),
+	wrapFactory PluginFactoryWrapper,
 ) (*Monitor, error) {
-	m, err := newMonitorUnsafe(config, registrar, pubClient, taskAdder, stateLoader, onStop)
+	m, err := newMonitorUnsafe(config, registrar, pubClient, taskAdder, stateLoader, info, onStop, wrapFactory)
 	if m != nil && err != nil {
 		m.Stop()
 	}
@@ -116,7 +120,9 @@ func newMonitorUnsafe(
 	pubClient beat.Client,
 	addTask scheduler.AddTask,
 	stateLoader monitorstate.StateLoader,
+	info beat.Info,
 	onStop func(*Monitor),
+	wrapFactory PluginFactoryWrapper,
 ) (*Monitor, error) {
 	// Extract just the Id, Type, and Enabled fields from the config
 	// We'll parse things more precisely later once we know what exact type of
@@ -130,6 +136,9 @@ func newMonitorUnsafe(
 	if !found {
 		return nil, fmt.Errorf("monitor type %v does not exist, valid types are %v", standardFields.Type, registrar.MonitorNames())
 	}
+	if wrapFactory != nil {
+		pluginFactory = wrapFactory(pluginFactory)
+	}
 
 	m := &Monitor{
 		stdFields:           standardFields,
@@ -138,22 +147,22 @@ func newMonitorUnsafe(
 		configuredJobs:      []*configuredJob{},
 		pubClient:           pubClient,
 		internalsMtx:        sync.Mutex{},
-		config:              config,
 		stats:               pluginFactory.Stats,
 		state:               MON_INIT,
-		monitorStateTracker: monitorstate.NewTracker(stateLoader, false),
+		monitorStateTracker: monitorstate.NewTracker(stateLoader, false, info.Logger),
+		logger:              info.Logger,
 	}
 
 	if m.stdFields.ID == "" {
 		// If there's no explicit ID generate one
-		hash, err := m.configHash()
+		hash, err := configHash(config)
 		if err != nil {
 			return m, err
 		}
 		m.stdFields.ID = fmt.Sprintf("auto-%s-%#X", m.stdFields.Type, hash)
 	}
 
-	p, err := pluginFactory.Create(config)
+	p, err := pluginFactory.Create(config, info)
 
 	m.close = func() error {
 		if onStop != nil {
@@ -164,7 +173,7 @@ func newMonitorUnsafe(
 
 	var wrappedJobs []jobs.Job
 	if err == nil {
-		wrappedJobs = wrappers.WrapCommon(p.Jobs, m.stdFields, stateLoader)
+		wrappedJobs = wrappers.WrapCommon(p.Jobs, m.stdFields, stateLoader, info.Logger)
 	} else {
 		// If we've hit an error at this point, still run on schedule, but always return an error.
 		// This way the error is clearly communicated through to kibana.
@@ -179,7 +188,7 @@ func newMonitorUnsafe(
 		fullErr := fmt.Errorf("job could not be initialized: %w", err)
 		// A placeholder job that always returns an error
 
-		logp.L().Error(fullErr)
+		info.Logger.Error(fullErr)
 		p.Jobs = []jobs.Job{func(event *beat.Event) ([]jobs.Job, error) {
 			// if statusReporter is set, as it is for running managed-mode, update the input status
 			// to failed, specifying the error
@@ -193,10 +202,10 @@ func newMonitorUnsafe(
 		m.stdFields.BadConfig = true
 		// No need to retry bad configs
 		m.stdFields.MaxAttempts = 1
-		wrappedJobs = wrappers.WrapCommon(p.Jobs, m.stdFields, stateLoader)
+		wrappedJobs = wrappers.WrapCommon(p.Jobs, m.stdFields, stateLoader, info.Logger)
 	}
 
-	m.endpoints = p.Endpoints
+	m.plugin = p
 
 	m.configuredJobs, err = m.makeTasks(config, wrappedJobs)
 	if err != nil {
@@ -206,9 +215,12 @@ func newMonitorUnsafe(
 	return m, nil
 }
 
-func (m *Monitor) configHash() (uint64, error) {
-	unpacked := map[string]interface{}{}
-	err := m.config.Unpack(unpacked)
+// configHash hashes the monitor config. It is only needed to derive an ID for monitors
+// without one, so the config is not kept on the Monitor: at thousands of monitors a
+// retained config tree per monitor is a significant share of Heartbeat's heap.
+func configHash(config *conf.C) (uint64, error) {
+	unpacked := map[string]any{}
+	err := config.Unpack(unpacked)
 	if err != nil {
 		return 0, err
 	}
@@ -228,7 +240,7 @@ func (m *Monitor) makeTasks(config *conf.C, jobs []jobs.Job) ([]*configuredJob, 
 
 	var mTasks = make([]*configuredJob, 0, len(jobs))
 	for _, job := range jobs {
-		t := newConfiguredJob(job, mtConf, m)
+		t := newConfiguredJob(job, mtConf, m, m.logger)
 		mTasks = append(mTasks, t)
 	}
 
@@ -244,7 +256,7 @@ func (m *Monitor) Start() {
 		t.Start(m.pubClient)
 	}
 
-	m.stats.StartMonitor(int64(m.endpoints))
+	m.stats.StartMonitor(int64(m.plugin.Endpoints))
 	m.state = MON_STARTED
 	m.updateStatus(status.Running, "")
 }
@@ -266,13 +278,29 @@ func (m *Monitor) Stop() {
 	if m.close != nil {
 		err := m.close()
 		if err != nil {
-			logp.L().Errorf("error closing monitor %s: %w", m.String(), err)
+			m.logger.Errorf("error closing monitor %s: %v", m.String(), err)
 		}
 	}
 
-	m.stats.StopMonitor(int64(m.endpoints))
+	m.stats.StopMonitor(int64(m.plugin.Endpoints))
 	m.state = MON_STOPPED
 	m.updateStatus(status.Stopped, "")
+}
+
+// Update invokes the plugin's optional Update method wrapping it with
+// the corresponding status reporting
+func (m *Monitor) Update(config *conf.C) error {
+	m.internalsMtx.Lock()
+	defer m.internalsMtx.Unlock()
+
+	m.updateStatus(status.Configuring, "updating runner config")
+	if err := m.plugin.Update(config); err != nil {
+		m.updateStatus(status.Degraded, "failed to update runner config")
+		return err
+	}
+	m.updateStatus(status.Running, "runner updated")
+
+	return nil
 }
 
 func (m *Monitor) updateStatus(status status.Status, msg string) {

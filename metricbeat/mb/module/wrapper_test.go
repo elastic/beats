@@ -26,11 +26,16 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/elastic/beats/v7/libbeat/beat"
+	"github.com/elastic/beats/v7/libbeat/beatmonitoring"
 	"github.com/elastic/beats/v7/libbeat/common"
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	"github.com/elastic/beats/v7/metricbeat/mb/module"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/paths"
 )
 
 const (
@@ -52,13 +57,13 @@ type fakeReportingFetcher struct {
 	mb.BaseMetricSet
 }
 
-func (ms *fakeReportingFetcher) Fetch(r mb.Reporter) {
+func (ms *fakeReportingFetcher) Fetch(r mb.ReporterV2) {
 	t, _ := time.Parse(time.RFC3339, "2016-05-10T23:27:58.485Z")
-	r.Event(mapstr.M{"@timestamp": common.Time(t), "metric": 1})
+	r.Event(mb.TransformMapStrToEvent(ms.Module().Name(), mapstr.M{"@timestamp": common.Time(t), "metric": 1}, nil))
 }
 
 func newFakeReportingFetcher(base mb.BaseMetricSet) (mb.MetricSet, error) {
-	var r mb.ReportingMetricSet = &fakeReportingFetcher{BaseMetricSet: base}
+	var r mb.ReportingMetricSetV2 = &fakeReportingFetcher{BaseMetricSet: base}
 	return r, nil
 }
 
@@ -68,15 +73,15 @@ type fakePushMetricSet struct {
 	mb.BaseMetricSet
 }
 
-func (ms *fakePushMetricSet) Run(r mb.PushReporter) {
+func (ms *fakePushMetricSet) Run(r mb.PushReporterV2) {
 	t, _ := time.Parse(time.RFC3339, "2016-05-10T23:27:58.485Z")
 	event := mapstr.M{"@timestamp": common.Time(t), "metric": 1}
-	r.Event(event)
+	r.Event(mb.TransformMapStrToEvent(ms.Module().Name(), event, nil))
 	<-r.Done()
 }
 
 func newFakePushMetricSet(base mb.BaseMetricSet) (mb.MetricSet, error) {
-	var r mb.PushMetricSet = &fakePushMetricSet{BaseMetricSet: base}
+	var r mb.PushMetricSetV2 = &fakePushMetricSet{BaseMetricSet: base}
 	return r, nil
 }
 
@@ -92,7 +97,7 @@ func newTestRegistry(t testing.TB) *mb.Register {
 	return r
 }
 
-func newConfig(t testing.TB, moduleConfig interface{}) *conf.C {
+func newConfig(t testing.TB, moduleConfig any) *conf.C {
 	config, err := conf.NewConfigFrom(moduleConfig)
 	require.NoError(t, err)
 	return config
@@ -102,13 +107,13 @@ func newConfig(t testing.TB, moduleConfig interface{}) *conf.C {
 
 func TestWrapperOfReportingFetcher(t *testing.T) {
 	hosts := []string{"alpha", "beta"}
-	c := newConfig(t, map[string]interface{}{
+	c := newConfig(t, map[string]any{
 		"module":     moduleName,
 		"metricsets": []string{reportingFetcherName},
 		"hosts":      hosts,
 	})
 
-	m, err := module.NewWrapper(c, newTestRegistry(t))
+	m, err := module.NewWrapper(c, newTestRegistry(t), &beat.Info{Logger: logptest.NewTestingLogger(t, "")}, beatmonitoring.NewMonitoring(), paths.New())
 	require.NoError(t, err)
 
 	done := make(chan struct{})
@@ -133,13 +138,13 @@ func TestWrapperOfReportingFetcher(t *testing.T) {
 
 func TestWrapperOfPushMetricSet(t *testing.T) {
 	hosts := []string{"alpha"}
-	c := newConfig(t, map[string]interface{}{
+	c := newConfig(t, map[string]any{
 		"module":     moduleName,
 		"metricsets": []string{pushMetricSetName},
 		"hosts":      hosts,
 	})
 
-	m, err := module.NewWrapper(c, newTestRegistry(t))
+	m, err := module.NewWrapper(c, newTestRegistry(t), &beat.Info{Logger: logptest.NewTestingLogger(t, "")}, beatmonitoring.NewMonitoring(), paths.New())
 	require.NoError(t, err)
 
 	done := make(chan struct{})
@@ -180,17 +185,16 @@ func TestPeriodIsAddedToEvent(t *testing.T) {
 	for title, c := range cases {
 		t.Run(title, func(t *testing.T) {
 			hosts := []string{"alpha"}
-			config := newConfig(t, map[string]interface{}{
+			config := newConfig(t, map[string]any{
 				"module":     moduleName,
 				"metricsets": []string{c.metricset},
 				"hosts":      hosts,
 			})
 
-			m, err := module.NewWrapper(config, registry, module.WithMetricSetInfo())
+			m, err := module.NewWrapper(config, registry, &beat.Info{Logger: logptest.NewTestingLogger(t, "")}, beatmonitoring.NewMonitoring(), paths.New(), module.WithMetricSetInfo())
 			require.NoError(t, err)
 
 			done := make(chan struct{})
-			defer close(done)
 
 			output := m.Start(done)
 
@@ -198,22 +202,121 @@ func TestPeriodIsAddedToEvent(t *testing.T) {
 
 			hasPeriod, _ := event.Fields.HasKey("metricset.period")
 			assert.Equal(t, c.hasPeriod, hasPeriod, "has metricset.period in event %+v", event)
+
+			// stop worker
+			close(done)
+
+			// wait for shutdown
+			event, ok := <-output
+			assert.Falsef(t, ok, "received unexpected event: %+v", event)
 		})
 	}
 }
 
-func TestNewWrapperForMetricSet(t *testing.T) {
+func TestDurationIsAddedToEvent(t *testing.T) {
 	hosts := []string{"alpha"}
-	c := newConfig(t, map[string]interface{}{
+	config := newConfig(t, map[string]any{
 		"module":     moduleName,
 		"metricsets": []string{reportingFetcherName},
 		"hosts":      hosts,
 	})
 
-	aModule, metricSets, err := mb.NewModule(c, newTestRegistry(t))
+	registry := newTestRegistry(t)
+	m, err := module.NewWrapper(config, registry, &beat.Info{Logger: logptest.NewTestingLogger(t, "")}, beatmonitoring.NewMonitoring(), paths.New(), module.WithMetricSetInfo())
 	require.NoError(t, err)
 
-	m, err := module.NewWrapperForMetricSet(aModule, metricSets[0], module.WithMetricSetInfo())
+	done := make(chan struct{})
+	output := m.Start(done)
+
+	event := <-output
+
+	fields := event.Fields.Flatten()
+	assert.Contains(t, fields, "event.duration", "event.duration should be present in event")
+	assert.Greater(t, fields["event.duration"], time.Duration(0), "event.duration should be greater than 0")
+
+	// stop worker
+	close(done)
+
+	// wait for shutdown to prevent logging after test completes
+	event, ok := <-output
+	assert.Falsef(t, ok, "received unexpected event: %+v", event)
+}
+
+// blockingFetcher blocks inside Fetch() until Close() is called.
+// It is used to test that the companion goroutine unblocks a stuck first fetch.
+type blockingFetcher struct {
+	mb.BaseMetricSet
+	started chan struct{} // closed by Fetch() once it starts blocking
+	unblock chan struct{} // closed by Close() to unblock Fetch()
+}
+
+func (f *blockingFetcher) Fetch(_ mb.ReporterV2) {
+	close(f.started)
+	<-f.unblock
+}
+
+func (f *blockingFetcher) Close() error {
+	select {
+	case <-f.unblock:
+	default:
+		close(f.unblock)
+	}
+	return nil
+}
+
+// TestWrapperCompanionUnblocksStuckFetch verifies that closing done unblocks a
+// metricset whose first Fetch() call is stuck. Without the companion goroutine,
+// the wrapper goroutine never reaches the select on done and Shutdown() blocks.
+func TestWrapperCompanionUnblocksStuckFetch(t *testing.T) {
+	started := make(chan struct{})
+	unblock := make(chan struct{})
+
+	r := mb.NewRegister()
+	err := r.AddMetricSet(moduleName, "BlockingFetcher", func(base mb.BaseMetricSet) (mb.MetricSet, error) {
+		return &blockingFetcher{BaseMetricSet: base, started: started, unblock: unblock}, nil
+	})
+	require.NoError(t, err)
+
+	c := newConfig(t, map[string]any{
+		"module":     moduleName,
+		"metricsets": []string{"BlockingFetcher"},
+		"hosts":      []string{"localhost"},
+	})
+	m, err := module.NewWrapper(c, r, &beat.Info{Logger: logptest.NewTestingLogger(t, "")}, beatmonitoring.NewMonitoring(), paths.New())
+	require.NoError(t, err)
+
+	done := make(chan struct{})
+	output := m.Start(done)
+
+	// Wait until Fetch() is actually blocking before closing done.
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Fetch() did not start within 5s")
+	}
+
+	close(done)
+
+	select {
+	case _, ok := <-output:
+		assert.False(t, ok, "expected output channel to be closed")
+	case <-time.After(5 * time.Second):
+		t.Fatal("wrapper did not shut down within 5s; companion goroutine may not have unblocked Fetch()")
+	}
+}
+
+func TestNewWrapperForMetricSet(t *testing.T) {
+	hosts := []string{"alpha"}
+	c := newConfig(t, map[string]any{
+		"module":     moduleName,
+		"metricsets": []string{reportingFetcherName},
+		"hosts":      hosts,
+	})
+
+	aModule, metricSets, err := mb.NewModule(c, newTestRegistry(t), beat.Info{Paths: paths.New(), Logger: logp.NewNopLogger()})
+	require.NoError(t, err)
+
+	m, err := module.NewWrapperForMetricSet(aModule, metricSets[0], beatmonitoring.NewMonitoring(), logp.NewNopLogger(), module.WithMetricSetInfo())
 	require.NoError(t, err)
 
 	done := make(chan struct{})

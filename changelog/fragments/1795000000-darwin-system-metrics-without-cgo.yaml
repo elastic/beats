@@ -1,0 +1,8 @@
+kind: enhancement
+summary: Collect system metrics on macOS without cgo.
+description: |
+  The macOS system metrics code (memory, filesystem and process) no longer
+  uses cgo, so binaries that include it, such as the Elastic Agent, can be
+  built with CGO_ENABLED=0. Host metrics are also no longer disabled in a
+  build without cgo.
+component: libbeat

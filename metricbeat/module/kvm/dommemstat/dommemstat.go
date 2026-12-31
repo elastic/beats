@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//go:build !requirefips
+
 package dommemstat
 
 import (
@@ -25,7 +27,7 @@ import (
 	"time"
 
 	"github.com/elastic/beats/v7/libbeat/common/cfgwarn"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 
 	"github.com/digitalocean/go-libvirt"
 	"github.com/digitalocean/go-libvirt/libvirttest"
@@ -68,7 +70,7 @@ type MetricSet struct {
 // New creates a new instance of the MetricSet. New is responsible for unpacking
 // any MetricSet specific configuration options if there are any.
 func New(base mb.BaseMetricSet) (mb.MetricSet, error) {
-	cfgwarn.Beta("The kvm dommemstat metricset is beta.")
+	base.Logger().Warn(cfgwarn.Beta("The kvm dommemstat metricset is beta."))
 	u, err := url.Parse(base.HostData().URI)
 	if err != nil {
 		return nil, err
@@ -155,7 +157,7 @@ func (m *MetricSet) Fetch(report mb.ReporterV2) error {
 				},
 			})
 			if !reported {
-				return errors.New("metricset has closed")
+				return errors.New("metricset is closed")
 			}
 		}
 	}

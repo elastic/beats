@@ -22,7 +22,7 @@ import (
 
 	"github.com/elastic/beats/v7/filebeat/inputsource"
 	"github.com/elastic/beats/v7/filebeat/inputsource/common/dgram"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 // Name is the human readable name and identifier.
@@ -35,17 +35,17 @@ type Server struct {
 	config *Config
 
 	localaddress string
+	logger       *logp.Logger
 }
 
 // New returns a new UDPServer instance.
-func New(config *Config, callback inputsource.NetworkFunc) *Server {
-	server := &Server{config: config}
-	log := logp.NewLogger("udp").With("address", config.Host)
-	factory := dgram.DatagramReaderFactory(inputsource.FamilyUDP, log, callback)
+func New(config *Config, callback inputsource.NetworkFunc, logger *logp.Logger) *Server {
+	server := &Server{config: config, logger: logger}
+	factory := dgram.DatagramReaderFactory(inputsource.FamilyUDP, logger, callback)
 	server.Listener = dgram.NewListener(inputsource.FamilyUDP, config.Host, factory, server.createConn, &dgram.ListenerConfig{
 		Timeout:        config.Timeout,
 		MaxMessageSize: config.MaxMessageSize,
-	})
+	}, logger)
 	return server
 }
 
@@ -68,6 +68,9 @@ func (u *Server) createConn() (net.PacketConn, error) {
 	}
 
 	u.localaddress = listener.LocalAddr().String()
+
+	// Log the bound address so an ephemeral (host ...:0) port can be discovered.
+	u.logger.Infof("Started listening for UDP connection on: %s", u.localaddress)
 
 	return listener, err
 }

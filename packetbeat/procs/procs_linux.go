@@ -28,12 +28,13 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/elastic/beats/v7/packetbeat/protos/applayer"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/go-sysinfo/types"
 	"github.com/elastic/gosigar"
 )
@@ -55,35 +56,50 @@ func procName(info types.ProcessInfo) string {
 var warnIPv6Once sync.Once
 
 // GetLocalPortToPIDMapping returns the list of local port numbers and the PID
-// that owns them.
-func (proc *ProcessesWatcher) GetLocalPortToPIDMapping(transport applayer.Transport) (ports map[endpoint]int, err error) {
+// that owns them. It returns no mappings, without reading the file
+// descriptors of every process, when no open socket uses port.
+func (proc *ProcessesWatcher) GetLocalPortToPIDMapping(transport applayer.Transport, port uint16) (ports map[endpoint]int, scanned bool, err error) {
 	sourceFiles, ok := procFiles[transport]
 	if !ok {
-		return nil, fmt.Errorf("unsupported transport protocol id: %d", transport)
-	}
-	var pids gosigar.ProcList
-	if err = pids.Get(); err != nil {
-		return nil, err
-	}
-	logp.Debug("procs", "getLocalPortsToPIDs()")
-	ipv4socks, err := socketsFromProc(sourceFiles.ipv4, false)
-	if err != nil {
-		logp.Err("GetLocalPortToPIDMapping: parsing '%s': %s", sourceFiles.ipv4, err)
-		return nil, err
+		return nil, false, fmt.Errorf("unsupported transport protocol id: %d", transport)
 	}
 
-	ipv6socks, err := socketsFromProc(sourceFiles.ipv6, true)
+	proc.procLogger.Debug("getLocalPortsToPIDs()")
+
+	ipv4socks, err := socketsFromProc(sourceFiles.ipv4, false, proc.procLogger)
+	if err != nil {
+		proc.logger.Errorf("GetLocalPortToPIDMapping: parsing '%s': %s", sourceFiles.ipv4, err)
+		return nil, false, err
+	}
+
+	ipv6socks, err := socketsFromProc(sourceFiles.ipv6, true, proc.procLogger)
 	// Ignore the error when /proc/net/tcp6 doesn't exists (ipv6 disabled).
 	if err != nil {
 		if os.IsNotExist(err) {
 			warnIPv6Once.Do(func() {
-				logp.Warn("No IPv6 socket info reported by the kernel. Process monitor won't enrich IPv6 events")
+				proc.logger.Warn("No IPv6 socket info reported by the kernel. Process monitor won't enrich IPv6 events")
 			})
 		} else {
-			logp.Err("GetLocalPortToPIDMapping: parsing '%s': %s", sourceFiles.ipv6, err)
-			return nil, err
+			proc.logger.Errorf("GetLocalPortToPIDMapping: parsing '%s': %s", sourceFiles.ipv6, err)
+			return nil, false, err
 		}
 	}
+
+	// The socket table is much cheaper to read than every process's file
+	// descriptors. A socket that is not in it has closed or belongs to
+	// another network namespace, so the walk below could not find it.
+	if !hasSocket(ipv4socks, port) && !hasSocket(ipv6socks, port) {
+		if proc.isProcEnabled {
+			proc.procLogger.Debugf("No open %s socket on port %d, skipping process scan", transport, port)
+		}
+		return nil, false, nil
+	}
+
+	var pids gosigar.ProcList
+	if err = pids.Get(); err != nil {
+		return nil, false, err
+	}
+
 	socksMap := map[uint64]*socketInfo{}
 	for _, s := range ipv4socks {
 		socksMap[s.inode] = s
@@ -94,12 +110,13 @@ func (proc *ProcessesWatcher) GetLocalPortToPIDMapping(transport applayer.Transp
 
 	ports = make(map[endpoint]int)
 	for _, pid := range pids.List {
-		inodes, err := findSocketsOfPid("", pid)
+		inodes, err := findSocketsOfPid("", pid, proc.procLogger)
 		if err != nil {
 			if os.IsNotExist(err) {
-				logp.Info("FindSocketsOfPid: %s", err)
+				// A process exiting during the scan is normal.
+				proc.procLogger.Debugf("FindSocketsOfPid: %s", err)
 			} else {
-				logp.Err("FindSocketsOfPid: %s", err)
+				proc.logger.Errorf("FindSocketsOfPid: %s", err)
 			}
 			continue
 		}
@@ -111,7 +128,17 @@ func (proc *ProcessesWatcher) GetLocalPortToPIDMapping(transport applayer.Transp
 		}
 	}
 
-	return ports, nil
+	return ports, true, nil
+}
+
+// hasSocket returns whether socks holds a socket on the local port that a
+// process can own. Sockets without an inode, such as TCP connections in
+// TIME_WAIT, belong to no process. The address is not compared, so that
+// sockets bound to a wildcard address are not missed.
+func hasSocket(socks []*socketInfo, port uint16) bool {
+	return slices.ContainsFunc(socks, func(s *socketInfo) bool {
+		return s.srcPort == port && s.inode != 0
+	})
 }
 
 var procFiles = map[applayer.Transport]struct {
@@ -121,7 +148,7 @@ var procFiles = map[applayer.Transport]struct {
 	applayer.TransportTCP: {"/proc/net/tcp", "/proc/net/tcp6"},
 }
 
-func findSocketsOfPid(prefix string, pid int) (inodes []uint64, err error) {
+func findSocketsOfPid(prefix string, pid int, logger *logp.Logger) (inodes []uint64, err error) {
 	dirname := filepath.Join(prefix, "/proc", strconv.Itoa(pid), "fd")
 	procfs, err := os.Open(dirname)
 	if err != nil {
@@ -136,18 +163,18 @@ func findSocketsOfPid(prefix string, pid int) (inodes []uint64, err error) {
 	for _, name := range names {
 		link, err := os.Readlink(filepath.Join(dirname, name))
 		if err != nil {
-			logp.Debug("procs", "%s", err.Error())
+			logger.Debugf("%s", err.Error())
 			continue
 		}
 
 		if strings.HasPrefix(link, "socket:[") {
-			inode, err := strconv.ParseInt(link[8:len(link)-1], 10, 64)
+			inode, err := strconv.ParseUint(link[8:len(link)-1], 10, 64)
 			if err != nil {
-				logp.Debug("procs", "%s", err.Error())
+				logger.Debugf("%s", err.Error())
 				continue
 			}
 
-			inodes = append(inodes, uint64(inode))
+			inodes = append(inodes, inode)
 		}
 	}
 
@@ -165,17 +192,17 @@ type socketInfo struct {
 
 // socketsFromProc returns the socket information held in the the /proc/net file
 // at path.
-func socketsFromProc(path string, ipv6 bool) ([]*socketInfo, error) {
+func socketsFromProc(path string, ipv6 bool, logger *logp.Logger) ([]*socketInfo, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
-	return parseProcNetProto(file, ipv6)
+	return parseProcNetProto(file, ipv6, logger)
 }
 
 // Parses the /proc/net/(tcp|udp)6? file
-func parseProcNetProto(input io.Reader, ipv6 bool) ([]*socketInfo, error) {
+func parseProcNetProto(input io.Reader, ipv6 bool, logger *logp.Logger) ([]*socketInfo, error) {
 	var (
 		sockets []*socketInfo
 		err     error
@@ -188,32 +215,32 @@ func parseProcNetProto(input io.Reader, ipv6 bool) ([]*socketInfo, error) {
 			continue
 		}
 		if len(words) < 10 {
-			logp.Debug("procs", "Less than 10 words (%d) or starting with 'sl': %s", len(words), words)
+			logger.Debugf("Less than 10 words (%d) or starting with 'sl': %s", len(words), words)
 			continue
 		}
 
 		var sock socketInfo
 		sock.srcIP, sock.srcPort, err = hexToIPPort(words[1], ipv6)
 		if err != nil {
-			logp.Debug("procs", "Error parsing IP and port: %s", err)
+			logger.Debugf("Error parsing IP and port: %s", err)
 			continue
 		}
 		sock.dstIP, sock.dstPort, err = hexToIPPort(words[2], ipv6)
 		if err != nil {
-			logp.Debug("procs", "Error parsing IP and port: %s", err)
+			logger.Debugf("Error parsing IP and port: %s", err)
 			continue
 		}
 
-		uid, _ := strconv.Atoi(string(words[7]))
+		uid, _ := strconv.ParseUint(string(words[7]), 10, 32)
 		sock.uid = uint32(uid)
-		inode, _ := strconv.Atoi(string(words[9]))
-		sock.inode = uint64(inode)
+		inode, _ := strconv.ParseUint(string(words[9]), 10, 64)
+		sock.inode = inode
 
 		sockets = append(sockets, &sock)
 	}
 	err = sc.Err()
 	if err != nil {
-		logp.Err("Error reading proc net file: %s", err)
+		logger.Errorf("Error reading proc net file: %s", err)
 		return nil, err
 	}
 	return sockets, nil
@@ -230,7 +257,7 @@ func hexToIPPort(str []byte, ipv6 bool) (net.IP, uint16, error) {
 		return nil, 0, err
 	}
 
-	port, err := strconv.ParseInt(string(words[1]), 16, 32)
+	port, err := strconv.ParseUint(string(words[1]), 16, 16)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -255,8 +282,13 @@ func hexToIpv4(word string) (net.IP, error) {
 
 func hexToIpv6(word string) (net.IP, error) {
 	p := make(net.IP, net.IPv6len)
-	for i := 0; i < 4; i++ {
-		part, err := strconv.ParseUint(word[i*8:(i+1)*8], 16, 32)
+	if len(word) < 32 {
+		return nil, fmt.Errorf("got ip6 address of invalid length: %d", len(word))
+	}
+	for i := range 4 {
+		start := i * 8
+		end := (i + 1) * 8
+		part, err := strconv.ParseUint(word[start:end], 16, 32)
 		if err != nil {
 			return nil, err
 		}

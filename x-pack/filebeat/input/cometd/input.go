@@ -18,11 +18,11 @@ import (
 	"github.com/elastic/beats/v7/filebeat/channel"
 	"github.com/elastic/beats/v7/filebeat/input"
 	"github.com/elastic/beats/v7/libbeat/beat"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 
 	bay "github.com/elastic/bayeux"
-	conf "github.com/elastic/elastic-agent-libs/config"
+	conf "github.com/elastic/beats/v7/pkg/config"
 )
 
 const (
@@ -37,12 +37,10 @@ const (
 func (in *cometdInput) Run() {
 	var err error
 	in.workerOnce.Do(func() {
-		in.workerWg.Add(1)
-		go func() {
+		in.workerWg.Go(func() {
+			defer in.workerCancel()
 			in.log.Info("Input worker has started.")
 			defer in.log.Info("Input worker has stopped.")
-			defer in.workerWg.Done()
-			defer in.workerCancel()
 			in.b = bay.Bayeux{}
 
 			rt := rate.NewLimiter(rate.Every(retryInterval), 1)
@@ -74,7 +72,7 @@ func (in *cometdInput) Run() {
 					}
 				}
 			}
-		}()
+		})
 	})
 }
 
@@ -83,7 +81,7 @@ func (in *cometdInput) run() error {
 	defer cancel()
 	// Ticker with 5 seconds to avoid log too many warnings
 	ticker := time.NewTicker(5 * time.Second)
-	in.msgCh = in.b.Channel(ctx, in.msgCh, "-1", *in.creds, in.config.ChannelName)
+	in.msgCh = in.b.Channel(ctx, in.msgCh, "-1", *in.creds, in.ChannelName)
 	for e := range in.msgCh {
 		if e.Failed() {
 			// if err bayeux library returns recoverable error, do not close input.
@@ -94,7 +92,7 @@ func (in *cometdInput) run() error {
 			// log warning every 5 seconds only to avoid to many unnecessary logs
 			select {
 			case <-ticker.C:
-				in.log.Errorw("Retrying...! facing issue while collecting data from CometD", "error", e.Error())
+				in.log.Errorw("retrying: error while collecting data from CometD", "error", e.Error())
 			default:
 			}
 		} else if !e.Msg.Successful {
@@ -148,6 +146,7 @@ func NewInput(
 	cfg *conf.C,
 	connector channel.Connector,
 	inputContext input.Context,
+	logger *logp.Logger,
 ) (inp input.Input, err error) {
 	// Extract and validate the input's configuration.
 	conf := defaultConfig()
@@ -162,7 +161,7 @@ func NewInput(
 	authParams.Password = conf.Auth.OAuth2.Password
 	authParams.TokenURL = conf.Auth.OAuth2.TokenURL
 
-	logger := logp.NewLogger(inputName).With(
+	logger = logger.Named(inputName).With(
 		"pubsub_channel", conf.ChannelName)
 
 	// Wrap input.Context's Done channel with a context.Context. This goroutine

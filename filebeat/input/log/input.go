@@ -27,25 +27,31 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/gofrs/uuid/v5"
+	"uuid"
 
 	"github.com/elastic/beats/v7/filebeat/channel"
+	"github.com/elastic/beats/v7/filebeat/fileset"
 	"github.com/elastic/beats/v7/filebeat/harvester"
 	"github.com/elastic/beats/v7/filebeat/input"
 	"github.com/elastic/beats/v7/filebeat/input/file"
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common"
-	"github.com/elastic/beats/v7/libbeat/common/cfgwarn"
+	"github.com/elastic/beats/v7/libbeat/management"
 	"github.com/elastic/beats/v7/libbeat/management/status"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
+// The Log input does not define an init function, nor registers itself
+// because the 'logv2' input already does it using 'log' as the input Name.
+// 'logv2' is a "proxy input" that can run either the Log input of Filestream
+// input depending on configuration and feature flag.
+
 const (
-	recursiveGlobDepth = 8
-	harvesterErrMsg    = "Harvester could not be started on new file: %s, Err: %s"
+	recursiveGlobDepth      = 8
+	harvesterErrMsg         = "Harvester could not be started on new file: %s, Err: %s"
+	allowDeprecatedUseField = "allow_deprecated_use"
 )
 
 var (
@@ -55,15 +61,8 @@ var (
 
 	errHarvesterLimit = errors.New("harvester limit reached")
 
-	deprecatedNotificationOnce sync.Once
+	errDeprecated = errors.New("Log input is deprecated. Use Filestream input instead. Follow our migration guide https://www.elastic.co/guide/en/beats/filebeat/current/migrate-to-filestream.html")
 )
-
-func init() {
-	err := input.Register("log", NewInput)
-	if err != nil {
-		panic(err)
-	}
-}
 
 // Input contains the input and its config
 type Input struct {
@@ -82,21 +81,30 @@ type Input struct {
 	getStatusReporter   input.GetStatusReporter
 }
 
+// AllowDeprecatedUse returns true if the configuration allows using the deprecated log input
+func AllowDeprecatedUse(cfg *conf.C) bool {
+	allow, _ := cfg.Bool(allowDeprecatedUseField, -1)
+	return allow || management.UnderAgent() || fileset.CheckIfModuleInput(cfg)
+}
+
 // NewInput instantiates a new Log
 func NewInput(
 	cfg *conf.C,
 	outlet channel.Connector,
 	context input.Context,
+	logger *logp.Logger,
 ) (input.Input, error) {
-	deprecatedNotificationOnce.Do(func() {
-		cfgwarn.Deprecate("", "Log input. Use Filestream input instead.")
-	})
+	// we still allow the deprecated log input running under integrations and
+	// modules until they are all migrated to filestream
+	if !AllowDeprecatedUse(cfg) {
+		return nil, fmt.Errorf("Found log input configuration: %w\n%s", errDeprecated, conf.DebugString(cfg, true)) //nolint:staticcheck //Keep old behavior
+	}
 
 	cleanupNeeded := true
 	cleanupIfNeeded := func(f func() error) {
 		if cleanupNeeded {
 			if err := f(); err != nil {
-				logp.L().Named("input.log").Errorf("clean up function returned an error: %w", err)
+				logger.Named("input.log").Errorf("clean up function returned an error: %v", err)
 			}
 		}
 	}
@@ -106,18 +114,21 @@ func NewInput(
 	if err := cfg.Unpack(&inputConfig); err != nil {
 		return nil, err
 	}
-	if err := inputConfig.resolveRecursiveGlobs(); err != nil {
-		return nil, fmt.Errorf("Failed to resolve recursive globs in config: %w", err)
+
+	inputConfig.checkUnsupportedParams(logger)
+
+	if err := inputConfig.resolveRecursiveGlobs(logger); err != nil {
+		return nil, fmt.Errorf("Failed to resolve recursive globs in config: %w", err) //nolint:staticcheck //Keep old behavior
 	}
 	if err := inputConfig.normalizeGlobPatterns(); err != nil {
-		return nil, fmt.Errorf("Failed to normalize globs patterns: %w", err)
+		return nil, fmt.Errorf("Failed to normalize globs patterns: %w", err) //nolint:staticcheck //Keep old behavior
 	}
 
 	if len(inputConfig.Paths) == 0 {
 		return nil, fmt.Errorf("each input must have at least one path defined")
 	}
 
-	identifier, err := file.NewStateIdentifier(inputConfig.FileIdentity)
+	identifier, err := file.NewStateIdentifier(inputConfig.FileIdentity, logger)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize file identity generator: %w", err)
 	}
@@ -145,17 +156,17 @@ func NewInput(
 		meta = nil
 	}
 
-	uuid, _ := uuid.NewV4()
-	logger := logp.NewLogger("input").With("input_id", uuid)
+	uuid := uuid.NewV4()
+	inputlogger := logger.Named("input").With("input_id", uuid)
 
 	p := &Input{
-		logger:              logger,
+		logger:              inputlogger,
 		config:              inputConfig,
 		cfg:                 cfg,
 		harvesters:          harvester.NewRegistry(),
 		outlet:              out,
 		stateOutlet:         stateOut,
-		states:              file.NewStates(),
+		states:              file.NewStates(logger),
 		done:                context.Done,
 		meta:                meta,
 		fileStateIdentifier: identifier,
@@ -166,7 +177,7 @@ func NewInput(
 
 	// Create empty harvester to check if configs are fine
 	// TODO: Do config validation instead
-	_, err = p.createHarvester(logger, file.State{}, nil)
+	_, err = p.createHarvester(inputlogger, file.State{}, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +187,7 @@ func NewInput(
 		return nil, err
 	}
 
-	logger.Infof("Configured paths: %v", p.config.Paths)
+	inputlogger.Infof("Configured paths: %v", p.config.Paths)
 
 	cleanupNeeded = false
 	go p.stopWhenDone()
@@ -450,7 +461,7 @@ func getSortedFiles(scanOrder string, scanSort string, sortInfos []FileSortInfo)
 				return sortInfos[i].info.ModTime().After(sortInfos[j].info.ModTime())
 			}
 		default:
-			return nil, fmt.Errorf("Unexpected value for scan.order: %v", scanOrder)
+			return nil, fmt.Errorf("Unexpected value for scan.order: %v", scanOrder) //nolint:staticcheck //Keep old behavior
 		}
 	case "filename":
 		switch scanOrder {
@@ -463,10 +474,10 @@ func getSortedFiles(scanOrder string, scanSort string, sortInfos []FileSortInfo)
 				return strings.Compare(sortInfos[i].info.Name(), sortInfos[j].info.Name()) > 0
 			}
 		default:
-			return nil, fmt.Errorf("Unexpected value for scan.order: %v", scanOrder)
+			return nil, fmt.Errorf("Unexpected value for scan.order: %v", scanOrder) //nolint:staticcheck //Keep old behavior
 		}
 	default:
-		return nil, fmt.Errorf("Unexpected value for scan.sort: %v", scanSort)
+		return nil, fmt.Errorf("Unexpected value for scan.sort: %v", scanSort) //nolint:staticcheck //Keep old behavior
 	}
 
 	sort.Slice(sortInfos, sortFunc)
@@ -764,7 +775,7 @@ func (p *Input) startHarvester(logger *logp.Logger, state file.State, offset int
 	// This is synchronous state update as part of the scan
 	h.SendStateUpdate()
 
-	if err = p.harvesters.Start(h); err != nil {
+	if err = p.harvesters.Start(h, p.logger); err != nil {
 		p.numHarvesters.Add(^uint32(0))
 	}
 	return err

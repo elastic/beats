@@ -7,12 +7,16 @@ package ios_test
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"testing"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/processors/script/javascript"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/paths"
+	"github.com/elastic/beats/v7/testing/testutils"
 	"github.com/elastic/go-lookslike"
 	"github.com/elastic/go-lookslike/isdef"
 	"github.com/elastic/go-lookslike/validator"
@@ -37,7 +41,7 @@ type testCase struct {
 var testCases = []testCase{
 	{
 		"%SEC-6-IPACCESSLOGP: list 100 denied udp 198.51.100.1(55934) -> 198.51.100.255(15600), 1 packet",
-		lookslike.MustCompile(map[string]interface{}{
+		lookslike.MustCompile(map[string]any{
 			"cisco.ios.access_list": "100",
 			"cisco.ios.facility":    "SEC",
 			"destination.ip":        "198.51.100.255",
@@ -61,7 +65,7 @@ var testCases = []testCase{
 
 	{
 		"%SEC-6-IPACCESSLOGDP: list 100 denied icmp 198.51.100.1 -> 198.51.100.2 (3/5), 1 packet",
-		lookslike.MustCompile(map[string]interface{}{
+		lookslike.MustCompile(map[string]any{
 			"cisco.ios.access_list": "100",
 			"cisco.ios.facility":    "SEC",
 			"destination.ip":        "198.51.100.2",
@@ -85,7 +89,7 @@ var testCases = []testCase{
 
 	{
 		"%SEC-6-IPACCESSLOGRP: list 170 denied igmp 198.51.100.1 -> 224.168.168.168, 1 packet",
-		lookslike.MustCompile(map[string]interface{}{
+		lookslike.MustCompile(map[string]any{
 			"cisco.ios.access_list": "170",
 			"cisco.ios.facility":    "SEC",
 			"destination.ip":        "224.168.168.168",
@@ -107,7 +111,7 @@ var testCases = []testCase{
 
 	{
 		"%SEC-6-IPACCESSLOGSP: list INBOUND-ON-AP denied igmp 198.51.100.1 -> 224.0.0.2 (20), 1 packet",
-		lookslike.MustCompile(map[string]interface{}{
+		lookslike.MustCompile(map[string]any{
 			"cisco.ios.access_list": "INBOUND-ON-AP",
 			"cisco.ios.facility":    "SEC",
 			"destination.ip":        "224.0.0.2",
@@ -130,7 +134,7 @@ var testCases = []testCase{
 
 	{
 		"%SEC-6-IPACCESSLOGNP: list 1 permitted 0 198.51.100.1 -> 239.10.10.10, 1 packet",
-		lookslike.MustCompile(map[string]interface{}{
+		lookslike.MustCompile(map[string]any{
 			"cisco.ios.access_list": "1",
 			"cisco.ios.facility":    "SEC",
 			"destination.ip":        "239.10.10.10",
@@ -152,7 +156,7 @@ var testCases = []testCase{
 
 	{
 		"%SEC-6-IPACCESSLOGRL: access-list logging rate-limited or missed 18 packets",
-		lookslike.MustCompile(map[string]interface{}{
+		lookslike.MustCompile(map[string]any{
 			"cisco.ios.facility": "SEC",
 			"event.code":         "IPACCESSLOGRL",
 			"event.original":     isdef.IsNonEmptyString,
@@ -164,7 +168,7 @@ var testCases = []testCase{
 
 	{
 		"%IPV6-6-ACCESSLOGP: list ACL-IPv6-E0/0-IN/10 permitted tcp 2001:DB8::3(1027) -> 2001:DB8:1000::1(22), 9 packets",
-		lookslike.MustCompile(map[string]interface{}{
+		lookslike.MustCompile(map[string]any{
 			"cisco.ios.facility": "IPV6",
 			"event.code":         "ACCESSLOGP",
 			"event.original":     isdef.IsNonEmptyString,
@@ -176,15 +180,18 @@ var testCases = []testCase{
 }
 
 func TestFilebeatSyslogCisco(t *testing.T) {
-	logp.TestingSetup()
+	testutils.SkipIfFIPSOnly(t, "javascript processor uses SHA-1.")
 
 	p, err := javascript.NewFromConfig(
 		javascript.Config{File: "config/pipeline.js"},
 		nil,
+		logptest.NewTestingLogger(t, ""),
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	setCWDPath(t, p)
 
 	testInput(t, "syslog", p)
 	testInput(t, "log", p)
@@ -192,7 +199,6 @@ func TestFilebeatSyslogCisco(t *testing.T) {
 
 func testInput(t *testing.T, input string, p beat.Processor) {
 	for i, tc := range testCases {
-		tc := tc
 		t.Run(fmt.Sprintf("%s/%d", input, i), func(t *testing.T) {
 			if input == "log" {
 				tc.message = logInputHeaders[i%len(logInputHeaders)] + tc.message
@@ -236,10 +242,14 @@ func BenchmarkPipeline(b *testing.B) {
 	p, err := javascript.NewFromConfig(
 		javascript.Config{File: "config/pipeline.js"},
 		nil,
+		logp.NewNopLogger(),
 	)
 	if err != nil {
 		b.Fatal(err)
 	}
+
+	setCWDPath(b, p)
+
 	b.ResetTimer()
 
 	for i := 0; i < b.N; i++ {
@@ -255,6 +265,22 @@ func BenchmarkPipeline(b *testing.B) {
 		_, err := p.Run(&e)
 		if err != nil {
 			b.Fatal(err)
+		}
+	}
+}
+
+func setCWDPath(tb testing.TB, p beat.Processor) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		tb.Fatal(err)
+	}
+
+	if jsp, ok := p.(interface{ SetPaths(*paths.Path) error }); ok {
+		if err := jsp.SetPaths(&paths.Path{
+			Home:   cwd,
+			Config: cwd,
+		}); err != nil {
+			tb.Fatal(err)
 		}
 	}
 }

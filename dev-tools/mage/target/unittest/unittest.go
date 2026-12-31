@@ -33,22 +33,31 @@ func init() {
 }
 
 var (
-	goTestDeps, pythonTestDeps []interface{}
+	goTestDeps, pythonTestDeps []any
 )
 
 // RegisterGoTestDeps registers dependencies of the GoUnitTest target.
-func RegisterGoTestDeps(deps ...interface{}) {
+func RegisterGoTestDeps(deps ...any) {
 	goTestDeps = append(goTestDeps, deps...)
 }
 
 // RegisterPythonTestDeps registers dependencies of the PythonUnitTest target.
-func RegisterPythonTestDeps(deps ...interface{}) {
+func RegisterPythonTestDeps(deps ...any) {
 	pythonTestDeps = append(pythonTestDeps, deps...)
 }
 
 // UnitTest executes the unit tests (Go and Python).
 func UnitTest() {
 	mg.SerialDeps(GoUnitTest, PythonUnitTest)
+}
+
+// GoFIPSOnlyUnitTest sets GODEBUG=fips140=only when running unit tests
+func GoFIPSOnlyUnitTest() error {
+	ctx := context.Background()
+	mg.SerialCtxDeps(ctx, goTestDeps...)
+
+	fipsArgs := devtools.DefaultGoFIPSOnlyTestArgs()
+	return devtools.GoTest(ctx, fipsArgs)
 }
 
 // GoUnitTest executes the Go unit tests.

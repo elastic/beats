@@ -5,9 +5,7 @@
 package awss3
 
 import (
-	"bufio"
 	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -19,14 +17,19 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws/ratelimit"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/reader"
 	"github.com/elastic/beats/v7/libbeat/reader/readfile"
 	"github.com/elastic/beats/v7/libbeat/reader/readfile/encoding"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/monitoring"
+	x_reader "github.com/elastic/beats/v7/x-pack/libbeat/reader"
+	"github.com/elastic/beats/v7/x-pack/libbeat/reader/decoder"
 )
 
 type s3ObjectProcessorFactory struct {
@@ -46,13 +49,13 @@ type s3ObjectProcessor struct {
 	s3ObjHash     string
 	s3RequestURL  string
 
-	s3Metadata map[string]interface{} // S3 object metadata.
+	s3Metadata map[string]any // S3 object metadata.
 }
 
 type s3DownloadedObject struct {
 	body        io.ReadCloser
 	contentType string
-	metadata    map[string]interface{}
+	metadata    map[string]any
 }
 
 const (
@@ -61,14 +64,32 @@ const (
 )
 
 // errS3DownloadFailed reports problems downloading an S3 object. Download errors
-// should never treated as permanent, they are just an indication to apply a
-// retry backoff until the connection is healthy again.
+// should never be treated as permanent; downloadErrorNeedsBackoff tells which of
+// them should also slow the workers down.
 var errS3DownloadFailed = errors.New("S3 download failure")
 
-func newS3ObjectProcessorFactory(metrics *inputMetrics, s3 s3API, sel []fileSelectorConfig, backupConfig backupConfig) *s3ObjectProcessorFactory {
+// downloadErrorNeedsBackoff reports whether a download error means S3 or the
+// connection is unhealthy. The SDK wraps only retryable errors in
+// MaxAttemptsError or QuotaExceededError; per-object errors such as
+// AccessDenied must not hold up the objects listed after them.
+func downloadErrorNeedsBackoff(err error) bool {
+	var maxAttemptsErr *retry.MaxAttemptsError
+	return errors.As(err, &maxAttemptsErr) ||
+		errors.As(err, &ratelimit.QuotaExceededError{}) ||
+		// The SDK doesn't retry body reads, and net/http returns this when the
+		// connection ends before the announced Content-Length.
+		errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+func newS3ObjectProcessorFactory(metrics *inputMetrics,
+	s3 s3API,
+	sel []fileSelectorConfig,
+	backupConfig backupConfig,
+	logger *logp.Logger,
+) *s3ObjectProcessorFactory {
 	if metrics == nil {
 		// Metrics are optional. Initialize a stub.
-		metrics = newInputMetrics("", nil, 0)
+		metrics = newInputMetrics(monitoring.NewRegistry(), 0, logger)
 	}
 	if len(sel) == 0 {
 		sel = []fileSelectorConfig{
@@ -144,7 +165,11 @@ func (p *s3ObjectProcessor) ProcessS3Object(log *logp.Logger, eventCallback func
 	p.s3Metadata = s3Obj.metadata
 
 	mReader := newMonitoredReader(s3Obj.body, p.metrics.s3BytesProcessedTotal)
-	reader, err := p.addGzipDecoderIfNeeded(mReader)
+
+	// Wrap to detect S3 body streaming errors so we can retry them
+	wrappedReader := s3DownloadFailedWrappedReader{r: mReader}
+
+	streamReader, err := x_reader.AddGzipDecoderIfNeeded(wrappedReader)
 	if err != nil {
 		return fmt.Errorf("failed checking for gzip content: %w", err)
 	}
@@ -155,37 +180,33 @@ func (p *s3ObjectProcessor) ProcessS3Object(log *logp.Logger, eventCallback func
 	}
 
 	// try to create a dec from the using the codec config
-	dec, err := newDecoder(p.readerConfig.Decoding, reader)
+	dec, err := decoder.NewDecoder(p.readerConfig.Decoding, streamReader, log)
 	if err != nil {
 		return err
 	}
 	switch dec := dec.(type) {
-	case valueDecoder:
-		defer dec.close()
+	case decoder.ValueDecoder:
+		defer dec.Close()
 
-		for dec.next() {
-			evtOffset, val, err := dec.decodeValue()
+		for dec.Next() {
+			evtOffset, msg, _, err := dec.DecodeValue()
 			if err != nil {
 				if errors.Is(err, io.EOF) {
 					return nil
 				}
 				break
 			}
-			data, err := json.Marshal(val)
-			if err != nil {
-				return err
-			}
-			evt := p.createEvent(string(data), evtOffset)
+			evt := p.createEvent(string(msg), evtOffset)
 
 			p.eventCallback(evt)
 		}
 
-	case decoder:
-		defer dec.close()
-
+	case decoder.Decoder:
 		var evtOffset int64
-		for dec.next() {
-			data, err := dec.decode()
+		defer dec.Close()
+
+		for dec.Next() {
+			data, err := dec.Decode()
 			if err != nil {
 				if errors.Is(err, io.EOF) {
 					return nil
@@ -203,9 +224,9 @@ func (p *s3ObjectProcessor) ProcessS3Object(log *logp.Logger, eventCallback func
 		// Process object content stream.
 		switch {
 		case strings.HasPrefix(s3Obj.contentType, contentTypeJSON) || strings.HasPrefix(s3Obj.contentType, contentTypeNDJSON):
-			err = p.readJSON(reader)
+			err = p.readJSON(streamReader)
 		default:
-			err = p.readFile(reader)
+			err = p.readFile(streamReader, log)
 		}
 	}
 	if err != nil {
@@ -249,20 +270,6 @@ func (p *s3ObjectProcessor) download() (obj *s3DownloadedObject, err error) {
 	}
 
 	return s, nil
-}
-
-func (p *s3ObjectProcessor) addGzipDecoderIfNeeded(body io.Reader) (io.Reader, error) {
-	bufReader := bufio.NewReader(body)
-
-	gzipped, err := isStreamGzipped(bufReader)
-	if err != nil {
-		return nil, err
-	}
-	if !gzipped {
-		return bufReader, nil
-	}
-
-	return gzip.NewReader(bufReader)
 }
 
 func (p *s3ObjectProcessor) readJSON(r io.Reader) error {
@@ -372,7 +379,7 @@ func (p *s3ObjectProcessor) splitEventList(key string, raw json.RawMessage, offs
 	return nil
 }
 
-func (p *s3ObjectProcessor) readFile(r io.Reader) error {
+func (p *s3ObjectProcessor) readFile(r io.Reader, logger *logp.Logger) error {
 	encodingFactory, ok := encoding.FindEncoding(p.readerConfig.Encoding)
 	if !ok || encodingFactory == nil {
 		return fmt.Errorf("failed to find '%v' encoding", p.readerConfig.Encoding)
@@ -390,19 +397,24 @@ func (p *s3ObjectProcessor) readFile(r io.Reader) error {
 		Terminator:   p.readerConfig.LineTerminator,
 		CollectOnEOF: true,
 		MaxBytes:     int(p.readerConfig.MaxBytes) * 4,
-	})
+	}, logger)
 	if err != nil {
 		return fmt.Errorf("failed to create encode reader: %w", err)
 	}
 
 	reader = readfile.NewStripNewline(reader, p.readerConfig.LineTerminator)
-	reader = p.readerConfig.Parsers.Create(reader)
+	reader = p.readerConfig.Parsers.Create(reader, logger)
 	reader = readfile.NewLimitReader(reader, int(p.readerConfig.MaxBytes))
+	defer reader.Close() // release to pool
 
 	var offset int64
 	for {
 		message, err := reader.Next()
-		if len(message.Content) > 0 {
+		// Publish when the reader produced content OR fields. A parser such as
+		// ndjson without a message_key clears message.Content and moves the
+		// decoded data into message.Fields; guarding on Content alone silently
+		// drops those events.
+		if len(message.Content) > 0 || len(message.Fields) > 0 {
 			event := p.createEvent(string(message.Content), offset)
 			event.Fields.DeepUpdate(message.Fields)
 			offset += int64(message.Bytes)
@@ -498,20 +510,6 @@ func s3ObjectHash(obj s3EventV2) string {
 	return prefix[:10]
 }
 
-// isStreamGzipped determines whether the given stream of bytes (encapsulated in a buffered reader)
-// represents gzipped content or not. A buffered reader is used so the function can peek into the byte
-// stream without consuming it. This makes it convenient for code executed after this function call
-// to consume the stream if it wants.
-func isStreamGzipped(r *bufio.Reader) (bool, error) {
-	buf, err := r.Peek(3)
-	if err != nil && err != io.EOF {
-		return false, err
-	}
-
-	// gzip magic number (1f 8b) and the compression method (08 for DEFLATE).
-	return bytes.HasPrefix(buf, []byte{0x1F, 0x8B, 0x08}), nil
-}
-
 // s3Metadata returns a map containing the selected S3 object metadata keys.
 func s3Metadata(resp *s3.GetObjectOutput, keys ...string) mapstr.M {
 	if len(keys) == 0 {
@@ -523,10 +521,10 @@ func s3Metadata(resp *s3.GetObjectOutput, keys ...string) mapstr.M {
 	// other HTTP headers.
 	const userMetaPrefix = "x-amz-meta-"
 
-	allMeta := map[string]interface{}{}
+	allMeta := map[string]any{}
 
 	// Get headers using AWS SDK struct tags.
-	fields := reflect.TypeOf(resp).Elem()
+	fields := reflect.TypeFor[s3.GetObjectOutput]()
 	values := reflect.ValueOf(resp).Elem()
 	for i := 0; i < fields.NumField(); i++ {
 		f := fields.Field(i)
@@ -547,7 +545,7 @@ func s3Metadata(resp *s3.GetObjectOutput, keys ...string) mapstr.M {
 
 		v := values.Field(i)
 		switch v.Kind() {
-		case reflect.Ptr:
+		case reflect.Pointer:
 			if v.IsNil() {
 				continue
 			}
@@ -581,4 +579,19 @@ func s3Metadata(resp *s3.GetObjectOutput, keys ...string) mapstr.M {
 	}
 
 	return metadata
+}
+
+// s3DownloadFailedWrappedReader implements io.Reader interface.
+// Internally, it validates Read errors for io.ErrUnexpectedEOF and wraps them with errS3DownloadFailed.
+type s3DownloadFailedWrappedReader struct {
+	r io.Reader
+}
+
+func (s3r s3DownloadFailedWrappedReader) Read(p []byte) (n int, err error) {
+	n, err = s3r.r.Read(p)
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return n, fmt.Errorf("%w: %w", errS3DownloadFailed, err)
+	}
+
+	return n, err
 }

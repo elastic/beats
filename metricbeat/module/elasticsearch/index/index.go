@@ -24,7 +24,7 @@ import (
 
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	"github.com/elastic/beats/v7/metricbeat/module/elasticsearch"
-	"github.com/elastic/elastic-agent-libs/version"
+	"github.com/elastic/beats/v7/pkg/version"
 )
 
 // init registers the MetricSet with the central registry.
@@ -85,7 +85,7 @@ func (m *MetricSet) Fetch(r mb.ReporterV2) error {
 		return err
 	}
 
-	return eventsMapping(r, m.HTTP, info, content, m.XPackEnabled)
+	return eventsMapping(r, m.HTTP, info, content, m.XPackEnabled, m.Logger())
 }
 
 func (m *MetricSet) updateServicePath(esVersion version.V) error {

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	fbroot "github.com/elastic/beats/v7/x-pack/filebeat/cmd"
@@ -45,10 +46,10 @@ func TestFilebeat(t *testing.T) {
 				Dataset: "system.syslog",
 				Type:    "logs",
 			},
-			Source: tests.RequireNewStruct(map[string]interface{}{
-				"paths":         []interface{}{"./testdata/messages"},
-				"exclude_files": []interface{}{".gz$"},
-				"multiline": map[string]interface{}{
+			Source: tests.RequireNewStruct(map[string]any{
+				"paths":         []any{"./testdata/messages"},
+				"exclude_files": []any{".gz$"},
+				"multiline": map[string]any{
 					"pattern": `^\s`,
 					"match":   "after",
 				},
@@ -60,10 +61,10 @@ func TestFilebeat(t *testing.T) {
 				Dataset: "system.auth",
 				Type:    "logs",
 			},
-			Source: tests.RequireNewStruct(map[string]interface{}{
-				"paths":         []interface{}{"./testdata/secure*"},
-				"exclude_files": []interface{}{".gz$"},
-				"multiline": map[string]interface{}{
+			Source: tests.RequireNewStruct(map[string]any{
+				"paths":         []any{"./testdata/secure*"},
+				"exclude_files": []any{".gz$"},
+				"multiline": map[string]any{
 					"pattern": `^\s`,
 					"match":   "after",
 				},
@@ -88,22 +89,23 @@ func TestFilebeat(t *testing.T) {
 
 	// Wait until we've read from all log sources
 	t.Logf("waiting for events...")
-	for {
-		time.Sleep(time.Second)
-		//t.Logf("checking for stop condition in %s", outputFilesPath)
-		events := tests.ReadLogLines(t, outPath)
-		if events >= 90 {
-			t.Logf("stopping filebeat after %d events", events)
-			server.Client.Stop()
-			server.Srv.Stop()
-			break
-		}
-	}
+	require.EventuallyWithT(
+		t,
+		func(c *assert.CollectT) {
+			events := tests.ReadLogLines(t, outPath)
+			require.GreaterOrEqualf(c, events, 90, "expecting at least 90 events, got %d", events)
+		},
+		15*time.Second,
+		100*time.Millisecond)
+
+	t.Logf("stopping filebeat after %d events", tests.ReadLogLines(t, outPath))
+	server.Client.Stop()
+	server.Srv.Stop()
 
 	t.Logf("Reading events...")
 	events := tests.ReadEvents(t, outPath)
 	// Look for processors
-	expectedMetaValuesSyslog := map[string]interface{}{
+	expectedMetaValuesSyslog := map[string]any{
 		// Processors created by
 		"@metadata.input_id":    "logfile-system-default-system",
 		"@metadata.stream_id":   "logfile-system.syslog-default-system",
@@ -114,7 +116,7 @@ func TestFilebeat(t *testing.T) {
 	}
 	tests.ValuesExist(t, expectedMetaValuesSyslog, events, tests.ONCE, "expectedMetaValuesSyslog")
 
-	expectedMetaValuesAuth := map[string]interface{}{
+	expectedMetaValuesAuth := map[string]any{
 		// Processors created by
 		"@metadata.input_id":  "logfile-system-default-system",
 		"@metadata.stream_id": "logfile-system.auth-default-system",
@@ -123,7 +125,7 @@ func TestFilebeat(t *testing.T) {
 	}
 	tests.ValuesExist(t, expectedMetaValuesAuth, events, tests.ONCE, "expectedMetaValuesAuth")
 
-	expectedLogValues := map[string]interface{}{
+	expectedLogValues := map[string]any{
 		"log.file.path": nil,
 		"message":       nil,
 	}

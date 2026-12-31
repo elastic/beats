@@ -27,6 +27,7 @@ import (
 	"github.com/elastic/beats/v7/libbeat/common"
 	"github.com/elastic/beats/v7/libbeat/common/streambuf"
 	"github.com/elastic/beats/v7/packetbeat/protos"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 // sip Message
@@ -93,7 +94,9 @@ type parsingInfo struct {
 	state        parserState
 	bodyReceived int
 
-	message *message
+	message                      *message
+	sipLogger, sipDetailedLogger *logp.Logger
+	isDebug, isDetailedDebug     bool
 }
 
 func (pi *parsingInfo) prepareForNewMessage() {
@@ -103,10 +106,28 @@ func (pi *parsingInfo) prepareForNewMessage() {
 	pi.message = nil
 }
 
-func newParsingInfo(pkt *protos.Packet, tuple common.BaseTuple) *parsingInfo {
+//go:inline
+func (pi *parsingInfo) debugf(format string, args ...any) {
+	if pi.isDebug {
+		pi.sipLogger.Debugf(format, args...)
+	}
+}
+
+//go:inline
+func (pi *parsingInfo) detailedf(format string, args ...any) {
+	if pi.isDetailedDebug {
+		pi.sipDetailedLogger.Debugf(format, args...)
+	}
+}
+
+func newParsingInfo(pkt *protos.Packet, tuple common.BaseTuple, sipLogger, sipDetailedLogger *logp.Logger) *parsingInfo {
 	return &parsingInfo{
-		pkt:  pkt,
-		data: pkt.Payload,
+		pkt:               pkt,
+		data:              pkt.Payload,
+		sipLogger:         sipLogger,
+		sipDetailedLogger: sipDetailedLogger,
+		isDebug:           sipLogger.IsDebug(),
+		isDetailedDebug:   sipDetailedLogger.IsDebug(),
 	}
 }
 
@@ -164,9 +185,7 @@ func parseSIPLine(pi *parsingInfo, m *message) (ok, cont, complete bool) {
 	const minStatusLineLength = len("SIP/2.0 XXX OK")
 	fline := pi.data[pi.parseOffset:i]
 	if len(fline) < minStatusLineLength {
-		if isDebug {
-			debugf("First line too small")
-		}
+		pi.debugf("First line too small")
 		return false, false, false
 	}
 
@@ -176,17 +195,13 @@ func parseSIPLine(pi *parsingInfo, m *message) (ok, cont, complete bool) {
 		// RESPONSE
 		m.isRequest = false
 		version = fline[4:7]
-		m.statusCode, m.statusPhrase, err = parseResponseStatus(fline[8:])
+		m.statusCode, m.statusPhrase, err = parseResponseStatus(fline[8:], pi.sipLogger)
 		if err != nil {
-			if isDebug {
-				debugf("Failed to understand SIP response status: %s", fline[8:])
-			}
+			pi.debugf("Failed to understand SIP response status: %s", fline[8:])
 			return false, false, false
 		}
 
-		if isDebug {
-			debugf("SIP status_code=%d, status_phrase=%s", m.statusCode, m.statusPhrase)
-		}
+		pi.debugf("SIP status_code=%d, status_phrase=%s", m.statusCode, m.statusPhrase)
 	} else {
 		// REQUEST
 		afterMethodIdx := bytes.IndexFunc(fline, unicode.IsSpace)
@@ -194,9 +209,7 @@ func parseSIPLine(pi *parsingInfo, m *message) (ok, cont, complete bool) {
 
 		// Make sure we have the VERB + URI + SIP_VERSION
 		if afterMethodIdx == -1 || afterRequestURIIdx == -1 || afterMethodIdx == afterRequestURIIdx {
-			if isDebug {
-				debugf("Couldn't understand SIP request: %s", fline)
-			}
+			pi.debugf("Couldn't understand SIP request: %s", fline)
 			return false, false, false
 		}
 
@@ -208,23 +221,17 @@ func parseSIPLine(pi *parsingInfo, m *message) (ok, cont, complete bool) {
 			m.isRequest = true
 			version = fline[versionIdx:]
 		} else {
-			if isDebug {
-				debugf("Couldn't understand SIP version: %s", fline)
-			}
+			pi.debugf("Couldn't understand SIP version: %s", fline)
 			return false, false, false
 		}
 	}
 
 	m.version.major, m.version.minor, err = parseVersion(version)
 	if err != nil {
-		if isDebug {
-			debugf(err.Error(), version)
-		}
+		pi.debugf(err.Error(), version)
 		return false, false, false
 	}
-	if isDebug {
-		debugf("SIP version %d.%d", m.version.major, m.version.minor)
-	}
+	pi.debugf("SIP version %d.%d", m.version.major, m.version.minor)
 
 	// ok so far
 	pi.parseOffset = i + 2
@@ -234,9 +241,9 @@ func parseSIPLine(pi *parsingInfo, m *message) (ok, cont, complete bool) {
 	return true, true, true
 }
 
-func parseResponseStatus(s []byte) (uint16, []byte, error) {
-	if isDebug {
-		debugf("parseResponseStatus: %s", s)
+func parseResponseStatus(s []byte, logger *logp.Logger) (uint16, []byte, error) {
+	if logger.IsDebug() {
+		logger.Debugf("parseResponseStatus: %s", s)
 	}
 
 	var phrase []byte
@@ -248,14 +255,14 @@ func parseResponseStatus(s []byte) (uint16, []byte, error) {
 	}
 	statusCode, err := parseInt(s[0:p])
 	if err != nil {
-		return 0, nil, fmt.Errorf("Unable to parse status code from [%s]", s)
+		return 0, nil, fmt.Errorf("unable to parse status code from [%s]", s)
 	}
-	return uint16(statusCode), phrase, nil
+	return uint16(statusCode), phrase, nil //nolint: gosec // error is defined as a u16
 }
 
 func parseVersion(s []byte) (uint8, uint8, error) {
 	if len(s) < 3 {
-		return 0, 0, errors.New("Invalid version")
+		return 0, 0, errors.New("invalid version")
 	}
 
 	major := s[0] - '0'
@@ -281,21 +288,23 @@ func parseHeaders(pi *parsingInfo, m *message) (ok, cont, complete bool) {
 		return true, true, true
 	}
 
-	m.size = uint64(pi.parseOffset + 2)
+	sizeOffset := pi.parseOffset + 2
+	if sizeOffset < 0 {
+		m.size = 0
+	} else {
+		m.size = uint64(sizeOffset)
+	}
+
 	m.rawHeaders = pi.data[:m.size]
 	pi.data = pi.data[m.size:]
 	pi.parseOffset = 0
 
 	if m.contentLength == 0 && (m.isRequest || m.hasContentLength) {
-		if isDebug {
-			debugf("Empty content length, ignore body")
-		}
+		pi.debugf("Empty content length, ignore body")
 		return true, false, true
 	}
 
-	if isDebug {
-		debugf("Read body")
-	}
+	pi.debugf("Read body")
 
 	pi.state = stateBody
 
@@ -316,10 +325,8 @@ func parseHeader(pi *parsingInfo, m *message) (ok, complete bool, offset int) {
 	}
 
 	// enabled if required. Allocs for parameters slow down parser big times
-	if isDetailed {
-		detailedf("Data: %s", data)
-		detailedf("Header: %s", data[:i])
-	}
+	pi.detailedf("Data: %s", data)
+	pi.detailedf("Header: %s", data[:i])
 
 	// skip folding line
 	for p := i + 1; p < len(data); {
@@ -337,9 +344,7 @@ func parseHeader(pi *parsingInfo, m *message) (ok, complete bool, offset int) {
 
 		headerName := getExpandedHeaderName(bytes.ToLower(data[:i]))
 		headerVal := bytes.TrimSpace(data[i+1 : p])
-		if isDebug {
-			debugf("Header: '%s' Value: '%s'\n", data[:i], headerVal)
-		}
+		pi.debugf("Header: '%s' Value: '%s'\n", data[:i], headerVal)
 
 		// Headers we need for parsing. Make sure we always
 		// capture their value
@@ -396,9 +401,9 @@ func parseCommaSeparatedList(s common.NetString) (list []string) {
 }
 
 func parseBody(pi *parsingInfo, m *message) (ok, complete bool) {
-	nbytes := len(pi.data)
-	if nbytes >= m.contentLength-pi.bodyReceived {
-		wanted := m.contentLength - pi.bodyReceived
+	numBytes := len(pi.data)
+	wanted := m.contentLength - pi.bodyReceived
+	if numBytes >= wanted && wanted > 0 {
 		m.body = append(m.body, pi.data[:wanted]...)
 		pi.bodyReceived = m.contentLength
 		m.size += uint64(wanted)
@@ -407,11 +412,9 @@ func parseBody(pi *parsingInfo, m *message) (ok, complete bool) {
 	}
 	m.body = append(m.body, pi.data...)
 	pi.data = nil
-	pi.bodyReceived += nbytes
-	m.size += uint64(nbytes)
-	if isDebug {
-		debugf("bodyReceived: %d", pi.bodyReceived)
-	}
+	pi.bodyReceived += numBytes
+	m.size += uint64(numBytes)
+	pi.debugf("bodyReceived: %d", pi.bodyReceived)
 	return true, false
 }
 

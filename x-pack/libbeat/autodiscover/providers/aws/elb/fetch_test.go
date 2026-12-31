@@ -8,10 +8,12 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
 
 func Test_newAPIFetcher(t *testing.T) {
 	client := newMockELBClient(0)
-	fetcher := newAPIFetcher([]autodiscoverElbClient{client})
+	fetcher := newAPIFetcher([]autodiscoverElbClient{client}, logptest.NewTestingLogger(t, ""))
 	require.NotNil(t, fetcher)
 }

@@ -24,18 +24,12 @@ package tools
 
 import (
 	_ "github.com/magefile/mage"
-	_ "github.com/pierrre/gotestcover"
 	_ "github.com/stretchr/testify/assert"
-	_ "github.com/tsg/go-daemon"
 	_ "golang.org/x/tools/cmd/goimports"
 	_ "golang.org/x/tools/cmd/stringer"
 	_ "gotest.tools/gotestsum/cmd"
 
-	_ "github.com/mitchellh/gox"
-
 	_ "go.elastic.co/go-licence-detector"
 
 	_ "github.com/elastic/go-licenser"
-
-	_ "github.com/elastic/elastic-agent-libs/dev-tools/mage"
 )

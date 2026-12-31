@@ -22,10 +22,11 @@ import (
 	"regexp"
 	"sync"
 
+	"github.com/elastic/beats/v7/filebeat/input/file"
 	loginp "github.com/elastic/beats/v7/filebeat/input/filestream/internal/input-logfile"
 	"github.com/elastic/beats/v7/libbeat/common/cfgwarn"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 const (
@@ -37,33 +38,105 @@ const (
 
 var experimentalWarning sync.Once
 
-func newProspector(config config) (loginp.Prospector, error) {
-	err := checkConfigCompatibility(config.FileWatcher, config.FileIdentity)
-	if err != nil {
-		return nil, err
+// getNamespaces returns a slice containing a conf.Namespace for each key
+func getNamespaces(logger *logp.Logger, keys []string) []*conf.Namespace {
+	ret := make([]*conf.Namespace, 0, len(keys))
+	for _, fi := range keys {
+		ns := &conf.Namespace{}
+
+		// Create a yaml like:
+		// fingerprint: ~
+		// It will always succeed as everything is hard coded.
+		cfg := conf.MustNewConfigFrom(fi + ": ~")
+		if err := ns.Unpack(cfg); err != nil {
+			logger.Errorf("cannot create config.Namespace for '%s': %s, skipping it", fi, err)
+			continue
+		}
+
+		ret = append(ret, ns)
 	}
 
-	filewatcher, err := newFileWatcher(config.Paths, config.FileWatcher)
+	return ret
+}
+
+func filestreamFileIdentifiers(logger *logp.Logger, stream string) map[string]fileIdentifier {
+	m := map[string]fileIdentifier{}
+	for _, ns := range getNamespaces(logger, []string{"path", "native", "fingerprint"}) {
+		identifier, err := newFileIdentifier(ns, stream, logger)
+		if err != nil {
+			logger.Errorf("cannot create %s file identifier: '%s', skipping it", ns.Name(), err)
+			continue
+		}
+
+		m[ns.Name()] = identifier
+	}
+
+	return m
+}
+
+func logFileIdentifiers(logger *logp.Logger) map[string]file.StateIdentifier {
+	m := map[string]file.StateIdentifier{}
+	for _, ns := range getNamespaces(logger, []string{"path", "native"}) {
+		identifier, err := file.NewStateIdentifier(ns, logger)
+		if err != nil {
+			logger.Errorf("cannot create %s file identifier: '%s', skipping it", ns.Name(), err)
+			continue
+		}
+
+		m[ns.Name()] = identifier
+	}
+
+	return m
+}
+
+func newProspector(
+	config config,
+	log *logp.Logger,
+	srci *loginp.SourceIdentifier,
+	dc *dirCache,
+	harvesterState *fileStateTable) (loginp.Prospector, error) {
+
+	logger := log.Named("filestream").With("id", config.ID)
+
+	identifier, err := newFileIdentifier(
+		config.FileIdentity,
+		config.Reader.Parsers.Suffix,
+		logger)
+	if err != nil {
+		return nil, fmt.Errorf("error while creating file identifier: %w", err)
+	}
+	logger.Debugf("file identity is set to %s", identifier.Name())
+
+	filewatcher, err := newFileWatcherWithDirReader(
+		logger,
+		config.Paths,
+		config.FileWatcher,
+		config.Compression,
+		config.Delete.Enabled,
+		identifier,
+		srci,
+		dc,
+		min(config.FileWatcher.Interval, maxDirCacheAge),
+		harvesterState,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("error while creating filewatcher %w", err)
 	}
 
-	identifier, err := newFileIdentifier(config.FileIdentity, config.Reader.Parsers.Suffix)
-	if err != nil {
-		return nil, fmt.Errorf("error while creating file identifier: %w", err)
-	}
-
-	logger := logp.L().Named("input.filestream").With("filestream_id", config.ID)
-	logger.Debugf("file identity is set to %s", identifier.Name())
-
 	fileprospector := fileProspector{
-		filewatcher:         filewatcher,
-		identifier:          identifier,
-		ignoreOlder:         config.IgnoreOlder,
-		ignoreInactiveSince: config.IgnoreInactive,
-		cleanRemoved:        config.CleanRemoved,
-		stateChangeCloser:   config.Close.OnStateChange,
-		logger:              logger.Named("prospector"),
+		filewatcher:           filewatcher,
+		checkInterval:         config.FileWatcher.Interval,
+		identifier:            identifier,
+		ignoreOlder:           config.IgnoreOlder,
+		ignoreInactiveSince:   config.IgnoreInactive,
+		cleanRemoved:          config.CleanRemoved,
+		stateChangeCloser:     config.Close.OnStateChange,
+		logger:                logger.Named("prospector"),
+		takeOver:              config.TakeOver,
+		filestreamIdentifiers: filestreamFileIdentifiers(logger, config.Reader.Parsers.Suffix),
+		logIdentifiers:        logFileIdentifiers(logger),
+		growingFingerprint:    config.FileWatcher.Scanner.Fingerprint.Growing,
+		harvesterState:        harvesterState,
 	}
 	if config.Rotation == nil {
 		return &fileprospector, nil
@@ -87,8 +160,16 @@ func newProspector(config config) (loginp.Prospector, error) {
 		strategy := cfg.Strategy.Name()
 		switch strategy {
 		case copytruncateStrategy:
+			// The fingerprint identity already handles copytruncate rotation.
+			// copyTruncateFileProspector does not support growing fingerprint, so use the regular
+			// prospector.
+			if config.FileWatcher.Scanner.Fingerprint.Growing {
+				logger.Warn("the fingerprint file identity handles 'copytruncate' rotation automatically; " +
+					"the experimental 'rotation.external.strategy.copytruncate' setting is unnecessary and is ignored for this input")
+				return &fileprospector, nil
+			}
 			experimentalWarning.Do(func() {
-				cfgwarn.Experimental("rotation.external.copytruncate is used.")
+				log.Warn(cfgwarn.Experimental("rotation.external.copytruncate is used."))
 			})
 
 			cpCfg := &copyTruncateConfig{}
@@ -113,24 +194,4 @@ func newProspector(config config) (loginp.Prospector, error) {
 	default:
 	}
 	return nil, fmt.Errorf("no such rotation method: %s", rotationMethod)
-}
-
-func checkConfigCompatibility(fileWatcher, fileIdentifier *conf.Namespace) error {
-	var fwCfg struct {
-		Fingerprint struct {
-			Enabled bool `config:"enabled"`
-		} `config:"fingerprint"`
-	}
-
-	if fileWatcher != nil && fileIdentifier != nil && fileIdentifier.Name() == fingerprintName {
-		err := fileWatcher.Config().Unpack(&fwCfg)
-		if err != nil {
-			return fmt.Errorf("failed to parse file watcher configuration: %w", err)
-		}
-		if !fwCfg.Fingerprint.Enabled {
-			return fmt.Errorf("fingerprint file identity can be used only when fingerprint is enabled in the scanner")
-		}
-	}
-
-	return nil
 }

@@ -8,7 +8,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 type retry struct {
@@ -21,29 +21,41 @@ type tryFunc func(ctx context.Context) error
 
 func (r *retry) Run(ctx context.Context, fn tryFunc) (err error) {
 	maxAttempts := r.maxRetry + 1
-	for i := 0; i < maxAttempts; i++ {
+	for i := range maxAttempts {
 		attempt := i + 1
-		r.log.Debugf("attempt %v out of %v", attempt, maxAttempts)
+		if r.log != nil {
+			r.log.Debugf("attempt %v out of %v", attempt, maxAttempts)
+		}
 
 		err = fn(ctx)
 
 		if err != nil {
-			r.log.Debugf("attempt %v out of %v failed, err: %v", attempt, maxAttempts, err)
+			if r.log != nil {
+				r.log.Debugf("attempt %v out of %v failed, err: %v", attempt, maxAttempts, err)
+			}
 			if i != maxAttempts {
 				if r.retryWait > 0 {
-					r.log.Debugf("wait for %v before next retry", r.retryWait)
+					if r.log != nil {
+						r.log.Debugf("wait for %v before next retry", r.retryWait)
+					}
 					err = waitWithContext(ctx, retryWait)
 					if err != nil {
-						r.log.Debugf("wait returned err: %v", err)
+						if r.log != nil {
+							r.log.Debugf("wait returned err: %v", err)
+						}
 						return err
 					}
 				}
 			} else {
-				r.log.Debugf("no more attempts, return err: %v", err)
+				if r.log != nil {
+					r.log.Debugf("no more attempts, return err: %v", err)
+				}
 				return err
 			}
 		} else {
-			r.log.Debugf("attempt %v out of %v succeeded", attempt, maxAttempts)
+			if r.log != nil {
+				r.log.Debugf("attempt %v out of %v succeeded", attempt, maxAttempts)
+			}
 			return nil
 		}
 	}

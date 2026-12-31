@@ -35,9 +35,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/filebeat/inputsource"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/file"
-	"github.com/elastic/elastic-agent-libs/logp"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/file"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
 
 func defaultConfig() Config {
@@ -57,7 +57,7 @@ func TestErrorOnInvalidSocketType(t *testing.T) {
 	config := &Config{
 		SocketType: SocketType(7),
 	}
-	_, err := New(logp.L(), config, nil)
+	_, err := New(logptest.NewTestingLogger(t, ""), config, nil)
 	assert.Error(t, err)
 }
 
@@ -66,7 +66,7 @@ func TestErrorOnEmptyLineDelimiter(t *testing.T) {
 		SocketType:    StreamSocket,
 		LineDelimiter: "",
 	}
-	_, err := New(logp.L(), config, nil)
+	_, err := New(logptest.NewTestingLogger(t, ""), config, nil)
 	assert.Error(t, err)
 }
 
@@ -82,73 +82,73 @@ func TestReceiveEventsAndMetadata(t *testing.T) {
 
 	tests := []struct {
 		name             string
-		cfg              map[string]interface{}
+		cfg              map[string]any
 		expectedMessages []string
 		messageSent      string
 	}{
 		{
 			name:             "NewLine",
-			cfg:              map[string]interface{}{"line_delimiter": "\n"},
+			cfg:              map[string]any{"line_delimiter": "\n"},
 			expectedMessages: expectedMessages,
 			messageSent:      strings.Join(expectedMessages, "\n"),
 		},
 		{
 			name:             "NewLineWithCR",
-			cfg:              map[string]interface{}{"line_delimiter": "\r\n"},
+			cfg:              map[string]any{"line_delimiter": "\r\n"},
 			expectedMessages: expectedMessages,
 			messageSent:      strings.Join(expectedMessages, "\r\n"),
 		},
 		{
 			name:             "CustomDelimiter",
-			cfg:              map[string]interface{}{"line_delimiter": ";"},
+			cfg:              map[string]any{"line_delimiter": ";"},
 			expectedMessages: expectedMessages,
 			messageSent:      strings.Join(expectedMessages, ";"),
 		},
 		{
 			name:             "MultipleCharsCustomDelimiter",
-			cfg:              map[string]interface{}{"line_delimiter": "<END>"},
+			cfg:              map[string]any{"line_delimiter": "<END>"},
 			expectedMessages: expectedMessages,
 			messageSent:      strings.Join(expectedMessages, "<END>"),
 		},
 		{
 			name:             "SingleCharCustomDelimiterMessageWithoutBoundaries",
-			cfg:              map[string]interface{}{"line_delimiter": ";"},
+			cfg:              map[string]any{"line_delimiter": ";"},
 			expectedMessages: []string{"hello"},
 			messageSent:      "hello",
 		},
 		{
 			name:             "MultipleCharCustomDelimiterMessageWithoutBoundaries",
-			cfg:              map[string]interface{}{"line_delimiter": "<END>"},
+			cfg:              map[string]any{"line_delimiter": "<END>"},
 			expectedMessages: []string{"hello"},
 			messageSent:      "hello",
 		},
 		{
 			name:             "NewLineMessageWithoutBoundaries",
-			cfg:              map[string]interface{}{"line_delimiter": "\n"},
+			cfg:              map[string]any{"line_delimiter": "\n"},
 			expectedMessages: []string{"hello"},
 			messageSent:      "hello",
 		},
 		{
 			name:             "NewLineLargeMessagePayload",
-			cfg:              map[string]interface{}{"line_delimiter": "\n"},
+			cfg:              map[string]any{"line_delimiter": "\n"},
 			expectedMessages: largeMessages,
 			messageSent:      strings.Join(largeMessages, "\n"),
 		},
 		{
 			name:             "CustomLargeMessagePayload",
-			cfg:              map[string]interface{}{"line_delimiter": ";"},
+			cfg:              map[string]any{"line_delimiter": ";"},
 			expectedMessages: largeMessages,
 			messageSent:      strings.Join(largeMessages, ";"),
 		},
 		{
 			name:             "ReadRandomLargePayload",
-			cfg:              map[string]interface{}{"line_delimiter": "\n"},
+			cfg:              map[string]any{"line_delimiter": "\n"},
 			expectedMessages: []string{randomGeneratedText},
 			messageSent:      randomGeneratedText,
 		},
 		{
 			name: "MaxReadBufferReachedUserConfigured",
-			cfg: map[string]interface{}{
+			cfg: map[string]any{
 				"line_delimiter":   "\n",
 				"max_message_size": 50000,
 			},
@@ -157,7 +157,7 @@ func TestReceiveEventsAndMetadata(t *testing.T) {
 		},
 		{
 			name: "MaxBufferSizeSet",
-			cfg: map[string]interface{}{
+			cfg: map[string]any{
 				"line_delimiter":   "\n",
 				"max_message_size": 66 * 1024,
 			},
@@ -182,7 +182,7 @@ func TestReceiveEventsAndMetadata(t *testing.T) {
 				return
 			}
 
-			server, err := New(logp.L(), &config, to)
+			server, err := New(logptest.NewTestingLogger(t, ""), &config, to)
 			if !assert.NoError(t, err) {
 				return
 			}
@@ -232,7 +232,7 @@ func TestSocketOwnershipAndMode(t *testing.T) {
 	require.NoError(t, err)
 
 	path := filepath.Join(os.TempDir(), "test.sock")
-	cfg, _ := conf.NewConfigFrom(map[string]interface{}{
+	cfg, _ := conf.NewConfigFrom(map[string]any{
 		"path":           path,
 		"group":          group.Name,
 		"mode":           "0740",
@@ -242,7 +242,7 @@ func TestSocketOwnershipAndMode(t *testing.T) {
 	err = cfg.Unpack(&config)
 	require.NoError(t, err)
 
-	server, err := New(logp.L(), &config, nil)
+	server, err := New(logptest.NewTestingLogger(t, ""), &config, nil)
 	require.NoError(t, err)
 	err = server.Start()
 	require.NoError(t, err)
@@ -267,13 +267,13 @@ func TestSocketCleanup(t *testing.T) {
 	require.NoError(t, err)
 	defer mockStaleSocket.Close()
 
-	cfg, _ := conf.NewConfigFrom(map[string]interface{}{
+	cfg, _ := conf.NewConfigFrom(map[string]any{
 		"path":           path,
 		"line_delimiter": "\n",
 	})
 	config := defaultConfig()
 	require.NoError(t, cfg.Unpack(&config))
-	server, err := New(logp.L(), &config, nil)
+	server, err := New(logptest.NewTestingLogger(t, ""), &config, nil)
 	require.NoError(t, err)
 	err = server.Start()
 	require.NoError(t, err)
@@ -291,13 +291,13 @@ func TestSocketCleanupRefusal(t *testing.T) {
 	require.NoError(t, f.Close())
 	defer os.Remove(path)
 
-	cfg, _ := conf.NewConfigFrom(map[string]interface{}{
+	cfg, _ := conf.NewConfigFrom(map[string]any{
 		"path":           path,
 		"line_delimiter": "\n",
 	})
 	config := defaultConfig()
 	require.NoError(t, cfg.Unpack(&config))
-	server, err := New(logp.L(), &config, nil)
+	server, err := New(logptest.NewTestingLogger(t, ""), &config, nil)
 	require.NoError(t, err)
 	err = server.Start()
 	require.Error(t, err)
@@ -325,7 +325,7 @@ func TestReceiveNewEventsConcurrently(t *testing.T) {
 			to := func(message []byte, mt inputsource.NetworkMetadata) {
 				ch <- &info{message: string(message), mt: mt}
 			}
-			cfg, err := conf.NewConfigFrom(map[string]interface{}{
+			cfg, err := conf.NewConfigFrom(map[string]any{
 				"path":           path,
 				"line_delimiter": "\n",
 				"socket_type":    socketType,
@@ -339,7 +339,7 @@ func TestReceiveNewEventsConcurrently(t *testing.T) {
 				return
 			}
 
-			server, err := New(logp.L(), &config, to)
+			server, err := New(logptest.NewTestingLogger(t, ""), &config, to)
 			if !assert.NoError(t, err) {
 				return
 			}
@@ -350,7 +350,7 @@ func TestReceiveNewEventsConcurrently(t *testing.T) {
 			defer server.Stop()
 
 			samples := generateMessages(eventsCount, 1024)
-			for w := 0; w < workers; w++ {
+			for range workers {
 				if socketType == "stream" {
 					go sendOverUnixStream(t, path, samples)
 				} else if socketType == "datagram" {

@@ -20,29 +20,29 @@
 package perfmon
 
 import (
-	"strings"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/elastic/beats/v7/metricbeat/helper/windows/pdh"
+	mbtest "github.com/elastic/beats/v7/metricbeat/mb/testing"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 
 	"github.com/stretchr/testify/assert"
-
-	mbtest "github.com/elastic/beats/v7/metricbeat/mb/testing"
 )
 
 const processorTimeCounter = `\Processor Information(_Total)\% Processor Time`
 
 func TestData(t *testing.T) {
-	config := map[string]interface{}{
+	config := map[string]any{
 		"module":     "windows",
 		"metricsets": []string{"perfmon"},
 		"period":     "10s",
-		"perfmon.queries": []map[string]interface{}{
+		"perfmon.queries": []map[string]any{
 			{
 				"object":   "Processor Information",
 				"instance": []string{"_Total"},
-				"counters": []map[string]interface{}{
+				"counters": []map[string]any{
 					{
 						"name":  "% Processor Time",
 						"field": "processor.time.total.pct",
@@ -62,18 +62,17 @@ func TestData(t *testing.T) {
 	if err := mbtest.WriteEventsReporterV2Error(ms, t, "/"); err != nil {
 		t.Fatal("write", err)
 	}
-
 }
 
 func TestCounterWithNoInstanceName(t *testing.T) {
-	config := map[string]interface{}{
+	config := map[string]any{
 		"module":     "windows",
 		"metricsets": []string{"perfmon"},
 		"period":     "10s",
-		"perfmon.queries": []map[string]interface{}{
+		"perfmon.queries": []map[string]any{
 			{
 				"object": "UDPv4",
-				"counters": []map[string]interface{}{
+				"counters": []map[string]any{
 					{
 						"name": "Datagrams Sent/sec",
 					},
@@ -97,7 +96,6 @@ func TestCounterWithNoInstanceName(t *testing.T) {
 	assert.NoError(t, err)
 	// Check values
 	assert.EqualValues(t, "UDPv4", val)
-
 }
 
 func TestQuery(t *testing.T) {
@@ -116,7 +114,7 @@ func TestQuery(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		err = q.CollectData()
 		if err != nil {
 			t.Fatal(err)
@@ -150,7 +148,7 @@ func TestExistingCounter(t *testing.T) {
 			Name: "% Processor Time",
 		},
 	}
-	handle, err := NewReader(config)
+	handle, err := NewReader(config, logptest.NewTestingLogger(t, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +172,7 @@ func TestNonExistingCounter(t *testing.T) {
 			Name: "% Processor Time time",
 		},
 	}
-	handle, err := NewReader(config)
+	handle, err := NewReader(config, logptest.NewTestingLogger(t, ""))
 	if assert.Error(t, err) {
 		assert.EqualValues(t, pdh.PDH_CSTATUS_NO_COUNTER, err)
 	}
@@ -197,10 +195,10 @@ func TestIgnoreNonExistentCounter(t *testing.T) {
 			Name: "% Processor Time time",
 		},
 	}
-	handle, err := NewReader(config)
+	handle, err := NewReader(config, logptest.NewTestingLogger(t, ""))
+	assert.NoError(t, err)
 
 	values, err := handle.Read()
-
 	if assert.Error(t, err) {
 		assert.EqualValues(t, pdh.PDH_NO_DATA, err)
 	}
@@ -224,7 +222,7 @@ func TestNonExistingObject(t *testing.T) {
 			Name: "% Processor Time",
 		},
 	}
-	handle, err := NewReader(config)
+	handle, err := NewReader(config, logptest.NewTestingLogger(t, ""))
 	if assert.Error(t, err) {
 		assert.EqualValues(t, pdh.PDH_CSTATUS_NO_OBJECT, err)
 	}
@@ -246,9 +244,9 @@ func TestLongOutputFormat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assert.NotZero(t, len(path))
+	assert.NotEmpty(t, path)
 	err = query.AddCounter(path[0], "", "long", false)
-	if err != nil && err != pdh.PDH_NO_MORE_DATA {
+	if err != nil && !errors.Is(err, pdh.PDH_NO_MORE_DATA) {
 		t.Fatal(err)
 	}
 
@@ -285,9 +283,9 @@ func TestFloatOutputFormat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assert.NotZero(t, len(path))
+	assert.NotEmpty(t, path)
 	err = query.AddCounter(path[0], "", "float", false)
-	if err != nil && err != pdh.PDH_NO_MORE_DATA {
+	if err != nil && !errors.Is(err, pdh.PDH_NO_MORE_DATA) {
 		t.Fatal(err)
 	}
 
@@ -325,21 +323,21 @@ func TestWildcardQuery(t *testing.T) {
 			Name: "% Processor Time",
 		},
 	}
-	handle, err := NewReader(config)
+	handle, err := NewReader(config, logptest.NewTestingLogger(t, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer handle.Close()
 
-	values, _ := handle.Read()
+	_, _ = handle.Read()
 
 	time.Sleep(time.Millisecond * 1000)
 
-	values, err = handle.Read()
+	values, err := handle.Read()
 	if err != nil {
 		t.Fatal(err)
 	}
-	assert.NotZero(t, len(values))
+	assert.NotEmpty(t, values)
 	pctKey, err := values[0].MetricSetFields.HasKey("metrics.%_processor_time")
 	if err != nil {
 		t.Fatal(err)
@@ -361,17 +359,17 @@ func TestWildcardQueryNoInstanceName(t *testing.T) {
 		},
 	}
 
-	handle, err := NewReader(config)
+	handle, err := NewReader(config, logptest.NewTestingLogger(t, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer handle.Close()
 
-	values, _ := handle.Read()
+	_, _ = handle.Read()
 
 	time.Sleep(time.Millisecond * 1000)
 
-	values, err = handle.Read()
+	values, err := handle.Read()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,7 +385,9 @@ func TestWildcardQueryNoInstanceName(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		assert.False(t, strings.Contains(instance.(string), "*"))
+		instanceString, ok := instance.(string)
+		assert.True(t, ok, "instance should have been a string")
+		assert.NotContains(t, instanceString, "*")
 	}
 
 	t.Log(values)
@@ -412,22 +412,22 @@ func TestGroupByInstance(t *testing.T) {
 			Name: "% Privileged Time",
 		},
 	}
-	handle, err := NewReader(config)
+	handle, err := NewReader(config, logptest.NewTestingLogger(t, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer handle.Close()
 
-	values, _ := handle.Read()
+	_, _ = handle.Read()
 
 	time.Sleep(time.Millisecond * 1000)
 
-	values, err = handle.Read()
+	values, err := handle.Read()
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	assert.EqualValues(t, 1, len(values)) // Assert all metrics have been grouped into a single event
+	assert.Len(t, values, 1) // Assert all metrics have been grouped into a single event
 
 	// Test all keys exist in the event
 	pctKey, err := values[0].MetricSetFields.HasKey("metrics.%_processor_time")

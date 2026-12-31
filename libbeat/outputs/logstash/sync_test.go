@@ -25,11 +25,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common/transport/transptest"
 	"github.com/elastic/beats/v7/libbeat/outputs"
 	"github.com/elastic/beats/v7/libbeat/outputs/outest"
-	"github.com/elastic/elastic-agent-libs/transport"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/transport"
 )
 
 type testSyncDriver struct {
@@ -64,10 +64,14 @@ func newClientServerTCP(t *testing.T, to time.Duration) *clientServer {
 }
 
 func makeTestClient(conn *transport.Client) testClientDriver {
-	config := defaultConfig()
+	config := DefaultConfig()
 	config.Timeout = 1 * time.Second
 	config.TTL = 5 * time.Second
-	client, err := newSyncClient(beat.Info{}, conn, outputs.NewNilObserver(), &config)
+	logger, err := logp.NewDevelopmentLogger("")
+	if err != nil {
+		panic(err)
+	}
+	client, err := newSyncClient(logger, "beat_version", conn, outputs.NewNilObserver(), &config)
 	if err != nil {
 		panic(err)
 	}
@@ -82,9 +86,7 @@ func newClientTestDriver(client outputs.NetworkClient) *testSyncDriver {
 		returns: nil,
 	}
 
-	driver.wg.Add(1)
-	go func() {
-		defer driver.wg.Done()
+	driver.wg.Go(func() {
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -106,7 +108,7 @@ func newClientTestDriver(client outputs.NetworkClient) *testSyncDriver {
 				driver.returns = append(driver.returns, testClientReturn{cmd.batch, err})
 			}
 		}
-	}()
+	})
 
 	return driver
 }

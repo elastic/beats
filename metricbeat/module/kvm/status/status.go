@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//go:build !requirefips
+
 package status
 
 import (
@@ -30,7 +32,7 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/common/cfgwarn"
 	"github.com/elastic/beats/v7/metricbeat/mb"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 // init registers the MetricSet with the central registry as soon as the program
@@ -56,7 +58,7 @@ type MetricSet struct {
 // New creates a new instance of the MetricSet. New is responsible for unpacking
 // any MetricSet specific configuration options if there are any.
 func New(base mb.BaseMetricSet) (mb.MetricSet, error) {
-	cfgwarn.Beta("The kvm status metricset is beta.")
+	base.Logger().Warn(cfgwarn.Beta("The kvm status metricset is beta."))
 	u, err := url.Parse(base.HostData().URI)
 	if err != nil {
 		return nil, err

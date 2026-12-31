@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//go:build !aix
+//go:build linux || darwin || windows
 
 package kubernetes
 
@@ -23,20 +23,20 @@ import (
 	"fmt"
 	"sync"
 	"time"
+	"uuid"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
-	"github.com/gofrs/uuid/v5"
 	k8s "k8s.io/client-go/kubernetes"
 
-	"github.com/elastic/elastic-agent-autodiscover/bus"
-	"github.com/elastic/elastic-agent-autodiscover/kubernetes"
-	"github.com/elastic/elastic-agent-autodiscover/kubernetes/metadata"
-	"github.com/elastic/elastic-agent-autodiscover/utils"
+	"github.com/elastic/beats/v7/pkg/autodiscover/bus"
+	"github.com/elastic/beats/v7/pkg/autodiscover/kubernetes"
+	"github.com/elastic/beats/v7/pkg/autodiscover/kubernetes/metadata"
+	"github.com/elastic/beats/v7/pkg/autodiscover/utils"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 type pod struct {
@@ -58,8 +58,14 @@ type pod struct {
 }
 
 // NewPodEventer creates an eventer that can discover and process pod objects
-func NewPodEventer(uuid uuid.UUID, cfg *conf.C, client k8s.Interface, publish func(event []bus.Event)) (Eventer, error) {
-	logger := logp.NewLogger("autodiscover.pod")
+func NewPodEventer(
+	uuid uuid.UUID,
+	cfg *conf.C,
+	client k8s.Interface,
+	publish func(event []bus.Event),
+	logger *logp.Logger,
+) (Eventer, error) {
+	logger = logger.Named("autodiscover.pod")
 
 	var replicaSetWatcher, jobWatcher, namespaceWatcher, nodeWatcher kubernetes.Watcher
 
@@ -68,6 +74,9 @@ func NewPodEventer(uuid uuid.UUID, cfg *conf.C, client k8s.Interface, publish fu
 	if err != nil {
 		return nil, err
 	}
+
+	// log warning about any unsupported params
+	config.checkUnsupportedParams(logger)
 
 	// Ensure that node is set correctly whenever the scope is set to "node". Make sure that node is empty
 	// when cluster scope is enforced.
@@ -93,7 +102,7 @@ func NewPodEventer(uuid uuid.UUID, cfg *conf.C, client k8s.Interface, publish fu
 		Node:         config.Node,
 		Namespace:    config.Namespace,
 		HonorReSyncs: true,
-	}, nil)
+	}, nil, logger)
 	if err != nil {
 		return nil, fmt.Errorf("couldn't create watcher for %T due to error %w", &kubernetes.Pod{}, err)
 	}
@@ -115,7 +124,7 @@ func NewPodEventer(uuid uuid.UUID, cfg *conf.C, client k8s.Interface, publish fu
 			Node:         config.Node,
 			HonorReSyncs: true,
 		}
-		nodeWatcher, err = kubernetes.NewNamedWatcher("node", client, &kubernetes.Node{}, options, nil)
+		nodeWatcher, err = kubernetes.NewNamedWatcher("node", client, &kubernetes.Node{}, options, nil, logger)
 		if err != nil {
 			logger.Errorf("couldn't create watcher for %T due to error %+v", &kubernetes.Node{}, err)
 		}
@@ -126,7 +135,7 @@ func NewPodEventer(uuid uuid.UUID, cfg *conf.C, client k8s.Interface, publish fu
 			SyncTimeout:  config.SyncPeriod,
 			Namespace:    config.Namespace,
 			HonorReSyncs: true,
-		}, nil)
+		}, nil, logger)
 		if err != nil {
 			logger.Errorf("couldn't create watcher for %T due to error %+v", &kubernetes.Namespace{}, err)
 		}
@@ -153,6 +162,7 @@ func NewPodEventer(uuid uuid.UUID, cfg *conf.C, client k8s.Interface, publish fu
 			},
 			nil,
 			metadata.RemoveUnnecessaryReplicaSetData,
+			logger,
 		)
 		if err != nil {
 			logger.Errorf("Error creating watcher for %T due to error %+v", &kubernetes.ReplicaSet{}, err)
@@ -163,7 +173,7 @@ func NewPodEventer(uuid uuid.UUID, cfg *conf.C, client k8s.Interface, publish fu
 			SyncTimeout:  config.SyncPeriod,
 			Namespace:    config.Namespace,
 			HonorReSyncs: true,
-		}, nil)
+		}, nil, logger)
 		if err != nil {
 			logger.Errorf("Error creating watcher for %T due to error %+v", &kubernetes.Job{}, err)
 		}
@@ -200,35 +210,35 @@ func NewPodEventer(uuid uuid.UUID, cfg *conf.C, client k8s.Interface, publish fu
 }
 
 // OnAdd ensures processing of pod objects that are newly added.
-func (p *pod) OnAdd(obj interface{}) {
+func (p *pod) OnAdd(obj any) {
 	p.crossUpdate.RLock()
 	defer p.crossUpdate.RUnlock()
 
 	p.logger.Debugf("Watcher Pod add: %+v", obj)
-	p.emit(obj.(*kubernetes.Pod), "start")
+	p.emit(obj.(*kubernetes.Pod), "start") //nolint:errcheck // informer object type is validated
 }
 
 // OnUpdate handles events for pods that have been updated.
-func (p *pod) OnUpdate(obj interface{}) {
+func (p *pod) OnUpdate(obj any) {
 	p.crossUpdate.RLock()
 	defer p.crossUpdate.RUnlock()
 
 	p.unlockedUpdate(obj)
 }
 
-func (p *pod) unlockedUpdate(obj interface{}) {
+func (p *pod) unlockedUpdate(obj any) {
 	p.logger.Debugf("Watcher Pod update: %+v", obj)
-	p.emit(obj.(*kubernetes.Pod), "stop")
-	p.emit(obj.(*kubernetes.Pod), "start")
+	p.emit(obj.(*kubernetes.Pod), "stop")  //nolint:errcheck // informer object type is validated
+	p.emit(obj.(*kubernetes.Pod), "start") //nolint:errcheck // informer object type is validated
 }
 
 // OnDelete stops pod objects that are deleted.
-func (p *pod) OnDelete(obj interface{}) {
+func (p *pod) OnDelete(obj any) {
 	p.crossUpdate.RLock()
 	defer p.crossUpdate.RUnlock()
 
 	p.logger.Debugf("Watcher Pod delete: %+v", obj)
-	p.emit(obj.(*kubernetes.Pod), "stop")
+	p.emit(obj.(*kubernetes.Pod), "stop") //nolint:errcheck // informer object type is validated
 }
 
 // GenerateHints creates hints needed for hints builder.

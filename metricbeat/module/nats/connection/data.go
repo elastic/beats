@@ -35,8 +35,17 @@ var (
 		},
 	}
 	connectionsSchema = s.Schema{
-		"name":          c.Str("name"),
+		"id":            c.Int("cid", s.Optional),
+		"kind":          c.Str("kind", s.Optional),
+		"type":          c.Str("type", s.Optional),
+		"name":          c.Str("name", s.Optional),
+		"ip":            c.Str("ip", s.Optional),
+		"port":          c.Int("port", s.Optional),
 		"subscriptions": c.Int("subscriptions"),
+		"lang":          c.Str("lang", s.Optional),
+		"version":       c.Str("version", s.Optional),
+		"start":         c.Str("start", s.Optional),
+		"last_activity": c.Str("last_activity", s.Optional),
 		"in": s.Object{
 			"messages": c.Int("in_msgs"),
 			"bytes":    c.Int("in_bytes"),
@@ -53,13 +62,13 @@ var (
 
 // Connections stores connections related information
 type Connections struct {
-	Now         time.Time                `json:"now"`
-	ServerID    string                   `json:"server_id"`
-	Connections []map[string]interface{} `json:"connections,omitempty"`
+	Now         time.Time        `json:"now"`
+	ServerID    string           `json:"server_id"`
+	Connections []map[string]any `json:"connections,omitempty"`
 }
 
 // eventMapping maps a connection to a Metricbeat event using connectionsSchema
-func eventMapping(content map[string]interface{}, fieldsSchema s.Schema) (mb.Event, error) {
+func eventMapping(content map[string]any, fieldsSchema s.Schema) (mb.Event, error) {
 	fields, err := fieldsSchema.Apply(content)
 	if err != nil {
 		return mb.Event{}, fmt.Errorf("error applying connection schema: %w", err)

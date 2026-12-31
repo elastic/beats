@@ -551,15 +551,15 @@
     - name: registrant.purchasing_time_frame
       type: keyword
       description: >
-        Choosen purchase timeframe of the user registering to a meeting or webinar
+        Chosen purchase timeframe of the user registering to a meeting or webinar
     - name: registrant.role_in_purchase_process
       type: keyword
       description: >
-        Choosen role in a purchase process related to the user registering to a meeting or webinar
+        Chosen role in a purchase process related to the user registering to a meeting or webinar
     - name: registrant.no_of_employees
       type: keyword
       description: >
-        Number of employees choosen by the user registering to a meeting or webinar
+        Number of employees chosen by the user registering to a meeting or webinar
     - name: registrant.comments
       type: keyword
       description: >
@@ -607,12 +607,12 @@
     - name: participant.sharing_details.source
       type: keyword
       description: >
-        The file source that was share
+        The file source that was shared
     - name: old_values
       type: flattened
       description: >
-        Includes the old values when updating a object like user, meeting, account or webinar
+        Includes the old values when updating an object like user, meeting, account or webinar
     - name: settings
       type: flattened
       description: >
-        The current active settings related to a object like user, meeting, account or webinar
+        The current active settings related to an object like user, meeting, account or webinar

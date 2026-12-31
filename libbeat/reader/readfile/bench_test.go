@@ -23,11 +23,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/ioutil"
 	"math/rand"
 	"testing"
 
 	"golang.org/x/text/encoding"
+
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 func BenchmarkEncoderReader(b *testing.B) {
@@ -40,7 +41,7 @@ func BenchmarkEncoderReader(b *testing.B) {
 		b.Run(name, func(b *testing.B) {
 			b.ReportAllocs()
 			for bN := 0; bN < b.N; bN++ {
-				reader, err := NewEncodeReader(ioutil.NopCloser(bytes.NewReader(lines)), Config{encoding.Nop, bufferSize, LineFeed, lineMaxLimit, false})
+				reader, err := NewEncodeReader(io.NopCloser(bytes.NewReader(lines)), Config{encoding.Nop, bufferSize, LineFeed, lineMaxLimit, false}, logp.NewNopLogger())
 				if err != nil {
 					b.Fatal("failed to initialize reader:", err)
 				}
@@ -72,7 +73,7 @@ func BenchmarkEncoderReader(b *testing.B) {
 
 func createBenchmarkLines(numLines int, lineLength int) []byte {
 	buf := bytes.NewBuffer(nil)
-	for i := 0; i < numLines; i++ {
+	for range numLines {
 		line := make([]byte, hex.DecodedLen(lineLength))
 		if _, err := rand.Read(line); err != nil {
 			panic(fmt.Sprintf("failed to generate random input: %v", err))

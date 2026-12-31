@@ -28,9 +28,9 @@ import (
 	"github.com/elastic/beats/v7/libbeat/outputs"
 	"github.com/elastic/beats/v7/libbeat/outputs/codec"
 	"github.com/elastic/beats/v7/libbeat/publisher"
-	c "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/file"
-	"github.com/elastic/elastic-agent-libs/logp"
+	c "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/file"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 func init() {
@@ -59,7 +59,7 @@ func makeFileout(
 	}
 
 	fo := &fileOutput{
-		log:      logp.NewLogger("file"),
+		log:      beat.Logger.Named("file"),
 		beat:     beat,
 		observer: observer,
 	}
@@ -67,7 +67,7 @@ func makeFileout(
 		return outputs.Fail(err)
 	}
 
-	return outputs.Success(foConfig.Queue, -1, 0, nil, fo)
+	return outputs.Success(foConfig.Queue, -1, 0, nil, beat.Logger, beat.Paths, fo)
 }
 
 func (out *fileOutput) init(beat beat.Info, c fileOutConfig) error {
@@ -91,7 +91,7 @@ func (out *fileOutput) init(beat beat.Info, c fileOutConfig) error {
 		file.MaxBackups(c.NumberOfFiles),
 		file.Permissions(os.FileMode(c.Permissions)),
 		file.RotateOnStartup(c.RotateOnStartup),
-		file.WithLogger(logp.NewLogger("rotator").With(logp.Namespace("rotator"))),
+		file.WithLogger(beat.Logger.Named("rotator").With(logp.Namespace("rotator"))),
 	)
 	if err != nil {
 		return err

@@ -24,8 +24,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/transport"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/transport"
 
 	"github.com/elastic/beats/v7/heartbeat/ecserr"
 	"github.com/elastic/beats/v7/heartbeat/eventext"
@@ -47,23 +47,6 @@ import (
 //	  }
 //	}
 func TCPDialer(to time.Duration) NetDialer {
-	return CreateNetDialer(to)
-}
-
-// UDPDialer creates a new NetDialer with constant event fields and default
-// connection timeout.
-// The fields parameter holds additional constants to be added to the final
-// event structure.
-//
-// The dialer will update the active events with:
-//
-//	{
-//	  "udp": {
-//	    "port": ...,
-//	    "rtt": { "connect": { "us": ... }}
-//	  }
-//	}
-func UDPDialer(to time.Duration) NetDialer {
 	return CreateNetDialer(to)
 }
 

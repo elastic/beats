@@ -24,8 +24,8 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 var (
@@ -41,7 +41,7 @@ var (
 )
 
 // DecodeExported decodes an exported dashboard
-func DecodeExported(exported []byte) []byte {
+func DecodeExported(exported []byte, logger *logp.Logger) []byte {
 	// remove unsupported chars
 	var result bytes.Buffer
 	r := bufio.NewReader(bytes.NewReader(exported))
@@ -49,7 +49,7 @@ func DecodeExported(exported []byte) []byte {
 		line, err := r.ReadBytes('\n')
 		if err != nil {
 			if err == io.EOF {
-				_, err = result.Write(decodeLine(line))
+				_, err = result.Write(decodeLine(line, logger))
 				if err != nil {
 					return exported
 				}
@@ -57,7 +57,7 @@ func DecodeExported(exported []byte) []byte {
 			}
 			return exported
 		}
-		_, err = result.Write(decodeLine(line))
+		_, err = result.Write(decodeLine(line, logger))
 		if err != nil {
 			return exported
 		}
@@ -68,7 +68,7 @@ func DecodeExported(exported []byte) []byte {
 	}
 }
 
-func decodeLine(line []byte) []byte {
+func decodeLine(line []byte, logger *logp.Logger) []byte {
 	if len(bytes.TrimSpace(line)) == 0 {
 		return line
 	}
@@ -78,19 +78,18 @@ func decodeLine(line []byte) []byte {
 	if err != nil {
 		return line
 	}
-	o = decodeObject(o)
-	o = decodeEmbeddableConfig(o)
+	o = decodeObject(o, logger)
+	o = decodeEmbeddableConfig(o, logger)
 
 	return []byte(o.String())
 }
 
-func decodeObject(o mapstr.M) mapstr.M {
+func decodeObject(o mapstr.M, logger *logp.Logger) mapstr.M {
 	for _, key := range responseToDecode {
 		// All fields are optional, so errors are not caught
 		err := decodeValue(o, key)
 		if err != nil {
-			logger := logp.NewLogger("dashboards")
-			logger.Debugf("Error while decoding dashboard objects: %+v", err)
+			logger.Named("dashboards").Debugf("Error while decoding dashboard objects: %+v", err)
 			continue
 		}
 	}
@@ -98,23 +97,23 @@ func decodeObject(o mapstr.M) mapstr.M {
 	return o
 }
 
-func decodeEmbeddableConfig(o mapstr.M) mapstr.M {
+func decodeEmbeddableConfig(o mapstr.M, logger *logp.Logger) mapstr.M {
 	p, err := o.GetValue("attributes.panelsJSON")
 	if err != nil {
 		return o
 	}
 
-	if panels, ok := p.([]interface{}); ok {
+	if panels, ok := p.([]any); ok {
 		for i, pan := range panels {
-			if panel, ok := pan.(map[string]interface{}); ok {
+			if panel, ok := pan.(map[string]any); ok {
 				panelObj := mapstr.M(panel)
 				embedded, err := panelObj.GetValue("embeddableConfig")
 				if err != nil {
 					continue
 				}
-				if embeddedConfig, ok := embedded.(map[string]interface{}); ok {
+				if embeddedConfig, ok := embedded.(map[string]any); ok {
 					embeddedConfigObj := mapstr.M(embeddedConfig)
-					panelObj.Put("embeddableConfig", decodeObject(embeddedConfigObj))
+					panelObj.Put("embeddableConfig", decodeObject(embeddedConfigObj, logger))
 					panels[i] = panelObj
 				}
 			}
@@ -131,7 +130,7 @@ func decodeValue(data mapstr.M, key string) error {
 		return err
 	}
 	s := v.(string)
-	var d interface{}
+	var d any
 	err = json.Unmarshal([]byte(s), &d)
 	if err != nil {
 		return fmt.Errorf("error decoding %s: %v", key, err)

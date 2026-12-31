@@ -20,11 +20,12 @@ package mage
 import (
 	"bytes"
 	"fmt"
-	"io/ioutil"
+	"os"
+
 	"log"
 	"path/filepath"
 
-	"gopkg.in/yaml.v2"
+	"go.yaml.in/yaml/v2"
 )
 
 const packageSpecFile = "dev-tools/packaging/packages.yml"
@@ -42,7 +43,11 @@ func UseElasticBeatOSSPackaging() {
 // UseElasticBeatXPackPackaging configures the package target to build Elastic
 // licensed (X-Pack) packages.
 func UseElasticBeatXPackPackaging() {
-	MustUsePackaging("elastic_beat_xpack", packageSpecFile)
+	if FIPSBuild {
+		MustUsePackaging("elastic_beat_xpack_fips", packageSpecFile)
+	} else {
+		MustUsePackaging("elastic_beat_xpack", packageSpecFile)
+	}
 }
 
 // UseElasticBeatXPackReducedPackaging configures the package target to build Elastic
@@ -89,7 +94,7 @@ func LoadNamedSpec(name string, files ...string) error {
 func LoadSpecs(files ...string) (map[string][]OSPackageArgs, error) {
 	var data [][]byte
 	for _, file := range files {
-		d, err := ioutil.ReadFile(file)
+		d, err := os.ReadFile(file)
 		if err != nil {
 			return nil, fmt.Errorf("failed to read from spec file: %w", err)
 		}

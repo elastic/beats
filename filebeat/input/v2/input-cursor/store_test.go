@@ -19,6 +19,7 @@ package cursor
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -28,13 +29,8 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/statestore"
 	"github.com/elastic/beats/v7/libbeat/statestore/storetest"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
-
-type testStateStore struct {
-	Store    *statestore.Store
-	GCPeriod time.Duration
-}
 
 func TestStore_OpenClose(t *testing.T) {
 	t.Run("releasing store closes", func(t *testing.T) {
@@ -52,15 +48,15 @@ func TestStore_OpenClose(t *testing.T) {
 	})
 
 	t.Run("fail if persistent store can not be accessed", func(t *testing.T) {
-		_, err := openStore(logp.NewLogger("test"), testStateStore{}, "test")
+		_, err := openStore(logptest.NewTestingLogger(t, "test"), testStateStore{}, "test", "", true)
 		require.Error(t, err)
 	})
 
 	t.Run("load from empty", func(t *testing.T) {
 		store := testOpenStore(t, "test", createSampleStore(t, nil))
 		defer store.Release()
-		require.Equal(t, 0, len(storeMemorySnapshot(store)))
-		require.Equal(t, 0, len(storeInSyncSnapshot(store)))
+		require.Empty(t, storeMemorySnapshot(store))
+		require.Empty(t, storeInSyncSnapshot(store))
 	})
 
 	t.Run("already available state is loaded", func(t *testing.T) {
@@ -235,12 +231,12 @@ func closeStoreWith(fn func(s *store)) func() {
 	}
 }
 
-func testOpenStore(t *testing.T, prefix string, persistentStore StateStore) *store {
+func testOpenStore(t *testing.T, prefix string, persistentStore statestore.States) *store {
 	if persistentStore == nil {
 		persistentStore = createSampleStore(t, nil)
 	}
 
-	store, err := openStore(logp.NewLogger("test"), persistentStore, prefix)
+	store, err := openStore(logptest.NewTestingLogger(t, "test"), persistentStore, prefix, "", true)
 	if err != nil {
 		t.Fatalf("failed to open the store")
 	}
@@ -265,9 +261,50 @@ func createSampleStore(t *testing.T, data map[string]state) testStateStore {
 	}
 }
 
+var _ statestore.States = (*esStateStore)(nil)
+
+// esStateStore uses a separate store for each input ID, as Elasticsearch does.
+type esStateStore struct {
+	registry *statestore.Registry
+}
+
+func createESStore(t *testing.T) *esStateStore {
+	registry := statestore.NewRegistry(storetest.NewMemoryStoreBackend())
+	t.Cleanup(func() { registry.Close() })
+	return &esStateStore{registry: registry}
+}
+
+func (ts *esStateStore) CleanupInterval() time.Duration { return 0 }
+func (ts *esStateStore) StoreKey(_, id string) string {
+	return fmt.Sprintf("es:%p::%s", ts.registry, id)
+}
+
+func (ts *esStateStore) StoreFor(_, id string) (*statestore.Store, error) {
+	return ts.registry.Get(id)
+}
+
+// snapshotFor returns the saved state for the input ID.
+func (ts *esStateStore) snapshotFor(t *testing.T, id string) map[string]state {
+	t.Helper()
+
+	store, err := ts.StoreFor("", id)
+	require.NoError(t, err)
+	defer store.Close()
+
+	return testStateStore{Store: store}.snapshot()
+}
+
+var _ statestore.States = testStateStore{}
+
+type testStateStore struct {
+	Store    *statestore.Store
+	GCPeriod time.Duration
+}
+
 func (ts testStateStore) WithGCPeriod(d time.Duration) testStateStore { ts.GCPeriod = d; return ts }
 func (ts testStateStore) CleanupInterval() time.Duration              { return ts.GCPeriod }
-func (ts testStateStore) Access() (*statestore.Store, error) {
+func (ts testStateStore) StoreKey(_, _ string) string                 { return fmt.Sprintf("test:%p", ts.Store) }
+func (ts testStateStore) StoreFor(_, _ string) (*statestore.Store, error) {
 	if ts.Store == nil {
 		return nil, errors.New("no store configured")
 	}

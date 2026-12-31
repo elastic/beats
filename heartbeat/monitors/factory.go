@@ -21,12 +21,13 @@ import (
 	"fmt"
 	"sync"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 
 	"github.com/elastic/beats/v7/heartbeat/config"
 	"github.com/elastic/beats/v7/heartbeat/monitors/plugin"
+	"github.com/elastic/beats/v7/heartbeat/monitors/secretstores"
 	"github.com/elastic/beats/v7/heartbeat/monitors/stdfields"
 	"github.com/elastic/beats/v7/heartbeat/monitors/wrappers/monitorstate"
 	"github.com/elastic/beats/v7/heartbeat/scheduler"
@@ -34,17 +35,24 @@ import (
 	"github.com/elastic/beats/v7/libbeat/cfgfile"
 	"github.com/elastic/beats/v7/libbeat/common/fmtstr"
 	"github.com/elastic/beats/v7/libbeat/processors"
-	"github.com/elastic/beats/v7/libbeat/processors/actions"
+	"github.com/elastic/beats/v7/libbeat/processors/actions/addfields"
 	"github.com/elastic/beats/v7/libbeat/processors/add_data_stream"
 	"github.com/elastic/beats/v7/libbeat/processors/add_formatted_index"
 	"github.com/elastic/beats/v7/libbeat/processors/util"
 	"github.com/elastic/beats/v7/libbeat/publisher/pipetool"
 )
 
+// HBRunnerFactory is used for validating generated configurations and creating
+// of new Runners
+type HBRunnerFactory interface {
+	cfgfile.RunnerFactory
+	GetHashFunc(c *conf.C) (plugin.HashConfigFunc, error)
+}
+
 // RunnerFactory that can be used to create cfg.Runner cast versions of Monitor
 // suitable for config reloading.
 type RunnerFactory struct {
-	info                  beat.Info
+	info                  *beat.Info
 	addTask               scheduler.AddTask
 	stateLoader           monitorstate.StateLoader
 	byId                  map[string]*Monitor
@@ -53,6 +61,7 @@ type RunnerFactory struct {
 	logger                *logp.Logger
 	pipelineClientFactory PipelineClientFactory
 	beatLocation          *config.LocationWithID
+	secrets               *secretstores.Resolver
 }
 
 type PipelineClientFactory func(pipeline beat.Pipeline) (beat.Client, error)
@@ -88,15 +97,16 @@ type FactoryParams struct {
 // NewFactory takes a scheduler and creates a RunnerFactory that can create cfgfile.Runner(Monitor) objects.
 func NewFactory(fp FactoryParams) *RunnerFactory {
 	return &RunnerFactory{
-		info:                  fp.BeatInfo,
+		info:                  &fp.BeatInfo,
 		addTask:               fp.AddTask,
 		byId:                  map[string]*Monitor{},
 		mtx:                   &sync.Mutex{},
 		pluginsReg:            fp.PluginsReg,
-		logger:                logp.L(),
+		logger:                fp.BeatInfo.Logger,
 		pipelineClientFactory: fp.PipelineClientFactory,
 		beatLocation:          fp.BeatRunFrom,
 		stateLoader:           fp.StateLoader,
+		secrets:               secretstores.NewResolver(fp.BeatInfo.Logger),
 	}
 }
 
@@ -112,8 +122,28 @@ func (NoopRunner) Start() {
 func (NoopRunner) Stop() {
 }
 
+func (NoopRunner) Update(c *conf.C) error {
+	return nil
+}
+
+func (f *RunnerFactory) GetHashFunc(c *conf.C) (plugin.HashConfigFunc, error) {
+	sf, err := stdfields.ConfigToStdMonitorFields(c)
+	if err != nil {
+		return nil, fmt.Errorf("could not load stdfields in factory: %w", err)
+	}
+
+	pluginFactory, found := f.pluginsReg.Get(sf.Type)
+	if !found {
+		return nil, fmt.Errorf("monitor type %v does not exist, valid types are %v", sf.Type, f.pluginsReg.MonitorNames())
+	}
+
+	f.logger.Debugf("returning plugin custom hash function")
+	return pluginFactory.HashConfig, nil
+}
+
 // Create makes a new Runner for a new monitor with the given Config.
 func (f *RunnerFactory) Create(p beat.Pipeline, c *conf.C) (cfgfile.Runner, error) {
+	// Only for backwards-compatible monitors.d loading
 	c, err := stdfields.UnnestStream(c)
 	if err != nil {
 		return nil, err
@@ -123,7 +153,20 @@ func (f *RunnerFactory) Create(p beat.Pipeline, c *conf.C) (cfgfile.Runner, erro
 		return NoopRunner{}, nil
 	}
 
-	configEditor, err := newCommonPublishConfigs(f.info, f.beatLocation, c)
+	// Only monitors with secret stores resolve secret references. Their
+	// pipeline client removes the resolved values from what they publish,
+	// and their logger from what they log, such as job errors.
+	info := *f.info
+	var wrapFactory PluginFactoryWrapper
+	var redactor beat.Processor
+	if c.HasField(secretstores.ConfigKey) {
+		r := secretstores.NewRedactor()
+		wrapFactory = func(pf plugin.PluginFactory) plugin.PluginFactory { return f.secrets.WrapFactory(pf, r) }
+		redactor = r
+		info.Logger = r.Logger(info.Logger)
+	}
+
+	configEditor, err := newCommonPublishConfigs(*f.info, f.beatLocation, c, redactor)
 	if err != nil {
 		return nil, err
 	}
@@ -167,8 +210,8 @@ func (f *RunnerFactory) Create(p beat.Pipeline, c *conf.C) (cfgfile.Runner, erro
 	loc := getLocation(f.beatLocation, sf)
 	if loc != nil {
 		geoMap, _ := util.GeoConfigToMap(loc.Geo)
-		err = c.Merge(map[string]interface{}{
-			"run_from": map[string]interface{}{
+		err = c.Merge(map[string]any{
+			"run_from": map[string]any{
 				"id":  loc.ID,
 				"geo": geoMap,
 			},
@@ -178,7 +221,7 @@ func (f *RunnerFactory) Create(p beat.Pipeline, c *conf.C) (cfgfile.Runner, erro
 		}
 	}
 
-	monitor, err := newMonitor(c, f.pluginsReg, pc, f.addTask, f.stateLoader, safeStop)
+	monitor, err := newMonitor(c, f.pluginsReg, pc, f.addTask, f.stateLoader, info, safeStop, wrapFactory)
 	if err != nil {
 		return nil, fmt.Errorf("factory could not create monitor: %w", err)
 	}
@@ -199,7 +242,11 @@ func (f *RunnerFactory) CheckConfig(config *conf.C) error {
 	if !config.Enabled() {
 		return nil
 	}
-	return checkMonitorConfig(config, plugin.GlobalPluginsReg)
+	// Validated offline: checking a config never contacts a secret store.
+	if err := f.secrets.Validate(config); err != nil {
+		return err
+	}
+	return checkMonitorConfig(config, plugin.GlobalPluginsReg, *f.info)
 }
 
 // getLocation returns the location either from the stdfields or the beat preferring stdfields. Returns nil if declared in neither spot.
@@ -215,7 +262,10 @@ func getLocation(beatLocation *config.LocationWithID, sf stdfields.StdMonitorFie
 	return loc
 }
 
-func newCommonPublishConfigs(info beat.Info, beatLocation *config.LocationWithID, cfg *conf.C) (pipetool.ConfigEditor, error) {
+// newCommonPublishConfigs returns the client config of a monitor. redactor,
+// if not nil, runs first: before the processors that set data_stream,
+// event.dataset and the index, so a secret value can't change them.
+func newCommonPublishConfigs(info beat.Info, beatLocation *config.LocationWithID, cfg *conf.C, redactor beat.Processor) (pipetool.ConfigEditor, error) {
 	var settings publishSettings
 	if err := cfg.Unpack(&settings); err != nil {
 		return nil, err
@@ -234,7 +284,7 @@ func newCommonPublishConfigs(info beat.Info, beatLocation *config.LocationWithID
 		return nil, err
 	}
 
-	userProcessors, err := processors.New(settings.Processors)
+	userProcessors, err := processors.New(settings.Processors, info.Logger)
 	if err != nil {
 		return nil, err
 	}
@@ -247,8 +297,11 @@ func newCommonPublishConfigs(info beat.Info, beatLocation *config.LocationWithID
 			_, _ = meta.Put("pipeline", settings.Pipeline)
 		}
 
-		procs := processors.NewList(nil)
+		procs := processors.NewList(info.Logger)
 
+		if redactor != nil {
+			procs.AddProcessor(redactor)
+		}
 		if lst := clientCfg.Processing.Processor; lst != nil {
 			procs.AddProcessor(lst)
 		}
@@ -272,7 +325,7 @@ var geoErrOnce = &sync.Once{}
 
 // preProcessors sets up the required geo, event.dataset, data_stream.*, and write index processors for future event publishes.
 func preProcessors(info beat.Info, location *config.LocationWithID, settings publishSettings, monitorType string) (procs *processors.Processors, err error) {
-	procs = processors.NewList(nil)
+	procs = processors.NewList(info.Logger)
 
 	var dataset string
 	if settings.DataStream != nil && settings.DataStream.Dataset != "" {
@@ -282,7 +335,7 @@ func preProcessors(info beat.Info, location *config.LocationWithID, settings pub
 	}
 
 	// Always set event.dataset
-	procs.AddProcessor(actions.NewAddFields(mapstr.M{"event": mapstr.M{"dataset": dataset}}, true, true))
+	procs.AddProcessor(addfields.NewAddFields(mapstr.M{"event": mapstr.M{"dataset": dataset}}, true, true))
 
 	// If we have a location to add, use the add_observer_metadata processor
 	if location != nil {
@@ -291,7 +344,7 @@ func preProcessors(info beat.Info, location *config.LocationWithID, settings pub
 		geoM, err := util.GeoConfigToMap(location.Geo)
 		if err != nil {
 			geoErrOnce.Do(func() {
-				logp.L().Warnf("could not add heartbeat geo info: %w", err)
+				info.Logger.Warnf("could not add heartbeat geo info: %v", err)
 			})
 		}
 
@@ -302,15 +355,12 @@ func preProcessors(info beat.Info, location *config.LocationWithID, settings pub
 			},
 		}
 
-		procs.AddProcessor(actions.NewAddFields(obsFields, true, true))
+		procs.AddProcessor(addfields.NewAddFields(obsFields, true, true))
 	}
 
-	// always use synthetics data streams for browser monitors, there is no good reason not to
-	// the default `heartbeat` data stream won't split out network and screenshot data.
-	// at some point we should make all monitors use the `synthetics` datastreams and retire
-	// the heartbeat one, but browser is the only beta one, and it would be a breaking change
-	// to do so otherwise.
-	if monitorType == "browser" && settings.DataStream == nil {
+	// Synthetics-driven monitors (browser, api) use the synthetics data streams so
+	// network/screenshot/api-network sub-streams split out; the default heartbeat one can't.
+	if stdfields.IsSyntheticsType(monitorType) && settings.DataStream == nil {
 		settings.DataStream = &add_data_stream.DataStream{}
 	}
 
@@ -327,15 +377,30 @@ func preProcessors(info beat.Info, location *config.LocationWithID, settings pub
 	}
 
 	if !settings.Index.IsEmpty() {
-		logp.L().Warn("Deprecated use of 'index' setting in heartbeat monitor, use 'data_stream' instead!")
+		info.Logger.Warn("Deprecated use of 'index' setting in heartbeat monitor, use 'data_stream' instead!")
 		proc, err := indexProcessor(&settings.Index, info)
 		if err != nil {
 			return nil, err
+		}
+		if stdfields.IsSyntheticsType(monitorType) {
+			proc = syntheticsIndexProcessor{proc}
 		}
 		procs.AddProcessor(proc)
 	}
 
 	return procs, nil
+}
+
+type syntheticsIndexProcessor struct {
+	beat.Processor
+}
+
+func (p syntheticsIndexProcessor) Run(event *beat.Event) (*beat.Event, error) {
+	// Keep the destination that add_data_stream selected for this event.
+	if _, ok := event.Meta[add_data_stream.FieldMetaCustomDataset]; ok {
+		return event, nil
+	}
+	return p.Processor.Run(event)
 }
 
 func indexProcessor(index *fmtstr.EventFormatString, info beat.Info) (beat.Processor, error) {

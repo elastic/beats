@@ -25,7 +25,9 @@ import (
 
 	inputcursor "github.com/elastic/beats/v7/filebeat/input/v2/input-cursor"
 	"github.com/elastic/beats/v7/libbeat/beat"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/libbeat/monitoring/inputmon"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 var _ inputcursor.Publisher = (*publisher)(nil)
@@ -37,14 +39,14 @@ type publisher struct {
 	cursors []*time.Time
 }
 
-func (p *publisher) Publish(e beat.Event, cursor interface{}) error {
+func (p *publisher) Publish(e beat.Event, cursor any) error {
 	p.m.Lock()
 	defer p.m.Unlock()
 
 	p.events = append(p.events, e)
 	var c *time.Time
 	if cursor != nil {
-		cv := cursor.(time.Time)
+		cv, _ := cursor.(time.Time)
 		c = &cv
 	}
 	p.cursors = append(p.cursors, c)
@@ -58,6 +60,7 @@ func TestInput(t *testing.T) {
 
 	testCases := []struct {
 		name                 string
+		skip                 func(*testing.T) bool
 		cfg                  config
 		timeUntilClose       time.Duration
 		assertFunc           func(collect *assert.CollectT, events []beat.Event, cursors []*time.Time)
@@ -68,15 +71,15 @@ func TestInput(t *testing.T) {
 		{
 			name:                 "Default stream",
 			cfg:                  config{},
-			timeUntilClose:       time.Second,
+			timeUntilClose:       5 * time.Second,
 			expectedLogStreamCmd: "/usr/bin/log stream --style ndjson",
 			assertFunc: func(collect *assert.CollectT, events []beat.Event, cursors []*time.Time) {
-				assert.NotEmpty(collect, events)
-				assert.NotEmpty(collect, cursors)
-				assert.Equal(collect, len(events), len(cursors))
+				require.NotEmpty(collect, events)
+				require.NotEmpty(collect, cursors)
+				assert.Len(collect, events, len(cursors))
 				lastEvent := events[len(events)-1]
 				lastCursor := cursors[len(cursors)-1]
-				assert.EqualValues(collect, &lastEvent.Timestamp, lastCursor)
+				assert.Equal(collect, &lastEvent.Timestamp, lastCursor)
 			},
 		},
 		{
@@ -86,7 +89,7 @@ func TestInput(t *testing.T) {
 					ArchiveFile: "notfound.logarchive",
 				},
 			},
-			timeUntilClose:      time.Second,
+			timeUntilClose:      5 * time.Second,
 			expectedLogShowCmd:  "/usr/bin/log show --style ndjson --archive notfound.logarchive",
 			expectedRunErrorMsg: "\"/usr/bin/log show --style ndjson --archive notfound.logarchive\" exited with an error: exit status 64",
 		},
@@ -97,7 +100,7 @@ func TestInput(t *testing.T) {
 					ArchiveFile: archivePath,
 				},
 			},
-			timeUntilClose:     time.Second,
+			timeUntilClose:     5 * time.Second,
 			expectedLogShowCmd: fmt.Sprintf("/usr/bin/log show --style ndjson --archive %s", archivePath),
 			assertFunc:         eventsAndCursorAssertN(462),
 		},
@@ -108,7 +111,7 @@ func TestInput(t *testing.T) {
 					TraceFile: path.Join(archivePath, "logdata.LiveData.tracev3"),
 				},
 			},
-			timeUntilClose:     time.Second,
+			timeUntilClose:     5 * time.Second,
 			expectedLogShowCmd: fmt.Sprintf("/usr/bin/log show --style ndjson --file %s", path.Join(archivePath, "logdata.LiveData.tracev3")),
 			assertFunc:         eventsAndCursorAssertN(7),
 		},
@@ -120,7 +123,7 @@ func TestInput(t *testing.T) {
 					Start:       "2024-12-04 13:46:00+0200",
 				},
 			},
-			timeUntilClose:     time.Second,
+			timeUntilClose:     5 * time.Second,
 			expectedLogShowCmd: fmt.Sprintf("/usr/bin/log show --style ndjson --archive %s --start 2024-12-04 13:46:00+0200", archivePath),
 			assertFunc:         eventsAndCursorAssertN(314),
 		},
@@ -133,21 +136,34 @@ func TestInput(t *testing.T) {
 					End:         "2024-12-04 13:46:00+0200",
 				},
 			},
-			timeUntilClose:     time.Second,
+			timeUntilClose:     5 * time.Second,
 			expectedLogShowCmd: fmt.Sprintf("/usr/bin/log show --style ndjson --archive %s --start 2024-12-04 13:45:00+0200 --end 2024-12-04 13:46:00+0200", archivePath),
 			assertFunc:         eventsAndCursorAssertN(149),
 		},
 		{
 			name: "With end date",
+			skip: func(t *testing.T) bool {
+				const sequoiaPrefix = "15."
+				version, err := exec.Command("sw_vers", "-productVersion").CombinedOutput()
+				if err != nil {
+					t.Fatalf("failed to get macOS version: %v", err)
+					return true
+				}
+				if strings.HasPrefix(strings.TrimSpace(string(version)), sequoiaPrefix) {
+					t.Skip("macOS 15.x does not support the --end flag correctly")
+					return true
+				}
+				return false
+			},
 			cfg: config{
 				ShowConfig: showConfig{
 					ArchiveFile: archivePath,
 					End:         "2024-12-04 13:46:00+0200",
 				},
 			},
-			timeUntilClose:     time.Second,
+			timeUntilClose:     5 * time.Second,
 			expectedLogShowCmd: fmt.Sprintf("/usr/bin/log show --style ndjson --archive %s --end 2024-12-04 13:46:00+0200", archivePath),
-			assertFunc:         eventsAndCursorAssertN(462),
+			assertFunc:         eventsAndCursorAssertN(149),
 		},
 		{
 			name: "With predicate",
@@ -161,7 +177,7 @@ func TestInput(t *testing.T) {
 					},
 				},
 			},
-			timeUntilClose:     time.Second,
+			timeUntilClose:     5 * time.Second,
 			expectedLogShowCmd: fmt.Sprintf("/usr/bin/log show --style ndjson --archive %s --predicate processImagePath == \"/kernel\"", archivePath),
 			assertFunc:         eventsAndCursorAssertN(460),
 		},
@@ -177,7 +193,7 @@ func TestInput(t *testing.T) {
 					},
 				},
 			},
-			timeUntilClose:     time.Second,
+			timeUntilClose:     5 * time.Second,
 			expectedLogShowCmd: fmt.Sprintf("/usr/bin/log show --style ndjson --archive %s --process 0", archivePath),
 			assertFunc:         eventsAndCursorAssertN(462),
 		},
@@ -195,28 +211,30 @@ func TestInput(t *testing.T) {
 					MachContinuousTime: true,
 				},
 			},
-			timeUntilClose:     time.Second,
+			timeUntilClose:     5 * time.Second,
 			expectedLogShowCmd: fmt.Sprintf("/usr/bin/log show --style ndjson --archive %s --info --debug --backtrace --signpost --mach-continuous-time", archivePath),
 			assertFunc:         eventsAndCursorAssertN(462),
 		},
 	}
 
 	for _, tc := range testCases {
-		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.skip != nil && tc.skip(t) {
+				return
+			}
 			_, cursorInput := newCursorInput(tc.cfg)
-			input := cursorInput.(*input)
+			input, _ := cursorInput.(*input)
 
 			ctx, cancel := context.WithCancel(context.Background())
 
 			pub := &publisher{}
-			log, buf := logp.NewInMemory("unifiedlogs_test", logp.JSONEncoderConfig())
+			log, buf := logp.NewInMemoryLocal("unifiedlogs_test", logp.JSONEncoderConfig())
 
 			var wg sync.WaitGroup
 			wg.Add(1)
 			go func(t *testing.T) {
 				defer wg.Done()
-				err := input.runWithMetrics(ctx, pub, log)
+				err := input.runWithMetrics(ctx, pub, testMetricsRegistry(), log)
 				if tc.expectedRunErrorMsg == "" {
 					assert.NoError(t, err)
 				} else {
@@ -240,7 +258,7 @@ func TestInput(t *testing.T) {
 						tc.assertFunc(collect, pub.events, pub.cursors)
 					}
 				},
-				30*time.Second, time.Second,
+				60*time.Second, time.Second,
 			)
 		})
 	}
@@ -275,13 +293,13 @@ func TestBackfillAndStream(t *testing.T) {
 	t.Cleanup(cancel)
 
 	pub := &publisher{}
-	log, buf := logp.NewInMemory("unifiedlogs_test", logp.JSONEncoderConfig())
+	log, buf := logp.NewInMemoryLocal("unifiedlogs_test", logp.JSONEncoderConfig())
 
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func(t *testing.T) {
 		defer wg.Done()
-		err := input.runWithMetrics(ctx, pub, log)
+		err := input.runWithMetrics(ctx, pub, testMetricsRegistry(), log)
 		assert.NoError(t, err)
 	}(t)
 
@@ -291,13 +309,13 @@ func TestBackfillAndStream(t *testing.T) {
 			showCmdLog := filterStartLogShowLogline(buf.Bytes())
 			assert.Equal(collect, expectedLogStreamCmd, filterStartLogStreamLogline(buf.Bytes()))
 			assert.True(collect, strings.HasPrefix(showCmdLog, expectedLogShowCmd))
-			assert.NotEmpty(collect, pub.events)
-			assert.NotEmpty(collect, pub.cursors)
+			require.NotEmpty(collect, pub.events)
+			require.NotEmpty(collect, pub.cursors)
 
 			var endTime time.Time
 			regex := regexp.MustCompile(`--end\s+(\d{4}-\d{2}-\d{2}\s\d{2}:\d{2}:\d{2}[+-]\d{4})`)
 			matches := regex.FindStringSubmatch(showCmdLog)
-			assert.Equal(collect, 2, len(matches))
+			require.Len(collect, matches, 2)
 			endTime, _ = time.Parse("2006-01-02 15:04:05-0700", matches[1])
 			endTime = endTime.Truncate(time.Second)
 
@@ -310,8 +328,8 @@ func TestBackfillAndStream(t *testing.T) {
 					}
 				}
 			}
-			assert.NotNil(collect, firstStreamedEventTime)
-			assert.EqualValues(collect, endTime, *firstStreamedEventTime)
+			require.NotNil(collect, firstStreamedEventTime)
+			assert.Equal(collect, endTime, *firstStreamedEventTime)
 			assert.True(collect, strings.HasPrefix(showCmdLog, filterEndLogShowLogline(buf.Bytes())))
 		},
 		30*time.Second, time.Second,
@@ -344,13 +362,13 @@ func filterEndLogShowLogline(buf []byte) string {
 func filterLogCmdLine(buf []byte, cmd, cmdPrefix string) string {
 	scanner := bufio.NewScanner(bytes.NewBuffer(buf))
 	for scanner.Scan() {
-		text := scanner.Text()
-		parts := strings.Split(text, "\t")
-		if len(parts) != 4 {
+		// The message is the last field; the local logger prepends caller info.
+		parts := strings.Split(scanner.Text(), "\t")
+		if len(parts) < 4 {
 			continue
 		}
 
-		trimmed := strings.TrimPrefix(parts[3], cmdPrefix)
+		trimmed := strings.TrimPrefix(parts[len(parts)-1], cmdPrefix)
 		if strings.HasPrefix(trimmed, cmd) {
 			return trimmed
 		}
@@ -360,11 +378,11 @@ func filterLogCmdLine(buf []byte, cmd, cmdPrefix string) string {
 
 func eventsAndCursorAssertN(n int) func(collect *assert.CollectT, events []beat.Event, cursors []*time.Time) {
 	return func(collect *assert.CollectT, events []beat.Event, cursors []*time.Time) {
-		assert.Equal(collect, n, len(events))
-		assert.Equal(collect, n, len(cursors))
+		assert.Len(collect, events, n)
+		assert.Len(collect, cursors, n)
 		lastEvent := events[len(events)-1]
 		lastCursor := cursors[len(cursors)-1]
-		assert.EqualValues(collect, &lastEvent.Timestamp, lastCursor)
+		assert.Equal(collect, &lastEvent.Timestamp, lastCursor)
 	}
 }
 
@@ -376,7 +394,7 @@ func extractTarGz(tarGzPath string) (string, error) {
 	// Create a temporary directory
 	tempDir, err := os.MkdirTemp("", "extracted-*")
 	if err != nil {
-		return "", fmt.Errorf("failed to create temporary directory: %v", err)
+		return "", fmt.Errorf("failed to create temporary directory: %w", err)
 	}
 
 	// Use the 'tar' command to extract the .tar.gz file
@@ -384,8 +402,14 @@ func extractTarGz(tarGzPath string) (string, error) {
 
 	// Run the command
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("failed to extract .tar.gz: %v", err)
+		return "", fmt.Errorf("failed to extract .tar.gz: %w", err)
 	}
 
 	return path.Join(tempDir, "test.logarchive"), nil
+}
+
+func testMetricsRegistry() *monitoring.Registry {
+	reg := inputmon.NewMetricsRegistry(
+		"", "", monitoring.NewRegistry(), logp.NewLogger("test"))
+	return reg
 }

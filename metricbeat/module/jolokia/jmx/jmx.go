@@ -19,11 +19,11 @@ package jmx
 
 import (
 	"github.com/elastic/beats/v7/metricbeat/helper"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	"github.com/elastic/beats/v7/metricbeat/mb/parse"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 var (
@@ -72,9 +72,9 @@ func New(base mb.BaseMetricSet) (mb.MetricSet, error) {
 		return nil, err
 	}
 
-	jolokiaFetcher := NewJolokiaHTTPRequestFetcher(config.HTTPMethod)
+	jolokiaFetcher := NewJolokiaHTTPRequestFetcher(config.HTTPMethod, base.Logger())
 
-	log := logp.NewLogger(metricsetName).With("host", base.HostData().Host)
+	log := base.Logger().Named(metricsetName).With("host", base.HostData().Host)
 
 	http, err := helper.NewHTTP(base)
 	if err != nil {

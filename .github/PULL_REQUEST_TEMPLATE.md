@@ -41,8 +41,17 @@ List here all the items you have verified BEFORE sending this PR. Please DO NOT 
 - [ ] I have commented my code, particularly in hard-to-understand areas
 - [ ] I have made corresponding changes to the documentation
 - [ ] I have made corresponding change to the default configuration files
-- [ ] I have added tests that prove my fix is effective or that my feature works
-- [ ] I have added an entry in `CHANGELOG.next.asciidoc` or `CHANGELOG-developer.next.asciidoc`.
+- [ ] I have added tests that prove my fix is effective or that my feature works. Where relevant, I have used the [`stresstest.sh`](https://github.com/elastic/beats/blob/main/script/stresstest.sh) script to run them under stress conditions and race detector to verify their stability.
+- [ ] I have added an entry in `./changelog/fragments` using the [changelog tool](https://github.com/elastic/elastic-agent-changelog-tool/blob/main/docs/usage.md).
+
+## Generative AI disclosure
+
+<!-- Mandatory
+See AI.md. You are the author of this change and must be able to explain every line of it.
+-->
+
+- [ ] No generative AI tool was used to create this contribution.
+- [ ] A generative AI tool was used. Tool(s), model(s), and how they were used:
 
 ## Disruptive User Impact
 
@@ -52,13 +61,6 @@ could make on their end to nullify or minimize this disruption. Consider impacts
 when using Beats.
 -->
 
-## Author's Checklist
-
-<!-- Recommended
-Add a checklist of things that are required to be reviewed in order to have the PR approved
--->
-- [ ]
-
 ## How to test this PR locally
 
 <!-- Recommended
@@ -67,7 +69,10 @@ Explain here how this PR will be tested by the reviewer: commands, dependencies,
 
 ## Related issues
 
-<!-- Recommended
+<!-- Mandatory for contributors outside Elastic
+Link an issue labeled `help wanted` or `good first issue`, or one where a maintainer agreed to the approach.
+Pull requests without one may be closed without review. See CONTRIBUTING.md.
+
 Link related issues below. Insert the issue link or reference after the word "Closes" if merging this should automatically close it.
 
 - Closes #123

@@ -18,6 +18,7 @@
 package mapstrstr
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -25,11 +26,11 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/common"
 	s "github.com/elastic/beats/v7/libbeat/common/schema"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestConversions(t *testing.T) {
-	input := map[string]interface{}{
+	input := map[string]any{
 		"testString":     "hello",
 		"testInt":        "42",
 		"testBool":       "true",
@@ -73,14 +74,14 @@ func TestConversions(t *testing.T) {
 	}
 
 	event, _ := schema.Apply(input)
-	assert.Equal(t, event, expected)
+	assert.Equal(t, expected, event)
 }
 
 func TestKeyInErrors(t *testing.T) {
 	cases := []struct {
 		Description string
 		Schema      s.Schema
-		Input       map[string]interface{}
+		Input       map[string]any
 		Expected    string
 	}{
 		{
@@ -92,7 +93,7 @@ func TestKeyInErrors(t *testing.T) {
 					},
 				},
 			},
-			map[string]interface{}{},
+			map[string]any{},
 			`C`,
 		},
 		{
@@ -102,7 +103,7 @@ func TestKeyInErrors(t *testing.T) {
 					"bool": Bool("testBool"),
 				},
 			},
-			map[string]interface{}{
+			map[string]any{
 				"testBool": "foo",
 			},
 			`testBool`,
@@ -112,7 +113,7 @@ func TestKeyInErrors(t *testing.T) {
 			s.Schema{
 				"root": Str("Root"),
 			},
-			map[string]interface{}{},
+			map[string]any{},
 			`Root`,
 		},
 	}
@@ -124,9 +125,10 @@ func TestKeyInErrors(t *testing.T) {
 		}
 
 		_, errs := c.Schema.ApplyTo(mapstr.M{}, c.Input)
-		assert.Error(t, errs.Err(), c.Description)
-		if assert.Equal(t, 1, len(errs), c.Description) {
-			keyErr, ok := errs[0].(s.KeyError)
+		assert.NotEmpty(t, errs, c.Description)
+		if assert.Len(t, errs, 1, c.Description) {
+			var keyErr s.KeyError
+			ok := errors.As(errs[0], &keyErr)
 			if assert.True(t, ok, c.Description) {
 				assert.Equal(t, c.Expected, keyErr.Key(), c.Description)
 			}

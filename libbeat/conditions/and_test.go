@@ -21,21 +21,18 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-
-	"github.com/elastic/elastic-agent-libs/logp"
 )
 
 func TestANDCondition(t *testing.T) {
-	logp.TestingSetup()
 	config := Config{
 		AND: []Config{
 			{
-				Equals: &Fields{fields: map[string]interface{}{
+				Equals: &Fields{fields: map[string]any{
 					"client_server": "mar.local",
 				}},
 			},
 			{
-				Range: &Fields{fields: map[string]interface{}{
+				Range: &Fields{fields: map[string]any{
 					"http.code.gte": 200,
 					"http.code.lt":  300,
 				}},

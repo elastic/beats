@@ -17,7 +17,7 @@
 
 package reason
 
-import "github.com/elastic/elastic-agent-libs/mapstr"
+import "github.com/elastic/beats/v7/pkg/mapstr"
 
 type Reason interface {
 	error
@@ -54,13 +54,6 @@ func (ValidateError) Type() string    { return "validate" }
 func (e IOError) Error() string { return e.err.Error() }
 func (e IOError) Unwrap() error { return e.err }
 func (IOError) Type() string    { return "io" }
-
-func FailError(typ string, err error) mapstr.M {
-	return mapstr.M{
-		"type":    typ,
-		"message": err.Error(),
-	}
-}
 
 func Fail(r Reason) mapstr.M {
 	return mapstr.M{

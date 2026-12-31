@@ -32,7 +32,7 @@ import (
 	"github.com/elastic/beats/v7/libbeat/cmd/instance"
 	"github.com/elastic/beats/v7/libbeat/common/cli"
 	"github.com/elastic/beats/v7/libbeat/common/terminal"
-	"github.com/elastic/elastic-agent-libs/keystore"
+	"github.com/elastic/beats/v7/pkg/keystore"
 )
 
 func getKeystore(settings instance.Settings) (keystore.Keystore, error) {
@@ -42,26 +42,6 @@ func getKeystore(settings instance.Settings) (keystore.Keystore, error) {
 	}
 
 	return b.Keystore(), nil
-}
-
-// genKeystoreCmd initialize the Keystore command to manage the Keystore
-// with the following subcommands:
-//   - create
-//   - add
-//   - remove
-//   - list
-func genKeystoreCmd(settings instance.Settings) *cobra.Command {
-	keystoreCmd := cobra.Command{
-		Use:   "keystore",
-		Short: "Manage secrets keystore",
-	}
-
-	keystoreCmd.AddCommand(genCreateKeystoreCmd(settings))
-	keystoreCmd.AddCommand(genAddKeystoreCmd(settings))
-	keystoreCmd.AddCommand(genRemoveKeystoreCmd(settings))
-	keystoreCmd.AddCommand(genListKeystoreCmd(settings))
-
-	return &keystoreCmd
 }
 
 func genCreateKeystoreCmd(settings instance.Settings) *cobra.Command {
@@ -188,7 +168,7 @@ func addKey(store keystore.Keystore, keys []string, force, stdin bool) error {
 	value, _ := store.Retrieve(key)
 	if value != nil && !force {
 		if stdin {
-			return fmt.Errorf("the settings %s already exist in the keystore use `--force` to replace it", key)
+			return fmt.Errorf("the setting %s already exists in the keystore; use `--force` to replace it", key)
 		}
 		answer := terminal.PromptYesNo(fmt.Sprintf("Setting %s already exists, Overwrite?", key), false)
 		if !answer {
@@ -216,7 +196,7 @@ func addKey(store keystore.Keystore, keys []string, force, stdin bool) error {
 		return fmt.Errorf("could not add the key in the keystore, error: %w", err)
 	}
 	if err = writableKeystore.Save(); err != nil {
-		return fmt.Errorf("fail to save the keystore: %w", err)
+		return fmt.Errorf("failed to save the keystore: %w", err)
 	} else {
 		fmt.Println("Successfully updated the keystore") //nolint:forbidigo //needs refactor
 	}

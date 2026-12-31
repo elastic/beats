@@ -20,20 +20,23 @@ package hints
 import (
 	"fmt"
 	"regexp"
+	"slices"
+	"strings"
 
 	"github.com/elastic/go-ucfg"
 
-	"github.com/elastic/elastic-agent-autodiscover/bus"
-	"github.com/elastic/elastic-agent-autodiscover/utils"
+	"github.com/elastic/beats/v7/pkg/autodiscover/bus"
+	"github.com/elastic/beats/v7/pkg/autodiscover/utils"
 
 	"github.com/elastic/beats/v7/filebeat/fileset"
 	"github.com/elastic/beats/v7/filebeat/harvester"
 	"github.com/elastic/beats/v7/libbeat/autodiscover"
 	"github.com/elastic/beats/v7/libbeat/autodiscover/template"
 	"github.com/elastic/beats/v7/libbeat/beat"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/paths"
 )
 
 const (
@@ -58,25 +61,22 @@ type logHints struct {
 
 // InitializeModule initializes this module.
 func InitializeModule() {
-	err := autodiscover.Registry.AddBuilder("hints", NewLogHints)
-	if err != nil {
-		logp.Error(fmt.Errorf("could not add `hints` builder"))
-	}
+	_ = autodiscover.Registry.AddBuilder("hints", newLogHints)
 }
 
-// NewLogHints builds a log hints builder
-func NewLogHints(cfg *conf.C) (autodiscover.Builder, error) {
+// newLogHints builds a log hints builder
+func newLogHints(cfg *conf.C, logger *logp.Logger, paths *paths.Path) (autodiscover.Builder, error) {
 	config := defaultConfig()
 	if err := cfg.Unpack(&config); err != nil {
 		return nil, fmt.Errorf("unable to unpack hints config due to error: %w", err)
 	}
 
-	moduleRegistry, err := fileset.NewModuleRegistry(nil, beat.Info{}, false, fileset.FilesetOverrides{})
+	moduleRegistry, err := fileset.NewModuleRegistry(nil, beat.Info{Logger: logger, Paths: paths}, false, fileset.FilesetOverrides{})
 	if err != nil {
 		return nil, err
 	}
 
-	return &logHints{&config, moduleRegistry, logp.NewLogger("hints.builder")}, nil
+	return &logHints{&config, moduleRegistry, logger.Named("hints.builder")}, nil
 }
 
 // Create config based on input hints in the bus event
@@ -88,7 +88,7 @@ func (l *logHints) CreateConfig(event bus.Event, options ...ucfg.Option) []*conf
 
 	// Hint must be explicitly enabled when default_config sets enabled=false.
 	if !l.config.DefaultConfig.Enabled() && !utils.IsEnabled(hints, l.config.Key) ||
-		utils.IsDisabled(hints, l.config.Key) {
+		utils.IsDisabled(hints, l.config.Key, l.log) {
 		l.log.Debugw("Hints config is not enabled.", "autodiscover.event", event)
 		return nil
 	}
@@ -104,7 +104,7 @@ func (l *logHints) CreateConfig(event bus.Event, options ...ucfg.Option) []*conf
 		}
 		l.log.Debugf("Generated %d input configs from hint.", len(configs))
 		// Apply information in event to the template to generate the final config
-		return template.ApplyConfigTemplate(event, configs)
+		return l.applyConfigTemplate(event, configs, options...)
 	}
 
 	var configs []*conf.C //nolint:prealloc //breaks tests
@@ -158,50 +158,171 @@ func (l *logHints) CreateConfig(event bus.Event, options ...ucfg.Option) []*conf
 			} else {
 				shouldPut(tempCfg, json, jsonOpts, l.log)
 			}
-
 		}
 		// Merge config template with the configs from the annotations
 		// AppendValues option is used to append arrays from annotations to existing arrays while merging
 		if err := config.MergeWithOpts(tempCfg, ucfg.AppendValues); err != nil {
-			l.log.Debugf("hints.builder", "config merge failed with error: %v", err)
+			l.log.Debugf("config merge failed with error: %v", err)
 			continue
 		}
 		module := l.getModule(hints)
 		if module != "" {
-			moduleConf := map[string]interface{}{
+			moduleConf := map[string]any{
 				"module": module,
 			}
 
 			filesets := l.getFilesets(hints, module)
 			for fileset, cfg := range filesets {
 				filesetConf, _ := conf.NewConfigFrom(config)
-				if inputType == harvester.ContainerType {
+				switch inputType {
+				case harvester.ContainerType:
 					_ = filesetConf.SetString("stream", -1, cfg.Stream)
-				} else if inputType == harvester.FilestreamType {
-					filestreamContainerParser := map[string]interface{}{
-						"container": map[string]interface{}{
+				case harvester.FilestreamType:
+					filestreamContainerParser := map[string]any{
+						"container": map[string]any{
 							"stream": cfg.Stream,
 							"format": "auto",
 						},
 					}
 					parserCfg, _ := conf.NewConfigFrom(filestreamContainerParser)
 					_ = filesetConf.SetChild("parsers", 0, parserCfg)
-				} else {
+				default:
 					_ = filesetConf.SetString("containers.stream", -1, cfg.Stream)
 				}
 
 				moduleConf[fileset+".enabled"] = cfg.Enabled
 				moduleConf[fileset+".input"] = filesetConf
 
-				l.log.Debugf("hints.builder", "generated config %+v", moduleConf)
+				l.log.Debugf("generated config %+v", moduleConf)
 			}
 			config, _ = conf.NewConfigFrom(moduleConf)
 		}
-		l.log.Debugf("hints.builder", "generated config %+v of logHints %+v", config, l)
+		l.log.Debugf("generated config %+v of logHints %+v", config, l)
 		configs = append(configs, config)
 	}
 	// Apply information in event to the template to generate the final config
-	return template.ApplyConfigTemplate(event, configs)
+	return l.applyConfigTemplate(event, configs, options...)
+}
+
+func (l *logHints) applyConfigTemplate(event bus.Event, configs []*conf.C, options ...ucfg.Option) []*conf.C {
+	configs = template.ApplyConfigTemplate(event, configs, l.log, options...)
+
+	if !l.config.InputAllowList.Enabled {
+		return configs
+	}
+
+	filtered := make([]*conf.C, 0, len(configs))
+	for _, config := range configs {
+		if config.HasField("module") {
+			if l.filterModuleInputConfigs(config) {
+				filtered = append(filtered, config)
+			}
+			continue
+		}
+
+		inputType, reason := l.validateInputType(config)
+		if reason != "" {
+			l.log.Warnf("Rejecting autodiscover hints configuration. input.type: %s, reason: %s",
+				inputType,
+				reason,
+			)
+			continue
+		}
+
+		filtered = append(filtered, config)
+	}
+
+	return filtered
+}
+
+func (l *logHints) filterModuleInputConfigs(config *conf.C) bool {
+	module, _ := config.String("module", -1)
+	filesetFound := false
+	allowedFilesetFound := false
+	for _, name := range config.GetFields() {
+		switch name {
+		case "module", "enabled", "path":
+			continue
+		}
+		filesetFound = true
+
+		filesetConfig, err := config.Child(name, -1)
+		if err != nil {
+			if !l.removeRejectedFileset(config, module, name, "", "unreadable fileset config") {
+				return false
+			}
+			continue
+		}
+		inputConfig, err := filesetConfig.Child("input", -1)
+		if err != nil {
+			if !l.removeRejectedFileset(config, module, name, "", "missing fileset input type") {
+				return false
+			}
+			continue
+		}
+		if inputType, reason := l.validateInputType(inputConfig); reason != "" {
+			if !l.removeRejectedFileset(config, module, name, inputType, reason) {
+				return false
+			}
+			continue
+		}
+		allowedFilesetFound = true
+	}
+
+	if !filesetFound {
+		l.log.Warnf("Rejecting autodiscover hints configuration. module: %s, reason: %s",
+			module,
+			"no fileset found in module configuration",
+		)
+	}
+
+	return filesetFound && allowedFilesetFound
+}
+
+func (l *logHints) removeRejectedFileset(
+	config *conf.C,
+	module string,
+	fileset string,
+	inputType string,
+	reason string,
+) bool {
+	l.log.Warnf("Rejecting autodiscover hints configuration. module: %s, fileset: %s, input.type: %s, reason: %s",
+		module,
+		fileset,
+		inputType,
+		reason,
+	)
+
+	if _, err := config.Remove(fileset, -1); err != nil {
+		l.log.Warnf(
+			"Failed to remove rejected autodiscover hints fileset. module: %s, fileset: %s, error: %s",
+			module,
+			fileset,
+			err,
+		)
+		return false
+	}
+
+	return true
+}
+
+// validateInputType returns the inputType and the reason for rejection
+// if the input is not allowed/valid.
+func (l *logHints) validateInputType(config *conf.C) (string, string) {
+	inputType, err := config.String("type", -1)
+	if err != nil || inputType == "" {
+		return "", "missing or unreadable input type"
+	}
+
+	if slices.Contains(l.config.InputAllowList.Types, inputType) {
+		return "", ""
+	}
+
+	msg := fmt.Sprintf(
+		"disallowed input type, allowed inputs are: %s",
+		strings.Join(l.config.InputAllowList.Types, " "))
+
+	return inputType, msg
 }
 
 func (l *logHints) getMultiline(hints mapstr.M) mapstr.M {
@@ -223,11 +344,11 @@ func (l *logHints) getModule(hints mapstr.M) string {
 }
 
 func (l *logHints) getInputsConfigs(hints mapstr.M) []mapstr.M {
-	return utils.GetHintAsConfigs(hints, l.config.Key)
+	return utils.GetHintAsConfigs(hints, l.config.Key, l.log)
 }
 
 func (l *logHints) getProcessors(hints mapstr.M) []mapstr.M {
-	return utils.GetProcessors(hints, l.config.Key)
+	return utils.GetProcessors(hints, l.config.Key, l.log)
 }
 
 func (l *logHints) getPipeline(hints mapstr.M) string {
@@ -309,7 +430,7 @@ func (l *logHints) getInputs(hints mapstr.M) []mapstr.M {
 	return output
 }
 
-func shouldPut(event mapstr.M, field string, value interface{}, logger *logp.Logger) {
+func shouldPut(event mapstr.M, field string, value any, logger *logp.Logger) {
 	_, err := event.Put(field, value)
 	if err != nil {
 		logger.Debugf("Failed to put field '%s' with value '%s': %s", field, value, err)

@@ -24,8 +24,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestNewUpperCaseProcessor(t *testing.T) {
@@ -37,7 +38,7 @@ func TestNewUpperCaseProcessor(t *testing.T) {
 		},
 	)
 
-	procInt, err := NewUpperCaseProcessor(c)
+	procInt, err := NewUpperCaseProcessor(c, logptest.NewTestingLogger(t, ""))
 	assert.NoError(t, err)
 
 	processor, ok := procInt.(*alterFieldProcessor)

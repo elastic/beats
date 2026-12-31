@@ -11,6 +11,8 @@
 *beat/logs
 *beat/data
 **/ironbank/build/
+pkg/build
+x-pack/otel/distributions/beats-otel-collector/_build
 
 # Files
 .DS_Store
@@ -43,5 +45,23 @@ x-pack/dockerlogbeat/temproot.tar
 *.terraform
 *.tfstate*
 
+# AI agent config (copy AGENTS.md to your agent-specific instructions file)
+/.claude
+/.cursor
+/.gemini
+CLAUDE.md
+GEMINI.md
+
 # Files generated with the bump version automations
 *.bck
+
+# Local-only Salesforce live-test credentials (copy from sf-creds.env.example)
+x-pack/filebeat/input/salesforce/sf-creds*.env
+
+# Test fixtures unpacked from the zip archives alongside them, and the staging
+# directories used while unpacking
+pkg/systemmetrics/metric/system/cgroup/testdata/amzn2
+pkg/systemmetrics/metric/system/cgroup/testdata/docker
+pkg/systemmetrics/metric/system/cgroup/testdata/docker2
+pkg/systemmetrics/metric/system/cgroup/testdata/ubuntu1804
+pkg/systemmetrics/metric/system/cgroup/testdata/.extract-*

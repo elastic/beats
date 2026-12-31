@@ -27,8 +27,9 @@ import (
 	"github.com/elastic/beats/v7/filebeat/input"
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/tests/resources"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 // Outlet is an empty outlet for testing.
@@ -59,7 +60,8 @@ func AssertNotStartedInputCanBeDone(t *testing.T, factory input.Factory, configM
 		Done: make(chan struct{}),
 	}
 
-	_, err = factory(config, Connector, context)
+	logger := logptest.NewTestingLogger(t, "")
+	_, err = factory(config, Connector, context, logger)
 	assert.NoError(t, err)
 
 	close(context.Done)

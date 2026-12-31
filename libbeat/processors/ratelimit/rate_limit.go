@@ -24,15 +24,15 @@ import (
 	"strconv"
 	"sync/atomic"
 
+	"github.com/gohugoio/hashstructure"
 	"github.com/jonboulle/clockwork"
-	"github.com/mitchellh/hashstructure"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/processors"
-	c "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	c "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 // instanceID is used to assign each instance a unique monitoring namespace.
@@ -58,7 +58,7 @@ type rateLimit struct {
 }
 
 // new constructs a new rate limit processor.
-func new(cfg *c.C) (beat.Processor, error) {
+func new(cfg *c.C, log *logp.Logger) (beat.Processor, error) {
 	var config config
 	if err := cfg.Unpack(&config); err != nil {
 		return nil, fmt.Errorf("could not unpack processor configuration: %w", err)
@@ -68,11 +68,13 @@ func new(cfg *c.C) (beat.Processor, error) {
 		return nil, fmt.Errorf("could not set default configuration: %w", err)
 	}
 
+	sort.Strings(config.Fields)
+
 	algoConfig := algoConfig{
 		limit:  config.Limit,
 		config: *config.Algorithm.Config(),
 	}
-	algo, err := factory(config.Algorithm.Name(), algoConfig)
+	algo, err := factory(config.Algorithm.Name(), algoConfig, log)
 	if err != nil {
 		return nil, fmt.Errorf("could not construct rate limiting algorithm: %w", err)
 	}
@@ -80,10 +82,10 @@ func new(cfg *c.C) (beat.Processor, error) {
 	// Logging and metrics (each processor instance has a unique ID).
 	var (
 		id  = int(instanceID.Add(1))
-		log = logp.NewLogger(logName).With("instance_id", id)
-		reg = monitoring.Default.NewRegistry(logName+"."+strconv.Itoa(id), monitoring.DoNotReport)
+		reg = monitoring.Default.GetOrCreateRegistry(logName+"."+strconv.Itoa(id), monitoring.DoNotReport)
 	)
 
+	log = log.Named(logName).With("instance_id", id)
 	p := &rateLimit{
 		config:    config,
 		algorithm: algo,
@@ -115,6 +117,11 @@ func (p *rateLimit) Run(event *beat.Event) (*beat.Event, error) {
 	return nil, nil
 }
 
+// Unshareable opts rate_limit out of process-wide processor sharing: the
+// algorithm keeps a token bucket, so sharing one instance across owners would
+// enforce a single global limit instead of an independent per-owner limit.
+func (p *rateLimit) Unshareable() {}
+
 func (p *rateLimit) String() string {
 	return fmt.Sprintf(
 		"%v=[limit=[%v],fields=[%v],algorithm=[%v]]",
@@ -127,7 +134,6 @@ func (p *rateLimit) makeKey(event *beat.Event) (uint64, error) {
 		return 0, nil
 	}
 
-	sort.Strings(p.config.Fields)
 	values := make([]string, len(p.config.Fields))
 	for _, field := range p.config.Fields {
 		value, err := event.GetValue(field)

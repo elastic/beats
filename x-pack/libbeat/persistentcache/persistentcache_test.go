@@ -6,24 +6,25 @@ package persistentcache
 
 import (
 	"fmt"
-	"math/rand"
+	"math/rand/v2"
 	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
 
 func TestPutGet(t *testing.T) {
-	logp.TestingSetup()
 	t.Parallel()
+	logger := logptest.NewTestingLogger(t, "")
 
-	cache, err := New("test", testOptions(t))
+	cache, err := New("test", testOptions(t), logger)
 	require.NoError(t, err)
 	defer cache.Close()
 
@@ -47,12 +48,12 @@ func TestPutGet(t *testing.T) {
 }
 
 func TestPersist(t *testing.T) {
-	logp.TestingSetup()
+	logger := logptest.NewTestingLogger(t, "")
 	t.Parallel()
 
 	options := testOptions(t)
 
-	cache, err := New("test", options)
+	cache, err := New("test", options, logger)
 	require.NoError(t, err)
 
 	type valueType struct {
@@ -67,8 +68,7 @@ func TestPersist(t *testing.T) {
 
 	err = cache.Close()
 	assert.NoError(t, err)
-
-	cache, err = New("test", options)
+	cache, err = New("test", options, logger)
 	require.NoError(t, err)
 	defer cache.Close()
 
@@ -82,11 +82,12 @@ func TestExpired(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping in short mode")
 	}
-	logp.TestingSetup()
 	t.Parallel()
 
 	options := testOptions(t)
-	cache, err := New("test", options)
+
+	logger := logptest.NewTestingLogger(t, "")
+	cache, err := New("test", options, logger)
 	require.NoError(t, err)
 	defer cache.Close()
 
@@ -118,7 +119,6 @@ func TestRefreshOnAccess(t *testing.T) {
 		t.Skip("skipping in short mode")
 	}
 
-	logp.TestingSetup()
 	t.Parallel()
 
 	// Badger TTL is not reliable on sub-second durations.
@@ -126,7 +126,8 @@ func TestRefreshOnAccess(t *testing.T) {
 	options.Timeout = 2 * time.Second
 	options.RefreshOnAccess = true
 
-	cache, err := New("test", options)
+	logger := logptest.NewTestingLogger(t, "")
+	cache, err := New("test", options, logger)
 	require.NoError(t, err)
 	defer cache.Close()
 
@@ -164,13 +165,13 @@ var benchmarkCacheSizes = []int{10, 100, 1000, 10000, 100000}
 
 func BenchmarkPut(b *testing.B) {
 	type cache interface {
-		Put(key string, value interface{}) error
+		Put(key string, value any) error
 		Close() error
 	}
 
 	options := testOptions(b)
 	newPersistentCache := func(tb testing.TB, name string) cache {
-		cache, err := New(name, options)
+		cache, err := New(name, options, logp.NewNopLogger())
 		require.NoError(tb, err)
 		return cache
 	}
@@ -190,7 +191,7 @@ func BenchmarkPut(b *testing.B) {
 				cache := c.factory(b, b.Name())
 				defer cache.Close()
 
-				value := uuid.Must(uuid.NewV4()).String()
+				value := uuid.NewV4().String()
 
 				b.ResetTimer()
 				for i := 0; i < b.N; i++ {
@@ -217,7 +218,7 @@ func BenchmarkPut(b *testing.B) {
 				cache := c.factory(b, b.Name())
 				defer cache.Close()
 
-				value := entry{ID: uuid.Must(uuid.NewV4()).String()}
+				value := entry{ID: uuid.NewV4().String()}
 
 				b.ResetTimer()
 				for i := 0; i < b.N; i++ {
@@ -240,7 +241,7 @@ func BenchmarkPut(b *testing.B) {
 				defer cache.Close()
 
 				value := map[string]string{
-					"id": uuid.Must(uuid.NewV4()).String(),
+					"id": uuid.NewV4().String(),
 				}
 
 				b.ResetTimer()
@@ -262,9 +263,9 @@ func BenchmarkPut(b *testing.B) {
 				Data [128]byte
 			}
 			objects := make([]entry, size)
-			for i := 0; i < size; i++ {
+			for i := range size {
 				objects[i] = entry{
-					ID: uuid.Must(uuid.NewV4()).String(),
+					ID: uuid.NewV4().String(),
 				}
 			}
 
@@ -288,13 +289,13 @@ func BenchmarkPut(b *testing.B) {
 
 func BenchmarkOpen(b *testing.B) {
 	type cache interface {
-		Put(key string, value interface{}) error
+		Put(key string, value any) error
 		Close() error
 	}
 
 	options := testOptions(b)
 	newPersistentCache := func(tb testing.TB, name string) cache {
-		cache, err := New(name, options)
+		cache, err := New(name, options, logp.NewNopLogger())
 		require.NoError(tb, err)
 		return cache
 	}
@@ -316,9 +317,9 @@ func BenchmarkOpen(b *testing.B) {
 			for _, c := range caches {
 				cacheName := b.Name()
 				cache := c.factory(b, cacheName)
-				for i := 0; i < size; i++ {
+				for range size {
 					e := entry{
-						ID: uuid.Must(uuid.NewV4()).String(),
+						ID: uuid.NewV4().String(),
 					}
 					err := cache.Put(e.ID, e)
 					require.NoError(b, err)
@@ -340,14 +341,14 @@ func BenchmarkOpen(b *testing.B) {
 
 func BenchmarkGet(b *testing.B) {
 	type cache interface {
-		Put(key string, value interface{}) error
-		Get(key string, value interface{}) error
+		Put(key string, value any) error
+		Get(key string, value any) error
 		Close() error
 	}
 
 	options := testOptions(b)
 	newPersistentCache := func(tb testing.TB, name string) cache {
-		cache, err := New(name, options)
+		cache, err := New(name, options, logp.NewNopLogger())
 		require.NoError(tb, err)
 		return cache
 	}
@@ -371,9 +372,9 @@ func BenchmarkGet(b *testing.B) {
 
 				objects := make([]entry, size)
 				cache := c.factory(b, cacheName)
-				for i := 0; i < size; i++ {
+				for i := range size {
 					e := entry{
-						ID: uuid.Must(uuid.NewV4()).String(),
+						ID: uuid.NewV4().String(),
 					}
 					objects[i] = e
 					err := cache.Put(e.ID, e)
@@ -390,7 +391,7 @@ func BenchmarkGet(b *testing.B) {
 
 					b.ResetTimer()
 					for i := 0; i < b.N; i++ {
-						expected := objects[rand.Intn(size)]
+						expected := objects[rand.IntN(size)]
 						//nolint:errcheck // benchmarks
 						cache.Get(expected.ID, &result)
 						if expected.ID != result.ID {

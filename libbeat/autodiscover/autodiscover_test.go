@@ -18,8 +18,6 @@
 package autodiscover
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -28,22 +26,22 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/cfgfile"
 	"github.com/elastic/beats/v7/libbeat/common"
 	"github.com/elastic/beats/v7/libbeat/tests/resources"
-	"github.com/elastic/elastic-agent-autodiscover/bus"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/keystore"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/autodiscover/bus"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/keystore"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/paths"
 )
 
 type mockRunner struct {
@@ -177,19 +175,19 @@ func TestNilAutodiscover(t *testing.T) {
 }
 
 func TestAutodiscover(t *testing.T) {
-	printDebugLogsOnFailure(t)
 	goroutines := resources.NewGoroutinesChecker()
 	defer goroutines.Check(t)
 
 	// Register mock autodiscover provider
 	busChan := make(chan bus.Bus, 1)
 	Registry = NewRegistry()
-	err := Registry.AddProvider("mock", func(beatName string, b bus.Bus, uuid uuid.UUID, c *conf.C, k keystore.Keystore) (Provider, error) {
-		// intercept bus to mock events
-		busChan <- b
+	err := Registry.AddProvider("mock",
+		func(beatName string, b bus.Bus, uuid uuid.UUID, c *conf.C, k keystore.Keystore, l *logp.Logger, p *paths.Path) (Provider, error) {
+			// intercept bus to mock events
+			busChan <- b
 
-		return &mockProvider{}, nil
-	})
+			return &mockProvider{}, nil
+		})
 	if err != nil {
 		t.Fatalf("cannot add provider to registry: %s", err)
 	}
@@ -211,7 +209,8 @@ func TestAutodiscover(t *testing.T) {
 	}
 	k, _ := keystore.NewFileKeystore("test")
 	// Create autodiscover manager
-	autodiscover, err := NewAutodiscover("test", nil, &adapter, &adapter, &config, k)
+	logger := logptest.NewTestingLogger(t, "")
+	autodiscover, err := NewAutodiscover("test", nil, &adapter, &adapter, &config, k, logger, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,8 +239,8 @@ func TestAutodiscover(t *testing.T) {
 
 	requireRunningRunners(t, autodiscover, 1)
 	runners := adapter.Runners()
-	require.Equal(t, len(runners), 1)
-	require.Equal(t, len(autodiscover.configs["mock:foo"]), 1)
+	require.Len(t, runners, 1)
+	require.Len(t, autodiscover.configs["mock:foo"], 1)
 	require.True(t, runners[0].started)
 	require.False(t, runners[0].stopped)
 
@@ -260,8 +259,8 @@ func TestAutodiscover(t *testing.T) {
 
 	requireRunningRunners(t, autodiscover, 1)
 	runners = adapter.Runners()
-	require.Equal(t, len(runners), 1)
-	require.Equal(t, len(autodiscover.configs["mock:foo"]), 1)
+	require.Len(t, runners, 1)
+	require.Len(t, autodiscover.configs["mock:foo"], 1)
 	require.True(t, runners[0].started)
 	require.False(t, runners[0].stopped)
 
@@ -292,8 +291,8 @@ func TestAutodiscover(t *testing.T) {
 
 	requireRunningRunners(t, autodiscover, 1)
 	runners = adapter.Runners()
-	require.Equal(t, len(runners), 2)
-	require.Equal(t, len(autodiscover.configs["mock:foo"]), 1)
+	require.Len(t, runners, 2)
+	require.Len(t, autodiscover.configs["mock:foo"], 1)
 	require.True(t, runners[0].stopped)
 	require.True(t, runners[1].started)
 	require.False(t, runners[1].stopped)
@@ -321,8 +320,8 @@ func TestAutodiscover(t *testing.T) {
 		"adapter.Runners()[1] has not stopped")
 
 	runners = adapter.Runners()
-	require.Equal(t, len(runners), 2)
-	require.Equal(t, len(autodiscover.configs["mock:foo"]), 0)
+	require.Len(t, runners, 2)
+	require.Empty(t, autodiscover.configs["mock:foo"])
 	require.False(t, runners[1].started)
 	require.True(t, runners[1].stopped)
 }
@@ -335,7 +334,7 @@ func TestAutodiscoverHash(t *testing.T) {
 	busChan := make(chan bus.Bus, 1)
 
 	Registry = NewRegistry()
-	err := Registry.AddProvider("mock", func(beatName string, b bus.Bus, uuid uuid.UUID, c *conf.C, k keystore.Keystore) (Provider, error) {
+	err := Registry.AddProvider("mock", func(beatName string, b bus.Bus, uuid uuid.UUID, c *conf.C, k keystore.Keystore, l *logp.Logger, p *paths.Path) (Provider, error) {
 		// intercept bus to mock events
 		busChan <- b
 
@@ -364,8 +363,9 @@ func TestAutodiscoverHash(t *testing.T) {
 		Providers: []*conf.C{providerConfig},
 	}
 	k, _ := keystore.NewFileKeystore("test")
+	logger := logptest.NewTestingLogger(t, "")
 	// Create autodiscover manager
-	autodiscover, err := NewAutodiscover("test", nil, &adapter, &adapter, &config, k)
+	autodiscover, err := NewAutodiscover("test", nil, &adapter, &adapter, &config, k, logger, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,8 +387,8 @@ func TestAutodiscoverHash(t *testing.T) {
 	wait(t, func() bool { return len(adapter.Runners()) == 2 })
 
 	runners := adapter.Runners()
-	assert.Equal(t, len(runners), 2)
-	assert.Equal(t, len(autodiscover.configs["mock:foo"]), 2)
+	assert.Len(t, runners, 2)
+	assert.Len(t, autodiscover.configs["mock:foo"], 2)
 	assert.True(t, runners[0].started)
 	assert.False(t, runners[0].stopped)
 	assert.True(t, runners[1].started)
@@ -403,7 +403,7 @@ func TestAutodiscoverDuplicatedConfigConfigCheckCalledOnce(t *testing.T) {
 	busChan := make(chan bus.Bus, 1)
 
 	Registry = NewRegistry()
-	err := Registry.AddProvider("mock", func(beatName string, b bus.Bus, uuid uuid.UUID, c *conf.C, k keystore.Keystore) (Provider, error) {
+	err := Registry.AddProvider("mock", func(beatName string, b bus.Bus, uuid uuid.UUID, c *conf.C, k keystore.Keystore, l *logp.Logger, p *paths.Path) (Provider, error) {
 		// intercept bus to mock events
 		busChan <- b
 
@@ -428,8 +428,9 @@ func TestAutodiscoverDuplicatedConfigConfigCheckCalledOnce(t *testing.T) {
 		Providers: []*conf.C{providerConfig},
 	}
 	k, _ := keystore.NewFileKeystore("test")
+	logger := logptest.NewTestingLogger(t, "")
 	// Create autodiscover manager
-	autodiscover, err := NewAutodiscover("test", nil, &adapter, &adapter, &config, k)
+	autodiscover, err := NewAutodiscover("test", nil, &adapter, &adapter, &config, k, logger, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,7 +441,7 @@ func TestAutodiscoverDuplicatedConfigConfigCheckCalledOnce(t *testing.T) {
 	eventBus := <-busChan
 
 	// Publish a couple of events.
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		eventBus.Publish(bus.Event{
 			"id":       "foo",
 			"provider": "mock",
@@ -467,7 +468,7 @@ func TestAutodiscoverWithConfigCheckFailures(t *testing.T) {
 	// Register mock autodiscover provider
 	busChan := make(chan bus.Bus, 1)
 	Registry = NewRegistry()
-	err := Registry.AddProvider("mock", func(beatName string, b bus.Bus, uuid uuid.UUID, c *conf.C, k keystore.Keystore) (Provider, error) {
+	err := Registry.AddProvider("mock", func(beatName string, b bus.Bus, uuid uuid.UUID, c *conf.C, k keystore.Keystore, l *logp.Logger, p *paths.Path) (Provider, error) {
 		// intercept bus to mock events
 		busChan <- b
 
@@ -496,8 +497,9 @@ func TestAutodiscoverWithConfigCheckFailures(t *testing.T) {
 		Providers: []*conf.C{providerConfig},
 	}
 	k, _ := keystore.NewFileKeystore("test")
+	logger := logptest.NewTestingLogger(t, "")
 	// Create autodiscover manager
-	autodiscover, err := NewAutodiscover("test", nil, &adapter, &adapter, &config, k)
+	autodiscover, err := NewAutodiscover("test", nil, &adapter, &adapter, &config, k, logger, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -519,7 +521,7 @@ func TestAutodiscoverWithConfigCheckFailures(t *testing.T) {
 
 	// As only the second config is valid, total runners will be 1
 	wait(t, func() bool { return len(adapter.Runners()) == 1 })
-	assert.Equal(t, 1, len(autodiscover.configs["mock:foo"]))
+	assert.Len(t, autodiscover.configs["mock:foo"], 1)
 }
 
 func TestAutodiscoverWithMutlipleEntries(t *testing.T) {
@@ -529,7 +531,7 @@ func TestAutodiscoverWithMutlipleEntries(t *testing.T) {
 	// Register mock autodiscover provider
 	busChan := make(chan bus.Bus, 1)
 	Registry = NewRegistry()
-	err := Registry.AddProvider("mock", func(beatName string, b bus.Bus, uuid uuid.UUID, c *conf.C, k keystore.Keystore) (Provider, error) {
+	err := Registry.AddProvider("mock", func(beatName string, b bus.Bus, uuid uuid.UUID, c *conf.C, k keystore.Keystore, l *logp.Logger, p *paths.Path) (Provider, error) {
 		// intercept bus to mock events
 		busChan <- b
 
@@ -555,8 +557,9 @@ func TestAutodiscoverWithMutlipleEntries(t *testing.T) {
 		Providers: []*conf.C{providerConfig},
 	}
 	k, _ := keystore.NewFileKeystore("test")
+	logger := logptest.NewTestingLogger(t, "")
 	// Create autodiscover manager
-	autodiscover, err := NewAutodiscover("test", nil, &adapter, &adapter, &config, k)
+	autodiscover, err := NewAutodiscover("test", nil, &adapter, &adapter, &config, k, logger, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -575,10 +578,10 @@ func TestAutodiscoverWithMutlipleEntries(t *testing.T) {
 			"foo": "bar",
 		},
 		"config": []*conf.C{
-			conf.MustNewConfigFrom(map[string]interface{}{
+			conf.MustNewConfigFrom(map[string]any{
 				"a": "b",
 			}),
-			conf.MustNewConfigFrom(map[string]interface{}{
+			conf.MustNewConfigFrom(map[string]any{
 				"x": "y",
 			}),
 		},
@@ -586,10 +589,10 @@ func TestAutodiscoverWithMutlipleEntries(t *testing.T) {
 	wait(t, func() bool { return len(adapter.Runners()) == 2 })
 
 	runners := adapter.Runners()
-	assert.Equal(t, len(runners), 2)
-	assert.Equal(t, len(autodiscover.configs["mock:foo"]), 2)
-	check(t, runners, conf.MustNewConfigFrom(map[string]interface{}{"x": "y"}), true, false)
-	check(t, runners, conf.MustNewConfigFrom(map[string]interface{}{"a": "b"}), true, false)
+	assert.Len(t, runners, 2)
+	assert.Len(t, autodiscover.configs["mock:foo"], 2)
+	check(t, runners, conf.MustNewConfigFrom(map[string]any{"x": "y"}), true, false)
+	check(t, runners, conf.MustNewConfigFrom(map[string]any{"a": "b"}), true, false)
 	// Test start event with changed configurations
 	eventBus.Publish(bus.Event{
 		"id":       "foo",
@@ -599,10 +602,10 @@ func TestAutodiscoverWithMutlipleEntries(t *testing.T) {
 			"foo": "bar",
 		},
 		"config": []*conf.C{
-			conf.MustNewConfigFrom(map[string]interface{}{
+			conf.MustNewConfigFrom(map[string]any{
 				"a": "b",
 			}),
-			conf.MustNewConfigFrom(map[string]interface{}{
+			conf.MustNewConfigFrom(map[string]any{
 				"x": "c",
 			}),
 		},
@@ -611,18 +614,18 @@ func TestAutodiscoverWithMutlipleEntries(t *testing.T) {
 	runners = adapter.Runners()
 	// Ensure the first config is the same as before
 	t.Log(runners)
-	assert.Equal(t, len(runners), 3)
-	assert.Equal(t, len(autodiscover.configs["mock:foo"]), 2)
-	check(t, runners, conf.MustNewConfigFrom(map[string]interface{}{"a": "b"}), true, false)
+	assert.Len(t, runners, 3)
+	assert.Len(t, autodiscover.configs["mock:foo"], 2)
+	check(t, runners, conf.MustNewConfigFrom(map[string]any{"a": "b"}), true, false)
 
 	// Ensure that the runner for the stale config is stopped
 	wait(t, func() bool {
-		check(t, adapter.Runners(), conf.MustNewConfigFrom(map[string]interface{}{"x": "c"}), true, false)
+		check(t, adapter.Runners(), conf.MustNewConfigFrom(map[string]any{"x": "c"}), true, false)
 		return true
 	})
 
 	// Ensure that the new runner is started
-	check(t, runners, conf.MustNewConfigFrom(map[string]interface{}{"x": "c"}), true, false)
+	check(t, runners, conf.MustNewConfigFrom(map[string]any{"x": "c"}), true, false)
 
 	// Stop all the configs
 	eventBus.Publish(bus.Event{
@@ -633,10 +636,10 @@ func TestAutodiscoverWithMutlipleEntries(t *testing.T) {
 			"foo": "bar",
 		},
 		"config": []*conf.C{
-			conf.MustNewConfigFrom(map[string]interface{}{
+			conf.MustNewConfigFrom(map[string]any{
 				"a": "b",
 			}),
-			conf.MustNewConfigFrom(map[string]interface{}{
+			conf.MustNewConfigFrom(map[string]any{
 				"x": "c",
 			}),
 		},
@@ -644,15 +647,14 @@ func TestAutodiscoverWithMutlipleEntries(t *testing.T) {
 
 	wait(t, func() bool { return adapter.Runners()[2].stopped == true })
 	runners = adapter.Runners()
-	check(t, runners, conf.MustNewConfigFrom(map[string]interface{}{"x": "c"}), false, true)
+	check(t, runners, conf.MustNewConfigFrom(map[string]any{"x": "c"}), false, true)
 }
 
 func TestAutodiscoverDebounce(t *testing.T) {
-	printDebugLogsOnFailure(t)
 	// Register mock autodiscover provider
 	busChan := make(chan bus.Bus, 1)
 	Registry = NewRegistry()
-	err := Registry.AddProvider("mock", func(beatName string, b bus.Bus, uuid uuid.UUID, c *conf.C, k keystore.Keystore) (Provider, error) {
+	err := Registry.AddProvider("mock", func(beatName string, b bus.Bus, uuid uuid.UUID, c *conf.C, k keystore.Keystore, l *logp.Logger, p *paths.Path) (Provider, error) {
 		// intercept bus to mock events
 		busChan <- b
 
@@ -671,9 +673,9 @@ func TestAutodiscoverDebounce(t *testing.T) {
 	k, _ := keystore.NewFileKeystore("test")
 
 	adapter := mockAdapter{}
-
+	logger := logptest.NewTestingLogger(t, "")
 	// Create autodiscover manager
-	autodiscover, err := NewAutodiscover("test", nil, &adapter, &adapter, &config, k)
+	autodiscover, err := NewAutodiscover("test", nil, &adapter, &adapter, &config, k, logger, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -747,27 +749,6 @@ func TestAutodiscoverDebounce(t *testing.T) {
 	requireRunningRunners(t, autodiscover, 0)
 }
 
-func printDebugLogsOnFailure(t *testing.T) {
-	// Use the following line to have the logs being printed
-	// in real time.
-	// logp.DevelopmentSetup(logp.WithLevel(logp.DebugLevel), logp.WithSelectors("*"))
-	logp.DevelopmentSetup(logp.ToObserverOutput())
-
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("Debug Logs:\n")
-			for _, log := range logp.ObserverLogs().TakeAll() {
-				data, err := json.Marshal(log)
-				if err != nil {
-					t.Errorf("failed encoding log as JSON: %s", err)
-				}
-				t.Logf("%s", string(data))
-			}
-			return
-		}
-	})
-}
-
 func requireRunningRunners(t *testing.T, autodiscover *Autodiscover, nRunners int) {
 	t.Helper()
 	nRunnersStr := strings.Builder{}
@@ -829,7 +810,9 @@ func TestErrNonReloadableIsNotRetried(t *testing.T) {
 			b bus.Bus,
 			uuid uuid.UUID,
 			c *conf.C,
-			k keystore.Keystore) (Provider, error) {
+			k keystore.Keystore,
+			l *logp.Logger,
+			p *paths.Path) (Provider, error) {
 
 			// intercept bus to mock events
 			busChan <- b
@@ -858,14 +841,13 @@ func TestErrNonReloadableIsNotRetried(t *testing.T) {
 		Providers: []*conf.C{providerConfig},
 	}
 	k, _ := keystore.NewFileKeystore(filepath.Join(t.TempDir(), "keystore"))
+	logger, observedLogs := logptest.NewTestingLoggerWithObserver(t, "")
 	// Create autodiscover manager
-	autodiscover, err := NewAutodiscover("test", nil, &adapter, &adapter, &config, k)
+	autodiscover, err := NewAutodiscover("test", nil, &adapter, &adapter, &config, k, logger, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	logger, logsBuffer := newBufferLogger()
-	autodiscover.logger = logger
 	// set the debounce period to something small in order to
 	// speed up the tests. This seems to be the sweet stop
 	// for the fastest test run
@@ -894,10 +876,13 @@ func TestErrNonReloadableIsNotRetried(t *testing.T) {
 	require.Eventually(
 		t,
 		func() bool {
-			return strings.Contains(
-				logsBuffer.String(),
-				`all new inputs failed to start with a non-retriable error","error":"Error creating runner from config: ErrNonReloadable: a non reloadable error`,
-			)
+			logs := observedLogs.TakeAll()
+			for _, log := range logs {
+				if log.Message == "all new inputs failed to start with a non-retriable error" && log.ContextMap()["error"] == "Error creating runner from config: ErrNonReloadable: a non reloadable error" {
+					return true
+				}
+			}
+			return false
 		},
 		time.Second*10,
 		time.Millisecond*10,
@@ -906,19 +891,137 @@ func TestErrNonReloadableIsNotRetried(t *testing.T) {
 	// Ensure nothing is running
 	requireRunningRunners(t, autodiscover, 0)
 	runners := adapter.Runners()
-	require.Equal(t, len(runners), 0)
+	require.Empty(t, runners)
 
 	// Ensure the autodiscover got the config
-	require.Equal(t, len(autodiscover.configs["mock:foo"]), 1)
+	require.Len(t, autodiscover.configs["mock:foo"], 1)
 }
 
-func newBufferLogger() (*logp.Logger, *bytes.Buffer) {
-	buf := &bytes.Buffer{}
-	encoderConfig := zap.NewProductionEncoderConfig()
-	encoder := zapcore.NewJSONEncoder(encoderConfig)
-	writeSyncer := zapcore.AddSync(buf)
-	log := logp.NewLogger("", zap.WrapCore(func(_ zapcore.Core) zapcore.Core {
-		return zapcore.NewCore(encoder, writeSyncer, zapcore.DebugLevel)
-	}))
-	return log, buf
+// TestAutodiscoverMetadataCleanup tests that the worker properly cleans up metadata
+// for configurations that are no longer active.
+func TestAutodiscoverMetadataCleanup(t *testing.T) {
+	goroutines := resources.NewGoroutinesChecker()
+	defer goroutines.Check(t)
+
+	busChan := make(chan bus.Bus, 1)
+	Registry = NewRegistry()
+	err := Registry.AddProvider("mock", func(beatName string, b bus.Bus, uuid uuid.UUID, c *conf.C, k keystore.Keystore, l *logp.Logger, p *paths.Path) (Provider, error) {
+		busChan <- b
+		return &mockProvider{}, nil
+	})
+	require.NoError(t, err)
+
+	adapter := mockAdapter{}
+	providerConfig, _ := conf.NewConfigFrom(map[string]string{
+		"type": "mock",
+	})
+	config := Config{
+		Providers: []*conf.C{providerConfig},
+	}
+	k, _ := keystore.NewFileKeystore("test")
+	logger := logptest.NewTestingLogger(t, "")
+
+	autodiscover, err := NewAutodiscover("test", nil, &adapter, &adapter, &config, k, logger, nil)
+	require.NoError(t, err)
+
+	autodiscover.debouncePeriod = 50 * time.Millisecond
+
+	autodiscover.Start()
+	defer autodiscover.Stop()
+	eventBus := <-busChan
+
+	fooConfig1, _ := conf.NewConfigFrom(map[string]string{
+		"id": "foo-1",
+	})
+	fooConfig2, _ := conf.NewConfigFrom(map[string]string{
+		"id": "foo-2",
+	})
+
+	// Publish event, this should create metadata entries
+	eventBus.Publish(bus.Event{
+		"id":       "foo",
+		"provider": "mock",
+		"start":    true,
+		"meta": mapstr.M{
+			"service":   "foo-service",
+			"namespace": "test-ns",
+		},
+		"config": []*conf.C{fooConfig1, fooConfig2},
+	})
+
+	// Wait for configs to be processed
+	wait(t, func() bool { return len(adapter.Runners()) == 2 })
+
+	// check that configs and metadata exist
+	assert.Len(t, autodiscover.configs["mock:foo"], 2)
+	metaKeys := autodiscover.meta.Keys()
+	assert.Len(t, metaKeys, 2, "Should have 2 metadata entries for id foo")
+
+	// create another service "bar" with 2 configs
+	barConfig1, _ := conf.NewConfigFrom(map[string]string{
+		"id": "bar-1",
+	})
+	barConfig2, _ := conf.NewConfigFrom(map[string]string{
+		"id": "bar-2",
+	})
+	eventBus.Publish(bus.Event{
+		"id":       "bar",
+		"provider": "mock",
+		"start":    true,
+		"meta": mapstr.M{
+			"service":   "bar-service",
+			"namespace": "test-ns",
+		},
+		"config": []*conf.C{barConfig1, barConfig2},
+	})
+	// Wait for configs to be processed
+	wait(t, func() bool { return len(adapter.Runners()) == 4 })
+	assert.Len(t, autodiscover.configs["mock:foo"], 2)
+	assert.Len(t, autodiscover.configs["mock:bar"], 2)
+	metaKeys = autodiscover.meta.Keys()
+	assert.Len(t, metaKeys, 4, "Should have 4 metadata entries total")
+
+	// Stop first config
+	eventBus.Publish(bus.Event{
+		"id":       "foo",
+		"provider": "mock",
+		"stop":     true,
+		"meta": mapstr.M{
+			"service":   "foo-service",
+			"namespace": "test-ns",
+		},
+	})
+
+	// Wait for some configs to be removed from active configs
+	wait(t, func() bool {
+		return len(autodiscover.configs["mock:foo"]) == 0 && len(autodiscover.configs["mock:bar"]) == 2
+	})
+
+	// Wait for debounce period so the worker can run the metadata GC
+	wait(t, func() bool {
+		metaKeys := autodiscover.meta.Keys()
+		return len(metaKeys) == 2 // Only metadata for "bar" should remain
+	})
+
+	// Stop "bar" and check for full cleanup
+	eventBus.Publish(bus.Event{
+		"id":       "bar",
+		"provider": "mock",
+		"stop":     true,
+		"meta": mapstr.M{
+			"service":   "bar-service",
+			"namespace": "test-ns",
+		},
+	})
+
+	// Wait for all configs to be removed
+	wait(t, func() bool {
+		return len(autodiscover.configs["mock:bar"]) == 0
+	})
+
+	// Without active configs, metadata should be cleaned up
+	wait(t, func() bool {
+		metaKeys := autodiscover.meta.Keys()
+		return len(metaKeys) == 0
+	})
 }

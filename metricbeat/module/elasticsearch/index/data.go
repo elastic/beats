@@ -19,15 +19,15 @@ package index
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
-
-	"github.com/joeshaw/multierror"
 
 	"github.com/elastic/beats/v7/metricbeat/helper"
 	"github.com/elastic/beats/v7/metricbeat/helper/elastic"
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	"github.com/elastic/beats/v7/metricbeat/module/elasticsearch"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 // Based on https://github.com/elastic/elasticsearch/blob/master/x-pack/plugin/monitoring/src/main/java/org/elasticsearch/xpack/monitoring/collector/indices/IndexStatsMonitoringDoc.java#L127-L203
@@ -42,9 +42,11 @@ type Index struct {
 
 	Index          string     `json:"index"`
 	Status         string     `json:"status"`
-	TierPreference string     `json:"tier_preference"`
-	CreationDate   string     `json:"creation_date"`
-	Version        string     `json:"version"`
+	TierPreference string     `json:"tier_preference,omitempty"`
+	CreationDate   string     `json:"creation_date,omitempty"`
+	Version        string     `json:"version,omitempty"`
+	Mode           string     `json:"mode,omitempty"`
+	Codec          string     `json:"codec,omitempty"`
 	Shards         shardStats `json:"shards"`
 }
 
@@ -181,7 +183,13 @@ type bulkStats struct {
 	AvgSizeInBytes    int `json:"avg_size_in_bytes"`
 }
 
-func eventsMapping(r mb.ReporterV2, httpClient *helper.HTTP, info elasticsearch.Info, content []byte, isXpack bool) error {
+func eventsMapping(
+	r mb.ReporterV2,
+	httpClient *helper.HTTP,
+	info elasticsearch.Info,
+	content []byte,
+	isXpack bool,
+	log *logp.Logger) error {
 	clusterStateMetrics := []string{"routing_table"}
 	clusterStateFilterPaths := []string{"routing_table"}
 	clusterState, err := elasticsearch.GetClusterState(httpClient, httpClient.GetURI(), clusterStateMetrics, clusterStateFilterPaths)
@@ -189,19 +197,22 @@ func eventsMapping(r mb.ReporterV2, httpClient *helper.HTTP, info elasticsearch.
 		return fmt.Errorf("failure retrieving cluster state from Elasticsearch: %w", err)
 	}
 
-	indicesSettingsPattern := "*,.*"
-	indicesSettingsFilterPaths := []string{"*.settings.index.creation_date", "*.settings.index.**._tier_preference", "*.settings.index.version.created"}
+	indicesSettingsPattern := "*,-.*"
+	indicesSettingsFilterPaths := []string{"*.settings.index.creation_date", "*.settings.index.**._tier_preference", "*.settings.index.version.created", "*.settings.index.mode", "*.settings.index.codec"}
 	indicesSettings, err := elasticsearch.GetIndexSettings(httpClient, httpClient.GetURI(), indicesSettingsPattern, indicesSettingsFilterPaths)
 	if err != nil {
 		return fmt.Errorf("failure retrieving index settings from Elasticsearch: %w", err)
 	}
+
+	// Under some very rare circumstances, an index in the stats response might not have an entry in the settings or cluster state.
+	// This can happen if the index got deleted between the time the settings and cluster state were retrieved and the time the stats were retrieved.
 
 	var indicesStats stats
 	if err := parseAPIResponse(content, &indicesStats); err != nil {
 		return fmt.Errorf("failure parsing Indices Stats Elasticsearch API response: %w", err)
 	}
 
-	var errs multierror.Errors
+	var errs []error
 	for name := range indicesStats.Indices {
 		event := mb.Event{
 			ModuleFields: mapstr.M{},
@@ -211,14 +222,16 @@ func eventsMapping(r mb.ReporterV2, httpClient *helper.HTTP, info elasticsearch.
 
 		err = addClusterStateFields(&idx, clusterState)
 		if err != nil {
+			// We can't continue processing this index, so we skip it.
 			errs = append(errs, fmt.Errorf("failure adding cluster state fields: %w", err))
 			continue
 		}
 
 		err = addIndexSettings(&idx, indicesSettings)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("failure adding index settings: %w", err))
-			continue
+			// Failure to add index settings is sometimes expected and won't be breaking,
+			// so we log it as debug and carry on with regular processing.
+			log.Named("elasticsearch.index").Debugf("failure adding index settings: %v", err)
 		}
 
 		event.ModuleFields.Put("cluster.id", info.ClusterID)
@@ -251,7 +264,7 @@ func eventsMapping(r mb.ReporterV2, httpClient *helper.HTTP, info elasticsearch.
 		r.Event(event)
 	}
 
-	return errs.Err()
+	return errors.Join(errs...)
 }
 
 func parseAPIResponse(content []byte, indicesStats *stats) error {
@@ -296,7 +309,7 @@ func addIndexSettings(idx *Index, indicesSettings mapstr.M) error {
 		return fmt.Errorf("failed to get index settings for index %s: %w", idx.Index, err)
 	}
 
-	indexSettings, ok := indexSettingsValue.(map[string]interface{})
+	indexSettings, ok := indexSettingsValue.(map[string]any)
 	if !ok {
 		return fmt.Errorf("index settings is not a map for index: %s", idx.Index)
 	}
@@ -325,6 +338,13 @@ func addIndexSettings(idx *Index, indicesSettings mapstr.M) error {
 
 	idx.Version = indexVersion
 
+	if indexMode, err := getIndexSettingForIndex(indexSettings, idx.Index, "index.mode"); err == nil {
+		idx.Mode = indexMode
+	}
+	if indexCodec, err := getIndexSettingForIndex(indexSettings, idx.Index, "index.codec"); err == nil {
+		idx.Codec = indexCodec
+	}
+
 	return nil
 }
 
@@ -349,14 +369,14 @@ func getClusterStateMetricForIndex(clusterState mapstr.M, index, metricKey strin
 		return nil, fmt.Errorf("'"+fieldKey+"': %w", err)
 	}
 
-	metric, ok := value.(map[string]interface{})
+	metric, ok := value.(map[string]any)
 	if !ok {
 		return nil, elastic.MakeErrorForMissingField(fieldKey, elastic.Elasticsearch)
 	}
 	return mapstr.M(metric), nil
 }
 
-func getIndexStatus(shards map[string]interface{}) (string, error) {
+func getIndexStatus(shards map[string]any) (string, error) {
 	if len(shards) == 0 {
 		// No shards, index is red
 		return "red", nil
@@ -366,13 +386,13 @@ func getIndexStatus(shards map[string]interface{}) (string, error) {
 	areAllReplicasStarted := true
 
 	for indexName, indexShard := range shards {
-		is, ok := indexShard.([]interface{})
+		is, ok := indexShard.([]any)
 		if !ok {
 			return "", fmt.Errorf("shards is not an array")
 		}
 
 		for shardIdx, shard := range is {
-			s, ok := shard.(map[string]interface{})
+			s, ok := shard.(map[string]any)
 			if !ok {
 				return "", fmt.Errorf("%v.shards[%v] is not a map", indexName, shardIdx)
 			}
@@ -422,13 +442,13 @@ func getIndexShardStats(shards mapstr.M) (*shardStats, error) {
 	relocating := 0
 
 	for indexName, indexShard := range shards {
-		is, ok := indexShard.([]interface{})
+		is, ok := indexShard.([]any)
 		if !ok {
 			return nil, fmt.Errorf("shards is not an array")
 		}
 
 		for shardIdx, shard := range is {
-			s, ok := shard.(map[string]interface{})
+			s, ok := shard.(map[string]any)
 			if !ok {
 				return nil, fmt.Errorf("%v.shards[%v] is not a map", indexName, shardIdx)
 			}
@@ -487,13 +507,13 @@ func getIndexShardStats(shards mapstr.M) (*shardStats, error) {
 	}, nil
 }
 
-func getShardsFromRoutingTable(indexRoutingTable mapstr.M) (map[string]interface{}, error) {
+func getShardsFromRoutingTable(indexRoutingTable mapstr.M) (map[string]any, error) {
 	s, err := indexRoutingTable.GetValue("shards")
 	if err != nil {
 		return nil, err
 	}
 
-	shards, ok := s.(map[string]interface{})
+	shards, ok := s.(map[string]any)
 	if !ok {
 		return nil, elastic.MakeErrorForMissingField("shards", elastic.Elasticsearch)
 	}

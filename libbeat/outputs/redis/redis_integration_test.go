@@ -30,14 +30,16 @@ import (
 
 	"github.com/gomodule/redigo/redis"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/outputs"
 	_ "github.com/elastic/beats/v7/libbeat/outputs/codec/format"
 	_ "github.com/elastic/beats/v7/libbeat/outputs/codec/json"
 	"github.com/elastic/beats/v7/libbeat/outputs/outest"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 const (
@@ -57,7 +59,7 @@ const (
 func TestPublishListTCP(t *testing.T) {
 	key := "test_publish_tcp"
 	db := 0
-	redisConfig := map[string]interface{}{
+	redisConfig := map[string]any{
 		"hosts":    []string{getRedisAddr()},
 		"key":      key,
 		"db":       db,
@@ -71,7 +73,7 @@ func TestPublishListTCP(t *testing.T) {
 func TestPublishListTLS(t *testing.T) {
 	key := "test_publish_tls"
 	db := 0
-	redisConfig := map[string]interface{}{
+	redisConfig := map[string]any{
 		"hosts":    []string{getSRedisAddr()},
 		"key":      key,
 		"db":       db,
@@ -107,7 +109,7 @@ func TestWithSchema(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			key := "test_publish_tls"
 			db := 0
-			redisConfig := map[string]interface{}{
+			redisConfig := map[string]any{
 				"hosts":    []string{test.host},
 				"key":      key,
 				"db":       db,
@@ -127,15 +129,23 @@ func TestWithSchema(t *testing.T) {
 
 }
 
-func testPublishList(t *testing.T, cfg map[string]interface{}) {
+func testPublishList(t *testing.T, cfg map[string]any) {
 	batches := 100
 	batchSize := 1000
 	total := batches & batchSize
 
 	db := 0
-	key := cfg["key"].(string)
+	key, ok := cfg["key"].(string)
+	if !ok {
+		t.Fatalf("expected string for key, but got %T", cfg["key"])
+	}
+
 	if v, ok := cfg["db"]; ok {
-		db = v.(int)
+		if dbValue, ok := v.(int); ok {
+			db = dbValue
+		} else {
+			t.Fatalf("expected int for db, but got %T", v)
+		}
 	}
 
 	conn, err := redis.Dial("tcp", getRedisAddr(), redis.DialDatabase(db))
@@ -145,7 +155,8 @@ func testPublishList(t *testing.T, cfg map[string]interface{}) {
 
 	// delete old key if present
 	defer conn.Close()
-	conn.Do("DEL", key)
+	_, err = conn.Do("DEL", key)
+	require.NoError(t, err)
 
 	out := newRedisTestingOutput(t, cfg)
 	err = sendTestEvents(out, batches, batchSize)
@@ -172,7 +183,7 @@ func testPublishList(t *testing.T, cfg map[string]interface{}) {
 func TestPublishChannelTCP(t *testing.T) {
 	db := 0
 	key := "test_pubchan_tcp"
-	redisConfig := map[string]interface{}{
+	redisConfig := map[string]any{
 		"hosts":    []string{getRedisAddr()},
 		"key":      key,
 		"db":       db,
@@ -186,7 +197,7 @@ func TestPublishChannelTCP(t *testing.T) {
 func TestPublishChannelTLS(t *testing.T) {
 	db := 0
 	key := "test_pubchan_tls"
-	redisConfig := map[string]interface{}{
+	redisConfig := map[string]any{
 		"hosts":    []string{getSRedisAddr()},
 		"key":      key,
 		"db":       db,
@@ -207,7 +218,7 @@ func TestPublishChannelTCPWithFormatting(t *testing.T) {
 	t.Skip("format string not yet supported")
 	db := 0
 	key := "test_pubchan_tcp"
-	redisConfig := map[string]interface{}{
+	redisConfig := map[string]any{
 		"hosts":               []string{getRedisAddr()},
 		"key":                 key,
 		"db":                  db,
@@ -219,15 +230,23 @@ func TestPublishChannelTCPWithFormatting(t *testing.T) {
 	testPublishChannel(t, redisConfig)
 }
 
-func testPublishChannel(t *testing.T, cfg map[string]interface{}) {
+func testPublishChannel(t *testing.T, cfg map[string]any) {
 	batches := 100
 	batchSize := 1000
 	total := batches & batchSize
 
 	db := 0
-	key := cfg["key"].(string)
+	key, ok := cfg["key"].(string)
+	if !ok {
+		t.Fatalf("expected string for key, but got %T", cfg["key"])
+	}
+
 	if v, ok := cfg["db"]; ok {
-		db = v.(int)
+		if dbValue, ok := v.(int); ok {
+			db = dbValue
+		} else {
+			t.Fatalf("expected int for db, but got %T", v)
+		}
 	}
 
 	conn, err := redis.Dial("tcp", getRedisAddr(), redis.DialDatabase(db))
@@ -237,24 +256,23 @@ func testPublishChannel(t *testing.T, cfg map[string]interface{}) {
 
 	// delete old key if present
 	defer conn.Close()
-	conn.Do("DEL", key)
+	_, err = conn.Do("DEL", key)
+	require.NoError(t, err)
 
 	// subscribe to packetbeat channel
 	psc := redis.PubSubConn{Conn: conn}
 	if err := psc.Subscribe(key); err != nil {
 		t.Fatal(err)
 	}
-	defer psc.Unsubscribe(key)
+	defer psc.Unsubscribe(key) //nolint:errcheck //This is a test file
 
 	// connect and publish events
 	var wg sync.WaitGroup
 	var pubErr error
 	out := newRedisTestingOutput(t, cfg)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		pubErr = sendTestEvents(out, batches, batchSize)
-	}()
+	})
 
 	// collect published events by subscription
 	var messages [][]byte
@@ -277,7 +295,7 @@ func testPublishChannel(t *testing.T, cfg map[string]interface{}) {
 
 	// validate
 	assert.NoError(t, pubErr)
-	assert.Equal(t, total, len(messages))
+	assert.Len(t, messages, total)
 	for i, raw := range messages {
 		evt := struct{ Message int }{}
 		if _, hasFmt := cfg["codec.format.string"]; hasFmt {
@@ -319,7 +337,7 @@ func getSRedisAddr() string {
 		getEnv("SREDIS_PORT", SRedisDefaultPort))
 }
 
-func newRedisTestingOutput(t *testing.T, cfg map[string]interface{}) outputs.Client {
+func newRedisTestingOutput(t *testing.T, cfg map[string]any) outputs.Client {
 	config, err := conf.NewConfigFrom(cfg)
 	if err != nil {
 		t.Fatalf("Error reading config: %v", err)
@@ -330,12 +348,16 @@ func newRedisTestingOutput(t *testing.T, cfg map[string]interface{}) outputs.Cli
 		t.Fatalf("redis output module not registered")
 	}
 
-	out, err := plugin(nil, beat.Info{Beat: testBeatname, Version: testBeatversion}, outputs.NewNilObserver(), config)
+	logger := logptest.NewTestingLogger(t, "")
+	out, err := plugin(nil, beat.Info{Beat: testBeatname, Version: testBeatversion, Logger: logger}, outputs.NewNilObserver(), config)
 	if err != nil {
 		t.Fatalf("Failed to initialize redis output: %v", err)
 	}
 
-	client := out.Clients[0].(outputs.NetworkClient)
+	client, ok := out.Clients[0].(outputs.NetworkClient)
+	if !ok {
+		t.Fatalf("expected outputs.NetworkClient, but got %T", out.Clients[0])
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	if err := client.Connect(ctx); err != nil {
@@ -347,7 +369,7 @@ func newRedisTestingOutput(t *testing.T, cfg map[string]interface{}) outputs.Cli
 
 func sendTestEvents(out outputs.Client, batches, N int) error {
 	i := 1
-	for b := 0; b < batches; b++ {
+	for range batches {
 		events := make([]beat.Event, N)
 		for n := range events {
 			events[n] = createEvent(i)

@@ -21,17 +21,18 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"strings"
 	"time"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
+	"github.com/elastic/beats/v7/libbeat/common"
 	"github.com/elastic/beats/v7/libbeat/common/cfgwarn"
 	"github.com/elastic/beats/v7/libbeat/outputs"
 	"github.com/elastic/beats/v7/libbeat/outputs/codec"
 	"github.com/elastic/beats/v7/libbeat/outputs/outil"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/transport"
-	"github.com/elastic/elastic-agent-libs/transport/tlscommon"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/transport"
+	"github.com/elastic/beats/v7/pkg/transport/tlscommon"
 )
 
 const (
@@ -87,10 +88,10 @@ func makeRedis(
 	case "channel":
 		dataType = redisChannelType
 	default:
-		return outputs.Fail(errors.New("Bad Redis data type"))
+		return outputs.Fail(errors.New("Bad Redis data type")) //nolint:staticcheck //Keep old behavior
 	}
 
-	key, err := buildKeySelector(cfg)
+	key, err := buildKeySelector(cfg, beat.Logger)
 	if err != nil {
 		return outputs.Fail(err)
 	}
@@ -100,18 +101,16 @@ func makeRedis(
 		return outputs.Fail(err)
 	}
 
-	tls, err := tlscommon.LoadTLSConfig(rConfig.TLS)
+	tls, err := tlscommon.LoadTLSConfig(rConfig.TLS, beat.Logger)
 	if err != nil {
 		return outputs.Fail(err)
 	}
 
 	clients := make([]outputs.NetworkClient, len(hosts))
 	for i, h := range hosts {
-		hasScheme := true
-		if parts := strings.SplitN(h, "://", 2); len(parts) != 2 {
-			h = fmt.Sprintf("%s://%s", redisScheme, h)
-			hasScheme = false
-		}
+		originalHost := h
+		h = common.WithDefaultScheme(redisScheme)(h)
+		hasScheme := h == originalHost
 
 		hostUrl, err := url.Parse(h)
 		if err != nil {
@@ -144,7 +143,7 @@ func makeRedis(
 			}
 		}
 
-		conn, err := transport.NewClient(transp, "tcp", hostUrl.Host, defaultPort)
+		conn, err := transport.NewClient(transp, "tcp", hostUrl.Host, defaultPort, beat.Logger)
 		if err != nil {
 			return outputs.Fail(err)
 		}
@@ -161,19 +160,26 @@ func makeRedis(
 		}
 
 		client := newClient(conn, observer, rConfig.Timeout,
-			pass, rConfig.Db, key, dataType, rConfig.Index, enc)
+			pass, rConfig.Db, key, dataType, rConfig.Index, enc, beat.Logger)
 		clients[i] = newBackoffClient(client, rConfig.Backoff.Init, rConfig.Backoff.Max)
 	}
 
-	return outputs.SuccessNet(rConfig.Queue, rConfig.LoadBalance, rConfig.BulkMaxSize, rConfig.MaxRetries, nil, clients)
+	return outputs.SuccessNet(rConfig.Queue,
+		rConfig.LoadBalance,
+		rConfig.BulkMaxSize,
+		rConfig.MaxRetries,
+		nil,
+		beat.Logger,
+		beat.Paths,
+		outputs.NumofWorker(cfg), clients)
 }
 
-func buildKeySelector(cfg *config.C) (outil.Selector, error) {
+func buildKeySelector(cfg *config.C, logger *logp.Logger) (outil.Selector, error) {
 	return outil.BuildSelectorFromConfig(cfg, outil.Settings{
 		Key:              "key",
 		MultiKey:         "keys",
 		EnableSingleOnly: true,
 		FailEmpty:        true,
 		Case:             outil.SelectorKeepCase,
-	})
+	}, logger)
 }

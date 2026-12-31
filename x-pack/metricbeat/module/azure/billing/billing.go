@@ -2,16 +2,19 @@
 // or more contributor license agreements. Licensed under the Elastic License;
 // you may not use this file except in compliance with the Elastic License.
 
+//go:build !requirefips
+
 package billing
 
 import (
 	"fmt"
 	"time"
+	"uuid"
 
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	"github.com/elastic/beats/v7/metricbeat/mb/parse"
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/x-pack/metricbeat/module/azure"
-	"github.com/elastic/elastic-agent-libs/logp"
 )
 
 // init registers the MetricSet with the central registry as soon as the program
@@ -40,18 +43,15 @@ func New(base mb.BaseMetricSet) (mb.MetricSet, error) {
 	if err != nil {
 		return nil, fmt.Errorf("error unpack raw module config using UnpackConfig: %w", err)
 	}
-	if err != nil {
-		return nil, err
-	}
 	// instantiate monitor client
-	billingClient, err := NewClient(config)
+	billingClient, err := NewClient(config, base.Logger())
 	if err != nil {
 		return nil, fmt.Errorf("error initializing the billing client: module azure - billing metricset: %w", err)
 	}
 	return &MetricSet{
 		BaseMetricSet: base,
 		client:        billingClient,
-		log:           logp.NewLogger("azure billing"),
+		log:           base.Logger().Named("azure billing"),
 	}, nil
 }
 
@@ -67,6 +67,19 @@ type TimeIntervalOptions struct {
 	forecastEnd time.Time
 }
 
+// FetchContext identifies one run of the metricset. Every event produced by the
+// run carries the same ID and timestamp, so a consumer can tell a complete fetch
+// apart from earlier fetches of the same days and keep only the most recent one.
+// This matters because the metricset re-fetches whole days on every run, and the
+// Usage Details API does not give individual rows a unique identifier.
+type FetchContext struct {
+	// ID is unique per run.
+	ID string
+	// Time is the reference time of the run. It becomes the @timestamp of every
+	// event of the run.
+	Time time.Time
+}
+
 // Fetch methods implements the data gathering and data conversion to the right metricset
 // It publishes the event which is then forwarded to the output. In case
 // of an error set the Error field of mb.Event or simply call report.Error().
@@ -74,8 +87,11 @@ func (m *MetricSet) Fetch(report mb.ReporterV2) error {
 	// reference time used to calculate usage and forecast time intervals.
 	referenceTime := time.Now()
 
-	usageStart, usageEnd := usageIntervalFrom(referenceTime)
-	forecastStart, forecastEnd := forecastIntervalFrom(referenceTime)
+	fetchID := uuid.NewV4()
+	fetch := FetchContext{ID: fetchID.String(), Time: referenceTime.UTC()}
+
+	usageStart, usageEnd := usageIntervalFrom(referenceTime, m.client.Config.BillingUsageLookback)
+	forecastStart, forecastEnd := forecastIntervalFrom(referenceTime, m.client.Config.BillingForecastWindow)
 
 	timeIntervalOptions := TimeIntervalOptions{
 		usageStart:    usageStart,
@@ -86,6 +102,7 @@ func (m *MetricSet) Fetch(report mb.ReporterV2) error {
 
 	m.log.
 		With("billing.reference_time", referenceTime).
+		With("billing.fetch_id", fetch.ID).
 		Infow("Fetching billing data")
 
 	results, err := m.client.GetMetrics(timeIntervalOptions)
@@ -93,7 +110,7 @@ func (m *MetricSet) Fetch(report mb.ReporterV2) error {
 		return fmt.Errorf("error retrieving usage information: %w", err)
 	}
 
-	events, err := EventsMapping(m.client.Config.SubscriptionId, results, timeIntervalOptions, m.log)
+	events, err := EventsMapping(m.client.Config.SubscriptionId, results, timeIntervalOptions, fetch, m.log)
 	if err != nil {
 		return fmt.Errorf("error mapping events: %w", err)
 	}
@@ -108,31 +125,35 @@ func (m *MetricSet) Fetch(report mb.ReporterV2) error {
 	return nil
 }
 
-// usageIntervalFrom returns the start/end times (UTC) of the usage period given the `reference` time.
+// usageIntervalFrom returns the start/end times (UTC) of the usage period given the
+// reference time and a lookback duration.
 //
-// Currently, the usage period is the start/end time (00:00:00->23:59:59 UTC) of the day before the reference time.
+// The usage period ends at start-of-today minus one second (i.e. yesterday 23:59:59 UTC)
+// and starts lookback duration before that.
 //
-// For example, if the reference time is 2007-01-09 09:41:00Z, the usage period is:
+// For example, with reference 2007-01-09 09:41:00Z and a 24h lookback, the usage period is:
 //
 //	2007-01-08 00:00:00Z -> 2007-01-08 23:59:59Z
-func usageIntervalFrom(reference time.Time) (time.Time, time.Time) {
-	beginningOfDay := reference.UTC().Truncate(24 * time.Hour).Add((-24) * time.Hour)
-	endOfDay := beginningOfDay.Add(time.Hour * 24).Add(time.Second * (-1))
-	return beginningOfDay, endOfDay
+//
+// With a 72h lookback it covers the three previous full days:
+//
+//	2007-01-06 00:00:00Z -> 2007-01-08 23:59:59Z
+func usageIntervalFrom(reference time.Time, lookback time.Duration) (time.Time, time.Time) {
+	startOfToday := reference.UTC().Truncate(24 * time.Hour)
+	return startOfToday.Add(-lookback), startOfToday.Add(-time.Second)
 }
 
-// forecastIntervalFrom returns the start/end times (UTC) of the forecast period, given the `reference` time.
+// forecastIntervalFrom returns the start/end times (UTC) of the forecast period given the
+// reference time and a window duration.
 //
-// Currently, the forecast period is the start/end times (00:00:00->23:59:59 UTC) of the current month relative to the
-// reference time.
+// The forecast period always starts at reference minus 2 days (00:00:00 UTC) and extends
+// forward for the given window duration.
 //
-// For example, if the reference time is 2007-01-09 09:41:00Z, the forecast period is:
-// The forecast data is fetched from current day - 2 and for next 30 days.
+// For example, with reference 2007-01-09 09:41:00Z and a 30-day (720h) window:
 //
-//	2007-01-07T00:00:00Z -> 2007-02-05:59:59Z
-func forecastIntervalFrom(reference time.Time) (time.Time, time.Time) {
-	referenceUTC := reference.UTC().Truncate(24 * time.Hour).Add((-48) * time.Hour)
-	forecastStartDate := time.Date(referenceUTC.Year(), referenceUTC.Month(), referenceUTC.Day(), 0, 0, 0, 0, time.UTC)
-	forecastEndDate := forecastStartDate.AddDate(0, 0, 0).Add(-1*time.Second).AddDate(0, 0, 30)
-	return forecastStartDate, forecastEndDate
+//	2007-01-07T00:00:00Z -> 2007-02-05T23:59:59Z
+func forecastIntervalFrom(reference time.Time, window time.Duration) (time.Time, time.Time) {
+	forecastStart := reference.UTC().Truncate(24 * time.Hour).Add(-48 * time.Hour)
+	forecastEnd := forecastStart.Add(window).Add(-time.Second)
+	return forecastStart, forecastEnd
 }

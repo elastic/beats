@@ -9,9 +9,10 @@ import (
 	"fmt"
 	"net/url"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/libbeat/management/status"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 var errNewURLValueNotSet = errors.New("the new url.value was not set")
@@ -35,15 +36,16 @@ type set struct {
 	doNotLogFailure     bool
 	valueType           valueType
 
-	runFunc func(ctx *transformContext, transformable transformable, key string, val interface{}) error
+	runFunc func(ctx *transformContext, transformable transformable, key string, val any) error
 
-	log *logp.Logger
+	status status.StatusReporter
+	log    *logp.Logger
 }
 
 func (set) transformName() string { return setName }
 
-func newSetRequestPagination(cfg *conf.C, log *logp.Logger) (transform, error) {
-	set, err := newSet(cfg, log)
+func newSetRequestPagination(cfg *conf.C, stat status.StatusReporter, log *logp.Logger) (transform, error) {
+	set, err := newSet(cfg, stat, log)
 	if err != nil {
 		return nil, err
 	}
@@ -64,8 +66,8 @@ func newSetRequestPagination(cfg *conf.C, log *logp.Logger) (transform, error) {
 	return &set, nil
 }
 
-func newSetResponse(cfg *conf.C, log *logp.Logger) (transform, error) {
-	set, err := newSet(cfg, log)
+func newSetResponse(cfg *conf.C, stat status.StatusReporter, log *logp.Logger) (transform, error) {
+	set, err := newSet(cfg, stat, log)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +82,7 @@ func newSetResponse(cfg *conf.C, log *logp.Logger) (transform, error) {
 	return &set, nil
 }
 
-func newSet(cfg *conf.C, log *logp.Logger) (set, error) {
+func newSet(cfg *conf.C, stat status.StatusReporter, log *logp.Logger) (set, error) {
 	c := &setConfig{}
 	if err := cfg.Unpack(c); err != nil {
 		return set{}, fmt.Errorf("fail to unpack the set configuration: %w", err)
@@ -97,6 +99,7 @@ func newSet(cfg *conf.C, log *logp.Logger) (set, error) {
 	}
 
 	return set{
+		status:              stat,
 		log:                 log,
 		targetInfo:          ti,
 		value:               c.Value,
@@ -108,7 +111,11 @@ func newSet(cfg *conf.C, log *logp.Logger) (set, error) {
 }
 
 func (set *set) run(ctx *transformContext, tr transformable) (transformable, error) {
-	value, err := set.value.Execute(ctx, tr, set.targetInfo.Name, set.defaultValue, set.log)
+	stat := set.status
+	if set.doNotLogFailure {
+		stat = ignoreEmptyValueReporter{stat}
+	}
+	value, err := set.value.Execute(ctx, tr, set.targetInfo.Name, set.defaultValue, stat, set.log)
 	if err != nil && set.failOnTemplateError {
 		if set.doNotLogFailure {
 			err = notLogged{err}
@@ -128,18 +135,18 @@ func (set *set) run(ctx *transformContext, tr transformable) (transformable, err
 	return tr, nil
 }
 
-func setToCommonMap(m mapstr.M, key string, val interface{}) error {
+func setToCommonMap(m mapstr.M, key string, val any) error {
 	if _, err := m.Put(key, val); err != nil {
 		return err
 	}
 	return nil
 }
 
-func setBody(ctx *transformContext, transformable transformable, key string, value interface{}) error {
+func setBody(ctx *transformContext, transformable transformable, key string, value any) error {
 	return setToCommonMap(transformable.body(), key, value)
 }
 
-func setHeader(ctx *transformContext, transformable transformable, key string, value interface{}) error {
+func setHeader(ctx *transformContext, transformable transformable, key string, value any) error {
 	v, ok := value.(string)
 	if !ok {
 		return fmt.Errorf("headers can only contain string values, but got: %T", value)
@@ -148,7 +155,7 @@ func setHeader(ctx *transformContext, transformable transformable, key string, v
 	return nil
 }
 
-func setURLParams(ctx *transformContext, transformable transformable, key string, value interface{}) error {
+func setURLParams(ctx *transformContext, transformable transformable, key string, value any) error {
 	v, ok := value.(string)
 	if !ok {
 		return fmt.Errorf("URL params can only contain string values, but got: %T", value)
@@ -161,7 +168,7 @@ func setURLParams(ctx *transformContext, transformable transformable, key string
 	return nil
 }
 
-func setURLValue(ctx *transformContext, transformable transformable, _ string, value interface{}) error {
+func setURLValue(ctx *transformContext, transformable transformable, _ string, value any) error {
 	v, ok := value.(string)
 	if !ok {
 		return fmt.Errorf("URL value can only contain string values, but got: %T", value)

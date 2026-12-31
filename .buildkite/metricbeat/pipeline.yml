@@ -3,41 +3,49 @@ name: "beats-metricbeat"
 
 env:
   AWS_ARM_INSTANCE_TYPE: "m6g.xlarge"
-  AWS_IMAGE_UBUNTU_ARM_64: "platform-ingest-beats-ubuntu-2204-aarch64"
+  AWS_IMAGE_UBUNTU_ARM_64: "platform-ingest-beats-ubuntu-2204-aarch64-1795338029"
 
   GCP_DEFAULT_MACHINE_TYPE: "c2d-highcpu-8"
   GCP_HI_PERF_MACHINE_TYPE: "c2d-highcpu-16"
-  GCP_WIN_MACHINE_TYPE: "n2-standard-8"
+  GCP_WIN_MACHINE_TYPE: "n4d-standard-8"
 
-  IMAGE_MACOS_ARM: "generic-13-ventura-arm"
-  IMAGE_MACOS_X86_64: "generic-13-ventura-x64"
-  IMAGE_UBUNTU_X86_64: "family/platform-ingest-beats-ubuntu-2204"
-  IMAGE_WIN_10: "family/platform-ingest-beats-windows-10"
-  IMAGE_WIN_11: "family/platform-ingest-beats-windows-11"
-  IMAGE_WIN_2016: "family/platform-ingest-beats-windows-2016"
-  IMAGE_WIN_2019: "family/platform-ingest-beats-windows-2019"
-  IMAGE_WIN_2022: "family/platform-ingest-beats-windows-2022"
+  IMAGE_UBUNTU_X86_64: "platform-ingest-beats-ubuntu-2204-1795338029"
+  IMAGE_WIN_10: "platform-ingest-beats-windows-10-pro"
+  IMAGE_WIN_11: "platform-ingest-beats-windows-11-pro"
+  IMAGE_WIN_10_VERSION: "1.0.1795338029"
+  IMAGE_WIN_11_VERSION: "1.0.1795338029"
+  IMAGE_WIN_2016: "platform-ingest-beats-windows-2016-1795338029"
+  IMAGE_WIN_2019: "platform-ingest-beats-windows-2019-1795338029"
+  IMAGE_WIN_2022: "platform-ingest-beats-windows-2022-1795338029"
+  IMAGE_WIN_2025: "platform-ingest-beats-windows-2025-1795338029"
 
   IMAGE_BEATS_WITH_HOOKS_LATEST: "docker.elastic.co/ci-agent-images/platform-ingest/buildkite-agent-beats-ci-with-hooks:latest"
 
   # Integration Tests
-  K8S_VERSION: "v1.31.0"
-  ASDF_KIND_VERSION: "0.24.0"
+  K8S_VERSION: "v1.36.1"
+  ASDF_KIND_VERSION: "0.32.0"
 
   # Module Tests
   BEAT_PATH: "metricbeat"
 
   # Other deps
-  ASDF_MAGE_VERSION: 1.15.0
+  ASDF_MAGE_VERSION: 1.17.2
 
   # Unit tests
   RACE_DETECTOR: "true"
   TEST_COVERAGE: "true"
 
-  # Concurrency definition
-  CONCURRENCY_GROUP: "orka-concurrency-group"
-  CONCURRENCY_COUNT: 10
-  CONCURRENCY_METHOD: eager
+# This section is used to define the plugins that will be used in the pipeline.
+# See https://buildkite.com/docs/pipelines/integrations/plugins/using#using-yaml-anchors-with-plugins
+common:
+  - dockerhub_login_plugin: &dockerhub_login_plugin
+      elastic/vault-docker-login#v0.8.0:
+        disable_logout: true
+        secret_path: 'kv/ci-shared/observability-github-secrets/shared/docker/dockerhub/observabilityrobots'
+  - docker_elastic_login_plugin: &docker_elastic_login_plugin
+      elastic/vault-docker-login#v0.8.0:
+        disable_logout: true
+        secret_path: 'kv/ci-shared/platform-ingest/elastic_docker_registry'
 
 steps:
   - group: "Check/Update"
@@ -100,16 +108,70 @@ steps:
           - test-collector#v1.10.2:
               files: "metricbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
               context: "metricbeat: Ubuntu x86_64 Unit Tests"
 
+      - label: ":ubuntu: Metricbeat: Ubuntu x86_64 Unit Tests with requirefips build tag"
+        key: "mandatory-linux-unit-test-fips-tag"
+        command: |
+          cd metricbeat
+          mage unitTest
+        retry:
+          automatic:
+            - limit: 1
+        agents:
+          provider: "gcp"
+          image: "${IMAGE_UBUNTU_X86_64}"
+          machineType: "${GCP_DEFAULT_MACHINE_TYPE}"
+        env:
+          FIPS: "true"
+        artifact_paths:
+          - "metricbeat/build/*.xml"
+          - "metricbeat/build/*.json"
+        plugins:
+          - test-collector#v1.10.2:
+              files: "metricbeat/build/TEST-*.xml"
+              format: "junit"
+              branches: "^main$"
+              debug: true
+        notify:
+          - github_commit_status:
+              context: "metricbeat: Ubuntu x86_64 Unit Tests with requirefips build tag"
+
+      - label: ":ubuntu: Metricbeat: Ubuntu x86_64 fips140=only Unit Tests"
+        key: "mandatory-linux-unit-test-fips-only"
+        command: |
+          cd metricbeat
+          mage goFIPSOnlyUnitTest
+        retry:
+          automatic:
+            - limit: 1
+        agents:
+          provider: "gcp"
+          image: "${IMAGE_UBUNTU_X86_64}"
+          machineType: "${GCP_DEFAULT_MACHINE_TYPE}"
+        env:
+          FIPS: "true"
+        artifact_paths:
+          - "metricbeat/build/*.xml"
+          - "metricbeat/build/*.json"
+        plugins:
+          - test-collector#v1.10.2:
+              files: "metricbeat/build/TEST-*.xml"
+              format: "junit"
+              branches: "^main$"
+              debug: true
+        notify:
+          - github_commit_status:
+              context: "metricbeat: Ubuntu x86_64 fips140=only Unit Tests"
+
       - label: ":ubuntu: Metricbeat: Go Integration Tests (Module)"
-        key: "mandatory-int-test"
         command: |
           set -euo pipefail
+          SKIP_KIND_CLUSTER=true source .buildkite/deploy/kubernetes/scripts/setup-k8s-env.sh
           echo "~~~ Running tests"
           export KUBECONFIG="$$PWD/kubecfg"
           cd metricbeat
@@ -124,20 +186,83 @@ steps:
         artifact_paths:
           - "metricbeat/build/*.xml"
           - "metricbeat/build/*.json"
+          - "metricbeat/build/integration-tests/*"
+          - "metricbeat/build/integration-tests/Test*/*"
+          - "metricbeat/build/integration-tests/Test*/data/**/*"
         plugins:
           - test-collector#v1.10.2:
               files: "metricbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
-              context: "metricbeat: Go Integration Tests (Module)"
+              context: "metricbeat: Go Integration Tests (Module) / Ubuntu x86_64"
+
+      - label: ":windows: Metricbeat: Go Integration Tests (Module)"
+        skip: "Skipped due to https://github.com/elastic/beats/issues/44537"
+        if: build.env("BUILDKITE_PULL_REQUEST") != "false"
+        command: |
+          cd metricbeat
+          mage goIntegTest
+        retry:
+          automatic:
+            - limit: 1
+        agents:
+          provider: "gcp"
+          image: "${IMAGE_WIN_2022}"
+          machineType: "${GCP_WIN_MACHINE_TYPE}"
+          diskType: "hyperdisk-balanced"
+        artifact_paths:
+          - "metricbeat/build/*.xml"
+          - "metricbeat/build/*.json"
+          - "metricbeat/build/integration-tests/*"
+          - "metricbeat/build/integration-tests/Test*/*"
+          - "metricbeat/build/integration-tests/Test*/data/**/*"
+        plugins:
+          - test-collector#v1.10.2:
+              files: "metricbeat/build/TEST-*.xml"
+              format: "junit"
+              branches: "^main$"
+              debug: true
+        notify:
+          - github_commit_status:
+              context: "metricbeat: Go Integration Tests (Module) / Windows"
+
+      - label: ":ubuntu: Metricbeat: Go fips140=only Integration Tests (Module)"
+        command: |
+          set -euo pipefail
+          SKIP_KIND_CLUSTER=true source .buildkite/deploy/kubernetes/scripts/setup-k8s-env.sh
+          cd metricbeat
+          mage goFIPSOnlyIntegTest
+        retry:
+          automatic:
+            - limit: 1
+        agents:
+          provider: "gcp"
+          image: "${IMAGE_UBUNTU_X86_64}"
+          machineType: "${GCP_HI_PERF_MACHINE_TYPE}"
+        artifact_paths:
+          - "metricbeat/build/*.xml"
+          - "metricbeat/build/*.json"
+          - "metricbeat/build/integration-tests/*"
+          - "metricbeat/build/integration-tests/Test*/*"
+          - "metricbeat/build/integration-tests/Test*/data/**/*"
+        plugins:
+          - test-collector#v1.10.2:
+              files: "metricbeat/build/TEST-*.xml"
+              format: "junit"
+              branches: "^main$"
+              debug: true
+        notify:
+          - github_commit_status:
+              context: "metricbeat: Go fips140=only Integration Tests (Module)"
 
       - label: ":ubuntu: Metricbeat: Python Integration Tests (Module)"
         key: "mandatory-python-int-test"
         command: |
           set -euo pipefail
+          SKIP_KIND_CLUSTER=true source .buildkite/deploy/kubernetes/scripts/setup-k8s-env.sh
           echo "~~~ Running tests"
           export KUBECONFIG="$$PWD/kubecfg"
           cd metricbeat
@@ -152,32 +277,18 @@ steps:
         artifact_paths:
           - "metricbeat/build/*.xml"
           - "metricbeat/build/*.json"
+          - "metricbeat/build/integration-tests/*"
+          - "metricbeat/build/integration-tests/Test*/*"
+          - "metricbeat/build/integration-tests/Test*/data/**/*"
         plugins:
           - test-collector#v1.10.2:
               files: "metricbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
               context: "metricbeat: Python Integration Tests"
-
-      - label: ":ubuntu: Metricbeat: Crosscompile"
-        key: "mandatory-cross-compile"
-        command: "make -C metricbeat crosscompile"
-        retry:
-          automatic:
-            - limit: 1
-        agents:
-          provider: "gcp"
-          image: "${IMAGE_UBUNTU_X86_64}"
-          machineType: "${GCP_DEFAULT_MACHINE_TYPE}"
-        artifact_paths:
-          - "metricbeat/build/*.xml"
-          - "metricbeat/build/*.json"
-        notify:
-          - github_commit_status:
-              context: "metricbeat: Crosscompile"
 
       - label: ":windows: Metricbeat: Win 2016 Unit Tests"
         command: |
@@ -190,9 +301,8 @@ steps:
         agents:
           provider: "gcp"
           image: "${IMAGE_WIN_2016}"
-          machine_type: "${GCP_WIN_MACHINE_TYPE}"
-          disk_size: 100
-          disk_type: "pd-ssd"
+          machineType: "${GCP_WIN_MACHINE_TYPE}"
+          diskType: "hyperdisk-balanced"
         artifact_paths:
           - "metricbeat/build/*.xml"
           - "metricbeat/build/*.json"
@@ -200,7 +310,7 @@ steps:
           - test-collector#v1.10.2:
               files: "metricbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -217,9 +327,8 @@ steps:
         agents:
           provider: "gcp"
           image: "${IMAGE_WIN_2022}"
-          machine_type: "${GCP_WIN_MACHINE_TYPE}"
-          disk_size: 100
-          disk_type: "pd-ssd"
+          machineType: "${GCP_WIN_MACHINE_TYPE}"
+          diskType: "hyperdisk-balanced"
         artifact_paths:
           - "metricbeat/build/*.xml"
           - "metricbeat/build/*.json"
@@ -227,7 +336,7 @@ steps:
           - test-collector#v1.10.2:
               files: "metricbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -247,11 +356,11 @@ steps:
           automatic:
             - limit: 1
         agents:
-          provider: "gcp"
+          provider: "azure"
           image: "${IMAGE_WIN_10}"
-          machineType: "${GCP_WIN_MACHINE_TYPE}"
-          disk_size: 100
-          disk_type: "pd-ssd"
+          imageVersion: "${IMAGE_WIN_10_VERSION}"
+          vmSize: "Standard_D8s_v5"
+          diskSizeGb: "256"
         artifact_paths:
           - "metricbeat/build/*.xml"
           - "metricbeat/build/*.json"
@@ -259,7 +368,7 @@ steps:
           - test-collector#v1.10.2:
               files: "metricbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -274,11 +383,11 @@ steps:
           automatic:
             - limit: 1
         agents:
-          provider: "gcp"
+          provider: "azure"
           image: "${IMAGE_WIN_11}"
-          machineType: "${GCP_WIN_MACHINE_TYPE}"
-          disk_size: 100
-          disk_type: "pd-ssd"
+          imageVersion: "${IMAGE_WIN_11_VERSION}"
+          vmSize: "Standard_D8s_v5"
+          diskSizeGb: "256"
         artifact_paths:
           - "metricbeat/build/*.xml"
           - "metricbeat/build/*.json"
@@ -286,7 +395,7 @@ steps:
           - test-collector#v1.10.2:
               files: "metricbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -304,8 +413,7 @@ steps:
           provider: "gcp"
           image: "${IMAGE_WIN_2019}"
           machineType: "${GCP_WIN_MACHINE_TYPE}"
-          disk_size: 100
-          disk_type: "pd-ssd"
+          diskType: "hyperdisk-balanced"
         artifact_paths:
           - "metricbeat/build/*.xml"
           - "metricbeat/build/*.json"
@@ -313,33 +421,25 @@ steps:
           - test-collector#v1.10.2:
               files: "metricbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
               context: "metricbeat: Win 2019 Unit Tests"
 
-  - group: "Extended Tests"
-    key: "metricbeat-extended-tests"
-    if: build.env("BUILDKITE_PULL_REQUEST") == "false" || build.env("GITHUB_PR_LABELS") =~ /.*macOS.*/
-
-    steps:
-      - label: ":mac: Metricbeat: macOS x64_64 Unit Tests"
-        key: "extended-macos-x64-64-unit-tests"
+      - label: ":windows: Metricbeat: Win 2025 Unit Tests"
         command: |
-          set -euo pipefail
-          source .buildkite/scripts/install_macos_tools.sh
-          cd metricbeat
+          Set-Location -Path metricbeat
           mage build unitTest
-        concurrency_group: "${CONCURRENCY_GROUP}"
-        concurrency: "${CONCURRENCY_COUNT}"
-        concurrency_method: "${CONCURRENCY_METHOD}"
+        key: "extended-win-2025-unit-tests"
         retry:
           automatic:
-            - limit: 3  # using higher retries for now due to lack of custom vm images and vendor instability
+            - limit: 1
         agents:
-          provider: "orka"
-          imagePrefix: "${IMAGE_MACOS_X86_64}"
+          provider: "gcp"
+          image: "${IMAGE_WIN_2025}"
+          machineType: "${GCP_WIN_MACHINE_TYPE}"
+          diskType: "hyperdisk-balanced"
         artifact_paths:
           - "metricbeat/build/*.xml"
           - "metricbeat/build/*.json"
@@ -347,42 +447,11 @@ steps:
           - test-collector#v1.10.2:
               files: "metricbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
-              context: "metricbeat: macOS x86_64 Unit Tests"
-
-      - label: ":mac: Metricbeat: macOS arm64 Unit Tests"
-        key: "extended-macos-arm64-unit-tests"
-        skip: "Skipping due to elastic/beats#33035"
-        # https://github.com/elastic/beats/issues/33035
-        command: |
-          set -euo pipefail
-          source .buildkite/scripts/install_macos_tools.sh
-          cd metricbeat
-          mage build unitTest
-        concurrency_group: "${CONCURRENCY_GROUP}"
-        concurrency: "${CONCURRENCY_COUNT}"
-        concurrency_method: "${CONCURRENCY_METHOD}"
-        retry:
-          automatic:
-            - limit: 3  # using higher retries for now due to lack of custom vm images and vendor instability
-        agents:
-          provider: "orka"
-          imagePrefix: "${IMAGE_MACOS_ARM}"
-        artifact_paths:
-          - "metricbeat/build/*.xml"
-          - "metricbeat/build/*.json"
-        plugins:
-          - test-collector#v1.10.2:
-              files: "metricbeat/build/TEST-*.xml"
-              format: "junit"
-              branches: "main"
-              debug: true
-        notify:
-          - github_commit_status:
-              context: "metricbeat: macOS arm64 Unit Tests"
+              context: "metricbeat: Win 2025 Unit Tests"
 
   - wait: ~
     # with PRs, we want to run packaging only if mandatory tests succeed
@@ -393,24 +462,26 @@ steps:
 
   - group: "Packaging"
     key: "metricbeat-packaging"
+    if: build.pull_request.id != null
     steps:
       - label: ":ubuntu: Metricbeat: Packaging Linux"
         key: "packaging-linux"
         env:
-          PLATFORMS: "+all linux/amd64 linux/arm64 windows/amd64 darwin/amd64 darwin/arm64"
+          PLATFORMS: "+all linux/amd64 windows/amd64 darwin/amd64"
         command: |
-          cd metricbeat
-          mage package
+          .buildkite/scripts/packaging/packaging.sh metricbeat
         retry:
           automatic:
             - limit: 1
         timeout_in_minutes: 20
+        plugins:
+          - *dockerhub_login_plugin
+          - *docker_elastic_login_plugin
         agents:
           provider: "gcp"
           image: "${IMAGE_UBUNTU_X86_64}"
           machineType: "${GCP_HI_PERF_MACHINE_TYPE}"
-          disk_size: 100
-          disk_type: "pd-ssd"
+          diskType: "pd-ssd"
         notify:
           - github_commit_status:
               context: "metricbeat: Packaging Linux"
@@ -418,18 +489,19 @@ steps:
       - label: ":ubuntu: Metricbeat: Packaging Linux arm64"
         key: "packaging-arm"
         env:
-          PLATFORMS: "linux/arm64"
-          PACKAGES: "docker"
+          PLATFORMS: "+all linux/arm64 darwin/arm64 windows/arm64"
         command: |
-          cd metricbeat
-          mage package
+          .buildkite/scripts/packaging/packaging.sh metricbeat
         retry:
           automatic:
             - limit: 1
         timeout_in_minutes: 20
+        plugins:
+          - *dockerhub_login_plugin
+          - *docker_elastic_login_plugin
         agents:
           provider: "aws"
-          imagePrefix: "${AWS_IMAGE_UBUNTU_ARM_64}"
+          image: "${AWS_IMAGE_UBUNTU_ARM_64}"
           instanceType: "${AWS_ARM_INSTANCE_TYPE}"
         notify:
           - github_commit_status:

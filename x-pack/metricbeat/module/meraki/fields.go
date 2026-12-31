@@ -19,5 +19,5 @@ func init() {
 // AssetMeraki returns asset data.
 // This is the base64 encoded zlib format compressed contents of module/meraki.
 func AssetMeraki() string {
-	return "eJxsjVEOwiAQRP85xVygF9hfvz0EltFsSkuzUA23N6nBIHE+3+y8nbCwClaaX9QBRUuk4KJ5Trg2aoz0mYIbi3fAXRlDFgdgwuZXdgYApe4UPCwd+wd092faKPCpM7/4z/LM+L5l1PbqTFMff6qmX1hfycLQBV25ZU2boNhB9w4AAP//oZRLkQ=="
+	return "eJykjzFuxCAQRXtO8S9gKylDmzqHIOYnGoHBGrAt3z6SI0cEbbHaRVRv+I/5AwIPi5nqghigSo20eJcyZXxcVBnpCi0+WZ0BvoTRF2sADEhuZmMAUI+FFt+a1+UXNO+BJuS5ycQ/fCN53v776/TaVl2o4uK/0aUPPPasvpt5mZmK5GRRdaXphYl1zxoeXnajnvYG4Sxk8Ta+ji939hL/RKefAQD0633Q"
 }

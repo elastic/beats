@@ -25,11 +25,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/outputs"
 	"github.com/elastic/beats/v7/libbeat/publisher"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/transport"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/transport"
 	v2 "github.com/elastic/go-lumber/client/v2"
 )
 
@@ -40,8 +39,9 @@ type asyncClient struct {
 	client   *v2.AsyncClient
 	win      *window
 
-	connect func() error
+	connect func(ctx context.Context) error
 
+	// mutex protects client and connect/close/send
 	mutex sync.Mutex
 }
 
@@ -57,13 +57,12 @@ type msgRef struct {
 }
 
 func newAsyncClient(
-	beat beat.Info,
+	log *logp.Logger,
+	beatVersion string,
 	conn *transport.Client,
 	observer outputs.Observer,
 	config *Config,
 ) (*asyncClient, error) {
-
-	log := logp.NewLogger("logstash")
 	c := &asyncClient{
 		log:      log,
 		Client:   conn,
@@ -78,7 +77,7 @@ func newAsyncClient(
 		log.Warn(`The async Logstash client does not support the "ttl" option`)
 	}
 
-	enc := makeLogstashEventEncoder(log, beat, config.EscapeHTML, config.Index)
+	enc := makeLogstashEventEncoder(log, beatVersion, config.EscapeHTML, config.Index)
 
 	queueSize := config.Pipelining - 1
 	timeout := config.Timeout
@@ -91,8 +90,8 @@ func newAsyncClient(
 		return nil, err
 	}
 
-	c.connect = func() error {
-		err := c.Client.ConnectContext(context.Background())
+	c.connect = func(ctx context.Context) error {
+		err := c.ConnectContext(ctx)
 		if err == nil {
 			c.client, err = clientFactory(c.Client)
 		}
@@ -105,7 +104,7 @@ func newAsyncClient(
 func makeClientFactory(
 	queueSize int,
 	timeout time.Duration,
-	enc func(interface{}) ([]byte, error),
+	enc func(any) ([]byte, error),
 	compressLvl int,
 ) func(net.Conn) (*v2.AsyncClient, error) {
 	return func(conn net.Conn) (*v2.AsyncClient, error) {
@@ -118,8 +117,11 @@ func makeClientFactory(
 }
 
 func (c *asyncClient) Connect(ctx context.Context) error {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+
 	c.log.Debug("connect")
-	return c.connect()
+	return c.connect(ctx)
 }
 
 func (c *asyncClient) Close() error {
@@ -212,26 +214,30 @@ func (c *asyncClient) publishWindowed(
 }
 
 func (c *asyncClient) sendEvents(ref *msgRef, events []publisher.Event) error {
-	client := c.getClient()
-	if client == nil {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+
+	if c.client == nil {
 		return errors.New("connection closed")
 	}
-	window := make([]interface{}, len(events))
+	window := make([]any, len(events))
 	for i := range events {
 		window[i] = &events[i].Content
 	}
 	ref.count.Add(1)
-	return client.Send(ref.callback, window)
+
+	return c.client.Send(ref.customizedCallback(), window)
 }
 
-func (c *asyncClient) getClient() *v2.AsyncClient {
-	c.mutex.Lock()
-	client := c.client
-	c.mutex.Unlock()
-	return client
+func (r *msgRef) customizedCallback() func(uint32, error) {
+	start := time.Now()
+
+	return func(n uint32, err error) {
+		r.callback(start, n, err)
+	}
 }
 
-func (r *msgRef) callback(n uint32, err error) {
+func (r *msgRef) callback(start time.Time, n uint32, err error) {
 	r.client.observer.AckedEvents(int(n))
 	r.slice = r.slice[n:]
 	r.deadlockListener.ack(int(n))
@@ -246,6 +252,11 @@ func (r *msgRef) callback(n uint32, err error) {
 			r.win.tryGrowWindow(r.batchSize)
 		}
 	}
+
+	// Report the latency for the batch of events
+	duration := time.Since(start)
+	r.client.observer.ReportLatency(duration)
+
 	r.dec()
 }
 

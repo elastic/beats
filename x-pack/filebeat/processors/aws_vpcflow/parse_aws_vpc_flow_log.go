@@ -8,14 +8,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/processors"
-	jsprocessor "github.com/elastic/beats/v7/libbeat/processors/script/javascript/module/processor"
+	jsprocessor "github.com/elastic/beats/v7/libbeat/processors/script/javascript/module/processor/registry"
 	"github.com/elastic/beats/v7/x-pack/filebeat/processors/aws_vpcflow/internal/strings"
 )
 
@@ -41,17 +42,17 @@ type processor struct {
 }
 
 // New constructs a new processor built from ucfg config.
-func New(cfg *conf.C) (beat.Processor, error) {
+func New(cfg *conf.C, log *logp.Logger) (beat.Processor, error) {
 	c := defaultConfig()
 	if err := cfg.Unpack(&c); err != nil {
 		return nil, fmt.Errorf("fail to unpack the "+procName+" processor configuration: %w", err)
 	}
 
-	return newParseAWSVPCFlowLog(c)
+	return newParseAWSVPCFlowLog(c, log)
 }
 
-func newParseAWSVPCFlowLog(c config) (*processor, error) {
-	log := logp.NewLogger(logName)
+func newParseAWSVPCFlowLog(c config, logger *logp.Logger) (*processor, error) {
+	log := logger.Named(logName)
 	if c.ID != "" {
 		log = log.With("instance_id", c.ID)
 	}
@@ -237,10 +238,8 @@ func (p *formatProcessor) process(substrings []string, event *beat.Event) error 
 // exist in the slice. It determines if item is in the slice by iterating over
 // all elements in the slice and checking equality.
 func appendUnique(s []string, item string) []string {
-	for _, existing := range s {
-		if item == existing {
-			return s
-		}
+	if slices.Contains(s, item) {
+		return s
 	}
 	return append(s, item)
 }

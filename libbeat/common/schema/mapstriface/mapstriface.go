@@ -76,12 +76,10 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/joeshaw/multierror"
-
 	"github.com/elastic/beats/v7/libbeat/common"
 	"github.com/elastic/beats/v7/libbeat/common/schema"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 type ConvMap struct {
@@ -92,18 +90,19 @@ type ConvMap struct {
 }
 
 // Map drills down in the data dictionary by using the key
-func (convMap ConvMap) Map(key string, event mapstr.M, data map[string]interface{}) multierror.Errors {
+func (convMap ConvMap) Map(key string, event mapstr.M, data map[string]any) []error {
 	d, err := mapstr.M(data).GetValue(convMap.Key)
 	if err != nil {
 		err := schema.NewKeyNotFoundError(convMap.Key)
 		err.Optional = convMap.Optional
 		err.Required = convMap.Required
-		return multierror.Errors{err}
+		return []error{err}
 	}
 	switch subData := d.(type) {
-	case map[string]interface{}, mapstr.M:
+	case map[string]any, mapstr.M:
 		subEvent := mapstr.M{}
-		_, errs := convMap.Schema.ApplyTo(subEvent, subData.(map[string]interface{}))
+		convertedSubData, _ := subData.(map[string]any)
+		_, errs := convMap.Schema.ApplyTo(subEvent, convertedSubData)
 		for _, err := range errs {
 			var keyErr schema.KeyError
 			if errors.As(err, &keyErr) {
@@ -116,7 +115,7 @@ func (convMap ConvMap) Map(key string, event mapstr.M, data map[string]interface
 		msg := fmt.Sprintf("expected dictionary, found %T", subData)
 		err := schema.NewWrongFormatError(convMap.Key, msg)
 		logp.Err("%s", err.Error())
-		return multierror.Errors{err}
+		return []error{err}
 	}
 }
 
@@ -132,7 +131,7 @@ func Dict(key string, s schema.Schema, opts ...DictSchemaOption) ConvMap {
 	return dictSetOptions(ConvMap{Key: key, Schema: s}, opts)
 }
 
-func toStrFromNum(key string, data map[string]interface{}) (interface{}, error) {
+func toStrFromNum(key string, data map[string]any) (any, error) {
 	emptyIface, err := mapstr.M(data).GetValue(key)
 	if err != nil {
 		return "", schema.NewKeyNotFoundError(key)
@@ -153,7 +152,7 @@ func StrFromNum(key string, opts ...schema.SchemaOption) schema.Conv {
 	return schema.SetOptions(schema.Conv{Key: key, Func: toStrFromNum}, opts)
 }
 
-func toStr(key string, data map[string]interface{}) (interface{}, error) {
+func toStr(key string, data map[string]any) (any, error) {
 	emptyIface, err := mapstr.M(data).GetValue(key)
 	if err != nil {
 		return "", schema.NewKeyNotFoundError(key)
@@ -171,7 +170,7 @@ func Str(key string, opts ...schema.SchemaOption) schema.Conv {
 	return schema.SetOptions(schema.Conv{Key: key, Func: toStr}, opts)
 }
 
-func toIfc(key string, data map[string]interface{}) (interface{}, error) {
+func toIfc(key string, data map[string]any) (any, error) {
 	intf, err := mapstr.M(data).GetValue(key)
 	if err != nil {
 		e := schema.NewKeyNotFoundError(key)
@@ -186,7 +185,7 @@ func Ifc(key string, opts ...schema.SchemaOption) schema.Conv {
 	return schema.SetOptions(schema.Conv{Key: key, Func: toIfc}, opts)
 }
 
-func toBool(key string, data map[string]interface{}) (interface{}, error) {
+func toBool(key string, data map[string]any) (any, error) {
 	emptyIface, err := mapstr.M(data).GetValue(key)
 	if err != nil {
 		return false, schema.NewKeyNotFoundError(key)
@@ -204,13 +203,13 @@ func Bool(key string, opts ...schema.SchemaOption) schema.Conv {
 	return schema.SetOptions(schema.Conv{Key: key, Func: toBool}, opts)
 }
 
-func toInteger(key string, data map[string]interface{}) (interface{}, error) {
+func toInteger(key string, data map[string]any) (any, error) {
 	emptyIface, err := mapstr.M(data).GetValue(key)
 	if err != nil {
 		return 0, schema.NewKeyNotFoundError(key)
 	}
 	switch val := emptyIface.(type) {
-	case int64:
+	case int64, uint64:
 		return val, nil
 	case int:
 		return int64(val), nil
@@ -239,7 +238,7 @@ func Float(key string, opts ...schema.SchemaOption) schema.Conv {
 	return schema.SetOptions(schema.Conv{Key: key, Func: toFloat}, opts)
 }
 
-func toFloat(key string, data map[string]interface{}) (interface{}, error) {
+func toFloat(key string, data map[string]any) (any, error) {
 	emptyIface, err := mapstr.M(data).GetValue(key)
 	if err != nil {
 		return 0.0, schema.NewKeyNotFoundError(key)
@@ -269,12 +268,12 @@ func toFloat(key string, data map[string]interface{}) (interface{}, error) {
 }
 
 // Int creates a Conv object for converting integers. Acceptable input
-// types are int64, int, and float64.
+// types are int64, uint64, int, and float64.
 func Int(key string, opts ...schema.SchemaOption) schema.Conv {
 	return schema.SetOptions(schema.Conv{Key: key, Func: toInteger}, opts)
 }
 
-func toTime(key string, data map[string]interface{}) (interface{}, error) {
+func toTime(key string, data map[string]any) (any, error) {
 	emptyIface, err := mapstr.M(data).GetValue(key)
 	if err != nil {
 		return common.Time(time.Unix(0, 0)), schema.NewKeyNotFoundError(key)

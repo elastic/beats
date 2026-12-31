@@ -5,10 +5,11 @@
 package fetcher
 
 import (
-	"github.com/gofrs/uuid/v5"
+	"maps"
+	"uuid"
 
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/internal/collections"
-	"github.com/elastic/elastic-agent-libs/mapstr"
 )
 
 // User represents a user identity asset.
@@ -31,6 +32,43 @@ type User struct {
 	Modified bool `json:"-"`
 	// Deleted indicates the user has been deleted.
 	Deleted bool `json:"deleted"`
+	// MFA contains MFA registration details for this user. This field is not
+	// persisted; it is populated during each sync/update cycle when the "mfa"
+	// enrich_with option is set.
+	MFA *MFARegistrationDetails `json:"-"`
+	// SignInActivity contains sign-in activity details for this user. This field
+	// is not persisted; it is populated during each sync/update cycle when the
+	// "sign_in_activity" enrich_with option is set.
+	SignInActivity *SignInActivityDetails `json:"-"`
+}
+
+// MFARegistrationDetails contains MFA registration information for a user
+// retrieved from the /reports/authenticationMethods/userRegistrationDetails
+// endpoint. This data is not persisted across sync cycles.
+type MFARegistrationDetails struct {
+	IsMFACapable                                  bool     `json:"isMfaCapable"`
+	IsMFARegistered                               bool     `json:"isMfaRegistered"`
+	IsPasswordlessCapable                         bool     `json:"isPasswordlessCapable"`
+	IsSsprCapable                                 bool     `json:"isSsprCapable"`
+	IsSsprEnabled                                 bool     `json:"isSsprEnabled"`
+	IsSsprRegistered                              bool     `json:"isSsprRegistered"`
+	IsSystemPreferredAuthenticationMethodEnabled  bool     `json:"isSystemPreferredAuthenticationMethodEnabled"`
+	MethodsRegistered                             []string `json:"methodsRegistered"`
+	SystemPreferredAuthenticationMethods          []string `json:"systemPreferredAuthenticationMethods"`
+	UserPreferredMethodForSecondaryAuthentication string   `json:"userPreferredMethodForSecondaryAuthentication"`
+	UserType                                      string   `json:"userType"`
+}
+
+// SignInActivityDetails contains sign-in activity information for a user
+// retrieved from the /users?$select=id,signInActivity endpoint. This data
+// is not persisted across sync cycles.
+type SignInActivityDetails struct {
+	LastSignInDateTime                string `json:"lastSignInDateTime,omitempty"`
+	LastSignInRequestId               string `json:"lastSignInRequestId,omitempty"`
+	LastNonInteractiveSignInDateTime  string `json:"lastNonInteractiveSignInDateTime,omitempty"`
+	LastNonInteractiveSignInRequestId string `json:"lastNonInteractiveSignInRequestId,omitempty"`
+	LastSuccessfulSignInDateTime      string `json:"lastSuccessfulSignInDateTime,omitempty"`
+	LastSuccessfulSignInRequestId     string `json:"lastSuccessfulSignInRequestId,omitempty"`
 }
 
 // Merge will merge the attributes and group memberships of another User
@@ -39,9 +77,7 @@ func (u *User) Merge(other *User) {
 	if u.ID != other.ID {
 		return
 	}
-	for k, v := range other.Fields {
-		u.Fields[k] = v
-	}
+	maps.Copy(u.Fields, other.Fields)
 	other.MemberOf.ForEach(func(elem uuid.UUID) {
 		u.MemberOf.Add(elem)
 	})

@@ -26,7 +26,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestInputSyslogIdentifier(t *testing.T) {
@@ -136,13 +136,13 @@ func TestInputUnits(t *testing.T) {
 func TestInputIncludeMatches(t *testing.T) {
 	out := decompress(t, filepath.Join("testdata", "input-multiline-parser.journal.gz"))
 	tests := map[string]struct {
-		includeMatches   map[string]interface{}
+		includeMatches   map[string]any
 		expectedMessages []string
 	}{
 		"single match condition": {
-			includeMatches: map[string]interface{}{
+			includeMatches: map[string]any{
 				"match": []string{
-					"syslog.facility=3",
+					"log.syslog.facility.code=3",
 				},
 			},
 			expectedMessages: []string{
@@ -156,10 +156,10 @@ func TestInputIncludeMatches(t *testing.T) {
 			},
 		},
 		"multiple match condition": {
-			includeMatches: map[string]interface{}{
+			includeMatches: map[string]any{
 				"match": []string{
 					"journald.process.name=systemd",
-					"syslog.facility=3",
+					"log.syslog.facility.code=3",
 				},
 			},
 			expectedMessages: []string{
@@ -245,8 +245,8 @@ func TestInputSeek(t *testing.T) {
 			},
 			// This cursor points to the previous last entry in the journal.
 			// You can test the cursor by running:
-			// journalctl --file ./input/journald/testdata/input-multiline-parser.journal --after-cursor="s=c358e9ae507b4a9e96832b98b445558c;i=6a9e1;b=a05ba5675e444581b00ac5adf4340819;m=d47e3539b;t=5d163b3ad079e;x=1195c4b85b8135fb"
-			cursor:           `{"cursor":{"position":"s=c358e9ae507b4a9e96832b98b445558c;i=6a9e1;b=a05ba5675e444581b00ac5adf4340819;m=d47e3539b;t=5d163b3ad079e;x=1195c4b85b8135fb","version":1}}`,
+			// journalctl --file ./input/journald/testdata/input-multiline-parser.journal --after-cursor="s=8383f73c60554a0a8b4bf35c7760c3fc;i=7;b=537d392f028b4dd4b9b1995a4c78cfb6;m=d47e3539b;t=5d163b3ad079e;x=1195c4b85b8135fb"
+			cursor:           `{"cursor":{"position":"s=8383f73c60554a0a8b4bf35c7760c3fc;i=7;b=537d392f028b4dd4b9b1995a4c78cfb6;m=d47e3539b;t=5d163b3ad079e;x=1195c4b85b8135fb","version":1}}`,
 			expectedMessages: allMessages[7:],
 		},
 	}
@@ -256,7 +256,11 @@ func TestInputSeek(t *testing.T) {
 			env := newInputTestingEnvironment(t)
 
 			if testCase.cursor != "" {
-				store, _ := env.stateStore.Access()
+				store, err := env.stateStore.StoreFor("", "")
+				if err != nil {
+					t.Fatalf("failed to open store: %v", err)
+				}
+				defer store.Close()
 				tmp := map[string]any{}
 				if err := json.Unmarshal([]byte(testCase.cursor), &tmp); err != nil {
 					t.Fatal(err)

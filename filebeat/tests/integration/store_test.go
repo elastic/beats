@@ -66,6 +66,7 @@ logging:
   selectors:
     - input
     - input.filestream
+    - input.filestream.store_cache
 `
 
 func TestStore(t *testing.T) {
@@ -83,9 +84,9 @@ func TestStore(t *testing.T) {
 		t.Fatalf("could not create logs folder '%s': %s", logsFolder, err)
 	}
 
-	for i := 0; i < numLogFiles; i++ {
+	for i := range numLogFiles {
 		logFile := path.Join(logsFolder, fmt.Sprintf("log-%d.log", i))
-		integration.GenerateLogFile(t, logFile, 10, false)
+		integration.WriteLogFile(t, logFile, 10, false)
 	}
 	logsFolderGlob := filepath.Join(logsFolder, "*")
 	filebeat.WriteConfigFile(fmt.Sprintf(testStoreCfg, logsFolderGlob, tempDir))
@@ -93,18 +94,18 @@ func TestStore(t *testing.T) {
 	// 2. Ingest the file and stop Filebeat
 	filebeat.Start()
 
-	for i := 0; i < numLogFiles; i++ {
+	for range numLogFiles {
 		// Files can be ingested out of order, so we cannot specify their path.
 		// There will be more than one log line per file, but that at least gives us
 		// some assurance the files were read
-		filebeat.WaitForLogs("Closing reader of filestream", 30*time.Second, "Filebeat did not finish reading the log file")
+		filebeat.WaitLogsContains("Closing reader of filestream", 30*time.Second, "Filebeat did not finish reading the log file")
 	}
 
 	// 3. Remove files so their state can be cleaned
 	if err := os.RemoveAll(logsFolder); err != nil {
 		t.Fatalf("could not remove logs folder '%s': %s", logsFolder, err)
 	}
-	filebeat.WaitForLogs(fmt.Sprintf("%d entries removed", numLogFiles), 30*time.Second, "store entries not removed")
+	filebeat.WaitLogsContains(fmt.Sprintf("%d entries removed", numLogFiles), 30*time.Second, "store entries not removed")
 	filebeat.Stop()
 
 	registryLogFile := filepath.Join(tempDir, "data/registry/filebeat/log.json")

@@ -17,10 +17,10 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
 	"github.com/aws/smithy-go"
-	"go.uber.org/multierr"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 const (
@@ -59,7 +59,9 @@ func nonRetryableErrorWrap(err error) error {
 // https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-content-structure.html
 // If the notification message is sent from SNS to SQS, then Records will be
 // replaced by TopicArn and Message fields.
+// The Event field is present in test event notifications (s3:TestEvent) but not in regular events.
 type s3EventsV2 struct {
+	Event    string      `json:"Event"` // Present in test events (s3:TestEvent), empty in regular events
 	TopicArn string      `json:"TopicArn"`
 	Message  string      `json:"Message"`
 	Records  []s3EventV2 `json:"Records"`
@@ -125,6 +127,7 @@ type sqsS3EventProcessor struct {
 	warnOnce             sync.Once
 	metrics              *inputMetrics
 	script               *script
+	health               *sqsHealth
 }
 
 func newSQSS3EventProcessor(
@@ -135,10 +138,11 @@ func newSQSS3EventProcessor(
 	sqsVisibilityTimeout time.Duration,
 	maxReceiveCount int,
 	s3 s3ObjectHandlerFactory,
+	health *sqsHealth,
 ) *sqsS3EventProcessor {
 	if metrics == nil {
 		// Metrics are optional. Initialize a stub.
-		metrics = newInputMetrics("", nil, 0)
+		metrics = newInputMetrics(monitoring.NewRegistry(), 0, log)
 	}
 	return &sqsS3EventProcessor{
 		s3HandlerFactory:     s3,
@@ -148,6 +152,7 @@ func newSQSS3EventProcessor(
 		log:                  log,
 		metrics:              metrics,
 		script:               script,
+		health:               health,
 	}
 }
 
@@ -176,11 +181,9 @@ func (p *sqsS3EventProcessor) ProcessSQS(ctx context.Context, msg *types.Message
 
 	// Start SQS keepalive worker.
 	var keepaliveWg sync.WaitGroup
-	keepaliveWg.Add(1)
-	go func() {
-		defer keepaliveWg.Done()
+	keepaliveWg.Go(func() {
 		p.keepalive(keepaliveCtx, log, msg)
-	}()
+	})
 
 	receiveCount := getSQSReceiveCount(msg.Attributes)
 	if receiveCount == 1 {
@@ -225,6 +228,7 @@ func (r sqsProcessingResult) Done() {
 	if processingErr == nil {
 		if msgDelErr := p.sqs.DeleteMessage(context.Background(), r.msg); msgDelErr != nil {
 			p.log.Errorf("failed deleting message from SQS queue (it may be reprocessed): %v", msgDelErr.Error())
+			p.health.SetDeleteFailed(msgDelErr)
 			return
 		}
 		if p.metrics != nil {
@@ -235,6 +239,9 @@ func (r sqsProcessingResult) Done() {
 		// SQS message finished and deleted, finalize s3 objects
 		if finalizeErr := r.finalizeS3Objects(); finalizeErr != nil {
 			p.log.Errorf("failed finalizing message from SQS queue (manual cleanup is required): %v", finalizeErr.Error())
+			p.health.SetFinalizeFailed(finalizeErr)
+		} else {
+			p.health.ClearDisposition()
 		}
 		return
 	}
@@ -252,10 +259,12 @@ func (r sqsProcessingResult) Done() {
 		if msgDelErr := p.sqs.DeleteMessage(context.Background(), r.msg); msgDelErr != nil {
 			p.log.Errorf("failed processing SQS message (attempted to delete message): %v", processingErr.Error())
 			p.log.Errorf("failed deleting message from SQS queue (it may be reprocessed): %v", msgDelErr.Error())
+			p.health.SetDeleteFailed(msgDelErr)
 			return
 		}
 		p.metrics.sqsMessagesDeletedTotal.Inc()
-		p.log.Errorf("failed processing SQS message (message was deleted): %w", processingErr)
+		p.log.Errorf("failed processing SQS message (message was deleted): %v", processingErr)
+		p.health.RecordPoisonPill(processingErr)
 		return
 	}
 
@@ -264,7 +273,7 @@ func (r sqsProcessingResult) Done() {
 	// queue is enabled then the message will eventually placed on the DLQ
 	// after maximum receives is reached.
 	p.metrics.sqsMessagesReturnedTotal.Inc()
-	p.log.Errorf("failed processing SQS message (it will return to queue after visibility timeout): %w", processingErr)
+	p.log.Errorf("failed processing SQS message (it will return to queue after visibility timeout): %v", processingErr)
 }
 
 func (p *sqsS3EventProcessor) keepalive(ctx context.Context, log *logp.Logger, msg *types.Message) {
@@ -313,13 +322,26 @@ func (p *sqsS3EventProcessor) getS3Notifications(body string) ([]s3EventV2, erro
 		return nil, fmt.Errorf("failed to decode SQS message body as an S3 notification: %w", err)
 	}
 
+	// Check if this is a test event and skip it
+	if events.Event == "s3:TestEvent" {
+		p.log.Debugw("Skipping S3 test event notification", "sqs_message_body", body)
+		return nil, nil
+	}
+
 	// Check if the notification is from S3 -> SNS -> SQS
 	if events.TopicArn != "" {
+		// Check if the inner message is a test event before unmarshaling
+		var innerEvents s3EventsV2
 		dec := json.NewDecoder(strings.NewReader(events.Message))
-		if err := dec.Decode(&events); err != nil {
+		if err := dec.Decode(&innerEvents); err != nil {
 			p.log.Debugw("Invalid SQS message body.", "sqs_message_body", body)
 			return nil, fmt.Errorf("failed to decode SQS message body as an S3 notification: %w", err)
 		}
+		if innerEvents.Event == "s3:TestEvent" {
+			p.log.Debugw("Skipping S3 test event notification (via SNS)", "sqs_message_body", body)
+			return nil, nil
+		}
+		events = innerEvents
 	}
 
 	// Check if the notification is from S3 -> EventBridge -> SQS
@@ -425,15 +447,17 @@ func (p *sqsS3EventProcessor) processS3Events(
 
 		// Process S3 object (download, parse, create events).
 		if err := s3Processor.ProcessS3Object(log, eventCallback); err != nil {
-			errs = append(errs, fmt.Errorf(
+			err = fmt.Errorf(
 				"failed processing S3 event for object key %q in bucket %q (object record %d of %d in SQS notification): %w",
-				event.S3.Object.Key, event.S3.Bucket.Name, i+1, len(s3Events), err))
+				event.S3.Object.Key, event.S3.Bucket.Name, i+1, len(s3Events), err)
+			p.health.SetProcessingError(err)
+			errs = append(errs, err)
 		} else {
 			finalizers = append(finalizers, s3Processor.FinalizeS3Object)
 		}
 	}
 
-	return finalizers, multierr.Combine(errs...)
+	return finalizers, errors.Join(errs...)
 }
 
 func (r sqsProcessingResult) finalizeS3Objects() error {
@@ -445,7 +469,7 @@ func (r sqsProcessingResult) finalizeS3Objects() error {
 				i+1, len(r.finalizers), err))
 		}
 	}
-	return multierr.Combine(errs...)
+	return errors.Join(errs...)
 }
 
 // getSQSReceiveCount returns the SQS ApproximateReceiveCount attribute. If the value

@@ -7,17 +7,16 @@ package decode_cef
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
-	"go.uber.org/multierr"
-
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/processors"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/x-pack/filebeat/processors/decode_cef/cef"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
 )
 
 const (
@@ -36,17 +35,17 @@ type processor struct {
 }
 
 // New constructs a new processor built from ucfg config.
-func New(cfg *conf.C) (beat.Processor, error) {
+func New(cfg *conf.C, log *logp.Logger) (beat.Processor, error) {
 	c := defaultConfig()
 	if err := cfg.Unpack(&c); err != nil {
 		return nil, fmt.Errorf("fail to unpack the "+procName+" processor configuration: %w", err)
 	}
 
-	return newDecodeCEF(c)
+	return newDecodeCEF(c, log)
 }
 
-func newDecodeCEF(c config) (*processor, error) {
-	log := logp.NewLogger(logName)
+func newDecodeCEF(c config, logger *logp.Logger) (*processor, error) {
+	log := logger.Named(logName)
 	if c.ID != "" {
 		log = log.With("instance_id", c.ID)
 	}
@@ -97,7 +96,17 @@ func (p *processor) Run(event *beat.Event) (*beat.Event, error) {
 		return event, err
 	}
 
-	cefErrors := multierr.Errors(err)
+	var cefErrors []error
+	if err != nil {
+		if u, ok := err.(interface {
+			Unwrap() []error
+		}); ok {
+			cefErrors = u.Unwrap()
+		} else {
+			cefErrors = []error{err}
+		}
+	}
+
 	cefObject := toCEFObject(&ce)
 	_, _ = event.PutValue(p.TargetField, cefObject)
 
@@ -219,14 +228,12 @@ func appendErrorMessage(m mapstr.M, msg string) error {
 			m.Put(field, []string{v, msg})
 		}
 	case []string:
-		for _, existingTag := range v {
-			if msg == existingTag {
-				// Duplicate
-				return nil
-			}
+		if slices.Contains(v, msg) {
+			// Duplicate
+			return nil
 		}
 		m.Put(field, append(v, msg))
-	case []interface{}:
+	case []any:
 		for _, existingTag := range v {
 			if msg == existingTag {
 				// Duplicate

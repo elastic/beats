@@ -18,7 +18,6 @@
 package filestream
 
 import (
-	"errors"
 	"os"
 	"regexp"
 	"sort"
@@ -28,8 +27,7 @@ import (
 	loginp "github.com/elastic/beats/v7/filebeat/input/filestream/internal/input-logfile"
 	input "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/common/file"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/go-concert/unison"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 const (
@@ -136,6 +134,9 @@ func (s *dateSorter) GetTs(fi *rotatedFileInfo) time.Time {
 	if !fi.ts.IsZero() {
 		return fi.ts
 	}
+	if len(fi.path) < len(s.format) {
+		return time.Time{}
+	}
 	fileTs := fi.path[len(fi.path)-len(s.format):]
 
 	ts, err := time.Parse(s.format, fileTs)
@@ -196,61 +197,36 @@ type copyTruncateFileProspector struct {
 }
 
 // Run starts the fileProspector which accepts FS events from a file watcher.
-func (p *copyTruncateFileProspector) Run(ctx input.Context, s loginp.StateMetadataUpdater, hg loginp.HarvesterGroup) {
+func (p *copyTruncateFileProspector) Run(
+	ctx input.Context,
+	s loginp.StateMetadataUpdater,
+	hg loginp.HarvesterGroup,
+	metrics *loginp.Metrics,
+) {
 	log := ctx.Logger.With("prospector", copyTruncateProspectorDebugKey)
 	log.Debug("Starting prospector")
 	defer log.Debug("Prospector has stopped")
 
 	defer p.stopHarvesterGroup(log, hg)
 
-	var tg unison.MultiErrGroup
-
-	tg.Go(func() error {
-		p.filewatcher.Run(ctx.Cancelation)
-		return nil
+	ignoreInactiveSince := getIgnoreSince(p.ignoreInactiveSince, ctx.Agent)
+	p.scanLoop(ctx.Cancelation, metrics, ignoreInactiveSince, func(fe loginp.FSEvent) {
+		src := p.identifier.GetSource(fe)
+		p.onFSEvent(loggerWithEvent(log, fe), ctx, fe, src, s, hg, ignoreInactiveSince)
 	})
-
-	tg.Go(func() error {
-		ignoreInactiveSince := getIgnoreSince(p.ignoreInactiveSince, ctx.Agent)
-
-		for ctx.Cancelation.Err() == nil {
-			fe := p.filewatcher.Event()
-
-			if fe.Op == loginp.OpDone {
-				return nil
-			}
-
-			src := p.identifier.GetSource(fe)
-			p.onFSEvent(loggerWithEvent(log, fe, src), ctx, fe, src, s, hg, ignoreInactiveSince)
-
-		}
-		return nil
-	})
-
-	errs := tg.Wait()
-	if len(errs) > 0 {
-		log.Errorf("running prospector failed: %v", errors.Join(errs...))
-	}
 }
 
-func (p *copyTruncateFileProspector) onFSEvent(
-	log *logp.Logger,
-	ctx input.Context,
-	event loginp.FSEvent,
-	src loginp.Source,
-	updater loginp.StateMetadataUpdater,
-	group loginp.HarvesterGroup,
-	ignoreSince time.Time,
-) {
+func (p *copyTruncateFileProspector) onFSEvent(log *logp.Logger, ctx input.Context, event loginp.FSEvent, src loginp.Source, updater loginp.StateMetadataUpdater, group loginp.HarvesterGroup, ignoreSince time.Time) {
 	switch event.Op {
 	case loginp.OpCreate, loginp.OpWrite:
-		if event.Op == loginp.OpCreate {
+		switch event.Op {
+		case loginp.OpCreate:
 			log.Debugf("A new file %s has been found", event.NewPath)
-		} else if event.Op == loginp.OpWrite {
+		case loginp.OpWrite:
 			log.Debugf("File %s has been updated", event.NewPath)
 		}
 
-		if p.fileProspector.isFileIgnored(log, event, ignoreSince) {
+		if p.isFileIgnored(log, event, ignoreSince) {
 			return
 		}
 
@@ -266,7 +242,6 @@ func (p *copyTruncateFileProspector) onFSEvent(
 			log.Debugf("File %s is rotated", event.NewPath)
 
 			p.onRotatedFile(log, ctx, event, src, group)
-
 		} else {
 			log.Debugf("File %s is original", event.NewPath)
 			// if file is original, add it to the bookeeper
@@ -280,14 +255,14 @@ func (p *copyTruncateFileProspector) onFSEvent(
 
 		err := updater.ResetCursor(src, state{Offset: 0})
 		if err != nil {
-			log.Errorf("failed to reset file cursor: %w", err)
+			log.Errorf("failed to reset file cursor: %v", err)
 		}
 		group.Restart(ctx, src)
 
 	case loginp.OpDelete:
 		log.Debugf("File %s has been removed", event.OldPath)
 
-		p.fileProspector.onRemove(log, event, src, updater, group)
+		p.onRemove(log, event, src, updater, group)
 
 	case loginp.OpRename:
 		log.Debugf("File %s has been renamed to %s", event.OldPath, event.NewPath)
@@ -299,10 +274,10 @@ func (p *copyTruncateFileProspector) onFSEvent(
 			p.onRotatedFile(log, ctx, event, src, group)
 		}
 
-		p.fileProspector.onRename(log, ctx, event, src, updater, group)
+		p.onRename(log, ctx, event, src, updater, group)
 
 	default:
-		log.Error("Unknown return value %v", event.Op)
+		log.Errorf("Unknown return value %v", event.Op)
 	}
 }
 
@@ -310,13 +285,7 @@ func (p *copyTruncateFileProspector) isRotated(event loginp.FSEvent) bool {
 	return p.rotatedSuffix.MatchString(event.NewPath)
 }
 
-func (p *copyTruncateFileProspector) onRotatedFile(
-	log *logp.Logger,
-	ctx input.Context,
-	fe loginp.FSEvent,
-	src loginp.Source,
-	hg loginp.HarvesterGroup,
-) {
+func (p *copyTruncateFileProspector) onRotatedFile(log *logp.Logger, ctx input.Context, fe loginp.FSEvent, src loginp.Source, hg loginp.HarvesterGroup) {
 	// Continue reading the rotated file from where we have left off with the original.
 	// The original will be picked up again when updated and read from the beginning.
 	originalPath := p.rotatedSuffix.ReplaceAllLiteralString(fe.NewPath, "")

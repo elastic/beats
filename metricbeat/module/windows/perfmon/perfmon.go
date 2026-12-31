@@ -25,7 +25,8 @@ import (
 	"github.com/elastic/beats/v7/metricbeat/mb/parse"
 
 	"github.com/elastic/beats/v7/metricbeat/mb"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/numcpu"
 )
 
 const metricsetName = "perfmon"
@@ -46,14 +47,14 @@ func New(base mb.BaseMetricSet) (mb.MetricSet, error) {
 	if err := base.Module().UnpackConfig(&config); err != nil {
 		return nil, err
 	}
-	reader, err := NewReader(config)
+	reader, err := NewReader(config, base.Logger())
 	if err != nil {
 		return nil, fmt.Errorf("initialization of reader failed: %w", err)
 	}
 	return &MetricSet{
 		BaseMetricSet: base,
 		reader:        reader,
-		log:           logp.NewLogger(metricsetName),
+		log:           base.Logger().Named(metricsetName),
 	}, nil
 }
 
@@ -77,7 +78,9 @@ func (m *MetricSet) Fetch(report mb.ReporterV2) error {
 		return fmt.Errorf("failed reading counters: %w", err)
 	}
 
+	cpuCount := numcpu.NumCPUWithLogger(m.log)
 	for _, event := range events {
+		event.MetricSetFields.Put("host.cpu.count", cpuCount)
 		isOpen := report.Event(event)
 		if !isOpen {
 			break

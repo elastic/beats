@@ -22,6 +22,7 @@ package perfmon
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -29,7 +30,7 @@ import (
 	"github.com/elastic/beats/v7/metricbeat/helper/windows/pdh"
 
 	"github.com/elastic/beats/v7/metricbeat/mb"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 const (
@@ -60,14 +61,14 @@ type PerfCounter struct {
 }
 
 // NewReader creates a new instance of Reader.
-func NewReader(config Config) (*Reader, error) {
+func NewReader(config Config, logger *logp.Logger) (*Reader, error) {
 	var query pdh.Query
 	if err := query.Open(); err != nil {
 		return nil, err
 	}
 	r := &Reader{
 		query:  query,
-		log:    logp.NewLogger("perfmon"),
+		log:    logger.Named("perfmon"),
 		config: config,
 	}
 	r.mapCounters(config)
@@ -96,13 +97,8 @@ func (re *Reader) Read() ([]mb.Event, error) {
 	// Some counters, such as rate counters, require two counter values in order to compute a displayable value. In this case we must call PdhCollectQueryData twice before calling PdhGetFormattedCounterValue.
 	// For more information, see Collecting Performance Data (https://docs.microsoft.com/en-us/windows/desktop/PerfCtrs/collecting-performance-data).
 	if err := re.query.CollectData(); err != nil {
-		// users can encounter the case no counters are found (services/processes stopped), this should not generate an event with the error message,
-		//could be the case the specific services are started after and picked up by the next RefreshCounterPaths func
-		if err == pdh.PDH_NO_COUNTERS { //nolint:errorlint // Bad linter! This is always errno or nil.
-			re.log.Warnf("%s %v", collectFailedMsg, err)
-		} else {
-			return nil, fmt.Errorf("%v: %w", collectFailedMsg, err)
-		}
+		err = re.handleCollectDataError(err)
+		return nil, err
 	}
 
 	// Get the values.
@@ -119,6 +115,19 @@ func (re *Reader) Read() ([]mb.Event, error) {
 		events = re.groupToEvents(values)
 	}
 	return events, nil
+}
+
+func (re *Reader) handleCollectDataError(err error) error {
+	// users can encounter the case no counters are found (services/processes stopped), this should not generate an event with the error message,
+	//could be the case the specific services are started after and picked up by the next RefreshCounterPaths func
+	if err == pdh.PDH_NO_COUNTERS || err == pdh.PDH_NO_DATA { //nolint:errorlint // linter complains about comparing error using '==' operator but here error is always of type pdh.PdhErrno (or nil) so `errors.Is` is redundant here
+		re.log.Warnf("%s %v", collectFailedMsg, err)
+
+		// Ensure the returned error is nil to prevent the Elastic Agent from transitioning to an UNHEALTHY state.
+		return nil
+	}
+
+	return fmt.Errorf("%v: %w", collectFailedMsg, err)
 }
 
 func (re *Reader) getValues() (map[string][]pdh.CounterValue, error) {
@@ -180,10 +189,8 @@ func (re *Reader) getCounterPaths() ([]string, error) {
 
 func (re *Reader) getCounter(query string) (bool, PerfCounter) {
 	for _, counter := range re.counters {
-		for _, childQuery := range counter.ChildQueries {
-			if childQuery == query {
-				return true, counter
-			}
+		if slices.Contains(counter.ChildQueries, query) {
+			return true, counter
 		}
 	}
 	return false, PerfCounter{}
@@ -272,7 +279,7 @@ func mapCounterPathLabel(namespace string, label string, path string) string {
 		obj[index] = strings.TrimSuffix(obj[index], "_")
 	}
 	label = strings.ToLower(strings.Join(obj, "_"))
-	label = strings.Replace(label, "__", "_", -1)
+	label = strings.ReplaceAll(label, "__", "_")
 	return namespace + "." + label
 }
 
@@ -280,16 +287,16 @@ func mapCounterPathLabel(namespace string, label string, path string) string {
 func replaceUpperCase(src string) string {
 	replaceUpperCaseRegexp := regexp.MustCompile(replaceUpperCaseRegex)
 	return replaceUpperCaseRegexp.ReplaceAllStringFunc(src, func(str string) string {
-		var newStr string
+		var newStr strings.Builder
 		for _, r := range str {
 			// split into fields based on class of unicode character
 			if unicode.IsUpper(r) {
-				newStr += "_" + strings.ToLower(string(r))
+				newStr.WriteString("_" + strings.ToLower(string(r)))
 			} else {
-				newStr += string(r)
+				newStr.WriteString(string(r))
 			}
 		}
-		return newStr
+		return newStr.String()
 	})
 }
 

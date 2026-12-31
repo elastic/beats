@@ -12,7 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs/types"
 	"github.com/stretchr/testify/assert"
 
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestCreateEvent(t *testing.T) {
@@ -34,10 +34,12 @@ func TestCreateEvent(t *testing.T) {
 				"path": "logGroup1" + "/" + *logEvent.LogStreamName,
 			},
 		},
-		"aws.cloudwatch": mapstr.M{
-			"log_group":      "logGroup1",
-			"log_stream":     *logEvent.LogStreamName,
-			"ingestion_time": time.Unix(*logEvent.IngestionTime/1000, 0),
+		"aws": mapstr.M{
+			"cloudwatch": mapstr.M{
+				"log_group":      "logGroup1",
+				"log_stream":     *logEvent.LogStreamName,
+				"ingestion_time": time.Unix(*logEvent.IngestionTime/1000, 0),
+			},
 		},
 		"cloud": mapstr.M{
 			"provider": "aws",

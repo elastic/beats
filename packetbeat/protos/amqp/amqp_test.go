@@ -19,6 +19,7 @@ package amqp
 
 import (
 	"encoding/hex"
+	"math"
 	"net"
 	"testing"
 
@@ -26,8 +27,9 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 
 	"github.com/elastic/beats/v7/packetbeat/procs"
 	"github.com/elastic/beats/v7/packetbeat/protos"
@@ -39,16 +41,19 @@ type eventStore struct {
 }
 
 func (e *eventStore) publish(event beat.Event) {
-	publish.MarshalPacketbeatFields(&event, nil, nil)
-	e.events = append(e.events, event)
+	_, err := publish.MarshalPacketbeatFields(&event, nil, nil)
+	if err == nil {
+		e.events = append(e.events, event)
+	}
 }
 
-func amqpModForTests() (*eventStore, *amqpPlugin) {
-	var amqp amqpPlugin
+func amqpModForTests() (*eventStore, *amqpPlugin, error) {
 	results := &eventStore{}
-	config := defaultConfig
-	amqp.init(results.publish, &procs.ProcessesWatcher{}, &config)
-	return results, &amqp
+	plugin, err := New(true, results.publish, &procs.ProcessesWatcher{}, nil, logp.L())
+	if err != nil {
+		return nil, nil, err
+	}
+	return results, plugin.(*amqpPlugin), nil
 }
 
 func testTCPTuple() *common.TCPTuple {
@@ -75,9 +80,11 @@ func expectTransaction(t *testing.T, e *eventStore) mapstr.M {
 }
 
 func TestAmqp_UnknownMethod(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
 	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
 
-	_, amqp := amqpModForTests()
+	_, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
 
 	data, err := hex.DecodeString("0100010000000f006e000c0000075465737447657401ce")
 	assert.NoError(t, err)
@@ -93,9 +100,11 @@ func TestAmqp_UnknownMethod(t *testing.T) {
 }
 
 func TestAmqp_FrameSize(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
 	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
 
-	_, amqp := amqpModForTests()
+	_, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
 
 	// incomplete frame
 	data, err := hex.DecodeString("0100000000000c000a001fffff000200")
@@ -115,9 +124,11 @@ func TestAmqp_FrameSize(t *testing.T) {
 // Test that the parser doesn't panic on a partial message that includes
 // a client header
 func TestAmqp_PartialFrameSize(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
 	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
 
-	_, amqp := amqpModForTests()
+	_, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
 
 	// incomplete frame
 	data, err := hex.DecodeString("414d515000060606010000000000")
@@ -135,9 +146,11 @@ func TestAmqp_PartialFrameSize(t *testing.T) {
 }
 
 func TestAmqp_WrongShortStringSize(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
 	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
 
-	_, amqp := amqpModForTests()
+	_, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
 
 	data, err := hex.DecodeString("02000100000019003c000000000000000000058000ac" +
 		"746578742f706c61696ece")
@@ -152,9 +165,11 @@ func TestAmqp_WrongShortStringSize(t *testing.T) {
 }
 
 func TestAmqp_QueueDeclaration(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
 	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
 
-	_, amqp := amqpModForTests()
+	_, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
 
 	data, err := hex.DecodeString("0100010000001a0032000a00000e5468697320697" +
 		"3206120544553541800000000ce")
@@ -184,9 +199,11 @@ func TestAmqp_QueueDeclaration(t *testing.T) {
 }
 
 func TestAmqp_ExchangeDeclaration(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
 	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
 
-	_, amqp := amqpModForTests()
+	_, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
 
 	data, err := hex.DecodeString("0100010000001c0028000a00000a6c6f67735f746f7" +
 		"0696305746f7069630200000000ce")
@@ -217,9 +234,11 @@ func TestAmqp_ExchangeDeclaration(t *testing.T) {
 }
 
 func TestAmqp_BasicConsume(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
 	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
 
-	_, amqp := amqpModForTests()
+	_, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
 
 	data, err := hex.DecodeString("01000100000028003c001400000e4957616e74" +
 		"546f436f6e73756d650d6d6973746572436f6e73756d650300000000ce")
@@ -250,9 +269,11 @@ func TestAmqp_BasicConsume(t *testing.T) {
 }
 
 func TestAmqp_ExchangeDeletion(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
 	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
 
-	_, amqp := amqpModForTests()
+	_, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
 
 	data, err := hex.DecodeString("010001000000100028001400000844656c65746" +
 		"54d6501ce")
@@ -278,9 +299,11 @@ func TestAmqp_ExchangeDeletion(t *testing.T) {
 
 // this method is exclusive to RabbitMQ
 func TestAmqp_ExchangeBind(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
 	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
 
-	_, amqp := amqpModForTests()
+	_, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
 
 	data, err := hex.DecodeString("0100010000001c0028001e0000057465737431" +
 		"057465737432044d5346540000000000ce")
@@ -311,9 +334,11 @@ func TestAmqp_ExchangeBind(t *testing.T) {
 
 // this method is exclusive to RabbitMQ
 func TestAmqp_ExchangeUnbindTransaction(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
 	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
 
-	results, amqp := amqpModForTests()
+	results, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
 	amqp.sendRequest = true
 
 	data, err := hex.DecodeString("0100010000001c00280028000005746573743105" +
@@ -346,9 +371,11 @@ func TestAmqp_ExchangeUnbindTransaction(t *testing.T) {
 }
 
 func TestAmqp_PublishMessage(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
 	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
 
-	results, amqp := amqpModForTests()
+	results, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
 	amqp.sendRequest = true
 
 	data, err := hex.DecodeString("0100010000001b003c002800000a6c6f67735f746f70" +
@@ -395,9 +422,11 @@ func TestAmqp_PublishMessage(t *testing.T) {
 }
 
 func TestAmqp_DeliverMessage(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
 	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
 
-	results, amqp := amqpModForTests()
+	results, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
 	amqp.sendResponse = true
 
 	data, err := hex.DecodeString("01000100000034003c003c0d6d6973746572436f6e73" +
@@ -441,9 +470,11 @@ func TestAmqp_DeliverMessage(t *testing.T) {
 }
 
 func TestAmqp_MessagePropertiesFields(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
 	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
 
-	_, amqp := amqpModForTests()
+	_, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
 	amqp.sendResponse = true
 
 	data, err := hex.DecodeString("01000100000013003c00280000000a546573744865" +
@@ -485,9 +516,11 @@ func TestAmqp_MessagePropertiesFields(t *testing.T) {
 }
 
 func TestAmqp_ChannelError(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
 	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
 
-	_, amqp := amqpModForTests()
+	_, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
 
 	data1, err := hex.DecodeString("0100010000009000140028019685505245434f4e444" +
 		"954494f4e5f4641494c4544202d20696e6571756976616c656e74206172672027617574" +
@@ -532,9 +565,11 @@ func TestAmqp_ChannelError(t *testing.T) {
 }
 
 func TestAmqp_NoWaitQueueDeleteMethod(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
 	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
 
-	results, amqp := amqpModForTests()
+	results, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
 	amqp.sendRequest = true
 
 	data, err := hex.DecodeString("010001000000120032002800000a546573745468" +
@@ -564,9 +599,11 @@ func TestAmqp_NoWaitQueueDeleteMethod(t *testing.T) {
 }
 
 func TestAmqp_RejectMessage(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
 	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
 
-	results, amqp := amqpModForTests()
+	results, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
 	amqp.sendRequest = true
 
 	data, err := hex.DecodeString("0100010000000d003c005a000000000000000101ce")
@@ -594,9 +631,11 @@ func TestAmqp_RejectMessage(t *testing.T) {
 }
 
 func TestAmqp_GetEmptyMethod(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
 	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
 
-	results, amqp := amqpModForTests()
+	results, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
 	amqp.sendRequest = true
 
 	data, err := hex.DecodeString("01000100000013003c004600000b526f626269" +
@@ -621,9 +660,11 @@ func TestAmqp_GetEmptyMethod(t *testing.T) {
 }
 
 func TestAmqp_GetMethod(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
 	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
 
-	results, amqp := amqpModForTests()
+	results, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
 	amqp.sendRequest = true
 	amqp.sendResponse = true
 
@@ -653,9 +694,11 @@ func TestAmqp_GetMethod(t *testing.T) {
 }
 
 func TestAmqp_MaxBodyLength(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
 	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
 
-	results, amqp := amqpModForTests()
+	results, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
 	amqp.maxBodyLength = 10
 	amqp.sendRequest = true
 
@@ -722,9 +765,11 @@ func TestAmqp_MaxBodyLength(t *testing.T) {
 }
 
 func TestAmqp_HideArguments(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
 	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
 
-	results, amqp := amqpModForTests()
+	results, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
 	amqp.sendRequest = true
 	amqp.parseHeaders = false
 	amqp.parseArguments = false
@@ -783,9 +828,11 @@ func TestAmqp_HideArguments(t *testing.T) {
 }
 
 func TestAmqp_RecoverMethod(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
 	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
 
-	results, amqp := amqpModForTests()
+	results, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
 	amqp.sendRequest = true
 
 	data, err := hex.DecodeString("01000100000005003c006e01ce")
@@ -811,9 +858,11 @@ func TestAmqp_RecoverMethod(t *testing.T) {
 
 // this is a specific rabbitMQ method
 func TestAmqp_BasicNack(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
 	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
 
-	_, amqp := amqpModForTests()
+	_, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
 
 	data1, err := hex.DecodeString("0100010000000d003c0078000000000000000102ce")
 	assert.NoError(t, err)
@@ -834,9 +883,11 @@ func TestAmqp_BasicNack(t *testing.T) {
 }
 
 func TestAmqp_GetTable(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
 	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
 
-	_, amqp := amqpModForTests()
+	_, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
 
 	data, err := hex.DecodeString("010001000000890032000a00000a5465737448656164" +
 		"657218000000730974696d657374616d70540000000055f7e40903626974620507646563" +
@@ -893,9 +944,11 @@ func TestAmqp_GetTable(t *testing.T) {
 }
 
 func TestAmqp_TableInception(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
 	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
 
-	_, amqp := amqpModForTests()
+	_, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
 
 	data, err := hex.DecodeString("010001000000860028000a000005746573743105" +
 		"746f706963020000006f09696e63657074696f6e460000005006696e636570315300" +
@@ -945,9 +998,11 @@ func TestAmqp_TableInception(t *testing.T) {
 }
 
 func TestAmqp_ArrayFields(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
 	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
 
-	_, amqp := amqpModForTests()
+	_, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
 
 	// byte array, rabbitMQ specific field
 	data, err := hex.DecodeString("010001000000260028000a0000057465737431057" +
@@ -1022,9 +1077,11 @@ func TestAmqp_ArrayFields(t *testing.T) {
 }
 
 func TestAmqp_WrongTable(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
 	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
 
-	_, amqp := amqpModForTests()
+	_, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
 
 	// declared table size too big
 	data, err := hex.DecodeString("010001000000890032000a00000a54657374486561646" +
@@ -1094,9 +1151,11 @@ func TestAmqp_isError(t *testing.T) {
 }
 
 func TestAmqp_ChannelCloseErrorMethod(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
 	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
 
-	results, amqp := amqpModForTests()
+	results, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
 
 	data, err := hex.DecodeString("0100010000009000140028019685505245434f4e444" +
 		"954494f4e5f4641494c4544202d20696e6571756976616c656e74206172672027617574" +
@@ -1123,9 +1182,11 @@ func TestAmqp_ChannelCloseErrorMethod(t *testing.T) {
 }
 
 func TestAmqp_ConnectionCloseNoError(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
 	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
 
-	results, amqp := amqpModForTests()
+	results, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
 	amqp.hideConnectionInformation = false
 
 	data, err := hex.DecodeString("01000000000012000a003200c8076b74687862616900000000ce")
@@ -1155,9 +1216,11 @@ func TestAmqp_ConnectionCloseNoError(t *testing.T) {
 }
 
 func TestAmqp_MultipleBodyFrames(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
 	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
 
-	results, amqp := amqpModForTests()
+	results, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
 	amqp.sendRequest = true
 	data, err := hex.DecodeString("0100010000000e003c00280000000568656c6c6f00ce" +
 		"02000100000021003c0000000000000000002a80400a746578742f706c61696e00000000" +
@@ -1176,4 +1239,125 @@ func TestAmqp_MultipleBodyFrames(t *testing.T) {
 	trans := expectTransaction(t, results)
 	assert.Equal(t, "basic.publish", trans["method"])
 	assert.Equal(t, "***hello I like to publish big messages***", trans["request"])
+}
+
+func TestAmqp_OrphanedHeaderFrame(t *testing.T) {
+	//nolint:staticcheck // SA1019: the map based dispatch makes this difficult.
+	logp.TestingSetup(logp.WithSelectors("amqp", "amqpdetailed"))
+
+	_, amqp, err := amqpModForTests()
+	assert.NoError(t, err)
+
+	data, err := hex.DecodeString("02000100000010003c0000000000000000000080000178ce")
+	assert.NoError(t, err)
+	stream := &amqpStream{data: data, message: new(amqpMessage)}
+
+	var ok, complete bool
+	assert.NotPanics(t, func() {
+		ok, complete = amqp.amqpMessageParser(stream)
+	})
+	if !ok {
+		t.Errorf("Parsing should succeed")
+	}
+	if !complete {
+		t.Errorf("Message should be complete: body-size is 0")
+	}
+}
+
+func TestAmqp_BasicReturnMethod_ParsesOffsets(t *testing.T) {
+	m := &amqpMessage{}
+	args := []byte{
+		0x01, 0x38, // reply code = 312
+		0x04, 'O', 'o', 'p', 's', // reply-text
+		0x02, 'e', 'x', // exchange
+		0x02, 'r', 'k', // routing-key
+	}
+
+	ok, complete := basicReturnMethod(m, args, logptest.NewTestingLogger(t, ""))
+	assert.True(t, ok)
+	assert.False(t, complete)
+	assert.Equal(t, "basic.return", m.method)
+	assert.Equal(t, "Oops", m.fields["reply-text"])
+	assert.Equal(t, uint16(312), m.fields["reply-code"])
+	assert.Equal(t, "ex", m.fields["exchange"])
+	assert.Equal(t, "rk", m.fields["routing-key"])
+}
+
+func TestAmqp_BasicGetOkMethod_ParsesOffsets(t *testing.T) {
+	m := &amqpMessage{}
+	args := []byte{
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, // delivery-tag = 2
+		0x00,                     // redelivered bitset
+		0x04, 'm', 'y', 'e', 'x', // exchange
+		0x03, 'a', 'b', 'c', // routing-key
+		0x00, 0x00, 0x00, 0x05, // message-count = 5
+	}
+
+	ok, complete := basicGetOkMethod(m, args, logptest.NewTestingLogger(t, ""))
+	assert.True(t, ok)
+	assert.False(t, complete)
+	assert.Equal(t, "basic.get-ok", m.method)
+	assert.Equal(t, uint64(2), m.fields["delivery-tag"])
+	assert.Equal(t, "myex", m.fields["exchange"])
+	assert.Equal(t, "abc", m.fields["routing-key"])
+	assert.Equal(t, uint32(5), m.fields["message-count"])
+}
+
+func TestAmqp_GetTable_EmptyTableAtEndOfData(t *testing.T) {
+	fields := mapstr.M{}
+	data := []byte{
+		0xaa,                   // ignored prefix byte
+		0x00, 0x00, 0x00, 0x00, // table length = 0
+	}
+
+	next, err, exists := getTable(fields, data, 1, logptest.NewTestingLogger(t, ""))
+	assert.False(t, err)
+	assert.False(t, exists)
+	assert.Equal(t, uint32(5), next)
+	assert.Empty(t, fields)
+}
+
+func TestAmqp_OverflowValidation_GetLVStringUint32OffsetWrap(t *testing.T) {
+	// Regression: wrapped uint32 offset arithmetic must not panic and should
+	// return an error for malformed input.
+	data := []byte{0, 0, 0, 1, 'x'}
+	var err bool
+	assert.NotPanics(t, func() {
+		_, _, err = getLVString[uint32](data, math.MaxUint32-1, logptest.NewTestingLogger(t, ""))
+	})
+	assert.True(t, err)
+}
+
+func TestAmqp_OverflowValidation_GetTableOffsetWrap(t *testing.T) {
+	// Regression: getTable must reject overflowed offsets without panicking.
+	fields := mapstr.M{}
+	data := []byte{0, 0, 0, 0, 0}
+	var (
+		next   uint32
+		err    bool
+		exists bool
+	)
+	assert.NotPanics(t, func() {
+		next, err, exists = getTable(fields, data, math.MaxUint32-1, logptest.NewTestingLogger(t, ""))
+	})
+	assert.True(t, err)
+	assert.False(t, exists)
+	assert.Equal(t, uint32(0), next)
+}
+
+func TestAmqp_OverflowValidation_GetArrayOffsetWrap(t *testing.T) {
+	// Regression: getArray must reject overflowed offsets without panicking.
+	fields := mapstr.M{}
+	data := []byte{0, 0, 0, 0, 0}
+	var (
+		next   uint32
+		err    bool
+		exists bool
+	)
+	assert.NotPanics(t, func() {
+		next, err, exists = getArray(fields, data, math.MaxUint32-1, logptest.NewTestingLogger(t, ""))
+	})
+	assert.True(t, err)
+	assert.False(t, exists)
+	assert.Equal(t, uint32(0), next)
 }

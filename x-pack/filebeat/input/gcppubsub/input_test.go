@@ -2,7 +2,7 @@
 // or more contributor license agreements. Licensed under the Elastic License;
 // you may not use this file except in compliance with the Elastic License.
 
-//go:build !integration
+//go:build !integration && !requirefips
 
 package gcppubsub
 
@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/elastic/beats/v7/filebeat/input/inputtest"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestNewInputDone(t *testing.T) {

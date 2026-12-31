@@ -44,15 +44,16 @@ func TestData(t *testing.T) {
 		compose.UpWithTimeout(600*time.Second),
 		compose.UpWithAdvertisedHostEnvFileForPort(9092),
 	)
+	host := service.HostForPort(9092)
 
-	c, err := startConsumer(t, service.HostForPort(9092), "test-group")
+	c, err := startConsumer(t, host, "test-group")
 	if err != nil {
 		t.Fatal(fmt.Errorf("starting kafka consumer: %w", err))
 	}
 	defer c.Close()
 
-	ms := mbtest.NewReportingMetricSetV2Error(t, getConfig(service.HostForPort(9092)))
-	for retries := 0; retries < 3; retries++ {
+	ms := mbtest.NewReportingMetricSetV2Error(t, getConfig(host))
+	for range 3 {
 		err = mbtest.WriteEventsReporterV2Error(ms, t, "")
 		if err == nil {
 			return
@@ -78,7 +79,7 @@ func TestFetch(t *testing.T) {
 
 	var data []mb.Event
 	var errors []error
-	for retries := 0; retries < 3; retries++ {
+	for range 3 {
 		data, errors = mbtest.ReportingFetchV2Error(f)
 		if len(data) > 0 {
 			continue
@@ -107,15 +108,15 @@ func startConsumer(t *testing.T, host string, groupID string) (io.Closer, error)
 	// Create a new consumer group
 	consumerGroup, err := sarama.NewConsumerGroup(brokers, groupID, config)
 	if err != nil {
-		t.Fatalf("Error creating consumer group: %v", err)
+		t.Fatalf("Error creating consumer group: %v, brokers: %s", err, brokers)
 		return nil, err
 	}
 
 	return consumerGroup, nil
 }
 
-func getConfig(host string) map[string]interface{} {
-	return map[string]interface{}{
+func getConfig(host string) map[string]any {
+	return map[string]any{
 		"module":     "kafka",
 		"metricsets": []string{"consumergroup"},
 		"hosts":      []string{host},

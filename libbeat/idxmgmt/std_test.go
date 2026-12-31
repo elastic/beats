@@ -31,8 +31,9 @@ import (
 	"github.com/elastic/beats/v7/libbeat/idxmgmt/lifecycle"
 	"github.com/elastic/beats/v7/libbeat/mapping"
 	"github.com/elastic/beats/v7/libbeat/template"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 type mockCreateOp uint8
@@ -45,7 +46,7 @@ const (
 func TestDefaultSupport_Enabled(t *testing.T) {
 	cases := map[string]struct {
 		ilmCalls []onCall
-		cfg      map[string]interface{}
+		cfg      map[string]any
 		enabled  bool
 	}{
 		"templates and ilm disabled": {
@@ -53,7 +54,7 @@ func TestDefaultSupport_Enabled(t *testing.T) {
 			ilmCalls: []onCall{
 				onEnabled().Return(false),
 			},
-			cfg: map[string]interface{}{
+			cfg: map[string]any{
 				"setup.template.enabled": false,
 			},
 		},
@@ -62,7 +63,7 @@ func TestDefaultSupport_Enabled(t *testing.T) {
 			ilmCalls: []onCall{
 				onEnabled().Return(false),
 			},
-			cfg: map[string]interface{}{
+			cfg: map[string]any{
 				"setup.template.enabled": true,
 			},
 		},
@@ -71,16 +72,18 @@ func TestDefaultSupport_Enabled(t *testing.T) {
 			ilmCalls: []onCall{
 				onEnabled().Return(true),
 			},
-			cfg: map[string]interface{}{
+			cfg: map[string]any{
 				"setup.template.enabled": false,
 			},
 		},
 	}
+
 	for name, test := range cases {
 		t.Run(name, func(t *testing.T) {
+			logger := logptest.NewTestingLogger(t, "")
 			info := beat.Info{Beat: "test", Version: "9.9.9"}
-			factory := MakeDefaultSupport(makeMockILMSupport(test.ilmCalls...))
-			im, err := factory(nil, info, config.MustNewConfigFrom(test.cfg))
+			factory := MakeDefaultSupport(makeMockILMSupport(test.ilmCalls...), logger)
+			im, err := factory(logger, info, config.MustNewConfigFrom(test.cfg))
 			require.NoError(t, err)
 			assert.Equal(t, test.enabled, im.Enabled())
 		})
@@ -104,24 +107,24 @@ func TestDefaultSupport_BuildSelector(t *testing.T) {
 
 	cases := map[string]struct {
 		ilmCalls []onCall
-		imCfg    map[string]interface{}
-		cfg      map[string]interface{}
+		imCfg    map[string]any
+		cfg      map[string]any
 		want     nameFunc
 		meta     mapstr.M
 	}{
 		"without ilm": {
 			ilmCalls: noILM,
-			cfg:      map[string]interface{}{"index": "test-%{[agent.version]}"},
+			cfg:      map[string]any{"index": "test-%{[agent.version]}"},
 			want:     stable("test-9.9.9"),
 		},
 		"without ilm must be lowercase": {
 			ilmCalls: noILM,
-			cfg:      map[string]interface{}{"index": "TeSt-%{[agent.version]}"},
+			cfg:      map[string]any{"index": "TeSt-%{[agent.version]}"},
 			want:     stable("test-9.9.9"),
 		},
 		"event index without ilm": {
 			ilmCalls: noILM,
-			cfg:      map[string]interface{}{"index": "test-%{[agent.version]}"},
+			cfg:      map[string]any{"index": "test-%{[agent.version]}"},
 			want:     stable("test"),
 			meta: mapstr.M{
 				"index": "test",
@@ -129,7 +132,7 @@ func TestDefaultSupport_BuildSelector(t *testing.T) {
 		},
 		"event index without ilm must be lowercase": {
 			ilmCalls: noILM,
-			cfg:      map[string]interface{}{"index": "test-%{[agent.version]}"},
+			cfg:      map[string]any{"index": "test-%{[agent.version]}"},
 			want:     stable("test"),
 			meta: mapstr.M{
 				"index": "Test",
@@ -137,17 +140,17 @@ func TestDefaultSupport_BuildSelector(t *testing.T) {
 		},
 		"with ilm": {
 			ilmCalls: ilmTemplateSettings("test-9.9.9"),
-			cfg:      map[string]interface{}{"index": "test-%{[agent.version]}"},
+			cfg:      map[string]any{"index": "test-%{[agent.version]}"},
 			want:     stable("test-9.9.9"),
 		},
 		"with ilm must be lowercase": {
 			ilmCalls: ilmTemplateSettings("Test-9.9.9"),
-			cfg:      map[string]interface{}{"index": "test-%{[agent.version]}"},
+			cfg:      map[string]any{"index": "test-%{[agent.version]}"},
 			want:     stable("test-9.9.9"),
 		},
 		"event index with ilm": {
 			ilmCalls: ilmTemplateSettings("test-9.9.9"),
-			cfg:      map[string]interface{}{"index": "test-%{[agent.version]}"},
+			cfg:      map[string]any{"index": "test-%{[agent.version]}"},
 			want:     stable("event-index"),
 			meta: mapstr.M{
 				"index": "event-index",
@@ -155,9 +158,9 @@ func TestDefaultSupport_BuildSelector(t *testing.T) {
 		},
 		"use indices": {
 			ilmCalls: ilmTemplateSettings("test-9.9.9"),
-			cfg: map[string]interface{}{
+			cfg: map[string]any{
 				"index": "test-%{[agent.version]}",
-				"indices": []map[string]interface{}{
+				"indices": []map[string]any{
 					{"index": "myindex"},
 				},
 			},
@@ -165,9 +168,9 @@ func TestDefaultSupport_BuildSelector(t *testing.T) {
 		},
 		"use indices settings must be lowercase": {
 			ilmCalls: ilmTemplateSettings("test-9.9.9"),
-			cfg: map[string]interface{}{
+			cfg: map[string]any{
 				"index": "test-%{[agent.version]}",
-				"indices": []map[string]interface{}{
+				"indices": []map[string]any{
 					{"index": "MyIndex"},
 				},
 			},
@@ -176,11 +179,13 @@ func TestDefaultSupport_BuildSelector(t *testing.T) {
 	}
 	for name, test := range cases {
 		t.Run(name, func(t *testing.T) {
+			logger := logptest.NewTestingLogger(t, "")
+
 			ts := time.Now()
 			info := beat.Info{Beat: "test", Version: "9.9.9"}
 
-			factory := MakeDefaultSupport(makeMockILMSupport(test.ilmCalls...))
-			im, err := factory(nil, info, config.MustNewConfigFrom(test.imCfg))
+			factory := MakeDefaultSupport(makeMockILMSupport(test.ilmCalls...), logger)
+			im, err := factory(logger, info, config.MustNewConfigFrom(test.imCfg))
 			require.NoError(t, err)
 
 			sel, err := im.BuildSelector(config.MustNewConfigFrom(test.cfg))
@@ -214,7 +219,7 @@ func TestIndexManager_VerifySetup(t *testing.T) {
 	}{
 		"load template with ilm without loading ilm": {
 			ilmEnabled: true, tmplEnabled: true, loadILM: LoadModeDisabled,
-			warn:      "whithout loading ILM policy",
+			warn:      "without loading ILM policy",
 			lifecycle: lifecycle.LifecycleConfig{ILM: lifecycle.Config{Enabled: true, PolicyName: *fmtstr.MustCompileEvent("test")}},
 		},
 		"load ilm without template": {
@@ -256,13 +261,14 @@ func TestIndexManager_VerifySetup(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			logger := logptest.NewTestingLogger(t, "")
 			cfg, err := config.NewConfigFrom(mapstr.M{
 				"setup.ilm.enabled":      setup.ilmEnabled,
 				"setup.ilm.overwrite":    setup.ilmOverwrite,
 				"setup.template.enabled": setup.tmplEnabled,
 			})
 			require.NoError(t, err)
-			support, err := MakeDefaultSupport(lifecycle.StdSupport)(nil, beat.Info{}, cfg)
+			support, err := MakeDefaultSupport(lifecycle.StdSupport, logger)(logger, beat.Info{}, cfg)
 			require.NoError(t, err)
 			clientHandler, err := newMockClientHandler(setup.lifecycle, info)
 			require.NoError(t, err)
@@ -284,15 +290,15 @@ func TestIndexManager_Setup(t *testing.T) {
 		}
 
 		if c.Settings.Index != nil {
-			c.Settings.Index = (map[string]interface{})(mapstr.M(c.Settings.Index).Clone())
+			c.Settings.Index = (map[string]any)(mapstr.M(c.Settings.Index).Clone())
 		}
 		if c.Settings.Source != nil {
-			c.Settings.Source = (map[string]interface{})(mapstr.M(c.Settings.Source).Clone())
+			c.Settings.Source = (map[string]any)(mapstr.M(c.Settings.Source).Clone())
 		}
 		return c
 	}
 
-	cfgWith := func(s template.TemplateConfig, mods ...map[string]interface{}) *template.TemplateConfig {
+	cfgWith := func(s template.TemplateConfig, mods ...map[string]any) *template.TemplateConfig {
 		for _, mod := range mods {
 			cfg := config.MustNewConfigFrom(mod)
 			s = cloneCfg(s)
@@ -322,7 +328,7 @@ func TestIndexManager_Setup(t *testing.T) {
 		policy                string
 	}{
 		"template default ilm default": {
-			tmplCfg: cfgWith(template.DefaultConfig(info), map[string]interface{}{
+			tmplCfg: cfgWith(template.DefaultConfig(info), map[string]any{
 				"overwrite":                     "true",
 				"name":                          "test-9.9.9",
 				"pattern":                       "test-9.9.9",
@@ -332,7 +338,7 @@ func TestIndexManager_Setup(t *testing.T) {
 			ilmCfg: defaultLifecycleConfig,
 		},
 		"template-default-dsl-config": {
-			tmplCfg: cfgWith(template.DefaultConfig(info), map[string]interface{}{
+			tmplCfg: cfgWith(template.DefaultConfig(info), map[string]any{
 				"overwrite":                     "true",
 				"name":                          "test-9.9.9",
 				"pattern":                       "test-9.9.9",
@@ -346,7 +352,7 @@ func TestIndexManager_Setup(t *testing.T) {
 				"setup.ilm.policy_name": "policy-keep",
 			},
 			ilmCfg: lifecycle.LifecycleConfig{ILM: lifecycle.Config{Enabled: true, CheckExists: true, PolicyName: *fmtstr.MustCompileEvent("policy-keep")}},
-			tmplCfg: cfgWith(template.DefaultConfig(info), map[string]interface{}{
+			tmplCfg: cfgWith(template.DefaultConfig(info), map[string]any{
 				"overwrite":                     "true",
 				"name":                          "test-9.9.9",
 				"pattern":                       "test-9.9.9",
@@ -368,7 +374,7 @@ func TestIndexManager_Setup(t *testing.T) {
 			},
 			loadTemplate: LoadModeOverwrite,
 			ilmCfg:       lifecycle.LifecycleConfig{ILM: lifecycle.Config{Enabled: false}},
-			tmplCfg: cfgWith(template.DefaultConfig(info), map[string]interface{}{
+			tmplCfg: cfgWith(template.DefaultConfig(info), map[string]any{
 				"overwrite": "true",
 				"name":      "test-9.9.9",
 				"pattern":   "test-9.9.9",
@@ -382,7 +388,7 @@ func TestIndexManager_Setup(t *testing.T) {
 			},
 			loadTemplate: LoadModeForce,
 			ilmCfg:       lifecycle.LifecycleConfig{ILM: lifecycle.Config{Enabled: false}},
-			tmplCfg: cfgWith(template.DefaultConfig(info), map[string]interface{}{
+			tmplCfg: cfgWith(template.DefaultConfig(info), map[string]any{
 				"overwrite": "true",
 			}),
 		},
@@ -426,7 +432,7 @@ func TestIndexManager_Setup(t *testing.T) {
 			loadILM: LoadModeDisabled,
 			ilmCfg:  defaultLifecycleConfig,
 			policy:  "test",
-			tmplCfg: cfgWith(template.DefaultConfig(info), map[string]interface{}{
+			tmplCfg: cfgWith(template.DefaultConfig(info), map[string]any{
 				"name":                          "test-9.9.9",
 				"pattern":                       "test-9.9.9",
 				"settings.index.lifecycle.name": "test",
@@ -441,8 +447,9 @@ func TestIndexManager_Setup(t *testing.T) {
 	}
 	for name, test := range cases {
 		t.Run(name, func(t *testing.T) {
-			factory := MakeDefaultSupport(lifecycle.StdSupport)
-			im, err := factory(nil, info, config.MustNewConfigFrom(test.cfg))
+			logger := logptest.NewTestingLogger(t, "")
+			factory := MakeDefaultSupport(lifecycle.StdSupport, logger)
+			im, err := factory(logger, info, config.MustNewConfigFrom(test.cfg))
 			require.NoError(t, err)
 
 			clientHandler, err := newMockClientHandler(test.ilmCfg, info)

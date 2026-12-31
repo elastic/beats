@@ -21,16 +21,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/ioutil"
 	"net/http"
 	"os"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/idxmgmt/lifecycle"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/paths"
-	"github.com/elastic/elastic-agent-libs/version"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/paths"
+	"github.com/elastic/beats/v7/pkg/version"
 )
 
 // Loader interface for loading templates.
@@ -49,7 +48,7 @@ type ESLoader struct {
 // ESClient is a subset of the Elasticsearch client API capable of
 // loading the template.
 type ESClient interface {
-	Request(method, path string, pipeline string, params map[string]string, body interface{}) (int, []byte, error)
+	Request(method, path string, pipeline string, params map[string]string, body any) (int, []byte, error)
 	GetVersion() version.V
 	IsServerless() bool
 }
@@ -74,33 +73,35 @@ type StatusError struct {
 type templateBuilder struct {
 	log          *logp.Logger
 	isServerless bool
+	beatPaths    *paths.Path
 }
 
 // NewESLoader creates a new template loader for ES
-func NewESLoader(client ESClient, lifecycleClient lifecycle.ClientHandler) (*ESLoader, error) {
+func NewESLoader(client ESClient, lifecycleClient lifecycle.ClientHandler, logger *logp.Logger, beatPaths *paths.Path) (*ESLoader, error) {
 	if client == nil {
 		return nil, errors.New("can not load template without active Elasticsearch client")
 	}
-	return &ESLoader{client: client, lifecycleClient: lifecycleClient,
-		builder: newTemplateBuilder(client.IsServerless()), log: logp.NewLogger("template_loader")}, nil
+	return &ESLoader{
+		client: client, lifecycleClient: lifecycleClient,
+		builder: newTemplateBuilder(client.IsServerless(), logger, beatPaths), log: logger.Named("template_loader"),
+	}, nil
 }
 
 // NewFileLoader creates a new template loader for the given file.
-func NewFileLoader(c FileClient, isServerless bool) *FileLoader {
+func NewFileLoader(c FileClient, isServerless bool, logger *logp.Logger, beatPaths *paths.Path) *FileLoader {
 	// other components of the file loader will fail if both ILM and DSL are set,
 	// so at this point it's fairly safe to just pass cfg.DSL.Enabled
-	return &FileLoader{client: c, builder: newTemplateBuilder(isServerless), log: logp.NewLogger("file_template_loader")}
+	return &FileLoader{client: c, builder: newTemplateBuilder(isServerless, logger, beatPaths), log: logger.Named("file_template_loader")}
 }
 
-func newTemplateBuilder(serverlessMode bool) *templateBuilder {
-	return &templateBuilder{log: logp.NewLogger("template"), isServerless: serverlessMode}
+func newTemplateBuilder(serverlessMode bool, logger *logp.Logger, beatPaths *paths.Path) *templateBuilder {
+	return &templateBuilder{log: logger.Named("template"), isServerless: serverlessMode, beatPaths: beatPaths}
 }
 
 // Load checks if the index mapping template should be loaded.
 // In case the template is not already loaded or overwriting is enabled, the
 // template is built and written to index.
 func (l *ESLoader) Load(config TemplateConfig, info beat.Info, fields []byte, migration bool) error {
-
 	// build template from config
 	tmpl, err := l.builder.template(config, info, l.client.GetVersion(), migration)
 	if err != nil || tmpl == nil {
@@ -173,14 +174,14 @@ func (l *ESLoader) Load(config TemplateConfig, info beat.Info, fields []byte, mi
 // loadTemplate loads a template into Elasticsearch overwriting the existing
 // template if it exists. If you wish to not overwrite an existing template
 // then use CheckTemplate prior to calling this method.
-func (l *ESLoader) loadTemplate(templateName string, template map[string]interface{}) error {
+func (l *ESLoader) loadTemplate(templateName string, template map[string]any) error {
 	l.log.Infof("Try loading template %s to Elasticsearch", templateName)
 	path := "/_index_template/" + templateName
 	status, body, err := l.client.Request("PUT", path, "", nil, template)
 	if err != nil {
 		return fmt.Errorf("couldn't load template: %w. Response body: %s", err, body)
 	}
-	if status > http.StatusMultipleChoices { //http status 300
+	if status > http.StatusMultipleChoices { // http status 300
 		return fmt.Errorf("couldn't load json. Status: %v", status)
 	}
 	return nil
@@ -227,13 +228,13 @@ func (l *ESLoader) checkExistsTemplate(name string) (bool, error) {
 
 // Load reads the template from the config, creates the template body and prints it to the configured file.
 func (l *FileLoader) Load(config TemplateConfig, info beat.Info, fields []byte, migration bool) error {
-	//build template from config
+	// build template from config
 	tmpl, err := l.builder.template(config, info, l.client.GetVersion(), migration)
 	if err != nil || tmpl == nil {
 		return err
 	}
 
-	//create body to print
+	// create body to print
 	body, err := l.builder.buildBody(tmpl, config, fields)
 	if err != nil {
 		return err
@@ -251,7 +252,7 @@ func (b *templateBuilder) template(config TemplateConfig, info beat.Info, esVers
 		b.log.Info("template config not enabled")
 		return nil, nil
 	}
-	tmpl, err := New(b.isServerless, info.Version, info.IndexPrefix, info.ElasticLicensed, esVersion, config, migration)
+	tmpl, err := New(b.isServerless, info.Version, info.IndexPrefix, info.ElasticLicensed, esVersion, config, migration, b.log)
 	if err != nil {
 		return nil, fmt.Errorf("error creating template instance: %w", err)
 	}
@@ -277,17 +278,16 @@ func (b *templateBuilder) buildBody(tmpl *Template, config TemplateConfig, field
 }
 
 func (b *templateBuilder) buildBodyFromJSON(config TemplateConfig) (mapstr.M, error) {
-	jsonPath := paths.Resolve(paths.Config, config.JSON.Path)
+	jsonPath := b.beatPaths.Resolve(paths.Config, config.JSON.Path)
 	if _, err := os.Stat(jsonPath); err != nil {
 		return nil, fmt.Errorf("error checking json file %s for template: %w", jsonPath, err)
 	}
 	b.log.Debugf("Loading json template from file %s", jsonPath)
-	content, err := ioutil.ReadFile(jsonPath)
+	content, err := os.ReadFile(jsonPath)
 	if err != nil {
 		return nil, fmt.Errorf("error reading file %s for template: %w", jsonPath, err)
-
 	}
-	var body map[string]interface{}
+	var body map[string]any
 	err = json.Unmarshal(content, &body)
 	if err != nil {
 		return nil, fmt.Errorf("could not unmarshal json template: %w", err)
@@ -297,7 +297,7 @@ func (b *templateBuilder) buildBodyFromJSON(config TemplateConfig) (mapstr.M, er
 
 func (b *templateBuilder) buildBodyFromFile(tmpl *Template, config TemplateConfig) (mapstr.M, error) {
 	b.log.Debugf("Load fields.yml from file: %s", config.Fields)
-	fieldsPath := paths.Resolve(paths.Config, config.Fields)
+	fieldsPath := b.beatPaths.Resolve(paths.Config, config.Fields)
 	body, err := tmpl.LoadFile(fieldsPath)
 	if err != nil {
 		return nil, fmt.Errorf("error creating template from file %s: %w", fieldsPath, err)

@@ -67,6 +67,7 @@ var BuildPlatforms = BuildPlatformList{
 	{"solaris/amd64", CGOSupported},
 	{"windows/386", 0},
 	{"windows/amd64", CGOSupported | CrossBuildSupported | Default},
+	{"windows/arm64", CGOSupported | CrossBuildSupported | Default},
 }
 
 // PlatformFeature specifies features that are supported for a platform.
@@ -151,8 +152,8 @@ func (p BuildPlatform) GOARCH() string {
 // GOARM returns the ARM version.
 func (p BuildPlatform) GOARM() string {
 	arch := p.Arch()
-	if strings.HasPrefix(arch, "armv") {
-		return strings.TrimPrefix(arch, "armv")
+	if after, ok := strings.CutPrefix(arch, "armv"); ok {
+		return after
 	}
 	return ""
 }
@@ -249,6 +250,7 @@ func (list BuildPlatformList) Remove(name string) BuildPlatformList {
 	}
 
 	return list.filter(func(bp BuildPlatform) bool {
+		//nolint:staticcheck // leaving as-is since some find it easier to read
 		return !(bp.GOOS() == attrs.GOOS && bp.Arch() == attrs.Arch)
 	})
 }
@@ -285,10 +287,10 @@ func newPlatformExpression(expr string) (*platformExpression, error) {
 	// Parse the expression.
 	words := strings.FieldsFunc(expr, isSeparator)
 	for _, w := range words {
-		if strings.HasPrefix(w, "+") {
-			pe.Add = append(pe.Add, strings.TrimPrefix(w, "+"))
-		} else if strings.HasPrefix(w, "!") {
-			pe.Remove = append(pe.Remove, strings.TrimPrefix(w, "!"))
+		if after, ok := strings.CutPrefix(w, "+"); ok {
+			pe.Add = append(pe.Add, after)
+		} else if after, ok := strings.CutPrefix(w, "!"); ok {
+			pe.Remove = append(pe.Remove, after)
 		} else if w == "xbuild" {
 			pe.SelectCrossBuild = true
 		} else {

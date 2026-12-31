@@ -5,14 +5,16 @@
 package httpjson
 
 import (
+	"fmt"
 	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/libbeat/management/status"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestEmptyTransformContext(t *testing.T) {
@@ -55,14 +57,14 @@ func TestNewTransformsFromConfig(t *testing.T) {
 
 	cases := []struct {
 		name               string
-		paramCfg           map[string]interface{}
+		paramCfg           map[string]any
 		paramNamespace     string
 		expectedTransforms transforms
 		expectedErr        string
 	}{
 		{
 			name: "fails if config has more than one action",
-			paramCfg: map[string]interface{}{
+			paramCfg: map[string]any{
 				"set":  nil,
 				"set2": nil,
 			},
@@ -70,7 +72,7 @@ func TestNewTransformsFromConfig(t *testing.T) {
 		},
 		{
 			name: "fails if not found in namespace",
-			paramCfg: map[string]interface{}{
+			paramCfg: map[string]any{
 				"set": nil,
 			},
 			paramNamespace: "empty",
@@ -78,8 +80,8 @@ func TestNewTransformsFromConfig(t *testing.T) {
 		},
 		{
 			name: "fails if constructor fails",
-			paramCfg: map[string]interface{}{
-				"set": map[string]interface{}{
+			paramCfg: map[string]any{
+				"set": map[string]any{
 					"target": "invalid",
 				},
 			},
@@ -88,8 +90,8 @@ func TestNewTransformsFromConfig(t *testing.T) {
 		},
 		{
 			name: "transform is correct",
-			paramCfg: map[string]interface{}{
-				"set": map[string]interface{}{
+			paramCfg: map[string]any{
+				"set": map[string]any{
 					"target": "body.foo",
 				},
 			},
@@ -98,16 +100,16 @@ func TestNewTransformsFromConfig(t *testing.T) {
 				&set{
 					targetInfo: targetInfo{Name: "foo", Type: "body"},
 					valueType:  valueTypeString,
+					status:     noopReporter{},
 				},
 			},
 		},
 	}
 
 	for _, tc := range cases {
-		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := conf.MustNewConfigFrom(tc.paramCfg)
-			gotTransforms, gotErr := newTransformsFromConfig(registeredTransforms, transformsConfig{cfg}, tc.paramNamespace, nil)
+			gotTransforms, gotErr := newTransformsFromConfig(registeredTransforms, transformsConfig{cfg}, tc.paramNamespace, noopReporter{}, nil)
 			if tc.expectedErr == "" {
 				assert.NoError(t, gotErr)
 				tr := gotTransforms[0].(*set)
@@ -129,7 +131,7 @@ func TestNewBasicTransformsFromConfig(t *testing.T) {
 	registeredTransforms := registry{
 		"test": {
 			setName: newSetRequestPagination,
-			"fake": func(*conf.C, *logp.Logger) (transform, error) {
+			"fake": func(*conf.C, status.StatusReporter, *logp.Logger) (transform, error) {
 				return fakeTransform{}, nil
 			},
 		},
@@ -137,14 +139,14 @@ func TestNewBasicTransformsFromConfig(t *testing.T) {
 
 	cases := []struct {
 		name           string
-		paramCfg       map[string]interface{}
+		paramCfg       map[string]any
 		paramNamespace string
 		expectedErr    string
 	}{
 		{
 			name: "succeeds if transform is basicTransform",
-			paramCfg: map[string]interface{}{
-				"set": map[string]interface{}{
+			paramCfg: map[string]any{
+				"set": map[string]any{
 					"target": "body.foo",
 				},
 			},
@@ -152,7 +154,7 @@ func TestNewBasicTransformsFromConfig(t *testing.T) {
 		},
 		{
 			name: "fails if transform is not a basicTransform",
-			paramCfg: map[string]interface{}{
+			paramCfg: map[string]any{
 				"fake": nil,
 			},
 			paramNamespace: "test",
@@ -161,15 +163,33 @@ func TestNewBasicTransformsFromConfig(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := conf.MustNewConfigFrom(tc.paramCfg)
-			_, gotErr := newBasicTransformsFromConfig(registeredTransforms, transformsConfig{cfg}, tc.paramNamespace, nil)
+			_, gotErr := newBasicTransformsFromConfig(registeredTransforms, transformsConfig{cfg}, tc.paramNamespace, noopReporter{}, nil)
 			if tc.expectedErr == "" {
 				assert.NoError(t, gotErr)
 			} else {
 				assert.EqualError(t, gotErr, tc.expectedErr)
 			}
 		})
+	}
+}
+
+type testStatus struct {
+	updates []string
+}
+
+func (s *testStatus) UpdateStatus(stat status.Status, msg string) {
+	s.updates = append(s.updates, fmt.Sprintf("%s: %s", stat, msg))
+}
+
+func sameError(a, b error) bool {
+	switch {
+	case a == b:
+		return true
+	case a == nil, b == nil:
+		return false
+	default:
+		return a.Error() == b.Error()
 	}
 }

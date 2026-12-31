@@ -11,11 +11,11 @@ import (
 	"fmt"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/x-pack/auditbeat/processors/sessionmd/processdb"
 	"github.com/elastic/beats/v7/x-pack/auditbeat/processors/sessionmd/procfs"
 	"github.com/elastic/beats/v7/x-pack/auditbeat/processors/sessionmd/provider"
 	"github.com/elastic/beats/v7/x-pack/auditbeat/processors/sessionmd/types"
-	"github.com/elastic/elastic-agent-libs/logp"
 )
 
 const (
@@ -71,8 +71,9 @@ func (p prvdr) Sync(ev *beat.Event, pid uint32) error {
 			p.logger.Debugw("couldn't get process info from proc for pid", "pid", pid, "error", err)
 			// If process info couldn't be taken from procfs, populate with as much info as
 			// possible from the event
+			pe.ProcfsLookupFail = true
 			pe.PIDs.Tgid = pid
-			var intr interface{}
+			var intr any
 			var i int
 			var ok bool
 			var parent types.Process

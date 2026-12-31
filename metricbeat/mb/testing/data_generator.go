@@ -20,7 +20,7 @@ package testing
 import (
 	"encoding/json"
 	"fmt"
-	"io/ioutil"
+
 	"os"
 	"path"
 	"testing"
@@ -29,7 +29,7 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	"github.com/elastic/beats/v7/metricbeat/mb/testing/flags"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 // WriteEventsReporterV2 fetches events and writes the first event to a ./_meta/data.json
@@ -184,7 +184,7 @@ func WriteEventToDataJSON(t testing.TB, fullEvent beat.Event, postfixPath string
 		t.Fatal(err)
 	}
 
-	if err = ioutil.WriteFile(p, output, 0644); err != nil {
+	if err = os.WriteFile(p, output, 0644); err != nil {
 		t.Fatal(err)
 	}
 }

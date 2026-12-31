@@ -27,8 +27,8 @@ import (
 
 	mbtest "github.com/elastic/beats/v7/metricbeat/mb/testing"
 	_ "github.com/elastic/beats/v7/metricbeat/module/linux"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestFileRead(t *testing.T) {
@@ -37,7 +37,7 @@ func TestFileRead(t *testing.T) {
 
 	reader := bufio.NewReader(fd)
 
-	zones, err := readPageFile(logp.L(), reader)
+	zones, err := readPageFile(logptest.NewTestingLogger(t, ""), reader)
 	require.NoError(t, err)
 	require.Equal(t, int64(100000), zones.Zones[0].Normal["Movable"][1])
 }
@@ -71,8 +71,8 @@ func TestFetch(t *testing.T) {
 
 }
 
-func getConfig() map[string]interface{} {
-	return map[string]interface{}{
+func getConfig() map[string]any {
+	return map[string]any{
 		"module":     "linux",
 		"metricsets": []string{"pageinfo"},
 		"hostfs":     "./_meta/testdata",

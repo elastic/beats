@@ -6,32 +6,30 @@ package mbreceiver
 
 import (
 	"context"
+	"fmt"
 
-	"github.com/elastic/beats/v7/libbeat/beat"
+	xpInstance "github.com/elastic/beats/v7/x-pack/libbeat/cmd/instance"
 
 	"go.opentelemetry.io/collector/component"
-	"go.uber.org/zap"
 )
 
 type metricbeatReceiver struct {
-	beat   *beat.Beat
-	beater beat.Beater
-	logger *zap.Logger
+	xpInstance.BeatReceiver
 }
 
 func (mb *metricbeatReceiver) Start(ctx context.Context, host component.Host) error {
-	go func() {
-		mb.logger.Info("starting metricbeat receiver")
-		err := mb.beater.Run(mb.beat)
-		if err != nil {
-			mb.logger.Error("metricbeat receiver run error", zap.Error(err))
-		}
-	}()
+	mb.Logger.Info("starting metricbeat receiver")
+	if err := mb.BeatReceiver.Start(ctx, host); err != nil {
+		return fmt.Errorf("error starting metricbeat receiver: %w", err)
+	}
+
 	return nil
 }
 
 func (mb *metricbeatReceiver) Shutdown(ctx context.Context) error {
-	mb.logger.Info("stopping metricbeat receiver")
-	mb.beater.Stop()
+	mb.Logger.Info("stopping metricbeat receiver")
+	if err := mb.BeatReceiver.Shutdown(ctx); err != nil {
+		return fmt.Errorf("error stopping monitoring server: %w", err)
+	}
 	return nil
 }

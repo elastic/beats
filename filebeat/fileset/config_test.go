@@ -23,13 +23,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
+	conf "github.com/elastic/beats/v7/pkg/config"
 )
 
 func TestInputSettings(t *testing.T) {
-	cfg := map[string]interface{}{
+	cfg := map[string]any{
 		"enabled": true,
-		"input": map[string]interface{}{
+		"input": map[string]any{
 			"close_eof": true,
 		},
 	}
@@ -39,6 +39,6 @@ func TestInputSettings(t *testing.T) {
 
 	f, err := NewFilesetConfig(c)
 	if assert.NoError(t, err) {
-		assert.Equal(t, f.Input["close_eof"], true)
+		assert.Equal(t, true, f.Input["close_eof"])
 	}
 }

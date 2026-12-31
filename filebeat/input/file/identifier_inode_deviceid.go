@@ -21,13 +21,13 @@ package file
 
 import (
 	"fmt"
-	"io/ioutil"
+
 	"os"
 	"path/filepath"
 	"time"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 type inodeMarkerIdentifier struct {
@@ -39,7 +39,7 @@ type inodeMarkerIdentifier struct {
 	markerTxt                 string
 }
 
-func newINodeMarkerIdentifier(cfg *conf.C) (StateIdentifier, error) {
+func newINodeMarkerIdentifier(cfg *conf.C, logger *logp.Logger) (StateIdentifier, error) {
 	var config struct {
 		MarkerPath string `config:"path" validate:"required"`
 	}
@@ -52,12 +52,12 @@ func newINodeMarkerIdentifier(cfg *conf.C) (StateIdentifier, error) {
 	if err != nil {
 		return nil, fmt.Errorf("error while opening marker file at %s: %v", config.MarkerPath, err)
 	}
-	markerContent, err := ioutil.ReadFile(config.MarkerPath)
+	markerContent, err := os.ReadFile(config.MarkerPath)
 	if err != nil {
 		return nil, fmt.Errorf("error while reading marker file at %s: %v", config.MarkerPath, err)
 	}
 	return &inodeMarkerIdentifier{
-		log:                       logp.NewLogger("inode_marker_identifier_" + filepath.Base(config.MarkerPath)),
+		log:                       logger.Named("inode_marker_identifier_" + filepath.Base(config.MarkerPath)),
 		name:                      inodeMarkerName,
 		markerPath:                config.MarkerPath,
 		markerFileLastModifitaion: fi.ModTime(),
@@ -79,7 +79,7 @@ func (i *inodeMarkerIdentifier) markerContents() string {
 		return ""
 	}
 	if i.markerFileLastModifitaion.Before(fi.ModTime()) {
-		contents, err := ioutil.ReadFile(i.markerPath)
+		contents, err := os.ReadFile(i.markerPath)
 		if err != nil {
 			i.log.Errorf("Error while reading contents of marker file: %v", err)
 			return ""

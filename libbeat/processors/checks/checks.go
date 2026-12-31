@@ -19,10 +19,12 @@ package checks
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/processors"
-	"github.com/elastic/elastic-agent-libs/config"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 // ConfigChecked returns a wrapper that will validate the configuration using
@@ -32,13 +34,13 @@ func ConfigChecked(
 	checks ...func(*config.C) error,
 ) processors.Constructor {
 	validator := checkAll(checks...)
-	return func(cfg *config.C) (beat.Processor, error) {
+	return func(cfg *config.C, log *logp.Logger) (beat.Processor, error) {
 		err := validator(cfg)
 		if err != nil {
 			return nil, fmt.Errorf("%w in %v", err, cfg.Path())
 		}
 
-		return constr(cfg)
+		return constr(cfg, log)
 	}
 }
 
@@ -69,13 +71,7 @@ func RequireFields(fields ...string) func(*config.C) error {
 func AllowedFields(fields ...string) func(*config.C) error {
 	return func(cfg *config.C) error {
 		for _, field := range cfg.GetFields() {
-			found := false
-			for _, allowed := range fields {
-				if field == allowed {
-					found = true
-					break
-				}
-			}
+			found := slices.Contains(fields, field)
 
 			if !found {
 				return fmt.Errorf("unexpected %v option", field)

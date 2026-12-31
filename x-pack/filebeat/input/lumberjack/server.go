@@ -14,15 +14,17 @@ import (
 	"golang.org/x/net/netutil"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/monitoring"
-	"github.com/elastic/elastic-agent-libs/transport/tlscommon"
+	"github.com/elastic/beats/v7/libbeat/management/status"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/monitoring"
+	"github.com/elastic/beats/v7/pkg/transport/tlscommon"
 	"github.com/elastic/go-lumber/lj"
 	lumber "github.com/elastic/go-lumber/server"
 )
 
 type server struct {
 	config         config
+	status         status.StatusReporter
 	log            *logp.Logger
 	publish        func(beat.Event)
 	metrics        *inputMetrics
@@ -31,14 +33,18 @@ type server struct {
 	bindAddress    string
 }
 
-func newServer(c config, log *logp.Logger, pub func(beat.Event), metrics *inputMetrics) (*server, error) {
-	ljSvr, bindAddress, err := newLumberjack(c)
+func newServer(c config, log *logp.Logger, pub func(beat.Event), stat status.StatusReporter, metrics *inputMetrics) (*server, error) {
+	if stat == nil {
+		stat = noopReporter{}
+	}
+	ljSvr, bindAddress, err := newLumberjack(c, log)
 	if err != nil {
+		stat.UpdateStatus(status.Failed, "failed to start lumberjack server: "+err.Error())
 		return nil, err
 	}
 
 	if metrics == nil {
-		metrics = newInputMetrics("", monitoring.NewRegistry())
+		metrics = newInputMetrics(monitoring.NewRegistry(), log)
 	}
 
 	bindURI := "tcp://" + bindAddress
@@ -50,6 +56,7 @@ func newServer(c config, log *logp.Logger, pub func(beat.Event), metrics *inputM
 
 	return &server{
 		config:      c,
+		status:      stat,
 		log:         log,
 		publish:     pub,
 		metrics:     metrics,
@@ -58,20 +65,27 @@ func newServer(c config, log *logp.Logger, pub func(beat.Event), metrics *inputM
 	}, nil
 }
 
+type noopReporter struct{}
+
+func (noopReporter) UpdateStatus(status.Status, string) {}
+
 func (s *server) Close() error {
+	s.status.UpdateStatus(status.Stopping, "")
 	var err error
 	s.ljSvrCloseOnce.Do(func() {
 		err = s.ljSvr.Close()
 	})
+	s.status.UpdateStatus(status.Stopped, "")
 	return err
 }
 
 func (s *server) Run() error {
 	// Process batches until the input is stopped.
+	s.status.UpdateStatus(status.Running, "")
 	for batch := range s.ljSvr.ReceiveChan() {
 		s.processBatch(batch)
 	}
-
+	s.status.UpdateStatus(status.Stopped, "")
 	return nil
 }
 
@@ -104,11 +118,11 @@ func (s *server) processBatch(batch *lj.Batch) {
 	acker.Ready()
 }
 
-func makeEvent(remoteAddr string, tlsState *tls.ConnectionState, lumberjackEvent interface{}, acker *batchACKTracker) beat.Event {
+func makeEvent(remoteAddr string, tlsState *tls.ConnectionState, lumberjackEvent any, acker *batchACKTracker) beat.Event {
 	event := beat.Event{
 		Timestamp: time.Now().UTC(),
-		Fields: map[string]interface{}{
-			"source": map[string]interface{}{
+		Fields: map[string]any{
+			"source": map[string]any{
 				"address": remoteAddr,
 			},
 			"lumberjack": lumberjackEvent,
@@ -117,8 +131,8 @@ func makeEvent(remoteAddr string, tlsState *tls.ConnectionState, lumberjackEvent
 	}
 
 	if tlsState != nil && len(tlsState.PeerCertificates) > 0 {
-		event.Fields["tls"] = map[string]interface{}{
-			"client": map[string]interface{}{
+		event.Fields["tls"] = map[string]any{
+			"client": map[string]any{
 				"subject": tlsState.PeerCertificates[0].Subject.CommonName,
 			},
 		}
@@ -127,11 +141,11 @@ func makeEvent(remoteAddr string, tlsState *tls.ConnectionState, lumberjackEvent
 	return event
 }
 
-func newLumberjack(c config) (lj lumber.Server, bindAddress string, err error) {
+func newLumberjack(c config, logger *logp.Logger) (lj lumber.Server, bindAddress string, err error) {
 	// Setup optional TLS.
 	var tlsConfig *tls.Config
 	if c.TLS.IsEnabled() {
-		elasticTLSConfig, err := tlscommon.LoadTLSServerConfig(c.TLS)
+		elasticTLSConfig, err := tlscommon.LoadTLSServerConfig(c.TLS, logger)
 		if err != nil {
 			return nil, "", err
 		}

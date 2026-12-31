@@ -24,8 +24,8 @@ import (
 	"github.com/gofrs/flock"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/paths"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/paths"
 )
 
 // Locker is a retrying file locker
@@ -36,12 +36,10 @@ type Locker struct {
 	logger     *logp.Logger
 }
 
-var (
-	// ErrAlreadyLocked is returned when a lock on the data path is attempted but
-	// unsuccessful because another Beat instance already has the lock on the same
-	// data path.
-	ErrAlreadyLocked = fmt.Errorf("data path already locked by another beat. Please make sure that multiple beats are not sharing the same data path (path.data)")
-)
+// ErrAlreadyLocked is returned when a lock on the data path is attempted but
+// unsuccessful because another Beat instance already has the lock on the same
+// data path.
+var ErrAlreadyLocked = fmt.Errorf("data path already locked by another beat. Please make sure that multiple beats are not sharing the same data path (path.data)")
 
 // New returns a new file locker
 func New(beatInfo beat.Info) *Locker {
@@ -50,12 +48,12 @@ func New(beatInfo beat.Info) *Locker {
 
 // NewWithRetry returns a new file locker with the given settings
 func NewWithRetry(beatInfo beat.Info, retryCount int, retrySleep time.Duration) *Locker {
-	lockfilePath := paths.Resolve(paths.Data, beatInfo.Beat+".lock")
+	lockfilePath := beatInfo.Paths.Resolve(paths.Data, beatInfo.Beat+".lock")
 	return &Locker{
 		fileLock:   flock.New(lockfilePath),
 		retryCount: retryCount,
 		retrySleep: retrySleep,
-		logger:     logp.L(),
+		logger:     beatInfo.Logger,
 	}
 }
 

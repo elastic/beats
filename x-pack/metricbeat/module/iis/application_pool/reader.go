@@ -9,15 +9,16 @@ package application_pool
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"syscall"
 
 	"github.com/elastic/beats/v7/metricbeat/helper/windows/pdh"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/go-sysinfo"
 
 	"github.com/elastic/beats/v7/metricbeat/mb"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 const ecsProcessId = "process.pid"
@@ -82,14 +83,14 @@ var appPoolCounters = map[string]string{
 }
 
 // newReader creates a new instance of Reader.
-func newReader(config Config) (*Reader, error) {
+func newReader(config Config, logger *logp.Logger) (*Reader, error) {
 	var query pdh.Query
 	if err := query.Open(); err != nil {
 		return nil, err
 	}
 	r := &Reader{
 		query:           query,
-		log:             logp.NewLogger("application_pool"),
+		log:             logger.Named("application_pool"),
 		config:          config,
 		workerProcesses: make(map[string]string),
 	}
@@ -132,7 +133,7 @@ func (r *Reader) initAppPools() error {
 					logp.Namespace("application pool"), "query", value,
 				)
 			} else {
-				r.log.Errorf(`failed to expand counter path (query= "%v"): %w`, value, err)
+				r.log.Errorf(`failed to expand counter path (query= "%v"): %v`, value, err)
 			}
 			continue
 		}
@@ -188,7 +189,7 @@ func (r *Reader) read() ([]mb.Event, error) {
 }
 
 func (r *Reader) mapEvents(values map[string][]pdh.CounterValue) map[string]mb.Event {
-	workers := getProcessIds(values)
+	workers := getProcessIds(values, r.workerProcesses)
 	events := make(map[string]mb.Event)
 	for _, appPool := range r.applicationPools {
 		events[appPool.name] = mb.Event{
@@ -288,11 +289,13 @@ func getw3wpProceses() (map[int]string, error) {
 	return wps, nil
 }
 
-// getProcessIds func maps the process ids from the counter values to worker process obj
-func getProcessIds(counterValues map[string][]pdh.CounterValue) []WorkerProcess {
+// getProcessIds maps the process ids from the counter values to worker process objects.
+// counterFields maps each expanded counter path to the field it was registered for.
+func getProcessIds(counterValues map[string][]pdh.CounterValue, counterFields map[string]string) []WorkerProcess {
 	var workers []WorkerProcess
 	for key, values := range counterValues {
-		if strings.Contains(key, "\\ID Process") && values[0].Measurement != nil {
+		isPIDCounter := counterFields[key] == ecsProcessId || strings.Contains(key, "\\ID Process")
+		if isPIDCounter && len(values) > 0 && values[0].Measurement != nil {
 			workers = append(workers, WorkerProcess{instanceName: values[0].Instance, processId: int(values[0].Measurement.(float64))})
 		}
 	}
@@ -303,10 +306,8 @@ func getProcessIds(counterValues map[string][]pdh.CounterValue) []WorkerProcess 
 func hasWorkerProcess(instance string, workers []WorkerProcess, pids []int) bool {
 	for _, worker := range workers {
 		if worker.instanceName == instance {
-			for _, pid := range pids {
-				if pid == worker.processId {
-					return true
-				}
+			if slices.Contains(pids, worker.processId) {
+				return true
 			}
 		}
 	}

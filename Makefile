@@ -1,6 +1,6 @@
 BUILD_DIR=$(CURDIR)/build
 COVERAGE_DIR=$(BUILD_DIR)/coverage
-BEATS?=auditbeat filebeat heartbeat metricbeat packetbeat winlogbeat x-pack/agentbeat x-pack/auditbeat x-pack/dockerlogbeat x-pack/filebeat x-pack/heartbeat x-pack/metricbeat x-pack/osquerybeat x-pack/packetbeat x-pack/winlogbeat
+BEATS?=auditbeat filebeat heartbeat metricbeat packetbeat winlogbeat x-pack/auditbeat x-pack/dockerlogbeat x-pack/filebeat x-pack/heartbeat x-pack/metricbeat x-pack/osquerybeat x-pack/packetbeat x-pack/winlogbeat
 PROJECTS=libbeat x-pack/libbeat $(BEATS)
 PROJECTS_ENV=libbeat filebeat metricbeat
 PYTHON_ENV?=$(BUILD_DIR)/python-env
@@ -21,6 +21,11 @@ PROJECTS_XPACK_PKG=x-pack/auditbeat x-pack/dockerlogbeat x-pack/filebeat x-pack/
 # makefile targets. After all Beats converge to primarily using Mage we can
 # remove this and treat all sub-projects the same.
 PROJECTS_XPACK_MAGE=$(PROJECTS_XPACK_PKG) x-pack/libbeat
+# PROJECTS_CLEAN includes generated artifact owners that are not part of the
+# broader root-level project loops.
+PROJECTS_CLEAN=$(PROJECTS) $(PROJECTS_XPACK_MAGE) x-pack/otel
+# PROJECTS_CHECK includes projects that support the root-level check contract.
+PROJECTS_CHECK=$(filter-out x-pack/otel,$(PROJECTS) dev-tools $(PROJECTS_XPACK_MAGE))
 
 #
 # Includes
@@ -50,16 +55,6 @@ setup-commit-hook:
 stop-environments:
 	@$(foreach var,$(PROJECTS_ENV),$(MAKE) -C $(var) stop-environment || exit 0;)
 
-## test : Runs unit and system tests without coverage and race detection.
-.PHONY: test
-test:
-	@$(foreach var,$(PROJECTS),$(MAKE) -C $(var) test || exit 1;)
-
-## unit : Runs unit tests without coverage and race detection.
-.PHONY: unit
-unit:
-	@$(foreach var,$(PROJECTS),$(MAKE) -C $(var) unit || exit 1;)
-
 ## crosscompile : Crosscompile all beats.
 .PHONY: crosscompile
 crosscompile:
@@ -85,13 +80,13 @@ update: notice
 .PHONY: clean
 clean: mage
 	@rm -rf build
-	@$(foreach var,$(PROJECTS) $(PROJECTS_XPACK_MAGE),$(MAKE) -C $(var) clean || exit 1;)
+	@$(foreach var,$(PROJECTS_CLEAN),$(MAKE) -C $(var) clean || exit 1;)
 	@-mage -clean
 
 ## check : TBD.
 .PHONY: check
 check:
-	@$(foreach var,$(PROJECTS) dev-tools $(PROJECTS_XPACK_MAGE),$(MAKE) -C $(var) check || exit 1;)
+	@$(foreach var,$(PROJECTS_CHECK),$(MAKE) -C $(var) check || exit 1;)
 	$(MAKE) check-python
 	# check if vendor folder does not exists
 	[ ! -d vendor ]
@@ -214,16 +209,6 @@ release: beats-dashboards
 	@$(foreach var,$(BEATS) $(PROJECTS_XPACK_PKG), \
       test -d $(var)/build/distributions && test -n "$$(ls $(var)/build/distributions)" || exit 0; \
       mkdir -p build/distributions/$(subst $(XPACK_SUFFIX),'',$(var)) && mv -f $(var)/build/distributions/* build/distributions/$(subst $(XPACK_SUFFIX),'',$(var))/ || exit 1;)
-
-## release-manager-snapshot : Builds a snapshot release. The Go version defined in .go-version will be installed and used for the build.
-.PHONY: release-manager-snapshot
-release-manager-snapshot:
-	@$(MAKE) SNAPSHOT=true release-manager-release
-
-## release-manager-release : Builds a snapshot release. The Go version defined in .go-version will be installed and used for the build.
-.PHONY: release-manager-release
-release-manager-release:
-	GO_VERSION=$(shell cat ./.go-version) ./dev-tools/run_with_go_ver $(MAKE) release
 
 ## beats-dashboards : Collects dashboards from all Beats and generates a zip file distribution.
 .PHONY: beats-dashboards

@@ -26,7 +26,7 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/tests/compose"
 	mbtest "github.com/elastic/beats/v7/metricbeat/mb/testing"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestFetchTCP(t *testing.T) {
@@ -41,7 +41,7 @@ func TestFetchTCP(t *testing.T) {
 
 	t.Log(events)
 	totals := findItems(events, "total")
-	assert.Equal(t, 1, len(totals))
+	assert.Len(t, totals, 1)
 }
 
 func TestData(t *testing.T) {
@@ -74,11 +74,11 @@ func TestFetchHTTP(t *testing.T) {
 
 	t.Log(events)
 	totals := findItems(events, "total")
-	assert.Equal(t, 1, len(totals))
+	assert.Len(t, totals, 1)
 }
 
-func getConfig(scheme string, host string) map[string]interface{} {
-	conf := map[string]interface{}{
+func getConfig(scheme string, host string) map[string]any {
+	conf := map[string]any{
 		"module":     "uwsgi",
 		"metricsets": []string{"status"},
 	}

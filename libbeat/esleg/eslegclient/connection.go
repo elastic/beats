@@ -30,18 +30,19 @@ import (
 
 	"go.elastic.co/apm/module/apmelasticsearch/v2"
 
+	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common"
 	"github.com/elastic/beats/v7/libbeat/common/productorigin"
 	"github.com/elastic/beats/v7/libbeat/common/transport/kerberos"
 	"github.com/elastic/beats/v7/libbeat/version"
-	cfg "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/testing"
-	"github.com/elastic/elastic-agent-libs/transport"
-	"github.com/elastic/elastic-agent-libs/transport/httpcommon"
-	"github.com/elastic/elastic-agent-libs/transport/tlscommon"
-	"github.com/elastic/elastic-agent-libs/useragent"
-	libversion "github.com/elastic/elastic-agent-libs/version"
+	cfg "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/testing"
+	"github.com/elastic/beats/v7/pkg/transport"
+	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
+	"github.com/elastic/beats/v7/pkg/transport/tlscommon"
+	"github.com/elastic/beats/v7/pkg/useragent"
+	libversion "github.com/elastic/beats/v7/pkg/version"
 )
 
 type esHTTPClient interface {
@@ -93,7 +94,7 @@ type ConnectionSettings struct {
 	Transport httpcommon.HTTPTransportSettings
 
 	// UserAgent can be used to report the agent running mode
-	// to ES via the User Agent string. If running under Agent (fleetmode.Enabled() == true)
+	// to ES via the User Agent string. If running under Agent (management.UnderAgent() == true)
 	// then this string will be appended to the user agent.
 	UserAgent string
 }
@@ -109,8 +110,8 @@ type ESVersionData struct {
 }
 
 // NewConnection returns a new Elasticsearch client.
-func NewConnection(s ConnectionSettings) (*Connection, error) {
-	logger := logp.NewLogger("esclientleg")
+func NewConnection(s ConnectionSettings, log *logp.Logger) (*Connection, error) {
+	logger := log.Named("esclientleg")
 
 	if s.IdleConnTimeout == 0 {
 		s.IdleConnTimeout = 1 * time.Minute
@@ -144,11 +145,7 @@ func NewConnection(s ConnectionSettings) (*Connection, error) {
 
 	// fall back to a default if nothing has configured the user-agent field
 	if s.UserAgent == "" {
-		beatname := "Libbeat"
-		if s.Beatname != "" {
-			beatname = s.Beatname
-		}
-		s.UserAgent = useragent.UserAgent(beatname, version.GetDefaultVersion(), version.Commit(), version.BuildTime().String())
+		s.UserAgent = useragent.UserAgent(s.Beatname, version.GetDefaultVersion(), version.Commit(), version.BuildTime().String())
 	}
 
 	// Default the product origin header to beats if it wasn't already set.
@@ -176,7 +173,7 @@ func NewConnection(s ConnectionSettings) (*Connection, error) {
 
 	esClient := esHTTPClient(httpClient)
 	if s.Kerberos.IsEnabled() {
-		esClient, err = kerberos.NewClient(s.Kerberos, httpClient, s.URL)
+		esClient, err = kerberos.NewClient(s.Kerberos, httpClient)
 		if err != nil {
 			return nil, err
 		}
@@ -203,15 +200,24 @@ func NewConnection(s ConnectionSettings) (*Connection, error) {
 // output, except for the output specific configuration options.  If multiple hosts
 // are defined in the configuration, a client is returned for each of them.
 // The returned Connection is a non-thread-safe connection.
-func NewClients(cfg *cfg.C, beatname string) ([]Connection, error) {
+func NewClients(cfg *cfg.C, info beat.Info) ([]Connection, error) {
+	log := info.Logger
+	if log == nil {
+		log = logp.L()
+	}
+	beatname := info.Beat
+	if beatname == "" {
+		beatname = "Libbeat"
+	}
+
 	config := defaultConfig()
 	if err := cfg.Unpack(&config); err != nil {
 		return nil, err
 	}
 
 	if proxyURL := config.Transport.Proxy.URL; proxyURL != nil {
-		logp.Debug("breaking down proxy URL. Scheme: '%s', host[:port]: '%s', path: '%s'", proxyURL.Scheme, proxyURL.Host, proxyURL.Path)
-		logp.Info("using proxy URL: %s", proxyURL.URI().String())
+		log.Debugf("breaking down proxy URL. Scheme: '%s', host[:port]: '%s', path: '%s'", proxyURL.Scheme, proxyURL.Host, proxyURL.Path)
+		log.Infof("using proxy URL: %s", proxyURL.URI().String())
 	}
 
 	params := config.Params
@@ -223,13 +229,14 @@ func NewClients(cfg *cfg.C, beatname string) ([]Connection, error) {
 	for _, host := range config.Hosts {
 		esURL, err := common.MakeURL(config.Protocol, config.Path, host, 9200)
 		if err != nil {
-			logp.Err("invalid host param set: %s, Error: %v", host, err)
+			log.Errorf("invalid host param set: %s, Error: %v", host, err)
 			return nil, err
 		}
 
 		client, err := NewConnection(ConnectionSettings{
 			URL:              esURL,
 			Beatname:         beatname,
+			UserAgent:        info.UserAgent,
 			Kerberos:         config.Kerberos,
 			Username:         config.Username,
 			Password:         config.Password,
@@ -238,7 +245,7 @@ func NewClients(cfg *cfg.C, beatname string) ([]Connection, error) {
 			Headers:          config.Headers,
 			CompressionLevel: config.CompressionLevel,
 			Transport:        config.Transport,
-		})
+		}, log)
 		if err != nil {
 			return clients, err
 		}
@@ -251,8 +258,8 @@ func NewClients(cfg *cfg.C, beatname string) ([]Connection, error) {
 }
 
 // NewConnectedClient returns a non-thread-safe connection. Make sure for each goroutine you initialize a new connection.
-func NewConnectedClient(ctx context.Context, cfg *cfg.C, beatname string) (*Connection, error) {
-	clients, err := NewClients(cfg, beatname)
+func NewConnectedClient(ctx context.Context, cfg *cfg.C, info beat.Info) (*Connection, error) {
+	clients, err := NewClients(cfg, info)
 	if err != nil {
 		return nil, err
 	}
@@ -347,13 +354,13 @@ func (conn *Connection) Test(d testing.Driver) {
 			d.Warn("TLS", "secure connection disabled")
 		} else {
 			d.Run("TLS", func(d testing.Driver) {
-				tls, err := tlscommon.LoadTLSConfig(conn.Transport.TLS)
+				tls, err := tlscommon.LoadTLSConfig(conn.Transport.TLS, conn.log)
 				if err != nil {
 					d.Fatal("load tls config", err)
 				}
 
 				netDialer := transport.NetDialer(conn.Transport.Timeout)
-				tlsDialer := transport.TestTLSDialer(d, netDialer, tls, conn.Transport.Timeout)
+				tlsDialer := transport.TestTLSDialer(d, netDialer, tls, conn.Transport.Timeout, conn.log)
 				_, err = tlsDialer.Dial("tcp", address)
 				d.Fatal("dial up", err)
 			})
@@ -373,7 +380,7 @@ func (conn *Connection) Request(
 	method, path string,
 	pipeline string,
 	params map[string]string,
-	body interface{},
+	body any,
 ) (int, []byte, error) {
 
 	url := addToURL(conn.URL, path, pipeline, params)
@@ -385,7 +392,7 @@ func (conn *Connection) Request(
 // RequestURL sends a request with the connection object to an alternative url
 func (conn *Connection) RequestURL(
 	method, url string,
-	body interface{},
+	body any,
 ) (int, []byte, error) {
 
 	if body == nil {
@@ -443,13 +450,14 @@ func (conn *Connection) getVersion() error {
 		conn.version = *v
 	}
 
-	if versionData.Version.BuildFlavor == "serverless" {
+	switch versionData.Version.BuildFlavor {
+	case "serverless":
 		conn.log.Info("build flavor of es is serverless, marking connection as serverless")
 		conn.isServerless = true
-	} else if versionData.Version.BuildFlavor == "default" {
+	case "default":
 		conn.isServerless = false
 		// not sure if this is even possible, just being defensive
-	} else {
+	default:
 		conn.log.Infof("Got unexpected build flavor '%s'", versionData.Version.BuildFlavor)
 	}
 
@@ -457,7 +465,7 @@ func (conn *Connection) getVersion() error {
 }
 
 // LoadJSON creates a PUT request based on a JSON document.
-func (conn *Connection) LoadJSON(path string, json map[string]interface{}) ([]byte, error) {
+func (conn *Connection) LoadJSON(path string, json map[string]any) ([]byte, error) {
 	status, body, err := conn.Request("PUT", path, "", nil, json)
 	if err != nil {
 		return body, fmt.Errorf("couldn't load json. Error: %w", err)

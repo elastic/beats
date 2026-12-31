@@ -23,7 +23,8 @@ import (
 	"strings"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
-	"github.com/elastic/elastic-agent-libs/config"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 type Namespace struct {
@@ -92,7 +93,7 @@ func (ns *Namespace) add(names []string, p pluginer) error {
 }
 
 func (ns *Namespace) Plugin() Constructor {
-	return NewConditional(func(cfg *config.C) (beat.Processor, error) {
+	return NewConditional(func(cfg *config.C, log *logp.Logger) (beat.Processor, error) {
 		var section string
 		for _, name := range cfg.GetFields() {
 			if name == "when" { // TODO: remove check for "when" once fields are filtered
@@ -122,7 +123,7 @@ func (ns *Namespace) Plugin() Constructor {
 		}
 
 		constructor := backend.Plugin()
-		return constructor(config)
+		return constructor(config, log)
 	})
 }
 
@@ -136,3 +137,32 @@ func (ns *Namespace) Constructors() map[string]Constructor {
 }
 
 func (p plugin) Plugin() Constructor { return p.c }
+
+func (ns *Namespace) GetConstructor(name string) (Constructor, error) {
+	names := strings.Split(name, ".")
+	return ns.get(names)
+}
+
+func (ns *Namespace) get(names []string) (Constructor, error) {
+	name := names[0]
+
+	if len(names) == 1 {
+		if p, found := ns.reg[name]; found {
+			if pl, ok := p.(plugin); ok {
+				return pl.c, nil
+			}
+			return nil, fmt.Errorf("expected a plugin, found: %T", p)
+		}
+		return nil, fmt.Errorf("no constructor found for key: %s", name)
+	}
+	// check if namespace path already exists
+	tmp, found := ns.reg[name]
+	if found {
+		ns, ok := tmp.(*Namespace)
+		if !ok {
+			return nil, fmt.Errorf("expected sub-key %q to be a namespace, found %T", name, tmp)
+		}
+		return ns.get(names[1:])
+	}
+	return nil, fmt.Errorf("no constructor found for key: %s", name)
+}

@@ -14,8 +14,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 func testSetupServer(t *testing.T, expectedClientSecret string, tokenValue string, expiresIn int) *httptest.Server {
@@ -143,4 +143,27 @@ func TestRenew(t *testing.T) {
 		require.ErrorContains(t, err, "invalid client")
 		require.ErrorContains(t, err, "Invalid client secret provided")
 	})
+}
+
+// TestNewTimeout checks that token requests time out by default.
+func TestNewTimeout(t *testing.T) {
+	cfg, err := config.NewConfigFrom(map[string]any{
+		"client_id": "client",
+		"tenant_id": "tenant",
+		"secret":    "secret",
+	})
+	if err != nil {
+		t.Fatalf("make config: %v", err)
+	}
+	a, err := New(cfg, logp.NewNopLogger())
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	impl, ok := a.(*oauth2)
+	if !ok {
+		t.Fatalf("New returned a %T; want *oauth2", a)
+	}
+	if got, want := impl.client.Timeout, 90*time.Second; got != want {
+		t.Errorf("client timeout = %v; want %v", got, want)
+	}
 }

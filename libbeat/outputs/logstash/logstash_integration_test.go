@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common/fmtstr"
@@ -40,9 +41,10 @@ import (
 	"github.com/elastic/beats/v7/libbeat/outputs/outil"
 	"github.com/elastic/beats/v7/libbeat/publisher"
 	"github.com/elastic/beats/v7/libbeat/publisher/queue"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/transport/httpcommon"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
 )
 
 const (
@@ -63,16 +65,11 @@ type esConnection struct {
 type testOutputer struct {
 	outputs.NetworkClient
 	*esConnection
-	encoder queue.Encoder
+	encoder queue.Encoder[publisher.Event]
 }
 
 type esSource interface {
 	RefreshIndex()
-}
-
-type esValueReader interface {
-	esSource
-	Read() ([]map[string]interface{}, error)
 }
 
 type esCountReader interface {
@@ -114,7 +111,7 @@ func esConnect(t *testing.T, index string) *esConnection {
 		Username:  username,
 		Password:  password,
 		Transport: transport,
-	})
+	}, logptest.NewTestingLogger(t, ""))
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	if err := client.Connect(ctx); err != nil {
@@ -151,7 +148,7 @@ func testElasticsearchIndex(test string) string {
 func newTestLogstashOutput(t *testing.T, test string, tls bool) *testOutputer {
 	windowSize := integrationTestWindowSize
 
-	config := map[string]interface{}{
+	config := map[string]any{
 		"hosts":         []string{getLogstashHost()},
 		"index":         testLogstashIndex(test),
 		"bulk_max_size": &windowSize,
@@ -182,7 +179,7 @@ func newTestElasticsearchOutput(t *testing.T, test string) *testOutputer {
 	connection := esConnect(t, index)
 
 	bulkSize := 0
-	config, _ := conf.NewConfigFrom(map[string]interface{}{
+	config, _ := conf.NewConfigFrom(map[string]any{
 		"hosts":            []string{getElasticsearchHost()},
 		"index":            connection.index,
 		"bulk_max_size":    &bulkSize,
@@ -191,9 +188,10 @@ func newTestElasticsearchOutput(t *testing.T, test string) *testOutputer {
 		"template.enabled": false,
 	})
 
-	info := beat.Info{Beat: "libbeat"}
-	im, err := idxmgmt.DefaultSupport(nil, info, conf.MustNewConfigFrom(
-		map[string]interface{}{
+	logger := logptest.NewTestingLogger(t, "")
+	info := beat.Info{Beat: "libbeat", Logger: logger}
+	im, err := idxmgmt.DefaultSupport(info, conf.MustNewConfigFrom(
+		map[string]any{
 			"setup.ilm.enabled": false,
 		},
 	))
@@ -207,15 +205,15 @@ func newTestElasticsearchOutput(t *testing.T, test string) *testOutputer {
 	}
 
 	es := &testOutputer{}
-	es.NetworkClient = grp.Clients[0].(outputs.NetworkClient)
+	es.NetworkClient = grp.Clients[0].(outputs.NetworkClient) //nolint:errcheck //safe to ignore in tests
 	es.esConnection = connection
 	// The Elasticsearch output requires events to be encoded
 	// before calling Publish, so create an event encoder.
 	es.encoder = grp.EncoderFactory()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	es.Connect(ctx)
-
+	err = es.Connect(ctx)
+	require.NoError(t, err)
 	return es
 }
 
@@ -226,7 +224,7 @@ func (es *esConnection) Cleanup() {
 	}
 }
 
-func (es *esConnection) Read() ([]map[string]interface{}, error) {
+func (es *esConnection) Read() ([]map[string]any, error) {
 	_, _, err := es.Refresh(es.index)
 	if err != nil {
 		es.t.Errorf("Failed to refresh: %s", err)
@@ -239,16 +237,19 @@ func (es *esConnection) Read() ([]map[string]interface{}, error) {
 		return nil, err
 	}
 
-	hits := make([]map[string]interface{}, len(resp.Hits.Hits))
+	hits := make([]map[string]any, len(resp.Hits.Hits))
 	for i, hit := range resp.Hits.Hits {
-		json.Unmarshal(hit, &hits[i])
+		json.Unmarshal(hit, &hits[i]) //nolint:errcheck //This is a test file, can ignore
 	}
 
 	return hits, err
 }
 
 func (es *esConnection) RefreshIndex() {
-	es.Refresh(es.index)
+	_, _, err := es.Refresh(es.index)
+	if err != nil {
+		es.t.Errorf("Failed to refresh: %s", err)
+	}
 }
 
 func (es *esConnection) Count() (int, error) {
@@ -286,17 +287,6 @@ func checkIndex(reader esCountReader, minValues int) func() bool {
 	}
 }
 
-func checkAll(checks ...func() bool) func() bool {
-	return func() bool {
-		for _, check := range checks {
-			if !check() {
-				return false
-			}
-		}
-		return true
-	}
-}
-
 func TestSendMessageViaLogstashTCP(t *testing.T) {
 	testSendMessageViaLogstash(t, "basic-tcp", false)
 }
@@ -306,7 +296,6 @@ func TestSendMessageViaLogstashTLS(t *testing.T) {
 }
 
 func testSendMessageViaLogstash(t *testing.T, name string, tls bool) {
-	enableLogging([]string{"*"})
 
 	ls := newTestLogstashOutput(t, name, tls)
 	defer ls.Cleanup()
@@ -320,7 +309,8 @@ func testSendMessageViaLogstash(t *testing.T, name string, tls bool) {
 			},
 		},
 	)
-	ls.Publish(context.Background(), batch)
+	err := ls.Publish(context.Background(), batch)
+	require.NoError(t, err)
 
 	// wait for logstash event flush + elasticsearch
 	waitUntilTrue(5*time.Second, checkIndex(ls, 1))
@@ -346,7 +336,7 @@ func TestSendMultipleViaLogstashTLS(t *testing.T) {
 func testSendMultipleViaLogstash(t *testing.T, name string, tls bool) {
 	ls := newTestLogstashOutput(t, name, tls)
 	defer ls.Cleanup()
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		event := beat.Event{
 			Timestamp: time.Now(),
 			Fields: mapstr.M{
@@ -407,9 +397,9 @@ func testSendMultipleBatchesViaLogstash(
 	defer ls.Cleanup()
 
 	batches := make([][]beat.Event, 0, numBatches)
-	for i := 0; i < numBatches; i++ {
+	for i := range numBatches {
 		batch := make([]beat.Event, 0, batchSize)
-		for j := 0; j < batchSize; j++ {
+		for j := range batchSize {
 			event := beat.Event{
 				Timestamp: time.Now(),
 				Fields: mapstr.M{
@@ -425,7 +415,7 @@ func testSendMultipleBatchesViaLogstash(
 
 	for _, batch := range batches {
 		ok := ls.BulkPublish(batch)
-		assert.Equal(t, true, ok)
+		assert.True(t, ok)
 	}
 
 	// wait for logstash event flush + elasticsearch
@@ -486,7 +476,7 @@ func testLogstashElasticOutputPluginCompatibleMessage(t *testing.T, name string,
 	}
 
 	// validate
-	assert.Equal(t, len(lsResp), len(esResp))
+	assert.Len(t, esResp, len(lsResp))
 	if len(lsResp) != 1 {
 		t.Fatalf("wrong number of results: %d", len(lsResp))
 	}
@@ -503,9 +493,6 @@ func TestLogstashElasticOutputPluginBulkCompatibleMessageTLS(t *testing.T) {
 }
 
 func testLogstashElasticOutputPluginBulkCompatibleMessage(t *testing.T, name string, tls bool) {
-	if testing.Verbose() {
-		enableLogging([]string{"*"})
-	}
 
 	timeout := 10 * time.Second
 
@@ -545,7 +532,7 @@ func testLogstashElasticOutputPluginBulkCompatibleMessage(t *testing.T, name str
 
 	// validate
 	if len(lsResp) != len(esResp) {
-		assert.Equal(t, len(lsResp), len(esResp))
+		assert.Len(t, esResp, len(lsResp))
 		t.Fatalf("wrong number of results: es=%d, ls=%d",
 			len(esResp), len(lsResp))
 	}
@@ -553,9 +540,11 @@ func testLogstashElasticOutputPluginBulkCompatibleMessage(t *testing.T, name str
 	checkEvent(t, lsResp[0], esResp[0])
 }
 
-func checkEvent(t *testing.T, ls, es map[string]interface{}) {
-	lsEvent := ls["_source"].(map[string]interface{})
-	esEvent := es["_source"].(map[string]interface{})
+func checkEvent(t *testing.T, ls, es map[string]any) {
+	lsEvent, ok := ls["_source"].(map[string]any)
+	assert.True(t, ok)
+	esEvent, ok := es["_source"].(map[string]any)
+	assert.True(t, ok)
 	commonFields := []string{"@timestamp", "host", "type", "message"}
 	for _, field := range commonFields {
 		assert.NotNil(t, lsEvent[field])
@@ -566,7 +555,7 @@ func checkEvent(t *testing.T, ls, es map[string]interface{}) {
 
 func (t *testOutputer) PublishEvent(event beat.Event) {
 	batch := encodeBatch(t.encoder, outest.NewBatch(event))
-	t.Publish(context.Background(), batch)
+	t.Publish(context.Background(), batch) //nolint:errcheck //This is a test file
 }
 
 func (t *testOutputer) BulkPublish(events []beat.Event) bool {
@@ -580,7 +569,7 @@ func (t *testOutputer) BulkPublish(events []beat.Event) bool {
 		wg.Done()
 	}
 
-	t.Publish(context.Background(), batch)
+	t.Publish(context.Background(), batch) //nolint:errcheck //This is a test file
 	wg.Wait()
 	return ok
 }
@@ -589,19 +578,18 @@ func (t *testOutputer) BulkPublish(events []beat.Event) bool {
 // Client.Publish and other helpers.
 // This modifies the batch in place, but also returns its input batch
 // to allow for easy chaining while creating test batches.
-func encodeBatch[B publisher.Batch](encoder queue.Encoder, batch B) B {
+func encodeBatch[B publisher.Batch](encoder queue.Encoder[publisher.Event], batch B) B {
 	if encoder != nil {
 		encodeEvents(encoder, batch.Events())
 	}
 	return batch
 }
 
-func encodeEvents(encoder queue.Encoder, events []publisher.Event) []publisher.Event {
+func encodeEvents(encoder queue.Encoder[publisher.Event], events []publisher.Event) []publisher.Event {
 	for i := range events {
 		// Skip encoding if there's already encoded data present
 		if events[i].EncodedEvent == nil {
-			encoded, _ := encoder.EncodeEntry(events[i])
-			event := encoded.(publisher.Event)
+			event, _ := encoder.EncodeEntry(events[i])
 			events[i] = event
 		}
 	}

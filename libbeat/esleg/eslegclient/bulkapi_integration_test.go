@@ -24,19 +24,15 @@ import (
 	"fmt"
 	"os"
 	"testing"
-
-	"github.com/elastic/elastic-agent-libs/logp"
 )
 
 func TestBulk(t *testing.T) {
-	logp.TestingSetup(logp.WithSelectors("elasticsearch"))
-
 	client := getTestingElasticsearch(t)
 	index := fmt.Sprintf("packetbeat-unittest-%d", os.Getpid())
 
-	ops := []map[string]interface{}{
+	ops := []map[string]any{
 		{
-			"index": map[string]interface{}{
+			"index": map[string]any{
 				"_index": index,
 				"_id":    "1",
 			},
@@ -46,7 +42,7 @@ func TestBulk(t *testing.T) {
 		},
 	}
 
-	body := make([]interface{}, 0, 10)
+	body := make([]any, 0, 10)
 	for _, op := range ops {
 		body = append(body, op)
 	}
@@ -54,7 +50,7 @@ func TestBulk(t *testing.T) {
 	params := map[string]string{
 		"refresh": "true",
 	}
-	_, _, err := client.Bulk(context.Background(), index, "", params, body)
+	_, _, err := client.Bulk(context.Background(), index, "", nil, params, body)
 	if err != nil {
 		t.Fatalf("Bulk() returned error: %s", err)
 	}
@@ -77,17 +73,15 @@ func TestBulk(t *testing.T) {
 }
 
 func TestEmptyBulk(t *testing.T) {
-	logp.TestingSetup(logp.WithSelectors("elasticsearch"))
-
 	client := getTestingElasticsearch(t)
 	index := fmt.Sprintf("packetbeat-unittest-%d", os.Getpid())
 
-	body := make([]interface{}, 0, 10)
+	body := make([]any, 0, 10)
 
 	params := map[string]string{
 		"refresh": "true",
 	}
-	_, resp, err := client.Bulk(context.Background(), index, "", params, body)
+	_, resp, err := client.Bulk(context.Background(), index, "", nil, params, body)
 	if err != nil {
 		t.Fatalf("Bulk() returned error: %s", err)
 	}
@@ -97,14 +91,12 @@ func TestEmptyBulk(t *testing.T) {
 }
 
 func TestBulkMoreOperations(t *testing.T) {
-	logp.TestingSetup(logp.WithSelectors("elasticsearch"))
-
 	client := getTestingElasticsearch(t)
 	index := fmt.Sprintf("packetbeat-unittest-%d", os.Getpid())
 
-	ops := []map[string]interface{}{
+	ops := []map[string]any{
 		{
-			"index": map[string]interface{}{
+			"index": map[string]any{
 				"_index": index,
 				"_id":    "1",
 			},
@@ -114,14 +106,14 @@ func TestBulkMoreOperations(t *testing.T) {
 		},
 
 		{
-			"delete": map[string]interface{}{
+			"delete": map[string]any{
 				"_index": index,
 				"_id":    "2",
 			},
 		},
 
 		{
-			"create": map[string]interface{}{
+			"create": map[string]any{
 				"_index": index,
 				"_id":    "3",
 			},
@@ -131,19 +123,19 @@ func TestBulkMoreOperations(t *testing.T) {
 		},
 
 		{
-			"update": map[string]interface{}{
+			"update": map[string]any{
 				"_id":    "1",
 				"_index": index,
 			},
 		},
 		{
-			"doc": map[string]interface{}{
+			"doc": map[string]any{
 				"field2": "value2",
 			},
 		},
 	}
 
-	body := make([]interface{}, 0, 10)
+	body := make([]any, 0, 10)
 	for _, op := range ops {
 		body = append(body, op)
 	}
@@ -151,7 +143,7 @@ func TestBulkMoreOperations(t *testing.T) {
 	params := map[string]string{
 		"refresh": "true",
 	}
-	_, resp, err := client.Bulk(context.Background(), index, "", params, body)
+	_, resp, err := client.Bulk(context.Background(), index, "", nil, params, body)
 	if err != nil {
 		t.Fatalf("Bulk() returned error: %s [%s]", err, resp)
 	}

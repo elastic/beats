@@ -13,19 +13,18 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 func TestDecodeRecords(t *testing.T) {
 	config := defaultConfig()
 	log := logp.NewLogger(fmt.Sprintf("%s test for input", inputName))
-	reg := monitoring.NewRegistry()
 
 	decoder := messageDecoder{
 		config:  config,
 		log:     log,
-		metrics: newInputMetrics("test", reg),
+		metrics: newInputMetrics(monitoring.NewRegistry(), logp.NewNopLogger()),
 	}
 
 	msgs := []string{
@@ -93,9 +92,7 @@ func TestDecodeRecordsWithSanitization(t *testing.T) {
 	config := defaultConfig()
 	config.LegacySanitizeOptions = []string{"SINGLE_QUOTES", "NEW_LINES"}
 	log := logp.NewLogger(fmt.Sprintf("%s test for input", inputName))
-	reg := monitoring.NewRegistry()
-	metrics := newInputMetrics("test", reg)
-	defer metrics.Close()
+	metrics := newInputMetrics(monitoring.NewRegistry(), logp.NewNopLogger())
 
 	sanitizers, err := newSanitizers(config.Sanitizers, config.LegacySanitizeOptions)
 	require.NoError(t, err)

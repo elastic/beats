@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//go:build !linux && !windows
+//go:build !windows
 
 package sysinit
 
-func InitModule(config string) {
-	// Stub method for non-linux.
-}
+import "github.com/elastic/beats/v7/pkg/logp"
+
+func InitModule(_ *logp.Logger) {}

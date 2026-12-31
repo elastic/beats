@@ -20,7 +20,7 @@ package file_integrity
 import (
 	"regexp"
 
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 // FileParser is a file analyser providing enrichment for file.* fields.
@@ -85,60 +85,6 @@ func unquoteRegexp(s string) (pat string, ok bool) {
 		return s[1 : len(s)-1], true
 	}
 	return "", false
-}
-
-// fileParserFor returns the name of the file parser for the given field. It is
-// statically defined to catch parser collisions at compile time.
-var fileParserFor = map[string]string{
-	"file.elf.sections":                     "executable_object",
-	"file.elf.sections.name":                "executable_object",
-	"file.elf.sections.physical_size":       "executable_object",
-	"file.elf.sections.virtual_size":        "executable_object",
-	"file.elf.sections.entropy":             "executable_object",
-	"file.elf.sections.var_entropy":         "executable_object",
-	"file.elf.import_hash":                  "executable_object",
-	"file.elf.imports":                      "executable_object",
-	"file.elf.imports_names_entropy":        "executable_object",
-	"file.elf.imports_names_var_entropy":    "executable_object",
-	"file.elf.go_import_hash":               "executable_object",
-	"file.elf.go_imports":                   "executable_object",
-	"file.elf.go_imports_names_entropy":     "executable_object",
-	"file.elf.go_imports_names_var_entropy": "executable_object",
-	"file.elf.go_stripped":                  "executable_object",
-
-	"file.macho.sections":                     "executable_object",
-	"file.macho.sections.name":                "executable_object",
-	"file.macho.sections.physical_size":       "executable_object",
-	"file.macho.sections.virtual_size":        "executable_object",
-	"file.macho.sections.entropy":             "executable_object",
-	"file.macho.sections.var_entropy":         "executable_object",
-	"file.macho.import_hash":                  "executable_object",
-	"file.macho.symhash":                      "executable_object",
-	"file.macho.imports":                      "executable_object",
-	"file.macho.imports_names_entropy":        "executable_object",
-	"file.macho.imports_names_var_entropy":    "executable_object",
-	"file.macho.go_import_hash":               "executable_object",
-	"file.macho.go_imports":                   "executable_object",
-	"file.macho.go_imports_names_entropy":     "executable_object",
-	"file.macho.go_imports_names_var_entropy": "executable_object",
-	"file.macho.go_stripped":                  "executable_object",
-
-	"file.pe.sections":                     "executable_object",
-	"file.pe.sections.name":                "executable_object",
-	"file.pe.sections.physical_size":       "executable_object",
-	"file.pe.sections.virtual_size":        "executable_object",
-	"file.pe.sections.entropy":             "executable_object",
-	"file.pe.sections.var_entropy":         "executable_object",
-	"file.pe.import_hash":                  "executable_object",
-	"file.pe.imphash":                      "executable_object",
-	"file.pe.imports":                      "executable_object",
-	"file.pe.imports_names_entropy":        "executable_object",
-	"file.pe.imports_names_var_entropy":    "executable_object",
-	"file.pe.go_import_hash":               "executable_object",
-	"file.pe.go_imports":                   "executable_object",
-	"file.pe.go_imports_names_entropy":     "executable_object",
-	"file.pe.go_imports_names_var_entropy": "executable_object",
-	"file.pe.go_stripped":                  "executable_object",
 }
 
 // fileParsers contains the set of file parsers that can be executed. Fields used

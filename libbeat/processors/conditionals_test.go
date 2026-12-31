@@ -19,14 +19,23 @@ package processors
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/pdata/pcommon"
+
+	"github.com/elastic/beats/v7/pkg/paths"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/libbeat/conditions"
+	"github.com/elastic/beats/v7/libbeat/otel/otelmap"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 type countFilter struct {
@@ -41,84 +50,86 @@ func (c *countFilter) Run(e *beat.Event) (*beat.Event, error) {
 func (c *countFilter) String() string { return "count" }
 
 func TestWhenProcessor(t *testing.T) {
-	type config map[string]interface{}
+	type config map[string]any
 
 	tests := []struct {
-		title    string
-		filter   config
-		events   []mapstr.M
-		expected int
+		title  string
+		filter config
+		input  mapstr.M
 	}{
 		{
-			"condition_matches",
-			config{"when.equals.i": 10},
-			[]mapstr.M{{"i": 10}},
-			1,
+			title:  "equals_condition_matches",
+			filter: config{"when.equals.i": 10},
+			input:  mapstr.M{"i": 10},
 		},
 		{
-			"condition_fails",
-			config{"when.equals.i": 11},
-			[]mapstr.M{{"i": 10}},
-			0,
+			title:  "equals_condition_fails",
+			filter: config{"when.equals.i": 11},
+			input:  mapstr.M{"i": 10},
 		},
 		{
-			"no_condition",
-			config{},
-			[]mapstr.M{{"i": 10}},
-			1,
+			title:  "no_condition",
+			filter: config{},
+			input:  mapstr.M{"i": 10},
 		},
 		{
-			"condition_matches",
-			config{"when.has_fields": []string{"i"}},
-			[]mapstr.M{{"i": 10}},
-			1,
+			title:  "has_fields_condition_matches",
+			filter: config{"when.has_fields": []string{"i"}},
+			input:  mapstr.M{"i": 10},
 		},
 		{
-			"condition_fails",
-			config{"when.has_fields": []string{"j"}},
-			[]mapstr.M{{"i": 10}},
-			0,
+			title:  "has_fields_condition_fails",
+			filter: config{"when.has_fields": []string{"j"}},
+			input:  mapstr.M{"i": 10},
 		},
 	}
 
-	for i, test := range tests {
-		t.Logf("run test (%v): %v", i, test.title)
-
-		config, err := conf.NewConfigFrom(test.filter)
-		if err != nil {
-			t.Error(err)
-			continue
-		}
-
-		cf := &countFilter{}
-		filter, err := NewConditional(func(_ *conf.C) (beat.Processor, error) {
-			return cf, nil
-		})(config)
-		if err != nil {
-			t.Error(err)
-			continue
-		}
-
-		for _, fields := range test.events {
-			event := &beat.Event{
-				Timestamp: time.Now(),
-				Fields:    fields,
+	for _, test := range tests {
+		t.Run(test.title, func(t *testing.T) {
+			makeFilter := func() beat.Processor {
+				cfg, err := conf.NewConfigFrom(test.filter)
+				require.NoError(t, err)
+				filter, err := NewConditional(func(_ *conf.C, log *logp.Logger) (beat.Processor, error) {
+					return &addFieldsInner{key: "added", value: "yes"}, nil
+				})(cfg, logptest.NewTestingLogger(t, ""))
+				require.NoError(t, err)
+				return filter
 			}
-			_, err := filter.Run(event)
-			if err != nil {
-				t.Error(err)
-			}
-		}
 
-		assert.Equal(t, test.expected, cf.N)
+			// Legacy Run path.
+			out, err := makeFilter().Run(&beat.Event{Timestamp: time.Now(), Fields: test.input.Clone()})
+			require.NoError(t, err)
+			require.NotNil(t, out)
+
+			// RunPdata path. The inner processor (addFieldsInner) is legacy-only,
+			// so neither WhenProcessor nor the bare inner implements PdataProcessor.
+			// Fall back to Run in all cases.
+			body := pcommon.NewMap()
+			require.NoError(t, otelmap.FromMapstr(body, test.input))
+			filter := makeFilter()
+			if pp, ok := filter.(PdataProcessor); ok {
+				drop, err := pp.RunPdata(body)
+				require.NoError(t, err)
+				assert.False(t, drop)
+			} else {
+				runOut, err := filter.Run(&beat.Event{Fields: otelmap.ToMapstr(body)})
+				require.NoError(t, err)
+				require.NoError(t, otelmap.FromMapstr(body, runOut.Fields))
+			}
+
+			legacyNorm := pcommon.NewMap()
+			require.NoError(t, otelmap.FromMapstr(legacyNorm, out.Fields))
+			legacyFields := otelmap.ToMapstr(legacyNorm)
+			assert.Equal(t, legacyFields, otelmap.ToMapstr(body), "Run and RunPdata must produce identical output")
+		})
 	}
 }
 
 func TestConditionRuleInitErrorPropagates(t *testing.T) {
 	testErr := errors.New("test")
-	filter, err := NewConditional(func(_ *conf.C) (beat.Processor, error) {
+	filter, err := NewConditional(func(_ *conf.C, log *logp.Logger) (beat.Processor, error) {
 		return nil, testErr
-	})(conf.NewConfig())
+	})(conf.NewConfig(), logptest.NewTestingLogger(t, ""))
 
 	assert.Equal(t, testErr, err)
 	assert.Nil(t, filter)
@@ -132,7 +143,6 @@ type testCase struct {
 
 func testProcessors(t *testing.T, cases map[string]testCase) {
 	for name, test := range cases {
-		test := test
 		t.Run(name, func(t *testing.T) {
 			c, err := conf.NewConfigWithYAML([]byte(test.cfg), "test "+name)
 			if err != nil {
@@ -144,7 +154,7 @@ func testProcessors(t *testing.T, cases map[string]testCase) {
 				t.Fatal(err)
 			}
 
-			processor, err := New(pluginConfig)
+			processor, err := New(pluginConfig, logptest.NewTestingLogger(t, ""))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -230,4 +240,204 @@ func TestIfElseThenProcessor(t *testing.T) {
 			cfg:   ifThenElseIf,
 		},
 	})
+}
+
+var ErrProcessorClose = fmt.Errorf("error processor close error")
+
+type errorProcessor struct{}
+
+func (c *errorProcessor) Run(e *beat.Event) (*beat.Event, error) {
+	return e, nil
+}
+func (c *errorProcessor) String() string { return "error_processor" }
+func (c *errorProcessor) Close() error {
+	return ErrProcessorClose
+}
+
+var ErrSetPathsProcessor = fmt.Errorf("error processor set paths error")
+
+type setPathsProcessor struct{}
+
+func (c *setPathsProcessor) Run(e *beat.Event) (*beat.Event, error) {
+	return e, nil
+}
+func (c *setPathsProcessor) String() string { return "error_processor" }
+func (c *setPathsProcessor) SetPaths(p *paths.Path) error {
+	return fmt.Errorf("error_processor set paths error: %s", p)
+}
+
+func TestConditionRuleClose(t *testing.T) {
+	const whenCondition = `
+contains.a: b
+`
+	c, err := conf.NewConfigWithYAML([]byte(whenCondition), "when config")
+	require.NoError(t, err)
+
+	condConfig := conditions.Config{}
+	err = c.Unpack(&condConfig)
+	require.NoError(t, err)
+
+	ep := &errorProcessor{}
+	condRule, err := NewConditionRule(condConfig, ep, logptest.NewTestingLogger(t, ""))
+	require.NoError(t, err)
+
+	event := &beat.Event{
+		Timestamp: time.Now(),
+		Fields:    mapstr.M{"a": "b"},
+	}
+	result, err := condRule.Run(event)
+	require.NoError(t, err)
+	require.Equal(t, event, result)
+	err = Close(condRule)
+	require.ErrorIs(t, err, ErrProcessorClose)
+}
+
+func TestIfThenElseProcessorCloseNil(t *testing.T) {
+	// Use add_process_metadata processor which implements Closer, so we get a ClosingIfThenElseProcessor
+	const cfg = `
+if:
+  equals.test: value
+then:
+  - add_process_metadata:
+      match_pids:
+        - process.pid
+`
+	c, err := conf.NewConfigWithYAML([]byte(cfg), "if-then config")
+	require.NoError(t, err)
+
+	beatProcessor, err := NewIfElseThenProcessor(c, logptest.NewTestingLogger(t, ""))
+	require.NoError(t, err)
+	requireImplements[Closer](t, beatProcessor)
+
+	// Verify we got a ClosingIfThenElseProcessor
+	closingProc := requireAs[*ClosingIfThenElseProcessor](t, beatProcessor)
+	assert.Nil(t, closingProc.els, "els should be nil when no else clause is provided")
+
+	err = closingProc.Close()
+	require.NoError(t, err)
+}
+
+func TestIfThenElseProcessorSetPaths(t *testing.T) {
+	logger := logptest.NewTestingLogger(t, "")
+	thenProcessors := &Processors{
+		List: []beat.Processor{&setPathsProcessor{}},
+		log:  logger,
+	}
+	elsProcessors := &Processors{
+		List: []beat.Processor{&setPathsProcessor{}},
+		log:  logger,
+	}
+	proc := &IfThenElseProcessor{
+		cond: nil,
+		then: thenProcessors,
+		els:  elsProcessors,
+	}
+
+	// SetPaths should not panic when then is nil
+	tmpDir := t.TempDir()
+	beatPaths := &paths.Path{
+		Home:   tmpDir,
+		Config: tmpDir,
+		Data:   tmpDir,
+		Logs:   tmpDir,
+	}
+	err := proc.SetPaths(beatPaths)
+	require.ErrorAs(t, err, &ErrSetPathsProcessor)
+	require.ErrorContains(t, err, ErrSetPathsProcessor.Error())
+	require.ErrorContains(t, err, beatPaths.String())
+}
+
+func TestIfThenElseProcessorSetPathsNil(t *testing.T) {
+	const cfg = `
+if:
+  equals.test: value
+then:
+  - add_fields: {target: "", fields: {test_field: test_value}}
+`
+	c, err := conf.NewConfigWithYAML([]byte(cfg), "if-then config")
+	require.NoError(t, err)
+
+	beatProcessor, err := NewIfElseThenProcessor(c, logptest.NewTestingLogger(t, ""))
+	require.NoError(t, err)
+
+	proc := requireImplements[PathSetter](t, beatProcessor)
+
+	// SetPaths should not panic when then is nil
+	tmpDir := t.TempDir()
+	beatPaths := &paths.Path{
+		Home:   tmpDir,
+		Config: tmpDir,
+		Data:   tmpDir,
+		Logs:   tmpDir,
+	}
+	err = proc.SetPaths(beatPaths)
+	require.NoError(t, err)
+}
+
+// requireAs performs a type assertion and requires it to succeed.
+func requireAs[T any](t *testing.T, v any) T {
+	t.Helper()
+	expected := *new(T)
+	require.IsType(t, expected, v)
+
+	result, ok := v.(T)
+	require.True(t, ok, "sanity check: expected %T, got %T", expected, v)
+
+	return result
+}
+
+func requireImplements[T any](t *testing.T, v any) T {
+	t.Helper()
+	expected := (*T)(nil)
+	require.Implements(t, expected, v)
+
+	result, ok := v.(T)
+	require.True(t, ok, "sanity check: expected %T, got %T", expected, v)
+
+	return result
+}
+
+func TestConditionErrorClosesProcessor(t *testing.T) {
+	cons, p := newMockCloserConstructor()
+	wrapped := NewConditional(SafeWrap("test-cond-close-on-error", cons))
+
+	cfg, err := conf.NewConfigFrom(map[string]any{"when": map[string]any{}})
+	require.NoError(t, err)
+
+	_, err = wrapped(cfg, logptest.NewTestingLogger(t, ""))
+	require.Error(t, err, "an empty condition must fail to build")
+	assert.Equal(t, 1, p.closeCount,
+		"the constructed processor must be closed when its condition fails to build")
+}
+
+func TestIfElseThenErrorClosesThenProcessors(t *testing.T) {
+	cons, p := newMockCloserConstructor()
+	RegisterPlugin("test-ifelse-close-on-error", cons)
+
+	cfg, err := conf.NewConfigFrom(map[string]any{
+		"if":   map[string]any{"equals": map[string]any{"a": "b"}},
+		"then": []any{map[string]any{"test-ifelse-close-on-error": map[string]any{}}},
+		"else": []any{map[string]any{"test-ifelse-does-not-exist": map[string]any{}}},
+	})
+	require.NoError(t, err)
+
+	_, err = NewIfElseThenProcessor(cfg, logptest.NewTestingLogger(t, ""))
+	require.Error(t, err, "building the 'else' list must fail")
+	assert.Equal(t, 1, p.closeCount,
+		"the 'then' processors must be closed when building the 'else' list fails")
+}
+
+func TestNewErrorClosesAlreadyConstructedProcessors(t *testing.T) {
+	cons, p := newMockCloserConstructor()
+	RegisterPlugin("test-new-close-on-error", cons)
+
+	first, err := conf.NewConfigFrom(map[string]any{"test-new-close-on-error": map[string]any{}})
+	require.NoError(t, err)
+	second, err := conf.NewConfigFrom(map[string]any{"test-new-does-not-exist": map[string]any{}})
+	require.NoError(t, err)
+
+	_, err = New(PluginConfig{first, second}, logptest.NewTestingLogger(t, ""))
+	require.Error(t, err, "building the processor list must fail")
+	assert.Equal(t, 1, p.closeCount,
+		"the already-constructed processors must be closed when list construction fails partway")
 }

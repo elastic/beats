@@ -24,14 +24,13 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/gofrs/uuid/v5"
+	"uuid"
 
 	s "github.com/elastic/beats/v7/libbeat/common/schema"
 	c "github.com/elastic/beats/v7/libbeat/common/schema/mapstriface"
-	"github.com/elastic/elastic-agent-autodiscover/bus"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/autodiscover/bus"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 // Jolokia Discovery query
@@ -123,9 +122,8 @@ func (d *Discovery) Start() {
 	d.instances = make(map[string]*Instance)
 	d.events = make(chan Event)
 	d.stop = make(chan struct{})
-	if d.log == nil {
-		d.log = logp.NewLogger("jolokia")
-	}
+	d.log = d.log.Named("jolokia")
+
 	go d.run()
 }
 
@@ -143,7 +141,6 @@ func (d *Discovery) Events() <-chan Event {
 
 func (d *Discovery) run() {
 	for _, i := range d.Interfaces {
-		i := i
 		go func() {
 			for {
 				d.sendProbe(i)
@@ -222,11 +219,9 @@ func (d *Discovery) sendProbe(config InterfaceConfig) {
 			continue
 		}
 
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 
-			conn, err := net.ListenPacket("udp4", net.JoinHostPort(ip.String(), "0"))
+			conn, err := net.ListenPacket("udp4", net.JoinHostPort(ip.String(), "0")) //nolint:noctx // legacy UDP discovery
 			if err != nil {
 				log.Error(err.Error())
 				return
@@ -234,10 +229,7 @@ func (d *Discovery) sendProbe(config InterfaceConfig) {
 			defer conn.Close()
 
 			// Avoid having sockets open more time than needed
-			timeout := config.ProbeTimeout
-			if timeout > config.Interval {
-				timeout = config.Interval
-			}
+			timeout := min(config.ProbeTimeout, config.Interval)
 			if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
 				log.Error(err.Error())
 			}
@@ -257,7 +249,7 @@ func (d *Discovery) sendProbe(config InterfaceConfig) {
 					}
 					return
 				}
-				m := make(map[string]interface{})
+				m := make(map[string]any)
 				err = json.Unmarshal(b[:n], &m)
 				if err != nil {
 					log.Error(err.Error())
@@ -270,7 +262,7 @@ func (d *Discovery) sendProbe(config InterfaceConfig) {
 				}
 				d.update(config, message)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 }

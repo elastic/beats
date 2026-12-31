@@ -22,8 +22,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 // Node represents a node object
@@ -54,11 +54,11 @@ type OsdTreeRequest struct {
 	Output Output `json:"output"`
 }
 
-func eventsMapping(content []byte) ([]mapstr.M, error) {
+func eventsMapping(content []byte, logger *logp.Logger) ([]mapstr.M, error) {
 	var d OsdTreeRequest
 	err := json.Unmarshal(content, &d)
 	if err != nil {
-		logp.Err("Error: %+v", err)
+		logger.Errorf("Error: %+v", err)
 		return nil, err
 	}
 

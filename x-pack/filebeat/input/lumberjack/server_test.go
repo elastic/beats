@@ -19,8 +19,8 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/transport/tlscommon"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/transport/tlscommon"
 	client "github.com/elastic/go-lumber/client/v2"
 )
 
@@ -78,7 +78,7 @@ func testSendReceive(t testing.TB, c config, numberOfEvents int, clientTLSConfig
 	collect := newEventCollector(ctx, numberOfEvents)
 
 	// Start server.
-	s, err := newServer(c, log, collect.Publish, nil)
+	s, err := newServer(c, log, collect.Publish, nil, nil)
 	require.NoError(t, err)
 	go func() {
 		<-ctx.Done()
@@ -128,9 +128,9 @@ func sendData(ctx context.Context, t testing.TB, bindAddress string, numberOfEve
 	}()
 	t.Log("Lumberjack client connected.")
 
-	events := make([]interface{}, 0, numberOfEvents)
-	for i := 0; i < numberOfEvents; i++ {
-		events = append(events, map[string]interface{}{
+	events := make([]any, 0, numberOfEvents)
+	for i := range numberOfEvents {
+		events = append(events, map[string]any{
 			"message": "hello world!",
 			"index":   i,
 		})

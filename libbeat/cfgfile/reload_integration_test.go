@@ -29,9 +29,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/paths"
 )
 
 func TestReloader(t *testing.T) {
@@ -58,14 +59,16 @@ func TestReloader(t *testing.T) {
 		},
 	})
 	// config.C{}
-	reloader := NewReloader(logp.L().Named("cfgfile-test.reload"), nil, config)
+
+	// The glob is absolute, so an empty paths.Path resolves it unchanged.
+	reloader := NewReloader(logptest.NewTestingLogger(t, "cfgfile-test.reload"), nil, config, paths.New())
 	retryCount := 10
 
 	go reloader.Run(nil)
 	defer reloader.Stop()
 
 	// wait until configScans >= 2 (which should happen after ~1 second)
-	for i := 0; i < retryCount; i++ {
+	for range retryCount {
 		if configScans.Get() >= 2 {
 			break
 		}
@@ -89,7 +92,7 @@ func TestReloader(t *testing.T) {
 
 	// Write a file to the reloader path to trigger a real reload
 	content := []byte("test\n")
-	err = os.WriteFile(filepath.Join(dir, "config1.yml"), content, 0644)
+	err = os.WriteFile(filepath.Join(dir, "config1.yml"), content, 0o644)
 	assert.NoError(t, err)
 
 	// Wait for the number of scans to increase at least twice. This is somewhat
@@ -98,7 +101,7 @@ func TestReloader(t *testing.T) {
 	// configReloads is, giving a false negative. Waiting two iterations
 	// guarantees that the change from the first one has taken effect.
 	targetScans := configScans.Get() + 2
-	for i := 0; i < retryCount; i++ {
+	for range retryCount {
 		time.Sleep(time.Second)
 		if configScans.Get() >= targetScans {
 			break

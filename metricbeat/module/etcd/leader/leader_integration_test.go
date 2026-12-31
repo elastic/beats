@@ -22,14 +22,11 @@ package leader
 import (
 	"testing"
 
-	"github.com/elastic/elastic-agent-libs/logp"
-
 	"github.com/elastic/beats/v7/libbeat/tests/compose"
 	mbtest "github.com/elastic/beats/v7/metricbeat/mb/testing"
 )
 
 func TestFetch(t *testing.T) {
-	logp.TestingSetup()
 
 	service := compose.EnsureUp(t, "etcd")
 
@@ -58,8 +55,8 @@ func TestData(t *testing.T) {
 	}
 }
 
-func getConfig(host string) map[string]interface{} {
-	return map[string]interface{}{
+func getConfig(host string) map[string]any {
+	return map[string]any{
 		"module":     "etcd",
 		"metricsets": []string{"leader"},
 		"hosts":      []string{host},

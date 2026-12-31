@@ -23,9 +23,7 @@ import (
 	"fmt"
 
 	"github.com/elastic/beats/v7/metricbeat/helper/elastic"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-
-	"github.com/joeshaw/multierror"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 
 	s "github.com/elastic/beats/v7/libbeat/common/schema"
 	c "github.com/elastic/beats/v7/libbeat/common/schema/mapstriface"
@@ -66,8 +64,8 @@ var (
 )
 
 type response struct {
-	ExecutingPolicies []map[string]interface{} `json:"executing_policies"`
-	CoordinatorStats  []map[string]interface{} `json:"coordinator_stats"`
+	ExecutingPolicies []map[string]any `json:"executing_policies"`
+	CoordinatorStats  []map[string]any `json:"coordinator_stats"`
 }
 
 func eventsMapping(r mb.ReporterV2, info elasticsearch.Info, content []byte, isXpack bool) error {
@@ -77,7 +75,7 @@ func eventsMapping(r mb.ReporterV2, info elasticsearch.Info, content []byte, isX
 		return fmt.Errorf("failure parsing Elasticsearch Enrich Stats API response: %w", err)
 	}
 
-	var errs multierror.Errors
+	var errs []error
 	for _, stat := range data.CoordinatorStats {
 
 		event := mb.Event{}
@@ -132,7 +130,7 @@ func eventsMapping(r mb.ReporterV2, info elasticsearch.Info, content []byte, isX
 			continue
 		}
 
-		taskMapstr, ok := taskData.(map[string]interface{})
+		taskMapstr, ok := taskData.(map[string]any)
 		if !ok {
 			errs = append(errs, errors.New("error trying to convert interface of task data into a map"))
 			continue
@@ -157,5 +155,5 @@ func eventsMapping(r mb.ReporterV2, info elasticsearch.Info, content []byte, isX
 		r.Event(event)
 	}
 
-	return errs.Err()
+	return errors.Join(errs...)
 }

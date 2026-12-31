@@ -22,9 +22,8 @@ import (
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/netflow/decoder"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/netflow/decoder/fields"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/go-concert/unison"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 const (
@@ -47,9 +46,7 @@ type netflowInputManager struct {
 	log *logp.Logger
 }
 
-func (im *netflowInputManager) Init(_ unison.Group) error {
-	return nil
-}
+func (im *netflowInputManager) Close() {}
 
 func (im *netflowInputManager) Create(cfg *conf.C) (v2.Input, error) {
 	inputCfg := defaultConfig
@@ -114,7 +111,7 @@ func (n *netflowInput) Run(env v2.Context, connector beat.PipelineConnector) err
 		n.mtx.Unlock()
 		return nil
 	}
-	n.ctx, n.cancelFunc = context.WithCancel(v2.GoContextFromCanceler(env.Cancelation))
+	n.ctx, n.cancelFunc = context.WithCancel(env.Cancelation)
 	n.started = true
 	n.mtx.Unlock()
 
@@ -124,15 +121,17 @@ func (n *netflowInput) Run(env v2.Context, connector beat.PipelineConnector) err
 	n.logger.Info("Connecting to beat event publishing")
 
 	const pollInterval = time.Minute
-	n.udpMetrics = netmetrics.NewUDP("netflow", env.ID, n.cfg.Host, uint64(n.cfg.ReadBuffer), pollInterval, n.logger)
-	defer n.udpMetrics.Close()
+	if env.ID != "" {
+		//nolint:gosec // read_buffer is a byte size, never negative
+		n.udpMetrics = netmetrics.NewUDP(env.MetricsRegistry, n.cfg.Host, n.cfg.Network, uint64(n.cfg.ReadBuffer), pollInterval, n.logger)
+		defer n.udpMetrics.Close()
+	}
 
 	n.metrics = newInputMetrics(n.udpMetrics.Registry())
 	var err error
-	n.decoder, err = decoder.NewDecoder(decoder.NewConfig().
+	n.decoder, err = decoder.NewDecoder(decoder.NewConfig(n.logger).
 		WithProtocols(n.cfg.Protocols...).
 		WithExpiration(n.cfg.ExpirationTimeout).
-		WithLogOutput(&logDebugWrapper{Logger: n.logger}).
 		WithCustomFields(n.customFields...).
 		WithSequenceResetEnabled(n.cfg.DetectSequenceReset).
 		WithSharedTemplates(n.cfg.ShareTemplates).
@@ -156,7 +155,7 @@ func (n *netflowInput) Run(env v2.Context, connector beat.PipelineConnector) err
 		client, err := connector.ConnectWith(beat.ClientConfig{
 			PublishMode: beat.DefaultGuarantees,
 			Processing: beat.ProcessingConfig{
-				EventNormalization: boolPtr(false),
+				EventNormalization: new(false),
 			},
 			EventListener: nil,
 		})
@@ -197,7 +196,8 @@ func (n *netflowInput) Run(env v2.Context, connector beat.PipelineConnector) err
 						}
 						client.PublishAll(evs)
 					}
-					n.udpMetrics.Log(pkt.data, pktStartTime)
+					n.udpMetrics.EventReceived(len(pkt.data), pktStartTime)
+					n.udpMetrics.EventPublished(pktStartTime)
 				}
 			}
 		}(client)
@@ -218,11 +218,11 @@ func (n *netflowInput) Run(env v2.Context, connector beat.PipelineConnector) err
 				discardedEvents.Inc()
 			}
 		}
-	})
+	}, n.logger)
 	err = udpServer.Start()
 	if err != nil {
 		errorMsg := fmt.Sprintf("Failed to start udp server: %v", err)
-		n.logger.Errorf(errorMsg)
+		n.logger.Error(errorMsg)
 		env.UpdateStatus(status.Failed, errorMsg)
 		n.stop()
 		return err
@@ -234,26 +234,6 @@ func (n *netflowInput) Run(env v2.Context, connector beat.PipelineConnector) err
 	n.stop()
 
 	return nil
-}
-
-// An adapter so that logp.Logger can be used as a log.Logger.
-type logDebugWrapper struct {
-	sync.Mutex
-	Logger *logp.Logger
-	buf    []byte
-}
-
-// Write writes messages to the log.
-func (w *logDebugWrapper) Write(p []byte) (n int, err error) {
-	w.Lock()
-	defer w.Unlock()
-	n = len(p)
-	w.buf = append(w.buf, p...)
-	for endl := bytes.IndexByte(w.buf, '\n'); endl != -1; endl = bytes.IndexByte(w.buf, '\n') {
-		w.Logger.Debug(string(w.buf[:endl]))
-		w.buf = w.buf[endl+1:]
-	}
-	return n, nil
 }
 
 // stop stops the netflow input
@@ -287,5 +267,3 @@ func (n *netflowInput) stop() {
 
 	n.started = false
 }
-
-func boolPtr(b bool) *bool { return &b }

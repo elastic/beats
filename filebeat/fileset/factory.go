@@ -20,21 +20,23 @@ package fileset
 import (
 	"fmt"
 	"sync"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
-	"github.com/mitchellh/hashstructure"
+	"github.com/gohugoio/hashstructure"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/cfgfile"
 	"github.com/elastic/beats/v7/libbeat/esleg/eslegclient"
 	"github.com/elastic/beats/v7/libbeat/outputs/elasticsearch"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
-var moduleList = monitoring.NewUniqueList()
-var moduleListMetricsOnce sync.Once
+var (
+	moduleList            = monitoring.NewUniqueList()
+	moduleListMetricsOnce sync.Once
+)
 
 // RegisterMonitoringModules registers the modules list with the monitoring system.
 func RegisterMonitoringModules(namespace string) {
@@ -74,7 +76,7 @@ func NewFactory(
 		inputFactory:          inputFactory,
 		beatInfo:              beatInfo,
 		pipelineLoaderFactory: pipelineLoaderFactory,
-		pipelineCallbackID:    uuid.Nil,
+		pipelineCallbackID:    uuid.Nil(),
 		overwritePipelines:    overwritePipelines,
 	}
 }
@@ -87,7 +89,7 @@ func (f *Factory) Create(p beat.PipelineConnector, c *conf.C) (cfgfile.Runner, e
 	}
 
 	// Hash module ID
-	var h map[string]interface{}
+	var h map[string]any
 	if err = c.Unpack(&h); err != nil {
 		return nil, fmt.Errorf("failed to unpack config: %w", err)
 	}
@@ -111,7 +113,7 @@ func (f *Factory) Create(p beat.PipelineConnector, c *conf.C) (cfgfile.Runner, e
 		pipelineLoaderFactory: f.pipelineLoaderFactory,
 		pipelineCallbackID:    f.pipelineCallbackID,
 		overwritePipelines:    f.overwritePipelines,
-		log:                   logp.NewLogger(logName),
+		log:                   f.beatInfo.Logger.Named(logName),
 	}, nil
 }
 
@@ -168,7 +170,7 @@ func (p *inputsRunner) Start() {
 		}
 
 		// Register callback to try to load pipelines when connecting to ES.
-		callback := func(esClient *eslegclient.Connection) error {
+		callback := func(esClient *eslegclient.Connection, _ *logp.Logger) error {
 			return p.moduleRegistry.LoadPipelines(esClient, p.overwritePipelines)
 		}
 		p.pipelineCallbackID, err = elasticsearch.RegisterConnectCallback(callback)
@@ -188,7 +190,7 @@ func (p *inputsRunner) Start() {
 }
 
 func (p *inputsRunner) Stop() {
-	if p.pipelineCallbackID != uuid.Nil {
+	if p.pipelineCallbackID != uuid.Nil() {
 		elasticsearch.DeregisterConnectCallback(p.pipelineCallbackID)
 	}
 

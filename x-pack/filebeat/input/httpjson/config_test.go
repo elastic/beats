@@ -8,15 +8,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2/google"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/transport/httpcommon"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
+	"github.com/elastic/beats/v7/x-pack/libbeat/common/identityfederation"
 )
 
 func TestProviderCanonical(t *testing.T) {
@@ -49,6 +55,63 @@ func TestIsEnabled(t *testing.T) {
 	enabled = true
 
 	assert.True(t, oauth2.isEnabled())
+}
+
+func TestFileAuthConfigValidate(t *testing.T) {
+	t.Run("requires path", func(t *testing.T) {
+		cfg := &fileAuthConfig{}
+		err := cfg.Validate()
+		if err == nil || err.Error() != "path must be set" {
+			t.Fatalf("expected path validation error, got %v", err)
+		}
+	})
+
+	t.Run("requires positive refresh interval", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "token")
+		if err := os.WriteFile(path, []byte("secret"), 0o600); err != nil {
+			t.Fatalf("failed to write test file: %v", err)
+		}
+		zero := time.Duration(0)
+		cfg := &fileAuthConfig{Path: path, RefreshInterval: &zero}
+		err := cfg.Validate()
+		if err == nil || err.Error() != "refresh_interval must be greater than 0" {
+			t.Fatalf("expected refresh interval validation error, got %v", err)
+		}
+	})
+
+	t.Run("valid configuration", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "token")
+		if err := os.WriteFile(path, []byte("secret"), 0o600); err != nil {
+			t.Fatalf("failed to write test file: %v", err)
+		}
+		refresh := time.Second
+		cfg := &fileAuthConfig{Path: path, RefreshInterval: &refresh}
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("unexpected validation error: %v", err)
+		}
+	})
+}
+
+func TestFileAuthConfigDefaults(t *testing.T) {
+	cfg := &fileAuthConfig{}
+	if got := cfg.headerName(); got != defaultFileAuthHeader {
+		t.Fatalf("unexpected default header: got %q want %q", got, defaultFileAuthHeader)
+	}
+	if got := cfg.refreshInterval(); got != defaultFileAuthRefreshInterval {
+		t.Fatalf("unexpected default refresh interval: got %v want %v", got, defaultFileAuthRefreshInterval)
+	}
+
+	header := "X-Api-Key"
+	cfg.Header = header
+	if got := cfg.headerName(); got != header {
+		t.Fatalf("unexpected header override: got %q want %q", got, header)
+	}
+
+	refresh := 30 * time.Second
+	cfg.RefreshInterval = &refresh
+	if got := cfg.refreshInterval(); got != refresh {
+		t.Fatalf("unexpected refresh interval override: got %v want %v", got, refresh)
+	}
 }
 
 func TestGetTokenURL(t *testing.T) {
@@ -89,7 +152,7 @@ func TestGetEndpointParamsWithAzure(t *testing.T) {
 }
 
 func TestConfigFailsWithInvalidMethod(t *testing.T) {
-	m := map[string]interface{}{
+	m := map[string]any{
 		"request.method": "DELETE",
 	}
 	cfg := conf.MustNewConfigFrom(m)
@@ -100,7 +163,7 @@ func TestConfigFailsWithInvalidMethod(t *testing.T) {
 }
 
 func TestConfigMustFailWithInvalidURL(t *testing.T) {
-	m := map[string]interface{}{
+	m := map[string]any{
 		"request.url": "::invalid::",
 	}
 	cfg := conf.MustNewConfigFrom(m)
@@ -109,23 +172,79 @@ func TestConfigMustFailWithInvalidURL(t *testing.T) {
 	assert.EqualError(t, err, `parse "::invalid::": missing protocol scheme accessing 'request.url'`)
 }
 
+func TestConfigMustFailWithSchemelessURL(t *testing.T) {
+	m := map[string]any{
+		"request.url": "host.name/path/to/endpoint",
+	}
+	cfg := conf.MustNewConfigFrom(m)
+	conf := defaultConfig()
+	err := cfg.Unpack(&conf)
+	assert.EqualError(t, err, `url "host.name/path/to/endpoint" is missing scheme accessing 'request.url'`)
+}
+
 func TestConfigOauth2Validation(t *testing.T) {
 	cases := []struct {
 		name        string
 		expectedErr string
-		input       map[string]interface{}
+		input       map[string]any
 		setup       func()
 		teardown    func()
 	}{
 		{
 			name:        "can't set oauth2 and basic auth together",
 			expectedErr: "only one kind of auth can be enabled accessing 'auth'",
-			input: map[string]interface{}{
+			input: map[string]any{
 				"auth.basic.user":     "user",
 				"auth.basic.password": "pass",
-				"auth.oauth2": map[string]interface{}{
+				"auth.oauth2": map[string]any{
 					"token_url": "localhost",
-					"client": map[string]interface{}{
+					"client": map[string]any{
+						"id":     "a_client_id",
+						"secret": "a_client_secret",
+					},
+				},
+			},
+		},
+		{
+			name:        "can't set file and basic auth together",
+			expectedErr: "only one kind of auth can be enabled accessing 'auth'",
+			input: map[string]any{
+				"auth.basic.user":     "user",
+				"auth.basic.password": "pass",
+				"auth.file.path":      "./token",
+			},
+		},
+		{
+			name: "can set file and basic auth together if file auth disabled",
+			input: map[string]any{
+				"auth.basic.user":     "user",
+				"auth.basic.password": "pass",
+				"auth.file.enabled":   false,
+				"auth.file.path":      "./token",
+			},
+		},
+		{
+			name:        "can't set file and oauth2 auth together",
+			expectedErr: "only one kind of auth can be enabled accessing 'auth'",
+			input: map[string]any{
+				"auth.file.path": "./token",
+				"auth.oauth2": map[string]any{
+					"token_url": "localhost",
+					"client": map[string]any{
+						"id":     "a_client_id",
+						"secret": "a_client_secret",
+					},
+				},
+			},
+		},
+		{
+			name: "can set file and oauth2 auth together if file auth disabled",
+			input: map[string]any{
+				"auth.file.enabled": false,
+				"auth.file.path":    "./token",
+				"auth.oauth2": map[string]any{
+					"token_url": "localhost",
+					"client": map[string]any{
 						"id":     "a_client_id",
 						"secret": "a_client_secret",
 					},
@@ -134,13 +253,13 @@ func TestConfigOauth2Validation(t *testing.T) {
 		},
 		{
 			name: "can set oauth2 and basic auth together if oauth2 is disabled",
-			input: map[string]interface{}{
+			input: map[string]any{
 				"auth.basic.user":     "user",
 				"auth.basic.password": "pass",
-				"auth.oauth2": map[string]interface{}{
+				"auth.oauth2": map[string]any{
 					"enabled":   false,
 					"token_url": "localhost",
-					"client": map[string]interface{}{
+					"client": map[string]any{
 						"id":     "a_client_id",
 						"secret": "a_client_secret",
 					},
@@ -150,17 +269,17 @@ func TestConfigOauth2Validation(t *testing.T) {
 		{
 			name:        "token_url and client credentials must be set",
 			expectedErr: "both token_url and client credentials must be provided accessing 'auth.oauth2'",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{},
+			input: map[string]any{
+				"auth.oauth2": map[string]any{},
 			},
 		},
 		{
 			name: "client credential secret may be empty",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"enabled":   true,
 					"token_url": "localhost",
-					"client": map[string]interface{}{
+					"client": map[string]any{
 						"id":     "a_client_id",
 						"secret": "",
 					},
@@ -170,11 +289,11 @@ func TestConfigOauth2Validation(t *testing.T) {
 		{
 			name:        "client credential secret may not be missing",
 			expectedErr: "both token_url and client credentials must be provided accessing 'auth.oauth2'",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"enabled":   true,
 					"token_url": "localhost",
-					"client": map[string]interface{}{
+					"client": map[string]any{
 						"id": "a_client_id",
 					},
 				},
@@ -182,12 +301,12 @@ func TestConfigOauth2Validation(t *testing.T) {
 		},
 		{
 			name: "if user and password is set oauth2 must use user-password authentication",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"user":      "a_client_user",
 					"password":  "a_client_password",
 					"token_url": "localhost",
-					"client": map[string]interface{}{
+					"client": map[string]any{
 						"id":     "a_client_id",
 						"secret": "a_client_secret",
 					},
@@ -197,11 +316,11 @@ func TestConfigOauth2Validation(t *testing.T) {
 		{
 			name:        "if user is set password credentials must be set for user-password authentication",
 			expectedErr: "both user and password credentials must be provided accessing 'auth.oauth2'",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"user":      "a_client_user",
 					"token_url": "localhost",
-					"client": map[string]interface{}{
+					"client": map[string]any{
 						"id":     "a_client_id",
 						"secret": "a_client_secret",
 					},
@@ -211,11 +330,11 @@ func TestConfigOauth2Validation(t *testing.T) {
 		{
 			name:        "if password is set user credentials must be set for user-password authentication",
 			expectedErr: "both user and password credentials must be provided accessing 'auth.oauth2'",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"password":  "a_client_password",
 					"token_url": "localhost",
-					"client": map[string]interface{}{
+					"client": map[string]any{
 						"id":     "a_client_id",
 						"secret": "a_client_secret",
 					},
@@ -224,8 +343,8 @@ func TestConfigOauth2Validation(t *testing.T) {
 		},
 		{
 			name: "if password is set credentials may be missing for user-password authentication",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"user":      "a_client_user",
 					"password":  "a_client_password",
 					"token_url": "localhost",
@@ -235,8 +354,8 @@ func TestConfigOauth2Validation(t *testing.T) {
 		{
 			name:        "must fail with an unknown provider",
 			expectedErr: "unknown provider \"unknown\" accessing 'auth.oauth2'",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"provider": "unknown",
 				},
 			},
@@ -244,8 +363,8 @@ func TestConfigOauth2Validation(t *testing.T) {
 		{
 			name:        "azure must have either tenant_id or token_url",
 			expectedErr: "at least one of token_url or tenant_id must be provided accessing 'auth.oauth2'",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"provider": "azure",
 				},
 			},
@@ -253,8 +372,8 @@ func TestConfigOauth2Validation(t *testing.T) {
 		{
 			name:        "azure must have only one of token_url and tenant_id",
 			expectedErr: "only one of token_url and tenant_id can be used accessing 'auth.oauth2'",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"provider":        "azure",
 					"azure.tenant_id": "a_tenant_id",
 					"token_url":       "localhost",
@@ -264,8 +383,8 @@ func TestConfigOauth2Validation(t *testing.T) {
 		{
 			name:        "azure must have client credentials set",
 			expectedErr: "client credentials must be provided accessing 'auth.oauth2'",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"provider":        "azure",
 					"azure.tenant_id": "a_tenant_id",
 				},
@@ -273,10 +392,10 @@ func TestConfigOauth2Validation(t *testing.T) {
 		},
 		{
 			name: "azure config is valid",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"provider": "azure",
-					"azure": map[string]interface{}{
+					"azure": map[string]any{
 						"tenant_id": "a_tenant_id",
 					},
 					"client.id":     "a_client_id",
@@ -285,12 +404,165 @@ func TestConfigOauth2Validation(t *testing.T) {
 			},
 		},
 		{
+			name: "azure with use_cloud_connectors does not need client secret",
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
+					"provider":                   "azure",
+					"azure.tenant_id":            "a_tenant_id",
+					"azure.use_cloud_connectors": true,
+					"client.id":                  "a_client_id",
+					"scopes":                     []string{"https://management.azure.com/.default"},
+				},
+			},
+		},
+		{
+			name: "azure with use_cloud_connectors accepts token_url",
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
+					"provider":                   "azure",
+					"token_url":                  "localhost",
+					"azure.use_cloud_connectors": true,
+					"client.id":                  "a_client_id",
+					"azure.resource":             "https://api.securitycenter.windows.com/",
+				},
+			},
+		},
+		{
+			name:        "azure with use_cloud_connectors and tenant_id needs scopes",
+			expectedErr: "azure.use_cloud_connectors requires scopes, or token_url with azure.resource accessing 'auth.oauth2'",
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
+					"provider":                   "azure",
+					"azure.tenant_id":            "a_tenant_id",
+					"azure.use_cloud_connectors": true,
+					"client.id":                  "a_client_id",
+				},
+			},
+		},
+		{
+			name:        "azure with use_cloud_connectors and tenant_id does not accept only resource",
+			expectedErr: "azure.use_cloud_connectors requires scopes, or token_url with azure.resource accessing 'auth.oauth2'",
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
+					"provider":                   "azure",
+					"azure.tenant_id":            "a_tenant_id",
+					"azure.resource":             "https://management.azure.com/",
+					"azure.use_cloud_connectors": true,
+					"client.id":                  "a_client_id",
+				},
+			},
+		},
+		{
+			name:        "azure with use_cloud_connectors rejects client secret",
+			expectedErr: "client.secret can't be used with azure.use_cloud_connectors accessing 'auth.oauth2'",
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
+					"provider":                   "azure",
+					"azure.tenant_id":            "a_tenant_id",
+					"azure.use_cloud_connectors": true,
+					"client.id":                  "a_client_id",
+					"client.secret":              "a_client_secret",
+					"scopes":                     []string{"https://management.azure.com/.default"},
+				},
+			},
+		},
+		{
+			name:        "azure with use_cloud_connectors rejects a sovereign cloud token_url",
+			expectedErr: "identity federation supports only the Azure public cloud, and login.microsoftonline.us is a sovereign cloud Entra endpoint accessing 'auth.oauth2'",
+			input: map[string]any{
+				"auth.oauth2": map[string]any{ //nolint:gosec // G101: not a credential
+					"provider":                   "azure",
+					"token_url":                  "https://login.microsoftonline.us/a_tenant_id/oauth2/v2.0/token",
+					"azure.use_cloud_connectors": true,
+					"client.id":                  "a_client_id",
+					"scopes":                     []string{"https://management.usgovcloudapi.net/.default"},
+				},
+			},
+		},
+		{
+			name:        "azure with use_cloud_connectors rejects a sovereign cloud scope",
+			expectedErr: "identity federation supports only the Azure public cloud, and management.usgovcloudapi.net is a sovereign cloud resource accessing 'auth.oauth2'",
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
+					"provider":                   "azure",
+					"azure.tenant_id":            "a_tenant_id",
+					"azure.use_cloud_connectors": true,
+					"client.id":                  "a_client_id",
+					"scopes":                     []string{"https://management.usgovcloudapi.net/.default"},
+				},
+			},
+		},
+		{
+			name:        "azure with use_cloud_connectors rejects a sovereign cloud resource",
+			expectedErr: "identity federation supports only the Azure public cloud, and management.chinacloudapi.cn is a sovereign cloud resource accessing 'auth.oauth2'",
+			input: map[string]any{
+				"auth.oauth2": map[string]any{ //nolint:gosec // G101: not a credential
+					"provider":                   "azure",
+					"token_url":                  "https://login.microsoftonline.com/a_tenant_id/oauth2/token",
+					"azure.resource":             "https://management.chinacloudapi.cn/",
+					"azure.use_cloud_connectors": true,
+					"client.id":                  "a_client_id",
+				},
+			},
+		},
+		{
+			name:        "azure with use_cloud_connectors rejects a sovereign cloud resource in endpoint_params",
+			expectedErr: "identity federation supports only the Azure public cloud, and management.chinacloudapi.cn is a sovereign cloud resource accessing 'auth.oauth2'",
+			input: map[string]any{
+				"auth.oauth2": map[string]any{ //nolint:gosec // G101: not a credential
+					"provider":                   "azure",
+					"token_url":                  "https://login.microsoftonline.com/a_tenant_id/oauth2/token",
+					"scopes":                     []string{"https://management.azure.com/.default"},
+					"endpoint_params":            map[string]any{"resource": []string{"https://management.chinacloudapi.cn/"}},
+					"azure.use_cloud_connectors": true,
+					"client.id":                  "a_client_id",
+				},
+			},
+		},
+		{
+			name:        "azure with use_cloud_connectors rejects a secret in endpoint_params",
+			expectedErr: "endpoint_params.client_secret can't be used with azure.use_cloud_connectors accessing 'auth.oauth2'",
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
+					"provider":                   "azure",
+					"azure.tenant_id":            "a_tenant_id",
+					"azure.use_cloud_connectors": true,
+					"client.id":                  "a_client_id",
+					"endpoint_params":            map[string]any{"client_secret": []string{"a_client_secret"}},
+					"scopes":                     []string{"https://management.azure.com/.default"},
+				},
+			},
+		},
+		{
+			name:        "use_cloud_connectors requires the azure provider",
+			expectedErr: "azure.use_cloud_connectors requires provider: azure accessing 'auth.oauth2'",
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
+					"azure.use_cloud_connectors": true,
+					"client.id":                  "a_client_id",
+					"client.secret":              "",
+					"token_url":                  "localhost",
+				},
+			},
+		},
+		{
+			name:        "azure with use_cloud_connectors needs client id",
+			expectedErr: "client credentials must be provided accessing 'auth.oauth2'",
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
+					"provider":                   "azure",
+					"azure.tenant_id":            "a_tenant_id",
+					"azure.use_cloud_connectors": true,
+				},
+			},
+		},
+		{
 			name:        "google can't have token_url or client credentials set",
-			expectedErr: "none of token_url and client credentials can be used, use google.credentials_file, google.jwt_file, google.credentials_json or ADC instead accessing 'auth.oauth2'",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			expectedErr: "none of token_url, client credentials, azure_tenant_id, azure_resource or endpoint_params can be used with the google provider; use google.credentials_file, google.jwt_file, google.credentials_json or ADC instead accessing 'auth.oauth2'",
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"provider": "google",
-					"azure": map[string]interface{}{
+					"azure": map[string]any{
 						"tenant_id": "a_tenant_id",
 					},
 					"client.id":     "a_client_id",
@@ -302,8 +574,8 @@ func TestConfigOauth2Validation(t *testing.T) {
 		{
 			name:        "google must fail if no ADC available",
 			expectedErr: "no authentication credentials were configured or detected (ADC) accessing 'auth.oauth2'",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"provider": "google",
 				},
 			},
@@ -317,8 +589,8 @@ func TestConfigOauth2Validation(t *testing.T) {
 		},
 		{
 			name: "google must send scopes and delegated_account if ADC available",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"provider":                 "google",
 					"google.delegated_account": "delegated@account.com",
 					"scopes":                   []string{"foo"},
@@ -337,8 +609,8 @@ func TestConfigOauth2Validation(t *testing.T) {
 		{
 			name:        "google must fail if credentials file not found",
 			expectedErr: "the file \"./wrong\" cannot be found accessing 'auth.oauth2'",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"provider":                "google",
 					"google.credentials_file": "./wrong",
 				},
@@ -347,8 +619,8 @@ func TestConfigOauth2Validation(t *testing.T) {
 		{
 			name:        "google must fail if ADC is wrongly set",
 			expectedErr: "no authentication credentials were configured or detected (ADC) accessing 'auth.oauth2'",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"provider": "google",
 				},
 			},
@@ -356,8 +628,8 @@ func TestConfigOauth2Validation(t *testing.T) {
 		},
 		{
 			name: "google must work if ADC is set up",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"provider": "google",
 				},
 			},
@@ -365,8 +637,8 @@ func TestConfigOauth2Validation(t *testing.T) {
 		},
 		{
 			name: "google must work if credentials_file is correct",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"provider":                "google",
 					"google.credentials_file": "./testdata/credentials.json",
 				},
@@ -374,8 +646,8 @@ func TestConfigOauth2Validation(t *testing.T) {
 		},
 		{
 			name: "google must work if jwt_file is correct",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"provider":        "google",
 					"google.jwt_file": "./testdata/credentials.json",
 				},
@@ -383,8 +655,8 @@ func TestConfigOauth2Validation(t *testing.T) {
 		},
 		{
 			name: "google must work if jwt_json is correct",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"provider": "google",
 					"google.jwt_json": `{
 						"type":           "service_account",
@@ -398,8 +670,8 @@ func TestConfigOauth2Validation(t *testing.T) {
 		},
 		{
 			name: "google must work if credentials_json is correct",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"provider": "google",
 					"google.credentials_json": `{
 						"type":           "service_account",
@@ -414,8 +686,8 @@ func TestConfigOauth2Validation(t *testing.T) {
 		{
 			name:        "google must fail if credentials_json is not a valid JSON",
 			expectedErr: "the field can't be converted to valid JSON accessing 'auth.oauth2.google.credentials_json'",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"provider":                "google",
 					"google.credentials_json": `invalid`,
 				},
@@ -424,8 +696,8 @@ func TestConfigOauth2Validation(t *testing.T) {
 		{
 			name:        "google must fail if jwt_json is not a valid JSON",
 			expectedErr: "the field can't be converted to valid JSON accessing 'auth.oauth2.google.jwt_json'",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"provider":        "google",
 					"google.jwt_json": `invalid`,
 				},
@@ -434,8 +706,8 @@ func TestConfigOauth2Validation(t *testing.T) {
 		{
 			name:        "google must fail if the provided credentials file is not a valid JSON",
 			expectedErr: "the file \"./testdata/invalid_credentials.json\" does not contain valid JSON accessing 'auth.oauth2'",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"provider":                "google",
 					"google.credentials_file": "./testdata/invalid_credentials.json",
 				},
@@ -444,8 +716,8 @@ func TestConfigOauth2Validation(t *testing.T) {
 		{
 			name:        "google must fail if the delegated_account is set without jwt_file",
 			expectedErr: "google.delegated_account can only be provided with a jwt_file accessing 'auth.oauth2'",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"provider":                 "google",
 					"google.credentials_file":  "./testdata/credentials.json",
 					"google.delegated_account": "delegated@account.com",
@@ -454,8 +726,8 @@ func TestConfigOauth2Validation(t *testing.T) {
 		},
 		{
 			name: "google must work with delegated_account and a valid jwt_file",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"provider":                 "google",
 					"google.jwt_file":          "./testdata/credentials.json",
 					"google.delegated_account": "delegated@account.com",
@@ -464,8 +736,8 @@ func TestConfigOauth2Validation(t *testing.T) {
 		},
 		{
 			name: "google must work with delegated_account and ADC set up",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"provider":                 "google",
 					"google.delegated_account": "delegated@account.com",
 				},
@@ -475,8 +747,8 @@ func TestConfigOauth2Validation(t *testing.T) {
 		{
 			name:        "okta requires token_url, client_id, scopes and at least one of okta.jwk_json or okta.jwk_file to be provided",
 			expectedErr: "okta validation error: one of okta.jwk_json, okta.jwk_file or okta.jwk_pem must be provided accessing 'auth.oauth2'",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"provider":  "okta",
 					"client.id": "a_client_id",
 					"token_url": "localhost",
@@ -487,8 +759,8 @@ func TestConfigOauth2Validation(t *testing.T) {
 		{
 			name:        "okta oauth2 validation fails if jwk_json is not a valid JSON",
 			expectedErr: "the field can't be converted to valid JSON accessing 'auth.oauth2.okta.jwk_json'",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"provider":      "okta",
 					"client.id":     "a_client_id",
 					"token_url":     "localhost",
@@ -499,8 +771,8 @@ func TestConfigOauth2Validation(t *testing.T) {
 		},
 		{
 			name: "okta successful oauth2 validation",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"provider":      "okta",
 					"client.id":     "a_client_id",
 					"token_url":     "localhost",
@@ -511,8 +783,8 @@ func TestConfigOauth2Validation(t *testing.T) {
 		},
 		{
 			name: "okta successful pem oauth2 validation",
-			input: map[string]interface{}{
-				"auth.oauth2": map[string]interface{}{
+			input: map[string]any{
+				"auth.oauth2": map[string]any{
 					"provider":  "okta",
 					"client.id": "a_client_id",
 					"token_url": "localhost",
@@ -553,7 +825,6 @@ LNV/bIgMHOMoxiGrwyjAhg==
 	}
 
 	for _, c := range cases {
-		c := c
 		t.Run(c.name, func(t *testing.T) {
 			if c.setup != nil {
 				c.setup()
@@ -563,7 +834,7 @@ LNV/bIgMHOMoxiGrwyjAhg==
 				defer c.teardown()
 			}
 
-			c.input["request.url"] = "localhost"
+			c.input["request.url"] = "http://localhost"
 			cfg := conf.MustNewConfigFrom(c.input)
 			conf := defaultConfig()
 			err := cfg.Unpack(&conf)
@@ -583,18 +854,64 @@ LNV/bIgMHOMoxiGrwyjAhg==
 	}
 }
 
+func TestPaginationAllowedHostsValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		hosts   []any
+		wantErr string
+	}{
+		{
+			name:  "valid_entries",
+			hosts: []any{"https://cdn.example.com", "https://api.other.com:8443"},
+		},
+		{
+			name:    "missing_scheme",
+			hosts:   []any{"cdn.example.com"},
+			wantErr: `pagination_allowed_hosts entry "cdn.example.com" must have both a scheme and a host`,
+		},
+		{
+			name:    "missing_host",
+			hosts:   []any{"https://"},
+			wantErr: `pagination_allowed_hosts entry "https://" must have both a scheme and a host`,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			m := map[string]any{
+				"request.url":                       "https://localhost",
+				"response.pagination_allowed_hosts": test.hosts,
+			}
+			cfg := conf.MustNewConfigFrom(m)
+			c := defaultConfig()
+			err := cfg.Unpack(&c)
+			if test.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			} else {
+				if err == nil {
+					t.Fatalf("expected error containing %q, got nil", test.wantErr)
+				}
+				if !strings.Contains(err.Error(), test.wantErr) {
+					t.Errorf("Unpack() error = %q; want substring %q", err, test.wantErr)
+				}
+			}
+		})
+	}
+}
+
 func TestCursorEntryConfig(t *testing.T) {
-	in := map[string]interface{}{
-		"entry1": map[string]interface{}{
+	in := map[string]any{
+		"entry1": map[string]any{
 			"ignore_empty_value": true,
 		},
-		"entry2": map[string]interface{}{
+		"entry2": map[string]any{
 			"ignore_empty_value": false,
 		},
-		"entry3": map[string]interface{}{
+		"entry3": map[string]any{
 			"ignore_empty_value": nil,
 		},
-		"entry4": map[string]interface{}{},
+		"entry4": map[string]any{},
 	}
 	cfg := conf.MustNewConfigFrom(in)
 	conf := cursorConfig{}
@@ -607,32 +924,32 @@ func TestCursorEntryConfig(t *testing.T) {
 
 var keepAliveTests = []struct {
 	name    string
-	input   map[string]interface{}
+	input   map[string]any
 	want    httpcommon.WithKeepaliveSettings
 	wantErr error
 }{
 	{
 		name:  "keep_alive_none", // Default to the old behaviour of true.
-		input: map[string]interface{}{},
+		input: map[string]any{},
 		want:  httpcommon.WithKeepaliveSettings{Disable: true},
 	},
 	{
 		name: "keep_alive_true",
-		input: map[string]interface{}{
+		input: map[string]any{
 			"request.keep_alive.disable": true,
 		},
 		want: httpcommon.WithKeepaliveSettings{Disable: true},
 	},
 	{
 		name: "keep_alive_false",
-		input: map[string]interface{}{
+		input: map[string]any{
 			"request.keep_alive.disable": false,
 		},
 		want: httpcommon.WithKeepaliveSettings{Disable: false},
 	},
 	{
 		name: "keep_alive_invalid_max",
-		input: map[string]interface{}{
+		input: map[string]any{
 			"request.keep_alive.disable":              false,
 			"request.keep_alive.max_idle_connections": -1,
 		},
@@ -643,7 +960,7 @@ var keepAliveTests = []struct {
 func TestKeepAliveSetting(t *testing.T) {
 	for _, test := range keepAliveTests {
 		t.Run(test.name, func(t *testing.T) {
-			test.input["request.url"] = "localhost"
+			test.input["request.url"] = "htts://localhost"
 			cfg := conf.MustNewConfigFrom(test.input)
 			conf := defaultConfig()
 			err := cfg.Unpack(&conf)
@@ -659,4 +976,17 @@ func TestKeepAliveSetting(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOAuth2AzureUseCloudConnectorsWithoutWIIEnvironment(t *testing.T) {
+	t.Setenv(identityfederation.WIIIssuerURLEnvVar, "")
+	cfg := oAuth2Config{
+		Provider:                oAuth2ProviderAzure,
+		ClientID:                "a_client_id",
+		AzureTenantID:           "a_tenant_id",
+		AzureUseCloudConnectors: true,
+	}
+
+	_, err := cfg.client(t.Context(), http.DefaultClient, logptest.NewTestingLogger(t, ""))
+	assert.ErrorContains(t, err, identityfederation.WIIIssuerURLEnvVar, "the input must stop with the WII error, not fall back to a client secret")
 }

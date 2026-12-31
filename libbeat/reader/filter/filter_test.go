@@ -24,17 +24,18 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/libbeat/reader"
-	"github.com/elastic/elastic-agent-libs/config"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
 
 func TestParser(t *testing.T) {
 	tests := map[string]struct {
-		config                 map[string]interface{}
+		config                 map[string]any
 		input                  []reader.Message
 		expectedMessageContent [][]byte
 	}{
 		"keep all messages": {
-			config: map[string]interface{}{
+			config: map[string]any{
 				"patterns": []string{"this matches*"},
 			},
 			input: []reader.Message{
@@ -51,7 +52,7 @@ func TestParser(t *testing.T) {
 			},
 		},
 		"keep all messages with multiple patterns": {
-			config: map[string]interface{}{
+			config: map[string]any{
 				"patterns": []string{"this matches*", "should match as well*"},
 			},
 			input: []reader.Message{
@@ -68,7 +69,7 @@ func TestParser(t *testing.T) {
 			},
 		},
 		"keep one message": {
-			config: map[string]interface{}{
+			config: map[string]any{
 				"patterns": []string{"this matches*"},
 			},
 			input: []reader.Message{
@@ -85,13 +86,14 @@ func TestParser(t *testing.T) {
 		},
 	}
 
+	logger := logptest.NewTestingLogger(t, "")
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			var c Config
 			cfg := config.MustNewConfigFrom(test.config)
 			err := cfg.Unpack(&c)
 			require.NoError(t, err)
-			r := NewParser(newTestReader(test.input), &c)
+			r := NewParser(newTestReader(test.input), &c, logger)
 
 			contents := make([][]byte, 0)
 			msg, err := r.Next()

@@ -24,13 +24,13 @@ import (
 	"fmt"
 	"runtime"
 
-	"github.com/docker/docker/client"
+	dockerclient "github.com/moby/moby/client"
 
 	"github.com/elastic/beats/v7/libbeat/common/cfgwarn"
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	"github.com/elastic/beats/v7/metricbeat/module/docker"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-system-metrics/metric/system/network"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/network"
 )
 
 // init registers the MetricSet with the central registry as soon as the program
@@ -47,21 +47,21 @@ func init() {
 // interface methods except for Fetch.
 type MetricSet struct {
 	mb.BaseMetricSet
-	dockerClient *client.Client
+	dockerClient *dockerclient.Client
 	cfg          Config
 }
 
 // New creates a new instance of the MetricSet. New is responsible for unpacking
 // any MetricSet specific configuration options if there are any.
 func New(base mb.BaseMetricSet) (mb.MetricSet, error) {
-	cfgwarn.Beta("The docker network_summary metricset is beta.")
+	base.Logger().Warn(cfgwarn.Beta("The docker network_summary metricset is beta."))
 
 	config := DefaultConfig()
 	if err := base.Module().UnpackConfig(&config); err != nil {
 		return nil, err
 	}
 
-	client, err := docker.NewDockerClient(base.HostData().URI, docker.Config{DeDot: config.DeDot, TLS: config.TLS})
+	client, err := docker.NewDockerClient(base.HostData().URI, docker.Config{DeDot: config.DeDot, TLS: config.TLS}, base.Logger())
 	if err != nil {
 		return nil, err
 	}
@@ -94,12 +94,12 @@ func (m *MetricSet) Fetch(ctx context.Context, report mb.ReporterV2) error {
 		ctx, cancel := context.WithTimeout(ctx, m.Module().Config().Timeout)
 		defer cancel()
 
-		inspect, err := m.dockerClient.ContainerInspect(ctx, myStats.Container.ID)
+		inspectResult, err := m.dockerClient.ContainerInspect(ctx, myStats.Container.ID, dockerclient.ContainerInspectOptions{})
 		if err != nil {
 			return fmt.Errorf("error fetching stats for container %s: %w", myStats.Container.ID, err)
 		}
 
-		rootPID := inspect.ContainerJSONBase.State.Pid
+		rootPID := inspectResult.Container.State.Pid
 
 		netNS, err := fetchNamespace(rootPID)
 		if err != nil {

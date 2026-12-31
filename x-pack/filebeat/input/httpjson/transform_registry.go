@@ -8,8 +8,9 @@ import (
 	"fmt"
 	"strings"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/libbeat/management/status"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 // registry is a collection of namespaced transform constructors.
@@ -17,7 +18,7 @@ import (
 // transforms name.
 type registry map[string]map[string]constructor
 
-type constructor func(config *conf.C, log *logp.Logger) (transform, error)
+type constructor func(config *conf.C, stat status.StatusReporter, log *logp.Logger) (transform, error)
 
 var registeredTransforms = registry{
 	requestNamespace: {
@@ -47,14 +48,14 @@ func (reg registry) String() string {
 		return "(empty registry)"
 	}
 
-	var str string
+	var str strings.Builder
 	for namespace, m := range reg {
 		names := make([]string, 0, len(m))
 		for k := range m {
 			names = append(names, k)
 		}
-		str += fmt.Sprintf("%s: (%s)\n", namespace, strings.Join(names, ", "))
+		str.WriteString(fmt.Sprintf("%s: (%s)\n", namespace, strings.Join(names, ", ")))
 	}
 
-	return str
+	return str.String()
 }

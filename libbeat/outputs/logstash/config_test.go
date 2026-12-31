@@ -22,8 +22,8 @@ import (
 	"time"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -88,7 +88,7 @@ func TestConfig(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			cfg, err := readConfig(test.config, info)
+			cfg, err := readConfig(test.config, info.IndexPrefix)
 			if test.err {
 				assert.Error(t, err)
 				assert.Nil(t, cfg)

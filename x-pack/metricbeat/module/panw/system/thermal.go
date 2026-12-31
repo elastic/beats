@@ -9,11 +9,11 @@ import (
 	"time"
 
 	"github.com/elastic/beats/v7/metricbeat/mb"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/x-pack/metricbeat/module/panw"
-	"github.com/elastic/elastic-agent-libs/mapstr"
 )
 
-const thermalQuery = "<show><system><environmentals><thermal></thermal></environmentals></system></show>"
+const thermalQuery = "<show><system><environmentals><thermal></thermal></environmentals></system></show>" //nolint:misspell // environmentals is the PAN-OS API endpoint name
 
 func getThermalEvents(m *MetricSet) ([]mb.Event, error) {
 	var response ThermalResponse
@@ -63,7 +63,7 @@ func formatThermalEvents(m *MetricSet, response *ThermalResponse) []mb.Event {
 					"thermal.minimum_temp":    entry.MinimumTemp,
 					"thermal.maximum_temp":    entry.MaximumTemp,
 				},
-				RootFields: panw.MakeRootFields(m.config.HostIp),
+				RootFields: panw.MakeRootFields(m.config.HostIp, m.hostname),
 			}
 
 			events = append(events, event)

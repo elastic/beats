@@ -22,22 +22,25 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
 
 func TestEqualsCreate(t *testing.T) {
 	config := Config{
-		Equals: &Fields{fields: map[string]interface{}{
+		Equals: &Fields{fields: map[string]any{
 			"proc.pid": 0.08,
 		}},
 	}
 
-	_, err := NewCondition(&config)
+	_, err := NewCondition(&config, logptest.NewTestingLogger(t, ""))
 	assert.Error(t, err)
 }
 
 func TestEqualsSingleFieldPositiveMatch(t *testing.T) {
 	testConfig(t, true, secdTestEvent, &Config{
-		Equals: &Fields{fields: map[string]interface{}{
+		Equals: &Fields{fields: map[string]any{
 			"type": "process",
 		}},
 	})
@@ -45,7 +48,7 @@ func TestEqualsSingleFieldPositiveMatch(t *testing.T) {
 
 func TestEqualsBooleanFieldNegativeMatch(t *testing.T) {
 	testConfig(t, false, secdTestEvent, &Config{
-		Equals: &Fields{fields: map[string]interface{}{
+		Equals: &Fields{fields: map[string]any{
 			"final": true,
 		}},
 	})
@@ -53,7 +56,7 @@ func TestEqualsBooleanFieldNegativeMatch(t *testing.T) {
 
 func TestEqualsMultiFieldAndTypePositiveMatch(t *testing.T) {
 	testConfig(t, true, secdTestEvent, &Config{
-		Equals: &Fields{fields: map[string]interface{}{
+		Equals: &Fields{fields: map[string]any{
 			"type":     "process",
 			"proc.pid": 305,
 		}},
@@ -61,7 +64,7 @@ func TestEqualsMultiFieldAndTypePositiveMatch(t *testing.T) {
 }
 
 func BenchmarkEquals(b *testing.B) {
-	cases := map[string]map[string]interface{}{
+	cases := map[string]map[string]any{
 		"1 condition": {
 			"type": "process",
 		},
@@ -90,7 +93,7 @@ func BenchmarkEquals(b *testing.B) {
 
 	for name, config := range cases {
 		b.Run(name, func(b *testing.B) {
-			e, err := NewEqualsCondition(config)
+			e, err := NewEqualsCondition(config, logp.NewNopLogger())
 			assert.NoError(b, err)
 
 			runtime.GC()

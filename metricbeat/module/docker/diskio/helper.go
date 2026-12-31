@@ -18,10 +18,11 @@
 package diskio
 
 import (
+	"slices"
 	"strings"
 	"time"
 
-	"github.com/docker/docker/api/types"
+	"github.com/moby/moby/api/types/container"
 
 	"github.com/elastic/beats/v7/metricbeat/module/docker"
 )
@@ -153,7 +154,7 @@ func (io *BlkioService) getBlkioStats(myRawStat *docker.Stat, dedot bool, skipDe
 	}
 }
 
-func getNewStats(skip []uint64, time time.Time, blkioEntry []types.BlkioStatEntry) BlkioRaw {
+func getNewStats(skip []uint64, time time.Time, blkioEntry []container.BlkioStatEntry) BlkioRaw {
 	stats := BlkioRaw{
 		Time:   time,
 		reads:  0,
@@ -165,7 +166,7 @@ func getNewStats(skip []uint64, time time.Time, blkioEntry []types.BlkioStatEntr
 
 		// certain devices, like software raid and device-mapper devices, will just control and re-report the disks
 		// under them in the hierarchy. We want to skip them, lest we merely duplicate the metrics.
-		if skipDev(myEntry.Major, skip) {
+		if slices.Contains(skip, myEntry.Major) {
 			continue
 		}
 		// These op value strings can either be Capitalized or lowercase, depending on the platform.
@@ -180,15 +181,6 @@ func getNewStats(skip []uint64, time time.Time, blkioEntry []types.BlkioStatEntr
 	}
 
 	return stats
-}
-
-func skipDev(major uint64, skipList []uint64) bool {
-	for _, dev := range skipList {
-		if major == dev {
-			return true
-		}
-	}
-	return false
 }
 
 func (io *BlkioService) getReadPs(old *BlkioRaw, new *BlkioRaw) float64 {

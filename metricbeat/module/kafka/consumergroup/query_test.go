@@ -20,12 +20,14 @@ package consumergroup
 import (
 	"fmt"
 	"io"
+	"maps"
 	"reflect"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestFetchGroupInfo(t *testing.T) {
@@ -219,7 +221,7 @@ func TestFetchGroupInfo(t *testing.T) {
 
 		groups := makeNameSet(test.groups...).pred()
 		topics := makeNameSet(test.topics...).pred()
-		err := fetchGroupInfo(collectEvents, test.client, groups, topics)
+		err := fetchGroupInfo(collectEvents, test.client, groups, topics, logptest.NewTestingLogger(t, ""))
 		if err != nil {
 			switch {
 			case test.err == nil:
@@ -279,9 +281,7 @@ func testEvent(
 	}
 
 	for _, extra := range fields {
-		for k, v := range extra {
-			event[k] = v
-		}
+		maps.Copy(event, extra)
 	}
 	return event
 }

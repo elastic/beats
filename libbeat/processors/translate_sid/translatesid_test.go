@@ -29,11 +29,14 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/winlogbeat/sys/winevent"
-	"github.com/elastic/elastic-agent-libs/mapstr"
 )
 
 func TestTranslateSID(t *testing.T) {
+	logger := logptest.NewTestingLogger(t, "")
 	var tests = []struct {
 		SID         string
 		Account     string
@@ -58,12 +61,12 @@ func TestTranslateSID(t *testing.T) {
 				DomainTarget:      "domain",
 				AccountNameTarget: "account",
 				AccountTypeTarget: "type",
-			})
+			}, logger)
 			if err != nil {
 				t.Fatal(err)
 			}
 
-			evt := &beat.Event{Fields: map[string]interface{}{
+			evt := &beat.Event{Fields: map[string]any{
 				"sid": tc.SID,
 			}}
 
@@ -90,7 +93,7 @@ func TestTranslateSID(t *testing.T) {
 			DomainTarget:      "@metadata.domain",
 			AccountNameTarget: "@metadata.account",
 			AccountTypeTarget: "@metadata.type",
-		})
+		}, logger)
 		assert.NoError(t, err)
 		evt := &beat.Event{
 			Meta: mapstr.M{
@@ -113,10 +116,11 @@ func TestTranslateSID(t *testing.T) {
 }
 
 func TestTranslateSIDEmptyTarget(t *testing.T) {
+	logger := logptest.NewTestingLogger(t, "")
 	c := defaultConfig()
 	c.Field = "sid"
 
-	evt := &beat.Event{Fields: map[string]interface{}{
+	evt := &beat.Event{Fields: map[string]any{
 		"sid": "S-1-5-32-544",
 	}}
 
@@ -130,9 +134,8 @@ func TestTranslateSIDEmptyTarget(t *testing.T) {
 	}
 
 	for _, tc := range tests {
-		tc := tc
 		t.Run(tc.Name, func(t *testing.T) {
-			p, err := newFromConfig(tc.Config)
+			p, err := newFromConfig(tc.Config, logger)
 			require.NoError(t, err)
 
 			evt, err := p.Run(&beat.Event{Fields: evt.Fields.Clone()})
@@ -152,13 +155,13 @@ func BenchmarkProcessor_Run(b *testing.B) {
 		Field:             "sid",
 		DomainTarget:      "domain",
 		AccountNameTarget: "account",
-	})
+	}, logp.NewNopLogger())
 	if err != nil {
 		b.Fatal(err)
 	}
 
 	b.Run("builtin", func(b *testing.B) {
-		evt := &beat.Event{Fields: map[string]interface{}{
+		evt := &beat.Event{Fields: map[string]any{
 			"sid": "S-1-5-7",
 		}}
 
@@ -171,7 +174,7 @@ func BenchmarkProcessor_Run(b *testing.B) {
 	})
 
 	b.Run("no_mapping", func(b *testing.B) {
-		evt := &beat.Event{Fields: map[string]interface{}{
+		evt := &beat.Event{Fields: map[string]any{
 			"sid": "S-1-5-2025429265-500",
 		}}
 
@@ -184,7 +187,7 @@ func BenchmarkProcessor_Run(b *testing.B) {
 	})
 }
 
-func assertEqualIgnoreCase(t *testing.T, expected string, actual interface{}) {
+func assertEqualIgnoreCase(t *testing.T, expected string, actual any) {
 	t.Helper()
 	actualStr, ok := actual.(string)
 	if !ok {

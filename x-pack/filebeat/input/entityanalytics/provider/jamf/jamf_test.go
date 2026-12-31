@@ -14,21 +14,19 @@ import (
 	"net/url"
 	"testing"
 	"time"
+	"uuid"
 
-	_ "embed"
-
-	"github.com/gofrs/uuid/v5"
 	"github.com/google/go-cmp/cmp"
-	"gopkg.in/natefinch/lumberjack.v2"
 
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider/jamf/internal/jamf"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider/jamf/testjamf"
+	"github.com/elastic/lumberjack"
 )
 
 var trace = flag.Bool("request_trace", false, "enable request tracing during tests")
 
-//go:embed internal/jamf/testdata/computers.json
-var computers []byte
+var computers = testjamf.ComputersJSON
 
 func TestJamfDoFetch(t *testing.T) {
 	dbFilename := t.Name() + ".db"
@@ -64,7 +62,7 @@ func TestJamfDoFetch(t *testing.T) {
 			JamfPassword: password,
 		},
 		client: client,
-		logger: logp.L(),
+		logger: logptest.NewTestingLogger(t, ""),
 	}
 	if *trace {
 		// Use legacy behaviour; nil enabled setting.
@@ -117,7 +115,7 @@ func testContext() (tenant string, username string, password string, client *htt
 			w.Write([]byte("{\n  \"httpStatus\" : 405,\n  \"errors\" : [ ]\n}"))
 			return
 		}
-		tok.Token = uuid.Must(uuid.NewV4()).String()
+		tok.Token = uuid.NewV4().String()
 		tok.Expires = time.Now().In(time.UTC).Add(time.Hour)
 		fmt.Fprintf(w, "{\n  \"token\" : \"%s\",\n  \"expires\" : \"%s\"\n}", tok.Token, tok.Expires.Format(time.RFC3339))
 	}))

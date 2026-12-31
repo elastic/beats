@@ -13,8 +13,8 @@ import (
 	"github.com/dop251/goja"
 	"go.uber.org/zap"
 
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 const (
@@ -36,9 +36,9 @@ type session struct {
 	timeout   time.Duration
 }
 
-func newSession(p *goja.Program, conf scriptConfig, test bool) (*session, error) {
+func newSession(p *goja.Program, conf scriptConfig, test bool, logger *logp.Logger) (*session, error) {
 	// Create a logger
-	logger := logp.NewLogger(logName)
+	logger = logger.Named(logName)
 
 	// Setup JS runtime.
 	s := &session{
@@ -49,9 +49,9 @@ func newSession(p *goja.Program, conf scriptConfig, test bool) (*session, error)
 
 	// Register mapstr.M as being a simple map[string]interface{} for
 	// treatment within the JS VM.
-	s.vm.RegisterSimpleMapType(reflect.TypeOf(mapstr.M(nil)),
-		func(i interface{}) map[string]interface{} {
-			return map[string]interface{}(i.(mapstr.M))
+	s.vm.RegisterSimpleMapType(reflect.TypeFor[mapstr.M](),
+		func(i any) map[string]any {
+			return map[string]any(i.(mapstr.M))
 		},
 	)
 
@@ -99,7 +99,7 @@ func (s *session) setParseFunction() error {
 }
 
 // registerScriptParams calls the register() function and passes the params.
-func (s *session) registerScriptParams(params map[string]interface{}) error {
+func (s *session) registerScriptParams(params map[string]any) error {
 	registerFunc := s.vm.Get(registerFunction)
 	if registerFunc == nil {
 		return errors.New("params were provided but no register function was found")
@@ -180,15 +180,15 @@ type sessionPool struct {
 	C   chan *session
 }
 
-func newSessionPool(p *goja.Program, c scriptConfig) (*sessionPool, error) {
-	s, err := newSession(p, c, true)
+func newSessionPool(p *goja.Program, c scriptConfig, logger *logp.Logger) (*sessionPool, error) {
+	s, err := newSession(p, c, true, logger)
 	if err != nil {
 		return nil, err
 	}
 
 	pool := sessionPool{
 		New: func() *session {
-			s, _ := newSession(p, c, false)
+			s, _ := newSession(p, c, false, logger)
 			return s
 		},
 		C: make(chan *session, c.MaxCachedSessions),

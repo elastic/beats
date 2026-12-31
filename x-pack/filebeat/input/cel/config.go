@@ -11,18 +11,26 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strings"
 	"time"
 
-	"gopkg.in/natefinch/lumberjack.v2"
+	"go.yaml.in/yaml/v3"
 
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/transport/httpcommon"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
+	"github.com/elastic/beats/v7/x-pack/filebeat/otel"
+	"github.com/elastic/lumberjack"
+	"github.com/elastic/mito/lib"
 )
 
 const defaultMaxExecutions = 1000
 
 // config is the top-level configuration for a cel input.
 type config struct {
+	// DataStream holds the data_stream.dataset name if it
+	// was available on configuration.
+	DataStream string
+
 	// Interval is the period interval between runs of the input.
 	Interval time.Duration `config:"interval" validate:"required"`
 
@@ -43,7 +51,13 @@ type config struct {
 	// program. If it has a cursor field, that field will
 	// be overwritten by any stored cursor, but will be
 	// available if no stored cursor exists.
-	State map[string]interface{} `config:"state"`
+	State map[string]any `config:"state"`
+	// SecretState holds secret key-value pairs that are
+	// stored encrypted by Fleet (via secret: true) and
+	// placed at state.secret before CEL program execution.
+	// The state.secret key is unconditionally redacted in
+	// debug logs.
+	SecretState secretState `config:"secret_state"`
 	// Redact is the debug log state redaction configuration.
 	Redact *redact `config:"redact"`
 
@@ -65,6 +79,49 @@ type config struct {
 	// RecordCoverage indicates whether a program should
 	// record and log execution coverage.
 	RecordCoverage bool `config:"record_coverage"`
+
+	// Package contains information about the integration package.
+	// name and version are expected.
+	Package map[string]string `config:"package"`
+
+	// OTel configuration for which headers and request parameters should be
+	// redacted or unredacted in span attributes.
+	OTelTraceConfig *otel.TraceConfig `config:"otel.trace"`
+}
+
+func (c config) GetPackageData(key string) string {
+	if c.Package == nil {
+		return "unknown"
+	}
+	value, ok := c.Package[key]
+	if !ok {
+		return "unknown"
+	}
+	return value
+}
+
+// secretState holds secret key-value pairs. It implements
+// the ucfg Unpacker interface to accept either a map (from
+// direct config) or a string (from Fleet secret resolution,
+// which delivers the stored YAML text as a scalar).
+//
+// The string case is needed because Fleet resolves secrets
+// to their stored string values. See
+// https://github.com/elastic/kibana/issues/267859
+type secretState struct {
+	m map[string]any
+}
+
+func (s *secretState) Unpack(v any) error {
+	switch v := v.(type) {
+	case map[string]any:
+		s.m = v
+		return nil
+	case string:
+		return yaml.Unmarshal([]byte(v), &s.m)
+	default:
+		return fmt.Errorf("secret_state: expected string or map, got %T", v)
+	}
 }
 
 type redact struct {
@@ -74,6 +131,60 @@ type redact struct {
 	// Delete indicates that fields should be completely deleted
 	// before logging rather than redaction with a "*".
 	Delete bool `config:"delete"`
+}
+
+// stateSecrets returns the string values of the secret state and of the fields
+// of the initial state that the redact settings name, so that the request
+// tracer can mask them. Values that the program fetches while it runs are not
+// known here.
+func (c config) stateSecrets() []string {
+	s := appendStrings(nil, c.SecretState.m)
+	if c.Redact == nil {
+		return s
+	}
+	for _, f := range c.Redact.Fields {
+		s = appendPath(s, c.State, strings.Split(f, "."))
+	}
+	return s
+}
+
+// appendPath appends to s the strings at path in v. Like the walk that the
+// redact.fields setting applies to logged state, it goes through the elements
+// of a list without using up a name from the path.
+func appendPath(s []string, v any, path []string) []string {
+	if len(path) == 0 {
+		return appendStrings(s, v)
+	}
+	switch v := v.(type) {
+	case map[string]any:
+		e, ok := v[path[0]]
+		if ok {
+			s = appendPath(s, e, path[1:])
+		}
+	case []any:
+		for _, e := range v {
+			s = appendPath(s, e, path)
+		}
+	}
+	return s
+}
+
+// appendStrings appends to s the strings in v, descending into maps and
+// slices.
+func appendStrings(s []string, v any) []string {
+	switch v := v.(type) {
+	case string:
+		s = append(s, v)
+	case map[string]any:
+		for _, e := range v {
+			s = appendStrings(s, e)
+		}
+	case []any:
+		for _, e := range v {
+			s = appendStrings(s, e)
+		}
+	}
+	return s
 }
 
 // dumpConfig configures the CEL program to retain
@@ -90,19 +201,14 @@ func (t *dumpConfig) enabled() bool {
 }
 
 func (c config) Validate() error {
-	if c.RecordCoverage {
-		logp.L().Named("input.cel").Warn("execution coverage enabled: " +
-			"see documentation for details: https://www.elastic.co/guide/en/beats/filebeat/current/filebeat-input-cel.html#cel-record-coverage")
-	}
-	if c.Redact == nil {
-		logp.L().Named("input.cel").Warn("missing recommended 'redact' configuration: " +
-			"see documentation for details: https://www.elastic.co/guide/en/beats/filebeat/current/filebeat-input-cel.html#cel-state-redact")
-	}
 	if c.Interval <= 0 {
 		return errors.New("interval must be greater than 0")
 	}
 	if c.MaxExecutions != nil && *c.MaxExecutions <= 0 {
 		return fmt.Errorf("invalid maximum number of executions: %d <= 0", *c.MaxExecutions)
+	}
+	if _, exists := c.State["secret"]; exists {
+		return errors.New(`state must not contain a "secret" key: values intended to be secret cannot be guaranteed to be encrypted in the stored configuration; use secret_state instead`)
 	}
 	_, err := regexpsFromConfig(c)
 	if err != nil {
@@ -114,7 +220,8 @@ func (c config) Validate() error {
 		patterns = map[string]*regexp.Regexp{".": nil}
 	}
 	wantDump := c.FailureDump.enabled() && c.FailureDump.Filename != ""
-	_, _, _, err = newProgram(context.Background(), c.Program, root, nil, &http.Client{}, nil, nil, patterns, c.XSDs, logp.L().Named("input.cel"), nil, wantDump, false)
+	noEmit := lib.Emit(func() lib.Emitter { return nil })
+	_, _, _, err = newProgram(context.Background(), c.Program, root, nil, &http.Client{}, nil, lib.HTTPOptions{}, "", patterns, c.XSDs, logp.NewNopLogger(), nil, wantDump, false, noEmit)
 	if err != nil {
 		return fmt.Errorf("failed to check program: %w", err)
 	}
@@ -138,6 +245,7 @@ func defaultConfig() config {
 				WaitMin:     &waitMin,
 				WaitMax:     &waitMax,
 			},
+			RedirectFollow:         true,
 			RedirectForwardHeaders: false,
 			RedirectMaxRedirects:   10,
 			Transport:              transport,
@@ -232,13 +340,17 @@ func (c keepAlive) settings() httpcommon.WithKeepaliveSettings {
 }
 
 type ResourceConfig struct {
-	URL                    *urlConfig       `config:"url" validate:"required"`
-	Retry                  retryConfig      `config:"retry"`
-	RedirectForwardHeaders bool             `config:"redirect.forward_headers"`
-	RedirectHeadersBanList []string         `config:"redirect.headers_ban_list"`
-	RedirectMaxRedirects   int              `config:"redirect.max_redirects"`
-	RateLimit              *rateLimitConfig `config:"rate_limit"`
-	KeepAlive              keepAlive        `config:"keep_alive"`
+	URL                      *urlConfig       `config:"url" validate:"required"`
+	Headers                  http.Header      `config:"headers"`
+	Retry                    retryConfig      `config:"retry"`
+	RedirectFollow           bool             `config:"redirect.follow"`
+	RedirectForwardHeaders   bool             `config:"redirect.forward_headers"`
+	RedirectHeadersBanList   []string         `config:"redirect.headers_ban_list"`
+	RedirectSensitiveHeaders []string         `config:"redirect.sensitive_headers"`
+	RedirectMaxRedirects     int              `config:"redirect.max_redirects"`
+	MaxBodySize              int64            `config:"max_body_size"`
+	RateLimit                *rateLimitConfig `config:"rate_limit"`
+	KeepAlive                keepAlive        `config:"keep_alive"`
 
 	Transport httpcommon.HTTPTransportSettings `config:",inline"`
 
@@ -277,7 +389,7 @@ func (u *urlConfig) Unpack(in string) error {
 }
 
 func (c *ResourceConfig) Validate() error {
-	if c.Tracer == nil {
+	if !c.Tracer.enabled() {
 		return nil
 	}
 	if c.Tracer.Filename == "" {

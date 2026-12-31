@@ -23,42 +23,49 @@ import (
 	"github.com/elastic/beats/v7/libbeat/reader/readfile"
 	"github.com/elastic/beats/v7/libbeat/reader/readfile/encoding"
 	awscommon "github.com/elastic/beats/v7/x-pack/libbeat/common/aws"
+	"github.com/elastic/beats/v7/x-pack/libbeat/reader/decoder"
 )
 
 type config struct {
-	APITimeout         time.Duration        `config:"api_timeout"`
-	AWSConfig          awscommon.ConfigAWS  `config:",inline"`
-	AccessPointARN     string               `config:"access_point_arn"`
-	BackupConfig       backupConfig         `config:",inline"`
-	BucketARN          string               `config:"bucket_arn"`
-	BucketListInterval time.Duration        `config:"bucket_list_interval"`
-	BucketListPrefix   string               `config:"bucket_list_prefix"`
-	FileSelectors      []fileSelectorConfig `config:"file_selectors"`
-	IgnoreOlder        time.Duration        `config:"ignore_older"`
-	NonAWSBucketName   string               `config:"non_aws_bucket_name"`
-	NumberOfWorkers    int                  `config:"number_of_workers"`
-	PathStyle          bool                 `config:"path_style"`
-	ProviderOverride   string               `config:"provider"`
-	QueueURL           string               `config:"queue_url"`
-	ReaderConfig       readerConfig         `config:",inline"` // Reader options to apply when no file_selectors are used.
-	RegionName         string               `config:"region"`
-	SQSMaxReceiveCount int                  `config:"sqs.max_receive_count"` // The max number of times a message should be received (retried) before deleting it.
-	SQSScript          *scriptConfig        `config:"sqs.notification_parsing_script"`
-	SQSWaitTime        time.Duration        `config:"sqs.wait_time"` // The max duration for which the SQS ReceiveMessage call waits for a message to arrive in the queue before returning.
-	StartTimestamp     string               `config:"start_timestamp"`
-	VisibilityTimeout  time.Duration        `config:"visibility_timeout"`
+	APITimeout                  time.Duration        `config:"api_timeout"`
+	AWSConfig                   awscommon.ConfigAWS  `config:",inline"`
+	AccessPointARN              string               `config:"access_point_arn"`
+	BackupConfig                backupConfig         `config:",inline"`
+	BucketARN                   string               `config:"bucket_arn"`
+	BucketListInterval          time.Duration        `config:"bucket_list_interval"`
+	BucketListPrefix            string               `config:"bucket_list_prefix"`
+	FileSelectors               []fileSelectorConfig `config:"file_selectors"`
+	IgnoreOlder                 time.Duration        `config:"ignore_older"`
+	LexicographicalOrdering     bool                 `config:"lexicographical_ordering"`
+	LexicographicalLookbackKeys int                  `config:"lexicographical_lookback_keys"`
+	NonAWSBucketName            string               `config:"non_aws_bucket_name"`
+	NumberOfWorkers             int                  `config:"number_of_workers"`
+	PathStyle                   bool                 `config:"path_style"`
+	ProviderOverride            string               `config:"provider"`
+	QueueURL                    string               `config:"queue_url"`
+	ReaderConfig                readerConfig         `config:",inline"` // Reader options to apply when no file_selectors are used.
+	RegionName                  string               `config:"region"`
+	SQSMaxReceiveCount          int                  `config:"sqs.max_receive_count"` // The max number of times a message should be received (retried) before deleting it.
+	SQSScript                   *scriptConfig        `config:"sqs.notification_parsing_script"`
+	SQSWaitTime                 time.Duration        `config:"sqs.wait_time"`           // The max duration for which the SQS ReceiveMessage call waits for a message to arrive in the queue before returning.
+	SQSGraceTime                time.Duration        `config:"sqs.shutdown_grace_time"` // The time that the processing loop will wait for messages before shutting down.
+	StartTimestamp              string               `config:"start_timestamp"`
+	VisibilityTimeout           time.Duration        `config:"visibility_timeout"`
 }
 
 func defaultConfig() config {
 	c := config{
-		APITimeout:         120 * time.Second,
-		VisibilityTimeout:  300 * time.Second,
-		BucketListInterval: 120 * time.Second,
-		BucketListPrefix:   "",
-		SQSWaitTime:        20 * time.Second,
-		SQSMaxReceiveCount: 5,
-		NumberOfWorkers:    5,
-		PathStyle:          false,
+		APITimeout:                  120 * time.Second,
+		VisibilityTimeout:           300 * time.Second,
+		BucketListInterval:          120 * time.Second,
+		BucketListPrefix:            "",
+		LexicographicalOrdering:     false,
+		LexicographicalLookbackKeys: 100,
+		SQSWaitTime:                 20 * time.Second,
+		SQSGraceTime:                20 * time.Second,
+		SQSMaxReceiveCount:          5,
+		NumberOfWorkers:             5,
+		PathStyle:                   false,
 	}
 	c.ReaderConfig.InitDefaults()
 	return c
@@ -91,6 +98,14 @@ func (c *config) Validate() error {
 		return fmt.Errorf("invalid format for access_point_arn <%v>", c.AccessPointARN)
 	}
 
+	if c.LexicographicalOrdering && c.BucketARN == "" && c.AccessPointARN == "" && c.NonAWSBucketName == "" {
+		return errors.New("lexicographical_ordering can only be used when polling AWS S3, S3 Access Point, or non-AWS S3 bucket")
+	}
+
+	if c.LexicographicalOrdering && c.LexicographicalLookbackKeys <= 0 {
+		return fmt.Errorf("lexicographical_lookback_keys <%d> must be greater than 0", c.LexicographicalLookbackKeys)
+	}
+
 	if c.QueueURL != "" && (c.VisibilityTimeout <= 0 || c.VisibilityTimeout.Hours() > 12) {
 		return fmt.Errorf("visibility_timeout <%v> must be greater than 0 and "+
 			"less than or equal to 12h", c.VisibilityTimeout)
@@ -99,6 +114,10 @@ func (c *config) Validate() error {
 	if c.QueueURL != "" && (c.SQSWaitTime <= 0 || c.SQSWaitTime.Seconds() > 20) {
 		return fmt.Errorf("wait_time <%v> must be greater than 0 and "+
 			"less than or equal to 20s", c.SQSWaitTime)
+	}
+
+	if c.QueueURL != "" && c.SQSGraceTime < 0 {
+		return fmt.Errorf("shutdown_grace_time <%v> must not be negative", c.SQSGraceTime)
 	}
 
 	if c.QueueURL != "" && c.APITimeout < c.SQSWaitTime {
@@ -143,6 +162,9 @@ func (c *config) Validate() error {
 			}
 		}
 	}
+	if c.NonAWSBucketName != "" && c.RegionName == "" && c.AWSConfig.DefaultRegion == "" {
+		return errors.New("region or default_region must be configured when using non_aws_bucket_name")
+	}
 
 	if c.StartTimestamp != "" {
 		_, err := time.Parse(time.RFC3339, c.StartTimestamp)
@@ -168,6 +190,28 @@ func (c *backupConfig) GetBucketName() string {
 	return c.NonAWSBackupToBucketName
 }
 
+// backupPrefixToExclude returns the key prefix that should be excluded from
+// listing results to avoid reprocessing Filebeat-created backup objects. The
+// backup key is constructed as backupPrefix + originalKey, and all source keys
+// start with listPrefix, so the common prefix of all backups is
+// backupPrefix + listPrefix. Returns "" when no exclusion is needed.
+func (c *config) backupPrefixToExclude() string {
+	if c.BackupConfig.BackupToBucketPrefix == "" {
+		return ""
+	}
+	sameBucket := (c.BackupConfig.BackupToBucketArn != "" &&
+		(c.BackupConfig.BackupToBucketArn == c.BucketARN || c.BackupConfig.BackupToBucketArn == c.AccessPointARN)) ||
+		(c.BackupConfig.NonAWSBackupToBucketName != "" && c.BackupConfig.NonAWSBackupToBucketName == c.NonAWSBucketName)
+	if !sameBucket {
+		return ""
+	}
+	generatedBackupPrefix := c.BackupConfig.BackupToBucketPrefix + c.BucketListPrefix
+	if !strings.HasPrefix(generatedBackupPrefix, c.BucketListPrefix) {
+		return ""
+	}
+	return generatedBackupPrefix
+}
+
 // fileSelectorConfig defines reader configuration that applies to a subset
 // of S3 objects whose URL matches the given regex.
 type fileSelectorConfig struct {
@@ -185,7 +229,7 @@ type readerConfig struct {
 	LineTerminator           readfile.LineTerminator `config:"line_terminator"`
 	MaxBytes                 cfgtype.ByteSize        `config:"max_bytes"`
 	Parsers                  parser.Config           `config:",inline"`
-	Decoding                 decoderConfig           `config:"decoding"`
+	Decoding                 decoder.Config          `config:"decoding"`
 }
 
 func (rc *readerConfig) Validate() error {
@@ -210,12 +254,12 @@ func (rc *readerConfig) Validate() error {
 }
 
 type scriptConfig struct {
-	Source            string                 `config:"source"`                               // Inline script to execute.
-	File              string                 `config:"file"`                                 // Source file.
-	Files             []string               `config:"files"`                                // Multiple source files.
-	Params            map[string]interface{} `config:"params"`                               // Parameters to pass to script.
-	Timeout           time.Duration          `config:"timeout" validate:"min=0"`             // Execution timeout.
-	MaxCachedSessions int                    `config:"max_cached_sessions" validate:"min=0"` // Max. number of cached VM sessions.
+	Source            string         `config:"source"`                               // Inline script to execute.
+	File              string         `config:"file"`                                 // Source file.
+	Files             []string       `config:"files"`                                // Multiple source files.
+	Params            map[string]any `config:"params"`                               // Parameters to pass to script.
+	Timeout           time.Duration  `config:"timeout" validate:"min=0"`             // Execution timeout.
+	MaxCachedSessions int            `config:"max_cached_sessions" validate:"min=0"` // Max. number of cached VM sessions.
 }
 
 // Validate returns an error if one (and only one) option is not set.
@@ -280,12 +324,15 @@ func (c config) s3ConfigModifier(o *s3.Options) {
 	}
 	// Apply slightly different endpoint resolvers depending on whether we're in S3 or SQS mode.
 	if c.AWSConfig.Endpoint != "" {
+		// The S3 hostname is immutable only for AWS bucket/access-point
+		// polling. For non-AWS S3-compatible storage the hostname must
+		// stay mutable so the SDK can honor path_style (virtual-hosted
+		// addressing when path_style is false).
+		resolve := endpointFromURL(c.AWSConfig.Endpoint, c.getBucketARN() != "" && c.NonAWSBucketName == "")
 		//nolint:staticcheck // haven't migrated to the new interface yet
-		o.EndpointResolver = s3.EndpointResolverFromURL(c.AWSConfig.Endpoint,
-			func(e *awssdk.Endpoint) {
-				// The S3 hostname is immutable in bucket polling mode, mutable otherwise.
-				e.HostnameImmutable = (c.getBucketARN() != "")
-			})
+		o.EndpointResolver = s3.EndpointResolverFunc(func(region string, _ s3.EndpointResolverOptions) (awssdk.Endpoint, error) {
+			return resolve(region), nil
+		})
 	}
 	o.UsePathStyle = c.PathStyle
 
@@ -302,10 +349,36 @@ func (c config) s3ConfigModifier(o *s3.Options) {
 func (c config) sqsConfigModifier(o *sqs.Options) {
 	if c.AWSConfig.FIPSEnabled {
 		o.EndpointOptions.UseFIPSEndpoint = awssdk.FIPSEndpointStateEnabled
+		// Disable checksum validation temporarily till https://github.com/golang/go/issues/74630#issuecomment-3228203391 is implemented
+		o.DisableMessageChecksumValidation = true
 	}
 	if c.AWSConfig.Endpoint != "" {
+		resolve := endpointFromURL(c.AWSConfig.Endpoint, false)
 		//nolint:staticcheck // not changing through this PR
-		o.EndpointResolver = sqs.EndpointResolverFromURL(c.AWSConfig.Endpoint)
+		o.EndpointResolver = sqs.EndpointResolverFunc(func(region string, _ sqs.EndpointResolverOptions) (awssdk.Endpoint, error) {
+			return resolve(region), nil
+		})
+	}
+}
+
+// endpointFromURL returns the endpoint at url, signed for the request's region.
+//
+// It replaces s3 and sqs EndpointResolverFromURL from the SDK's deprecated v1
+// endpoint resolution, which the input still uses. Their resolvers share one
+// aws.Endpoint and set its SigningRegion when called, a data race between
+// concurrent requests. Moving to v2 resolution (BaseEndpoint) would not need
+// this workaround, but it changes how S3 hostnames are built.
+// TestConfigModifierEndpointConcurrent catches the race under -race.
+//
+//nolint:staticcheck // the deprecated EndpointResolver interface needs aws.Endpoint
+func endpointFromURL(url string, hostnameImmutable bool) func(region string) awssdk.Endpoint {
+	return func(region string) awssdk.Endpoint {
+		return awssdk.Endpoint{
+			URL:               url,
+			Source:            awssdk.EndpointSourceCustom,
+			SigningRegion:     region,
+			HostnameImmutable: hostnameImmutable,
+		}
 	}
 }
 

@@ -22,16 +22,20 @@ import (
 
 	"github.com/elastic/beats/v7/auditbeat/helper/tty"
 	"github.com/elastic/beats/v7/libbeat/beat"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 	"github.com/elastic/beats/v7/x-pack/auditbeat/processors/sessionmd/provider"
 	"github.com/elastic/beats/v7/x-pack/auditbeat/processors/sessionmd/types"
-	"github.com/elastic/elastic-agent-libs/logp"
 )
 
 type prvdr struct {
-	ctx            context.Context
-	logger         *logp.Logger
-	qq             *quark.Queue
-	qqMtx          *sync.Mutex
+	ctx    context.Context
+	logger *logp.Logger
+
+	qqMtx sync.Mutex
+	qq    *quark.Queue
+
+	backoffMtx     sync.Mutex
 	combinedWait   time.Duration
 	inBackoff      bool
 	backoffStart   time.Time
@@ -82,45 +86,64 @@ func readPIDNsInode() (uint64, error) {
 }
 
 // NewProvider returns a new instance of kerneltracingprovider
-func NewProvider(ctx context.Context, logger *logp.Logger) (provider.Provider, error) {
+func NewProvider(ctx context.Context, logger *logp.Logger, reg *monitoring.Registry) (provider.Provider, error) {
 	attr := quark.DefaultQueueAttr()
-	attr.Flags = quark.QQ_ALL_BACKENDS | quark.QQ_ENTRY_LEADER | quark.QQ_NO_SNAPSHOT
-	qq, err := quark.OpenQueue(attr, 64)
+	attr.Flags = quark.QQ_EBPF | quark.QQ_ENTRY_LEADER
+	qq, err := quark.OpenQueue(attr)
 	if err != nil {
-		return nil, fmt.Errorf("open queue: %w", err)
+		logger.Warnw("failed to use ebpf, attempting to use kprobe", "error", err)
+		attr.Flags = quark.QQ_KPROBE | quark.QQ_ENTRY_LEADER
+		qq, err = quark.OpenQueue(attr)
+		if err != nil {
+			return nil, fmt.Errorf("open queue: %w", err)
+		}
 	}
+
+	procMetrics := NewStats(reg)
 
 	p := &prvdr{
-		ctx:            ctx,
-		logger:         logger,
-		qq:             qq,
-		qqMtx:          new(sync.Mutex),
-		combinedWait:   0 * time.Millisecond,
-		inBackoff:      false,
-		backoffStart:   time.Now(),
-		since:          time.Now(),
-		backoffSkipped: 0,
+		ctx:          ctx,
+		logger:       logger,
+		qq:           qq,
+		backoffStart: time.Now(),
+		since:        time.Now(),
 	}
 
-	go func(ctx context.Context, qq *quark.Queue, logger *logp.Logger, p *prvdr) {
+	go func(ctx context.Context, qq *quark.Queue, logger *logp.Logger, p *prvdr, stats *Stats) {
+
+		lastUpdate := time.Now()
+
 		defer qq.Close()
 		for ctx.Err() == nil {
 			p.qqMtx.Lock()
-			events, err := qq.GetEvents()
+			// We just drive quark to populate the cache, not interested in the events
+			_, ok := qq.GetEvent()
 			p.qqMtx.Unlock()
-			if err != nil {
-				logger.Errorw("get events from quark, no more process enrichment from this processor will be done", "error", err)
-				break
+			// Is it time to update stats?
+			if time.Since(lastUpdate) > time.Second*5 {
+				p.qqMtx.Lock()
+				metrics := qq.Stats()
+				p.qqMtx.Unlock()
+
+				stats.Aggregations.Set(metrics.Aggregations)
+				stats.Insertions.Set(metrics.Insertions)
+				stats.Lost.Set(metrics.Lost)
+				stats.NonAggregations.Set(metrics.NonAggregations)
+				stats.Removals.Set(metrics.Removals)
+				stats.Stalls.Set(metrics.Stalls)
+				lastUpdate = time.Now()
 			}
-			if len(events) == 0 {
-				err = qq.Block()
+
+			// Quark is idle, Block for a bit
+			if !ok {
+				err := qq.Block()
 				if err != nil {
 					logger.Errorw("quark block, no more process enrichment from this processor will be done", "error", err)
 					break
 				}
 			}
 		}
-	}(ctx, qq, logger, p)
+	}(ctx, qq, logger, p, procMetrics)
 
 	bootID, err = readBootID()
 	if err != nil {
@@ -145,62 +168,99 @@ const (
 // The function waits up to a maximum limit (maxWaitLimit) for the pid to appear in the cache using an exponential delay strategy.
 // If the pid is not found within the time limit, then an error is returned.
 //
+// The wait is only useful while quark may still be catching up with the event,
+// so the time limit is measured from the event's timestamp, not from when the
+// event reaches Sync. An event that has already waited in the pipeline for
+// longer than maxWaitLimit does not wait at all. Without this, a backlog of
+// events for processes that have exited makes every lookup wait the full limit,
+// and the processor can never catch up.
+//
 // The function also maintains a moving window of time for tracking delays, and applies a backoff strategy if the combined wait time
 // exceeds a certain limit (combinedWaitLimit). This is done so that in the case where there are multiple delays, the cumulative delay
 // does not exceed a reasonable threshold that would delay all other events processed by auditbeat. When in the backoff state, enrichment
 // will proceed without waiting for the process data to exist in the cache, likely resulting in missing enrichment data.
-func (p *prvdr) Sync(_ *beat.Event, pid uint32) error {
-	p.qqMtx.Lock()
-	defer p.qqMtx.Unlock()
-
+func (p *prvdr) Sync(ev *beat.Event, pid uint32) error {
 	// If pid is already in qq, return immediately
-	if _, found := p.qq.Lookup(int(pid)); found {
+	if _, found := p.lookupLocked(pid); found {
 		return nil
 	}
 
 	start := time.Now()
 
-	p.handleBackoff(start)
-	if p.inBackoff {
+	limit := waitLimit(ev, start)
+	if limit <= 0 {
+		// No wait is spent, so this event does not count towards backoff.
+		return fmt.Errorf("process %v was not seen and the event is too old to wait for it", pid)
+	}
+
+	if p.handleBackoff(start) {
 		return nil
 	}
 
-	// Wait until either the process exists within the cache or the maxWaitLimit is exceeded, with an exponential delay
-	nextWait := 5 * time.Millisecond
+	waited, found := waitFor(func() bool {
+		_, ok := p.lookupLocked(pid)
+		return ok
+	}, limit)
+	p.addCombinedWait(waited)
+	if found {
+		p.logger.Debugw("got process that was missing ", "waited", waited)
+		return nil
+	}
+	return fmt.Errorf("process %v was not seen after %v", pid, waited)
+}
+
+// waitLimit returns how long Sync may wait for the process of ev, at most
+// maxWaitLimit. Time the event has already spent in the pipeline counts
+// against the limit. An event with no timestamp is treated as new.
+func waitLimit(ev *beat.Event, now time.Time) time.Duration {
+	if ev == nil || ev.Timestamp.IsZero() {
+		return maxWaitLimit
+	}
+	age := max(0, now.Sub(ev.Timestamp))
+	return max(0, maxWaitLimit-age)
+}
+
+// waitFor polls found with an exponential delay until it returns true or limit
+// has elapsed. It returns the time waited and whether found succeeded.
+func waitFor(found func() bool, limit time.Duration) (time.Duration, bool) {
+	start := time.Now()
+	nextWait := min(5*time.Millisecond, limit)
 	for {
 		waited := time.Since(start)
-		if _, found := p.qq.Lookup(int(pid)); found {
-			p.logger.Debugw("got process that was missing ", "waited", waited)
-			p.combinedWait = p.combinedWait + waited
-			return nil
+		if found() {
+			return waited, true
 		}
-		if waited >= maxWaitLimit {
-			p.combinedWait = p.combinedWait + waited
-			return fmt.Errorf("process %v was not seen after %v", pid, waited)
+		if waited >= limit {
+			return waited, false
 		}
 		time.Sleep(nextWait)
-		if nextWait*2+waited > maxWaitLimit {
-			nextWait = maxWaitLimit - waited
+		if nextWait*2+waited > limit {
+			nextWait = limit - waited
 		} else {
 			nextWait = nextWait * 2
 		}
 	}
 }
 
-// handleBackoff handles backoff logic of `Sync`
+// handleBackoff handles backoff logic of `Sync` and reports whether the
+// provider is currently in backoff (in which case the caller must skip waiting
+// for the process to appear in the cache).
+//
 // If the combinedWait time exceeds the combinedWaitLimit duration, the provider will go into backoff state until the backoffDuration is exceeded.
 // If in a backoff period, it will track the number of skipped processes, and then log the number when exiting backoff.
 //
 // If there have been no backoffs within the resetDuration, the combinedWait duration is reset to zero, to keep a moving window in which delays are tracked.
-func (p *prvdr) handleBackoff(now time.Time) {
+func (p *prvdr) handleBackoff(now time.Time) bool {
+	p.backoffMtx.Lock()
+	defer p.backoffMtx.Unlock()
+
 	if p.inBackoff {
 		if now.Sub(p.backoffStart) > backoffDuration {
 			p.logger.Infow("ended backoff, skipped processes", "backoffSkipped", p.backoffSkipped)
 			p.inBackoff = false
-			p.combinedWait = 0 * time.Millisecond
+			p.combinedWait = 0
 		} else {
 			p.backoffSkipped += 1
-			return
 		}
 	} else {
 		if p.combinedWait > combinedWaitLimit {
@@ -208,13 +268,21 @@ func (p *prvdr) handleBackoff(now time.Time) {
 			p.inBackoff = true
 			p.backoffStart = now
 			p.backoffSkipped = 0
-			return
 		}
 		if now.Sub(p.since) > resetDuration {
 			p.since = now
-			p.combinedWait = 0 * time.Millisecond
+			p.combinedWait = 0
 		}
 	}
+	return p.inBackoff
+}
+
+// addCombinedWait adds waited to the shared wait budget under backoffMtx.
+func (p *prvdr) addCombinedWait(waited time.Duration) {
+	p.backoffMtx.Lock()
+	defer p.backoffMtx.Unlock()
+
+	p.combinedWait += waited
 }
 
 // GetProcess returns a reference to Process struct that contains all known information for the
@@ -230,13 +298,17 @@ func (p *prvdr) GetProcess(pid uint32) (*types.Process, error) {
 		Minor: proc.Proc.TtyMinor,
 	})
 
-	start := time.Unix(0, int64(proc.Proc.TimeBoot))
+	// Quark hands out timestamps in nanoseconds since boot, fetch
+	// the boottime epoch once for the process and all its leaders,
+	// see wallclock().
+	epoch := quark.Boottime()
+	start := wallclock(epoch, proc.Proc.TimeBoot)
 
 	ret := types.Process{
 		PID:              proc.Pid,
 		Start:            &start,
-		Name:             basename(proc.Filename),
-		Executable:       proc.Filename,
+		Name:             basename(proc.Exe),
+		Executable:       proc.Exe,
 		Args:             proc.Cmdline,
 		WorkingDirectory: proc.Cwd,
 		Interactive:      &interactive,
@@ -254,39 +326,48 @@ func (p *prvdr) GetProcess(pid uint32) (*types.Process, error) {
 	if ok {
 		ret.Group.Name = groupname
 	}
-	ret.TTY.CharDevice.Major = uint16(proc.Proc.TtyMajor)
-	ret.TTY.CharDevice.Minor = uint16(proc.Proc.TtyMinor)
+	ret.TTY.CharDevice.Major = uint16(proc.Proc.TtyMajor) //nolint:gosec // tty major/minor numbers fit in uint16
+	ret.TTY.CharDevice.Minor = uint16(proc.Proc.TtyMinor) //nolint:gosec // tty major/minor numbers fit in uint16
 	if proc.Exit.Valid {
-		end := time.Unix(0, int64(proc.Exit.ExitTimeProcess))
+		end := wallclock(epoch, proc.Exit.ExitTimeProcess)
 		ret.ExitCode = proc.Exit.ExitCode
 		ret.End = &end
 	}
 	ret.EntityID = calculateEntityIDv1(pid, *ret.Start)
 
-	p.fillParent(&ret, proc.Proc.Ppid)
-	p.fillGroupLeader(&ret, proc.Proc.Pgid)
-	p.fillSessionLeader(&ret, proc.Proc.Sid)
-	p.fillEntryLeader(&ret, proc.Proc.EntryLeader)
+	p.fillParent(&ret, proc.Proc.Ppid, epoch)
+	p.fillGroupLeader(&ret, proc.Proc.Pgid, epoch)
+	p.fillSessionLeader(&ret, proc.Proc.Sid, epoch)
+	p.fillEntryLeader(&ret, proc.Proc.EntryLeader, epoch)
 	setEntityID(&ret)
 	setSameAsProcess(&ret)
 	return &ret, nil
 }
 
-func (p prvdr) lookupLocked(pid uint32) (quark.Process, bool) {
+func (p *prvdr) lookupLocked(pid uint32) (quark.Process, bool) {
 	p.qqMtx.Lock()
 	defer p.qqMtx.Unlock()
 
 	return p.qq.Lookup(int(pid))
 }
 
+// wallclock translates sinceBoot, nanoseconds since boot as handed out
+// by quark, to wallclock by adding epoch, the boottime epoch from
+// quark.Boottime(). Since-boot times are immune to system clock
+// changes: the translation happens at the last moment and the epoch
+// is fetched once per GetProcess to reduce the frequency of cgo calls.
+func wallclock(epoch, sinceBoot uint64) time.Time {
+	return time.Unix(0, int64(sinceBoot+epoch)) //nolint:gosec // nanosecond timestamps fit in int64
+}
+
 // fillParent populates the parent process fields with the attributes of the process with PID `ppid`
-func (p prvdr) fillParent(process *types.Process, ppid uint32) {
+func (p *prvdr) fillParent(process *types.Process, ppid uint32, epoch uint64) {
 	proc, found := p.lookupLocked(ppid)
 	if !found {
 		return
 	}
 
-	start := time.Unix(0, int64(proc.Proc.TimeBoot))
+	start := wallclock(epoch, proc.Proc.TimeBoot)
 	interactive := tty.InteractiveFromTTY(tty.TTYDev{
 		Major: proc.Proc.TtyMajor,
 		Minor: proc.Proc.TtyMinor,
@@ -295,8 +376,8 @@ func (p prvdr) fillParent(process *types.Process, ppid uint32) {
 	egid := proc.Proc.Egid
 	process.Parent.PID = proc.Pid
 	process.Parent.Start = &start
-	process.Parent.Name = basename(proc.Filename)
-	process.Parent.Executable = proc.Filename
+	process.Parent.Name = basename(proc.Exe)
+	process.Parent.Executable = proc.Exe
 	process.Parent.Args = proc.Cmdline
 	process.Parent.WorkingDirectory = proc.Cwd
 	process.Parent.Interactive = &interactive
@@ -310,17 +391,17 @@ func (p prvdr) fillParent(process *types.Process, ppid uint32) {
 	if ok {
 		process.Parent.Group.Name = groupname
 	}
-	process.Parent.EntityID = calculateEntityIDv1(ppid, *process.Start)
+	process.Parent.EntityID = calculateEntityIDv1(ppid, *process.Parent.Start)
 }
 
 // fillGroupLeader populates the process group leader fields with the attributes of the process with PID `pgid`
-func (p prvdr) fillGroupLeader(process *types.Process, pgid uint32) {
+func (p *prvdr) fillGroupLeader(process *types.Process, pgid uint32, epoch uint64) {
 	proc, found := p.lookupLocked(pgid)
 	if !found {
 		return
 	}
 
-	start := time.Unix(0, int64(proc.Proc.TimeBoot))
+	start := wallclock(epoch, proc.Proc.TimeBoot)
 
 	interactive := tty.InteractiveFromTTY(tty.TTYDev{
 		Major: proc.Proc.TtyMajor,
@@ -330,8 +411,8 @@ func (p prvdr) fillGroupLeader(process *types.Process, pgid uint32) {
 	egid := proc.Proc.Egid
 	process.GroupLeader.PID = proc.Pid
 	process.GroupLeader.Start = &start
-	process.GroupLeader.Name = basename(proc.Filename)
-	process.GroupLeader.Executable = proc.Filename
+	process.GroupLeader.Name = basename(proc.Exe)
+	process.GroupLeader.Executable = proc.Exe
 	process.GroupLeader.Args = proc.Cmdline
 	process.GroupLeader.WorkingDirectory = proc.Cwd
 	process.GroupLeader.Interactive = &interactive
@@ -349,13 +430,13 @@ func (p prvdr) fillGroupLeader(process *types.Process, pgid uint32) {
 }
 
 // fillSessionLeader populates the session leader fields with the attributes of the process with PID `sid`
-func (p prvdr) fillSessionLeader(process *types.Process, sid uint32) {
+func (p *prvdr) fillSessionLeader(process *types.Process, sid uint32, epoch uint64) {
 	proc, found := p.lookupLocked(sid)
 	if !found {
 		return
 	}
 
-	start := time.Unix(0, int64(proc.Proc.TimeBoot))
+	start := wallclock(epoch, proc.Proc.TimeBoot)
 
 	interactive := tty.InteractiveFromTTY(tty.TTYDev{
 		Major: proc.Proc.TtyMajor,
@@ -365,8 +446,8 @@ func (p prvdr) fillSessionLeader(process *types.Process, sid uint32) {
 	egid := proc.Proc.Egid
 	process.SessionLeader.PID = proc.Pid
 	process.SessionLeader.Start = &start
-	process.SessionLeader.Name = basename(proc.Filename)
-	process.SessionLeader.Executable = proc.Filename
+	process.SessionLeader.Name = basename(proc.Exe)
+	process.SessionLeader.Executable = proc.Exe
 	process.SessionLeader.Args = proc.Cmdline
 	process.SessionLeader.WorkingDirectory = proc.Cwd
 	process.SessionLeader.Interactive = &interactive
@@ -384,13 +465,13 @@ func (p prvdr) fillSessionLeader(process *types.Process, sid uint32) {
 }
 
 // fillEntryLeader populates the entry leader fields with the attributes of the process with PID `elid`
-func (p prvdr) fillEntryLeader(process *types.Process, elid uint32) {
+func (p *prvdr) fillEntryLeader(process *types.Process, elid uint32, epoch uint64) {
 	proc, found := p.lookupLocked(elid)
 	if !found {
 		return
 	}
 
-	start := time.Unix(0, int64(proc.Proc.TimeBoot))
+	start := wallclock(epoch, proc.Proc.TimeBoot)
 
 	interactive := tty.InteractiveFromTTY(tty.TTYDev{
 		Major: proc.Proc.TtyMajor,
@@ -463,13 +544,11 @@ func setSameAsProcess(process *types.Process) {
 // This is a globally unique identifier for the process.
 func calculateEntityIDv1(pid uint32, startTime time.Time) string {
 	return base64.StdEncoding.EncodeToString(
-		[]byte(
-			fmt.Sprintf("%d__%s__%d__%d",
-				pidNsInode,
-				bootID,
-				uint64(pid),
-				uint64(startTime.Unix()),
-			),
+		fmt.Appendf(nil, "%d__%s__%d__%d",
+			pidNsInode,
+			bootID,
+			uint64(pid),
+			uint64(startTime.Unix()), //nolint:gosec // process start times are always positive
 		),
 	)
 }

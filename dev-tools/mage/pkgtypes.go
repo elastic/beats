@@ -24,18 +24,20 @@ import (
 	"compress/gzip"
 	"fmt"
 	"io"
-	"io/ioutil"
 	"log"
+	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/gohugoio/hashstructure"
 	"github.com/magefile/mage/mg"
 	"github.com/magefile/mage/sh"
-	"github.com/mitchellh/hashstructure"
 )
 
 const (
@@ -79,6 +81,7 @@ type PackageSpec struct {
 	Arch              string                 `yaml:"arch,omitempty"`
 	Vendor            string                 `yaml:"vendor,omitempty"`
 	Snapshot          bool                   `yaml:"snapshot"`
+	FIPS              bool                   `yaml:"fips"`
 	Version           string                 `yaml:"version,omitempty"`
 	License           string                 `yaml:"license,omitempty"`
 	URL               string                 `yaml:"url,omitempty"`
@@ -89,7 +92,7 @@ type PackageSpec struct {
 	OutputFile        string                 `yaml:"output_file,omitempty"` // Optional
 	ExtraVars         map[string]string      `yaml:"extra_vars,omitempty"`  // Optional
 
-	evalContext            map[string]interface{}
+	evalContext            map[string]any
 	packageDir             string
 	localPreInstallScript  string
 	localPostInstallScript string
@@ -117,6 +120,7 @@ var OSArchNames = map[string]map[PackageType]map[string]string{
 		Zip: map[string]string{
 			"386":   "x86",
 			"amd64": "x86_64",
+			"arm64": "arm64",
 		},
 	},
 	"darwin": map[PackageType]map[string]string{
@@ -293,13 +297,9 @@ func (typ PackageType) Build(spec PackageSpec) error {
 func (s PackageSpec) Clone() PackageSpec {
 	clone := s
 	clone.Files = make(map[string]PackageFile, len(s.Files))
-	for k, v := range s.Files {
-		clone.Files[k] = v
-	}
+	maps.Copy(clone.Files, s.Files)
 	clone.ExtraVars = make(map[string]string, len(s.ExtraVars))
-	for k, v := range s.ExtraVars {
-		clone.ExtraVars[k] = v
-	}
+	maps.Copy(clone.ExtraVars, s.ExtraVars)
 	return clone
 }
 
@@ -323,14 +323,14 @@ func (s *PackageSpec) ExtraVar(key, value string) {
 }
 
 // Expand expands a templated string using data from the spec.
-func (s PackageSpec) Expand(in string, args ...map[string]interface{}) (string, error) {
+func (s PackageSpec) Expand(in string, args ...map[string]any) (string, error) {
 	return expandTemplate("inline", in, FuncMap,
-		EnvMap(append([]map[string]interface{}{s.evalContext, s.toMap()}, args...)...))
+		EnvMap(append([]map[string]any{s.evalContext, s.toMap()}, args...)...))
 }
 
 // MustExpand expands a templated string using data from the spec. It panics if
 // an error occurs.
-func (s PackageSpec) MustExpand(in string, args ...map[string]interface{}) string {
+func (s PackageSpec) MustExpand(in string, args ...map[string]any) string {
 	v, err := s.Expand(in, args...)
 	if err != nil {
 		panic(err)
@@ -339,14 +339,14 @@ func (s PackageSpec) MustExpand(in string, args ...map[string]interface{}) strin
 }
 
 // ExpandFile expands a template file using data from the spec.
-func (s PackageSpec) ExpandFile(src, dst string, args ...map[string]interface{}) error {
+func (s PackageSpec) ExpandFile(src, dst string, args ...map[string]any) error {
 	return expandFile(src, dst,
-		EnvMap(append([]map[string]interface{}{s.evalContext, s.toMap()}, args...)...))
+		EnvMap(append([]map[string]any{s.evalContext, s.toMap()}, args...)...))
 }
 
 // MustExpandFile expands a template file using data from the spec. It panics if
 // an error occurs.
-func (s PackageSpec) MustExpandFile(src, dst string, args ...map[string]interface{}) {
+func (s PackageSpec) MustExpandFile(src, dst string, args ...map[string]any) {
 	if err := s.ExpandFile(src, dst, args...); err != nil {
 		panic(err)
 	}
@@ -354,8 +354,8 @@ func (s PackageSpec) MustExpandFile(src, dst string, args ...map[string]interfac
 
 // Evaluate expands all variables used in the spec definition and writes any
 // templated files used in the spec to disk. It panics if there is an error.
-func (s PackageSpec) Evaluate(args ...map[string]interface{}) PackageSpec {
-	args = append([]map[string]interface{}{s.toMap(), s.evalContext}, args...)
+func (s PackageSpec) Evaluate(args ...map[string]any) PackageSpec {
+	args = append([]map[string]any{s.toMap(), s.evalContext}, args...)
 	mustExpand := func(in string) string {
 		if in == "" {
 			return ""
@@ -364,7 +364,7 @@ func (s PackageSpec) Evaluate(args ...map[string]interface{}) PackageSpec {
 	}
 
 	if s.evalContext == nil {
-		s.evalContext = map[string]interface{}{}
+		s.evalContext = map[string]any{}
 	}
 
 	for k, v := range s.ExtraVars {
@@ -425,7 +425,7 @@ func (s PackageSpec) Evaluate(args ...map[string]interface{}) PackageSpec {
 			}
 
 			f.Source = filepath.Join(s.packageDir, filepath.Base(f.Target))
-			if err = ioutil.WriteFile(CreateDir(f.Source), []byte(content), 0644); err != nil {
+			if err = os.WriteFile(CreateDir(f.Source), []byte(content), 0644); err != nil {
 				panic(fmt.Errorf("failed to write file containing content for target=%v: %w", target, err))
 			}
 		case f.Template != "":
@@ -455,7 +455,7 @@ func (s PackageSpec) Evaluate(args ...map[string]interface{}) PackageSpec {
 // ImageName computes the image name from the spec. A template for the image
 // name can be configured by adding image_name to extra_vars.
 func (s PackageSpec) ImageName() (string, error) {
-	if name, _ := s.ExtraVars["image_name"]; name != "" {
+	if name := s.ExtraVars["image_name"]; name != "" {
 		imageName, err := s.Expand(name)
 		if err != nil {
 			return "", fmt.Errorf("failed to expand image_name: %w", err)
@@ -475,8 +475,8 @@ func copyInstallScript(spec PackageSpec, script string, local *string) error {
 		*local = strings.TrimSuffix(*local, ".tmpl")
 	}
 
-	if strings.HasSuffix(*local, "."+spec.Name) {
-		*local = strings.TrimSuffix(*local, "."+spec.Name)
+	if before, ok := strings.CutSuffix(*local, "."+spec.Name); ok {
+		*local = before
 	}
 
 	if err := spec.ExpandFile(script, createDir(*local)); err != nil {
@@ -504,8 +504,8 @@ func (s PackageSpec) hash() string {
 }
 
 // toMap returns a map containing the exported field names and their values.
-func (s PackageSpec) toMap() map[string]interface{} {
-	out := make(map[string]interface{})
+func (s PackageSpec) toMap() map[string]any {
+	out := make(map[string]any)
 	v := reflect.ValueOf(s)
 	typ := v.Type()
 
@@ -568,7 +568,7 @@ func PackageZip(spec PackageSpec) error {
 	spec.OutputFile = Zip.AddFileExtension(spec.OutputFile)
 
 	// Write the zip file.
-	if err := ioutil.WriteFile(CreateDir(spec.OutputFile), buf.Bytes(), 0644); err != nil {
+	if err := os.WriteFile(CreateDir(spec.OutputFile), buf.Bytes(), 0644); err != nil {
 		return fmt.Errorf("failed to write zip file: %w", err)
 	}
 
@@ -631,7 +631,7 @@ func PackageTarGz(spec PackageSpec) error {
 			continue
 		}
 
-		tmpdir, err := ioutil.TempDir("", "TmpSymlinkDropPath")
+		tmpdir, err := os.MkdirTemp("", "TmpSymlinkDropPath")
 		if err != nil {
 			return err
 		}
@@ -688,14 +688,6 @@ func PackageTarGz(spec PackageSpec) error {
 	return nil
 }
 
-func replaceFileArch(filename string, pkgFile PackageFile, arch string) (string, PackageFile) {
-	filename = strings.ReplaceAll(filename, "universal", arch)
-	pkgFile.Source = strings.ReplaceAll(pkgFile.Source, "universal", arch)
-	pkgFile.Target = strings.ReplaceAll(pkgFile.Target, "universal", arch)
-
-	return filename, pkgFile
-}
-
 // PackageDeb packages a deb file. This requires Docker to execute FPM.
 func PackageDeb(spec PackageSpec) error {
 	return runFPM(spec, Deb)
@@ -716,7 +708,7 @@ func runFPM(spec PackageSpec, packageType PackageType) error {
 	}
 
 	if err := HaveDocker(); err != nil {
-		return fmt.Errorf("packaging %v files requires docker: %v", fpmPackageType, err)
+		return fmt.Errorf("packaging %v files requires docker: %w", fpmPackageType, err)
 	}
 
 	// Build a tar file as the input to FPM.
@@ -741,6 +733,23 @@ func runFPM(spec PackageSpec, packageType PackageType) error {
 		return err
 	}
 
+	// this snippet handles the package name metadata for the beats .deb or .rpm specs.
+	// If the FIPS-enabled spec is being built, add `-fips` suffix to the package name and list the non-FIPS package
+	// as a conflict in order to prevent having both packages installed at the same time.
+	// If a non FIPS-enabled spec is built but a FIPS-enabled package can be produced for the same beat, list the
+	// FIPS-enabled package as conflict as well.
+	packageName := spec.ServiceName
+	fipsPackageName := packageName + "-fips"
+	var conflicts []string
+	if spec.FIPS {
+		// add the non-FIPS package as conflict
+		conflicts = append(conflicts, packageName)
+		// change the package name to distinguish it from the non-FIPS variant
+		packageName = fipsPackageName
+	} else if slices.Contains(FIPSConfig.Beats, BeatName) {
+		// the beat is enabled for FIPS capable build, add the FIPS package as conflict
+		conflicts = append(conflicts, fipsPackageName)
+	}
 	args = append(args,
 		"--rm",
 		"-w", "/app",
@@ -749,9 +758,13 @@ func runFPM(spec PackageSpec, packageType PackageType) error {
 		"fpm", "--force",
 		"--input-type", "tar",
 		"--output-type", fpmPackageType,
-		"--name", spec.ServiceName,
+		"--name", packageName,
 		"--architecture", spec.Arch,
 	)
+	for _, conflict := range conflicts {
+		args = append(args, "--conflicts", conflict)
+	}
+
 	if packageType == RPM {
 		args = append(args,
 			"--rpm-rpmbuild-define", "_build_id_links none",
@@ -765,7 +778,7 @@ func runFPM(spec PackageSpec, packageType PackageType) error {
 		args = append(args, "--vendor", spec.Vendor)
 	}
 	if spec.License != "" {
-		args = append(args, "--license", strings.Replace(spec.License, " ", "-", -1))
+		args = append(args, "--license", strings.ReplaceAll(spec.License, " ", "-"))
 	}
 	if spec.Description != "" {
 		args = append(args, "--description", spec.Description)
@@ -937,8 +950,17 @@ func addFileToTar(ar *tar.Writer, baseDir string, pkgFile PackageFile) error {
 			header.Name += string(filepath.Separator)
 		}
 
+		// Check header.Mode overflow outside of Verbose so we don't mask
+		// an error
+		var headerMode uint32
+		if header.Mode > math.MaxUint32 {
+			return fmt.Errorf("header.Mode [%o] exceeds uint32 capacity for file [%s]", header.Mode, header.Name)
+		} else {
+			//nolint:gosec // overflow is checked above
+			headerMode = uint32(header.Mode)
+		}
 		if mg.Verbose() {
-			log.Println("Adding", os.FileMode(header.Mode), header.Name)
+			log.Println("Adding", os.FileMode(headerMode), header.Name)
 		}
 
 		if err := ar.WriteHeader(header); err != nil {
@@ -1001,9 +1023,19 @@ func addSymlinkToTar(tmpdir string, ar *tar.Writer, baseDir string, pkgFile Pack
 		header.Linkname = pkgFile.Source
 		header.Typeflag = tar.TypeSymlink
 
-		if mg.Verbose() {
-			log.Println("Adding", os.FileMode(header.Mode), header.Name)
+		// Check header.Mode overflow outside of Verbose so we don't mask
+		// an error
+		var headerMode uint32
+		if header.Mode > math.MaxUint32 {
+			return fmt.Errorf("header.Mode [%o] exceeds int capacity for file [%s]", header.Mode, header.Name)
+		} else {
+			//nolint:gosec // overflow is checked above
+			headerMode = uint32(header.Mode)
 		}
+		if mg.Verbose() {
+			log.Println("Adding", os.FileMode(headerMode), header.Name)
+		}
+
 		if err := ar.WriteHeader(header); err != nil {
 			return err
 		}
@@ -1015,7 +1047,7 @@ func addSymlinkToTar(tmpdir string, ar *tar.Writer, baseDir string, pkgFile Pack
 // PackageDocker packages the Beat into a docker image.
 func PackageDocker(spec PackageSpec) error {
 	if err := HaveDocker(); err != nil {
-		return fmt.Errorf("docker daemon required to build images: %s", err)
+		return fmt.Errorf("docker daemon required to build images: %w", err)
 	}
 
 	b, err := newDockerBuilder(spec)

@@ -22,9 +22,9 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/cmd/instance"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 ///*** Mock Beat Setup ***///
@@ -43,7 +43,7 @@ type Mockbeat struct {
 func New(b *beat.Beat, _ *config.C) (beat.Beater, error) {
 	return &Mockbeat{
 		done:   make(chan struct{}),
-		logger: logp.NewLogger("mock"),
+		logger: b.Info.Logger.Named("mock"),
 	}, nil
 }
 

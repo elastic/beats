@@ -9,19 +9,21 @@ package cloudfoundry
 import (
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/cloudfoundry-community/go-cfclient"
-	"github.com/gofrs/uuid/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/testing/testutils"
 )
 
 func TestClientCacheWrap(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping in short mode")
 	}
+	testutils.SkipIfFIPSOnly(t, "cache uses SHA-1.")
 
 	ttl := 2 * time.Second
 	guid := mustCreateFakeGuid()
@@ -30,8 +32,10 @@ func TestClientCacheWrap(t *testing.T) {
 		Name: "Foo", // use this field to track if from cache or from client
 	}
 	fakeClient := &fakeCFClient{app, 0}
-	cache, err := newClientCacheWrap(fakeClient, "test", ttl, ttl, logp.NewLogger("cloudfoundry"))
+	logger := logptest.NewTestingLogger(t, "")
+	cache, err := newClientCacheWrap(fakeClient, "test", ttl, ttl, logger.Named("cloudfoundry"), t.TempDir())
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = cache.Close() })
 
 	missingAppGuid := mustCreateFakeGuid()
 
@@ -89,10 +93,7 @@ func (f *fakeCFClient) GetAppByGuid(guid string) (cfclient.App, error) {
 }
 
 func mustCreateFakeGuid() string {
-	uuid, err := uuid.NewV4()
-	if err != nil {
-		panic(err)
-	}
+	uuid := uuid.NewV4()
 	return uuid.String()
 }
 

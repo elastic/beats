@@ -3,35 +3,45 @@ name: "beats-xpack-packetbeat"
 
 env:
   AWS_ARM_INSTANCE_TYPE: "m6g.xlarge"
-  AWS_IMAGE_UBUNTU_ARM_64: "platform-ingest-beats-ubuntu-2204-aarch64"
+  AWS_IMAGE_UBUNTU_ARM_64: "platform-ingest-beats-ubuntu-2204-aarch64-1795338029"
 
   GCP_DEFAULT_MACHINE_TYPE: "c2d-highcpu-8"
   GCP_HI_PERF_MACHINE_TYPE: "c2d-highcpu-16"
-  GCP_WIN_MACHINE_TYPE: "n2-standard-8"
+  GCP_WIN_MACHINE_TYPE: "n4d-standard-8"
 
-  IMAGE_MACOS_ARM: "generic-13-ventura-arm"
-  IMAGE_MACOS_X86_64: "generic-13-ventura-x64"
-  IMAGE_RHEL9_X86_64: "family/platform-ingest-beats-rhel-9"
-  IMAGE_UBUNTU_X86_64: "family/platform-ingest-beats-ubuntu-2204"
-  IMAGE_WIN_10: "family/platform-ingest-beats-windows-10"
-  IMAGE_WIN_11: "family/platform-ingest-beats-windows-11"
-  IMAGE_WIN_2016: "family/platform-ingest-beats-windows-2016"
-  IMAGE_WIN_2019: "family/platform-ingest-beats-windows-2019"
-  IMAGE_WIN_2022: "family/platform-ingest-beats-windows-2022"
+  IMAGE_RHEL9_X86_64: "platform-ingest-beats-rhel-9-1795338029"
+  IMAGE_UBUNTU_X86_64: "platform-ingest-beats-ubuntu-2204-1795338029"
+  IMAGE_WIN_10: "platform-ingest-beats-windows-10-pro"
+  IMAGE_WIN_11: "platform-ingest-beats-windows-11-pro"
+  IMAGE_WIN_11_ARM64: "platform-ingest-beats-windows-11-pro-arm64"
+  IMAGE_WIN_10_VERSION: "1.0.1795338029"
+  IMAGE_WIN_11_VERSION: "1.0.1795338029"
+  IMAGE_WIN_11_ARM64_VERSION: "1.0.1795338029"
+  IMAGE_WIN_2016: "platform-ingest-beats-windows-2016-1795338029"
+  IMAGE_WIN_2019: "platform-ingest-beats-windows-2019-1795338029"
+  IMAGE_WIN_2022: "platform-ingest-beats-windows-2022-1795338029"
+  IMAGE_WIN_2025: "platform-ingest-beats-windows-2025-1795338029"
 
   IMAGE_BEATS_WITH_HOOKS_LATEST: "docker.elastic.co/ci-agent-images/platform-ingest/buildkite-agent-beats-ci-with-hooks:latest"
 
   #Deps
-  ASDF_MAGE_VERSION: 1.15.0
+  ASDF_MAGE_VERSION: 1.17.2
 
   # Unit tests
   RACE_DETECTOR: "true"
   TEST_COVERAGE: "true"
 
-  # Concurrency definition
-  CONCURRENCY_GROUP: "orka-concurrency-group"
-  CONCURRENCY_COUNT: 10
-  CONCURRENCY_METHOD: eager
+# This section is used to define the plugins that will be used in the pipeline.
+# See https://buildkite.com/docs/pipelines/integrations/plugins/using#using-yaml-anchors-with-plugins
+common:
+  - dockerhub_login_plugin: &dockerhub_login_plugin
+      elastic/vault-docker-login#v0.8.0:
+        disable_logout: true
+        secret_path: 'kv/ci-shared/observability-github-secrets/shared/docker/dockerhub/observabilityrobots'
+  - docker_elastic_login_plugin: &docker_elastic_login_plugin
+      elastic/vault-docker-login#v0.8.0:
+        disable_logout: true
+        secret_path: 'kv/ci-shared/platform-ingest/elastic_docker_registry'
 
 steps:
   - group: "Check/Update"
@@ -95,7 +105,7 @@ steps:
           - test-collector#v1.10.2:
               files: "x-pack/packetbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -120,11 +130,37 @@ steps:
           - test-collector#v1.10.2:
               files: "x-pack/packetbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
               context: "x-pack/packetbeat: Ubuntu x86_64 System Tests"
+
+      - label: ":ubuntu: x-pack/packetbeat: Ubuntu x86_64 Go Integration Tests"
+        key: "x-pack-packetbeat-mandatory-int-test"
+        command: |
+          cd x-pack/packetbeat
+          mage goIntegTest
+        retry:
+          automatic:
+            - limit: 1
+        agents:
+          provider: "gcp"
+          image: "${IMAGE_UBUNTU_X86_64}"
+          machineType: "${GCP_DEFAULT_MACHINE_TYPE}"
+        artifact_paths:
+          - "x-pack/packetbeat/build/*.xml"
+          - "x-pack/packetbeat/build/*.json"
+          - "x-pack/packetbeat/build/integration-tests/**"
+        plugins:
+          - test-collector#v1.10.2:
+              files: "x-pack/packetbeat/build/TEST-*.xml"
+              format: "junit"
+              branches: "^main$"
+              debug: true
+        notify:
+          - github_commit_status:
+              context: "x-pack/packetbeat: Ubuntu x86_64 Go Integration Tests"
 
       - label: ":rhel: x-pack/packetbeat: RHEL9 Unit Tests"
         key: "mandatory-rhel9-unit-test"
@@ -145,7 +181,7 @@ steps:
           - test-collector#v1.10.2:
               files: "x-pack/packetbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -162,9 +198,8 @@ steps:
         agents:
           provider: "gcp"
           image: "${IMAGE_WIN_2016}"
-          machine_type: "${GCP_WIN_MACHINE_TYPE}"
-          disk_size: 100
-          disk_type: "pd-ssd"
+          machineType: "${GCP_WIN_MACHINE_TYPE}"
+          diskType: "hyperdisk-balanced"
         artifact_paths:
           - "x-pack/packetbeat/build/*.xml"
           - "x-pack/packetbeat/build/*.json"
@@ -172,7 +207,7 @@ steps:
           - test-collector#v1.10.2:
               files: "x-pack/packetbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -189,9 +224,8 @@ steps:
         agents:
           provider: "gcp"
           image: "${IMAGE_WIN_2022}"
-          machine_type: "${GCP_WIN_MACHINE_TYPE}"
-          disk_size: 100
-          disk_type: "pd-ssd"
+          machineType: "${GCP_WIN_MACHINE_TYPE}"
+          diskType: "hyperdisk-balanced"
         artifact_paths:
           - "x-pack/packetbeat/build/*.xml"
           - "x-pack/packetbeat/build/*.json"
@@ -199,7 +233,7 @@ steps:
           - test-collector#v1.10.2:
               files: "x-pack/packetbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -207,9 +241,7 @@ steps:
 
       - label: ":windows: x-pack/packetbeat: Win 2022 System Tests"
         key: "mandatory-win-2022-system-tests"
-        skip: "skipping due to elastic/beats#38142"
         command: |
-          source .buildkite/scripts/gcp_auth.sh
           Set-Location -Path x-pack/packetbeat
           mage systemTest
         retry:
@@ -219,8 +251,7 @@ steps:
           provider: "gcp"
           image: "${IMAGE_WIN_2022}"
           machineType: "${GCP_WIN_MACHINE_TYPE}"
-          disk_size: 100
-          disk_type: "pd-ssd"
+          diskType: "hyperdisk-balanced"
         artifact_paths:
           - "x-pack/packetbeat/build/*.xml"
           - "x-pack/packetbeat/build/*.json"
@@ -228,11 +259,75 @@ steps:
           - test-collector#v1.10.2:
               files: "x-pack/packetbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
+          # See https://github.com/elastic/oblt-infra/blob/main/conf/resources/repos/beats/01-gcp-buildkite-oidc.tf
+          # This plugin authenticates to Google Cloud using the OIDC token.
+          - elastic/oblt-google-auth#v1.3.0:
+              lifetime: 10800 # seconds
+              project-id: "elastic-observability-ci"
+              project-number: "911195782929"
         notify:
           - github_commit_status:
               context: "x-pack/packetbeat: Win 2022 System Tests"
+
+      - label: ":windows: x-pack/packetbeat: Win 2025 Unit Tests"
+        command: |
+          Set-Location -Path x-pack/packetbeat
+          mage build unitTest
+        key: "mandatory-win-2025-unit-tests"
+        retry:
+          automatic:
+            - limit: 1
+        agents:
+          provider: "gcp"
+          image: "${IMAGE_WIN_2025}"
+          machineType: "${GCP_WIN_MACHINE_TYPE}"
+          diskType: "hyperdisk-balanced"
+        artifact_paths:
+          - "x-pack/packetbeat/build/*.xml"
+          - "x-pack/packetbeat/build/*.json"
+        plugins:
+          - test-collector#v1.10.2:
+              files: "x-pack/packetbeat/build/TEST-*.xml"
+              format: "junit"
+              branches: "^main$"
+              debug: true
+        notify:
+          - github_commit_status:
+              context: "x-pack/packetbeat: Win 2025 Unit Tests"
+
+      - label: ":windows: x-pack/packetbeat: Win 2025 System Tests"
+        key: "mandatory-win-2025-system-tests"
+        command: |
+          Set-Location -Path x-pack/packetbeat
+          mage systemTest
+        retry:
+          automatic:
+            - limit: 1
+        agents:
+          provider: "gcp"
+          image: "${IMAGE_WIN_2025}"
+          machineType: "${GCP_WIN_MACHINE_TYPE}"
+          diskType: "hyperdisk-balanced"
+        artifact_paths:
+          - "x-pack/packetbeat/build/*.xml"
+          - "x-pack/packetbeat/build/*.json"
+        plugins:
+          - test-collector#v1.10.2:
+              files: "x-pack/packetbeat/build/TEST-*.xml"
+              format: "junit"
+              branches: "^main$"
+              debug: true
+          # See https://github.com/elastic/oblt-infra/blob/main/conf/resources/repos/beats/01-gcp-buildkite-oidc.tf
+          # This plugin authenticates to Google Cloud using the OIDC token.
+          - elastic/oblt-google-auth#v1.3.0:
+              lifetime: 10800 # seconds
+              project-id: "elastic-observability-ci"
+              project-number: "911195782929"
+        notify:
+          - github_commit_status:
+              context: "x-pack/packetbeat: Win 2025 System Tests"
 
   - group: "Extended Windows Tests"
     key: "x-pack-packetbeat-extended-win-tests"
@@ -248,11 +343,11 @@ steps:
           automatic:
             - limit: 1
         agents:
-          provider: "gcp"
+          provider: "azure"
           image: "${IMAGE_WIN_10}"
-          machineType: "${GCP_WIN_MACHINE_TYPE}"
-          disk_size: 100
-          disk_type: "pd-ssd"
+          imageVersion: "${IMAGE_WIN_10_VERSION}"
+          vmSize: "Standard_D8s_v5"
+          diskSizeGb: "256"
         artifact_paths:
           - "x-pack/packetbeat/build/*.xml"
           - "x-pack/packetbeat/build/*.json"
@@ -260,7 +355,7 @@ steps:
           - test-collector#v1.10.2:
               files: "x-pack/packetbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -275,11 +370,11 @@ steps:
           automatic:
             - limit: 1
         agents:
-          provider: "gcp"
+          provider: "azure"
           image: "${IMAGE_WIN_11}"
-          machineType: "${GCP_WIN_MACHINE_TYPE}"
-          disk_size: 100
-          disk_type: "pd-ssd"
+          imageVersion: "${IMAGE_WIN_11_VERSION}"
+          vmSize: "Standard_D8s_v5"
+          diskSizeGb: "256"
         artifact_paths:
           - "x-pack/packetbeat/build/*.xml"
           - "x-pack/packetbeat/build/*.json"
@@ -287,7 +382,7 @@ steps:
           - test-collector#v1.10.2:
               files: "x-pack/packetbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -305,8 +400,7 @@ steps:
           provider: "gcp"
           image: "${IMAGE_WIN_2019}"
           machineType: "${GCP_WIN_MACHINE_TYPE}"
-          disk_size: 100
-          disk_type: "pd-ssd"
+          diskType: "hyperdisk-balanced"
         artifact_paths:
           - "x-pack/packetbeat/build/*.xml"
           - "x-pack/packetbeat/build/*.json"
@@ -314,7 +408,7 @@ steps:
           - test-collector#v1.10.2:
               files: "x-pack/packetbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
@@ -322,20 +416,18 @@ steps:
 
       - label: ":windows: x-pack/packetbeat: Win 10 System Tests"
         key: "extended-win-10-system-tests"
-        skip: "skipping due to elastic/beats#38142"
         command: |
-          source .buildkite/scripts/gcp_auth.sh
           Set-Location -Path x-pack/packetbeat
           mage systemTest
         retry:
           automatic:
             - limit: 1
         agents:
-          provider: "gcp"
+          provider: "azure"
           image: "${IMAGE_WIN_10}"
-          machineType: "${GCP_WIN_MACHINE_TYPE}"
-          disk_size: 100
-          disk_type: "pd-ssd"
+          imageVersion: "${IMAGE_WIN_10_VERSION}"
+          vmSize: "Standard_D8s_v5"
+          diskSizeGb: "256"
         artifact_paths:
           - "x-pack/packetbeat/build/*.xml"
           - "x-pack/packetbeat/build/*.json"
@@ -343,15 +435,54 @@ steps:
           - test-collector#v1.10.2:
               files: "x-pack/packetbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
+          # See https://github.com/elastic/oblt-infra/blob/main/conf/resources/repos/beats/01-gcp-buildkite-oidc.tf
+          # This plugin authenticates to Google Cloud using the OIDC token.
+          - elastic/oblt-google-auth#v1.3.0:
+              lifetime: 10800 # seconds
+              project-id: "elastic-observability-ci"
+              project-number: "911195782929"
         notify:
           - github_commit_status:
               context: "x-pack/packetbeat: Win 10 System Tests"
 
+      - label: ":windows: x-pack/packetbeat: Win 11 arm64 System Tests"
+        key: "extended-win-11-arm64-system-tests"
+        command: |
+          Set-Location -Path x-pack/packetbeat
+          mage systemTest
+        retry:
+          automatic:
+            - limit: 1
+        agents:
+          provider: "azure"
+          image: "${IMAGE_WIN_11_ARM64}"
+          imageVersion: "${IMAGE_WIN_11_ARM64_VERSION}"
+          vmSize: "Standard_D8ps_v6"
+          diskSizeGb: "256"
+        artifact_paths:
+          - "x-pack/packetbeat/build/*.xml"
+          - "x-pack/packetbeat/build/*.json"
+        plugins:
+          - test-collector#v1.12.0:
+              files: "x-pack/packetbeat/build/TEST-*.xml"
+              format: "junit"
+              branches: "^main$"
+              debug: true
+          # See https://github.com/elastic/oblt-infra/blob/main/conf/resources/repos/beats/01-gcp-buildkite-oidc.tf
+          # This plugin authenticates to Google Cloud using the OIDC token.
+          - elastic/oblt-google-auth#v1.3.5:
+              lifetime: 10800 # seconds
+              project-id: "elastic-observability-ci"
+              project-number: "911195782929"
+        notify:
+          - github_commit_status:
+              context: "x-pack/packetbeat: Win 11 arm64 System Tests"
+
   - group: "Extended Tests"
     key: "x-pack-packetbeat-extended-linux-arm-tests"
-    if: build.env("BUILDKITE_PULL_REQUEST") == "false" || build.env("GITHUB_PR_LABELS") =~ /.*(macOS|arm).*/
+    if: build.env("BUILDKITE_PULL_REQUEST") == "false" || build.env("GITHUB_PR_LABELS") =~ /.*(arm).*/
 
     steps:
       - label: ":ubuntu: x-pack/packetbeat: Ubuntu arm64 Unit Tests"
@@ -365,7 +496,7 @@ steps:
             - limit: 1
         agents:
           provider: "aws"
-          imagePrefix: "${AWS_IMAGE_UBUNTU_ARM_64}"
+          image: "${AWS_IMAGE_UBUNTU_ARM_64}"
           instanceType: "${AWS_ARM_INSTANCE_TYPE}"
         artifact_paths:
           - "x-pack/packetbeat/build/*.xml"
@@ -374,71 +505,11 @@ steps:
           - test-collector#v1.10.2:
               files: "x-pack/packetbeat/build/TEST-*.xml"
               format: "junit"
-              branches: "main"
+              branches: "^main$"
               debug: true
         notify:
           - github_commit_status:
               context: "x-pack/packetbeat: Ubuntu arm64 Unit Tests"
-
-      - label: ":mac: x-pack/packetbeat: macOS x86_64 Unit Tests"
-        key: "extended-macos-unit-tests"
-        if: build.env("BUILDKITE_PULL_REQUEST") == "false" || build.env("GITHUB_PR_LABELS") =~ /.*macOS.*/
-        command: |
-          set -euo pipefail
-          source .buildkite/scripts/install_macos_tools.sh
-          cd x-pack/packetbeat
-          mage build unitTest
-        concurrency_group: "${CONCURRENCY_GROUP}"
-        concurrency: "${CONCURRENCY_COUNT}"
-        concurrency_method: "${CONCURRENCY_METHOD}"
-        retry:
-          automatic:
-            - limit: 3  # using higher retries for now due to lack of custom vm images and vendor instability
-        agents:
-          provider: "orka"
-          imagePrefix: "${IMAGE_MACOS_X86_64}"
-        artifact_paths:
-          - "x-pack/packetbeat/build/*.xml"
-          - "x-pack/packetbeat/build/*.json"
-        plugins:
-          - test-collector#v1.10.2:
-              files: "x-pack/packetbeat/build/TEST-*.xml"
-              format: "junit"
-              branches: "main"
-              debug: true
-        notify:
-          - github_commit_status:
-              context: "x-pack/packetbeat: macOS x86_64 Unit Tests"
-
-      - label: ":mac: x-pack/packetbeat: macOS arm64 Unit Tests"
-        key: "macos-arm64-unit-tests-extended"
-        if: build.env("BUILDKITE_PULL_REQUEST") == "false" || build.env("GITHUB_PR_LABELS") =~ /.*macOS.*/
-        command: |
-          set -euo pipefail
-          source .buildkite/scripts/install_macos_tools.sh
-          cd x-pack/packetbeat
-          mage build unitTest
-        concurrency_group: "${CONCURRENCY_GROUP}"
-        concurrency: "${CONCURRENCY_COUNT}"
-        concurrency_method: "${CONCURRENCY_METHOD}"
-        retry:
-          automatic:
-            - limit: 3  # using higher retries for now due to lack of custom vm images and vendor instability
-        agents:
-          provider: "orka"
-          imagePrefix: "${IMAGE_MACOS_ARM}"
-        artifact_paths:
-          - "x-pack/packetbeat/build/*.xml"
-          - "x-pack/packetbeat/build/*.json"
-        plugins:
-          - test-collector#v1.10.2:
-              files: "x-pack/packetbeat/build/TEST-*.xml"
-              format: "junit"
-              branches: "main"
-              debug: true
-        notify:
-          - github_commit_status:
-              context: "x-pack/packetbeat: macOS arm64 Unit Tests"
 
   - group: "Packaging"
     key: "x-pack-packetbeat-packaging"
@@ -451,20 +522,21 @@ steps:
       - label: ":ubuntu: x-pack/packetbeat: Packaging Linux"
         key: "packaging-linux"
         env:
-          PLATFORMS: "+all linux/amd64 linux/arm64 windows/amd64 darwin/amd64 darwin/arm64"
+          PLATFORMS: "+all linux/amd64 windows/amd64 darwin/amd64"
         command: |
-          cd x-pack/packetbeat
-          mage package
+          .buildkite/scripts/packaging/packaging.sh x-pack/packetbeat
         retry:
           automatic:
             - limit: 1
         timeout_in_minutes: 20
+        plugins:
+          - *dockerhub_login_plugin
+          - *docker_elastic_login_plugin
         agents:
           provider: "gcp"
           image: "${IMAGE_UBUNTU_X86_64}"
           machineType: "${GCP_HI_PERF_MACHINE_TYPE}"
-          disk_size: 100
-          disk_type: "pd-ssd"
+          diskType: "pd-ssd"
         notify:
           - github_commit_status:
               context: "x-pack/packetbeat: Packaging Linux"
@@ -472,18 +544,19 @@ steps:
       - label: ":ubuntu: x-pack/packetbeat: Packaging arm64"
         key: "packaging-arm"
         env:
-          PLATFORMS: "linux/arm64"
-          PACKAGES: "docker"
+          PLATFORMS: "+all linux/arm64 darwin/arm64 windows/arm64"
         command: |
-          cd x-pack/packetbeat
-          mage package
+          .buildkite/scripts/packaging/packaging.sh x-pack/packetbeat
         retry:
           automatic:
             - limit: 1
         timeout_in_minutes: 20
+        plugins:
+          - *dockerhub_login_plugin
+          - *docker_elastic_login_plugin
         agents:
           provider: "aws"
-          imagePrefix: "${AWS_IMAGE_UBUNTU_ARM_64}"
+          image: "${AWS_IMAGE_UBUNTU_ARM_64}"
           instanceType: "${AWS_ARM_INSTANCE_TYPE}"
         notify:
           - github_commit_status:

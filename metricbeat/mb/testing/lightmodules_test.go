@@ -22,7 +22,6 @@ package testing
 import (
 	"encoding/json"
 	"fmt"
-	"io/ioutil"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -33,7 +32,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/metricbeat/mb"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 
 	// Processor in the light module
 	_ "github.com/elastic/beats/v7/libbeat/processors/actions"
@@ -45,7 +45,7 @@ import (
 func init() {
 	// To be moved to some kind of helper
 	os.Setenv("BEAT_STRICT_PERMS", "false")
-	mb.Registry.SetSecondarySource(mb.NewLightModulesSource("./testdata/lightmodules"))
+	mb.Registry.SetSecondarySource(mb.NewLightModulesSource(logp.NewNopLogger(), "./testdata/lightmodules"))
 }
 
 func TestFetchLightModuleWithProcessors(t *testing.T) {
@@ -55,7 +55,7 @@ func TestFetchLightModuleWithProcessors(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	config := map[string]interface{}{
+	config := map[string]any{
 		"module":     "test",
 		"metricsets": []string{"json"},
 		"hosts":      []string{ts.URL},
@@ -92,7 +92,7 @@ func TestDataLightModuleWithProcessors(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	config := map[string]interface{}{
+	config := map[string]any{
 		"module":     "test",
 		"metricsets": []string{"json"},
 		"hosts":      []string{ts.URL},
@@ -103,7 +103,7 @@ func TestDataLightModuleWithProcessors(t *testing.T) {
 	assert.Empty(t, errs)
 	assert.NotEmpty(t, events)
 
-	dir, err := ioutil.TempDir("", "_meta-*")
+	dir, err := os.MkdirTemp("", "_meta-*")
 	require.NoError(t, err)
 	defer os.RemoveAll(dir)
 
@@ -127,7 +127,7 @@ func TestDataLightModuleWithProcessors(t *testing.T) {
 		}
 	}
 
-	d, err := ioutil.ReadFile(dataPath)
+	d, err := os.ReadFile(dataPath)
 	require.NoError(t, err)
 
 	err = json.Unmarshal(d, &event)

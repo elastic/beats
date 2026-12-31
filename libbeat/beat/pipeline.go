@@ -18,16 +18,40 @@
 package beat
 
 import (
+	"context"
+	"errors"
 	"time"
 
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
-// Pipeline provides access to libbeat event publishing by creating a Client
-// instance.
+// Pipeline is the entry point for publishing events in libbeat. A Beater
+// connects to it to obtain Clients, which it uses to publish events; the
+// Pipeline applies processing, batches the events into the queue, forwards them
+// to the configured outputs, and tracks their acknowledgments.
+//
+// A Beater owns the lifecycle of what it connects: it must Close every Client
+// it created and Disconnect the Pipeline as part of its own shutdown. See
+// https://github.com/elastic/beats/issues/49794.
 type Pipeline interface {
+	// ConnectWith creates a new Client that publishes events to the Pipeline,
+	// configured by the given ClientConfig (publish mode, processors,
+	// acknowledgment callbacks, etc.). The caller owns the returned Client and
+	// must Close it when finished.
 	ConnectWith(ClientConfig) (Client, error)
+
+	// Connect creates a new Client using the default configuration. It is
+	// shorthand for ConnectWith(ClientConfig{}).
 	Connect() (Client, error)
+
+	// Disconnect tears the Pipeline down. The Beater is expected to Close the
+	// clients it created before disconnecting (Close stops a client from
+	// accepting new events and closes its queue producer immediately, but acks
+	// for already-published events keep being delivered). Disconnect then waits
+	// — bounded by the supplied context's deadline, or the Pipeline's configured
+	// WaitClose if the context has none — for outstanding acknowledgments before
+	// finalizing the clients and releasing resources.
+	Disconnect(ctx context.Context) error
 }
 
 // PipelineConnector wraps the Pipeline interface
@@ -42,6 +66,41 @@ type Client interface {
 	Close() error
 }
 
+// ErrClientClosed is returned by ContextPublisher.PublishContext when the
+// event was not queued because the client or its queue is closed.
+var ErrClientClosed = errors.New("beat: client closed")
+
+// ErrRejected is wrapped by the error ContextPublisher.PublishContext returns
+// when the open client's queue refused the event, so check for it with
+// errors.Is. The error includes the queue's reason when it has one. A client
+// with DropIfFull never returns it.
+var ErrRejected = errors.New("beat: event rejected by queue")
+
+// ContextPublisher is an optional interface of a Client whose blocking publish
+// can be cancelled. Find it with a type assertion on a Client and fall back to
+// Publish when it is absent. A wrapper around a Client must forward
+// PublishContext to keep it.
+type ContextPublisher interface {
+	// PublishContext publishes e like Publish, but stops waiting for room in
+	// the queue when ctx is done or the client is closed. It returns nil if
+	// the event was queued or filtered out by processors, ctx.Err() if ctx
+	// ended first, ErrClientClosed if the event was not queued because the
+	// client or queue is closed (Close releases a PublishContext in flight),
+	// or an error wrapping ErrRejected if the open client's queue refused the
+	// event. An event that is not queued is reported to the ClientListener as
+	// DroppedOnPublish; a filtered event is reported as Filtered, not dropped.
+	// If ctx is already done, an event that fits without waiting may still be
+	// queued, and PublishContext returns nil.
+	//
+	// Cancellation applies only to clients connected with no EventListener
+	// (ACK handling); setting one, even acker.Nil(), turns it off, and
+	// PublishContext then ignores ctx and Close, and blocks like Publish. With
+	// DropIfFull it never blocks and returns nil for any event the queue
+	// refuses while the client is open, including one dropped because the
+	// queue is full.
+	PublishContext(ctx context.Context, e Event) error
+}
+
 // ClientConfig defines common configuration options one can pass to
 // Pipeline.ConnectWith to control the clients behavior and provide ACK support.
 type ClientConfig struct {
@@ -52,7 +111,11 @@ type ClientConfig struct {
 	// WaitClose sets the maximum duration to wait on ACK, if client still has events
 	// active non-acknowledged events in the publisher pipeline.
 	// WaitClose is only effective if one of ACKCount, ACKEvents and ACKLastEvents
-	// is configured
+	// is configured.
+	//
+	// Note: as of the two-stage client shutdown (issue #50104), Client.Close no
+	// longer blocks for WaitClose. Waiting for outstanding acknowledgments is now
+	// performed by Pipeline.Disconnect, bounded by its context.
 	WaitClose time.Duration
 
 	// Callbacks for when events are added / acknowledged
@@ -76,14 +139,14 @@ type EventListener interface {
 	// This allows the ACKer to do some bookkeeping for dropped events.
 	AddEvent(event Event, published bool)
 
-	// ACK Events from the output and pipeline queue are forwarded to ACKEvents.
+	// ACKEvents ack events from the output and pipeline queue are forwarded to ACKEvents.
 	// The number of reported events only matches the known number of events downstream.
 	// ACKers might need to keep track of dropped events by themselves.
 	ACKEvents(n int)
 
 	// ClientClosed informs the ACKer that the Client used to publish to the pipeline has been closed.
 	// No new events should be published anymore. The ACKEvents method still will be called as long
-	// as long as there are pending events for the client in the pipeline. The Close signal can be used
+	// as there are pending events for the client in the pipeline. The Close signal can be used
 	// to suppress any ACK event propagation if required.
 	// Close might be called from another go-routine than AddEvent and ACKEvents.
 	ClientClosed()
@@ -95,7 +158,7 @@ type ProcessingConfig struct {
 	// EventMetadata configures additional fields/tags to be added to published events.
 	EventMetadata mapstr.EventMetadata
 
-	// Meta provides additional meta data to be added to the Meta field in the beat.Event
+	// Meta provides additional metadata to be added to the Meta field in the beat.Event
 	// structure.
 	Meta mapstr.M
 
@@ -119,12 +182,17 @@ type ProcessingConfig struct {
 	// is applied to events. If nil the Beat's default behavior prevails.
 	EventNormalization *bool
 
+	// NormalizeInPlace lets event normalization reuse Event.Fields maps. Set it
+	// only if the producer exclusively owns every reachable map and never
+	// accesses them after Publish.
+	NormalizeInPlace bool
+
 	// Disables the addition of input.type
 	DisableType bool
 
 	// Private contains additional information to be passed to the processing
 	// pipeline builder.
-	Private interface{}
+	Private any
 }
 
 // ClientListener provides access to internal client events.
@@ -132,6 +200,8 @@ type ClientListener interface {
 	Closing() // Closing indicates the client is being shutdown next
 	Closed()  // Closed indicates the client being fully shutdown
 
+	NewEvent()              // event has arrived at the pipeline
+	Filtered()              // event has been filtered by the pipeline
 	Published()             // event has successfully entered the queue
 	DroppedOnPublish(Event) // event has been dropped, while waiting for the queue
 }
@@ -168,3 +238,37 @@ const (
 	// state up-to-date.
 	DropIfFull
 )
+
+type CombinedClientListener struct {
+	A, B ClientListener
+}
+
+func (c *CombinedClientListener) Closing() {
+	c.A.Closing()
+	c.B.Closing()
+}
+
+func (c *CombinedClientListener) Closed() {
+	c.A.Closed()
+	c.B.Closed()
+}
+
+func (c *CombinedClientListener) NewEvent() {
+	c.A.NewEvent()
+	c.B.NewEvent()
+}
+
+func (c *CombinedClientListener) Filtered() {
+	c.A.Filtered()
+	c.B.Filtered()
+}
+
+func (c *CombinedClientListener) Published() {
+	c.A.Published()
+	c.B.Published()
+}
+
+func (c *CombinedClientListener) DroppedOnPublish(event Event) {
+	c.A.DroppedOnPublish(event)
+	c.B.DroppedOnPublish(event)
+}

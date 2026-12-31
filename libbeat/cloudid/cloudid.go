@@ -26,8 +26,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/config"
 )
 
 const defaultCloudPort = "443"
@@ -119,6 +118,13 @@ func (c *CloudID) decodeCloudID() error {
 	esID, esPort := extractPortFromName(words[1], port)
 	kbID, kbPort := extractPortFromName(words[2], port)
 
+	// Reject components containing URL-special characters (#, @, ?, /).
+	for _, component := range []string{host, esID, kbID} {
+		if i := strings.IndexAny(component, "#@?/"); i >= 0 {
+			return fmt.Errorf("cloud ID component %q contains invalid character %q", component, component[i])
+		}
+	}
+
 	// 5. form the URLs
 	esURL := url.URL{Scheme: "https", Host: fmt.Sprintf("%s.%s:%s", esID, host, esPort)}
 	kibanaURL := url.URL{Scheme: "https", Host: fmt.Sprintf("%s.%s:%s", kbID, host, kbPort)}
@@ -132,13 +138,13 @@ func (c *CloudID) decodeCloudID() error {
 // decodeCloudAuth splits the c.auth into c.username and c.password.
 func (c *CloudID) decodeCloudAuth() error {
 	cloudAuth := c.auth
-	idx := strings.Index(cloudAuth, ":")
-	if idx < 0 {
+	before, after, ok := strings.Cut(cloudAuth, ":")
+	if !ok {
 		return errors.New("cloud.auth setting doesn't contain `:` to split between username and password")
 	}
 
-	c.username = cloudAuth[0:idx]
-	c.password = cloudAuth[idx+1:]
+	c.username = before
+	c.password = after
 	return nil
 }
 
@@ -148,7 +154,6 @@ func (c *CloudID) decodeCloudAuth() error {
 // settings.
 func OverwriteSettings(cfg *config.C) error {
 
-	logger := logp.NewLogger("cloudid")
 	cloudID, _ := cfg.String("cloud.id", -1)
 	cloudAuth, _ := cfg.String("cloud.auth", -1)
 
@@ -157,7 +162,6 @@ func OverwriteSettings(cfg *config.C) error {
 		return nil
 	}
 
-	logger.Debugf("cloud.id: %s, cloud.auth: %s", cloudID, cloudAuth)
 	if cloudID == "" {
 		return errors.New("cloud.auth specified but cloud.id is empty. Please specify both")
 	}
@@ -167,8 +171,6 @@ func OverwriteSettings(cfg *config.C) error {
 	if err != nil {
 		return fmt.Errorf("Error decoding cloud.id: %w", err)
 	}
-
-	logger.Infof("Setting Elasticsearch and Kibana URLs based on the cloud id: output.elasticsearch.hosts=%s and setup.kibana.host=%s", cid.esURL, cid.kibURL)
 
 	esURLConfig, err := config.NewConfigFrom([]string{cid.ElasticsearchURL()})
 	if err != nil {

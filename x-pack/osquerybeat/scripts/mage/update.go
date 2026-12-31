@@ -14,13 +14,14 @@ import (
 type Update mg.Namespace
 
 // Aliases stores aliases for the targets.
-var Aliases = map[string]interface{}{
+var Aliases = map[string]any{
 	"update": Update.All,
 }
 
 // All updates all generated content.
 func (Update) All() {
-	mg.Deps(Update.Fields, Update.IncludeFields, Update.Config, Update.FieldDocs)
+	// TODO: Figure out documentation for osquerybeat.
+	mg.Deps(Update.Fields, Update.IncludeFields, Update.Config) // Update.FieldDocs
 }
 
 // Config generates both the short and reference configs.

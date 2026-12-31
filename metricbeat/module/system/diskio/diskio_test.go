@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//go:build integration && ((darwin && cgo) || freebsd || linux || windows)
+//go:build integration && (darwin || freebsd || linux || windows)
 
 package diskio
 
@@ -23,15 +23,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/elastic/beats/v7/metricbeat/internal/sysinit"
 	mbtest "github.com/elastic/beats/v7/metricbeat/mb/testing"
+	_ "github.com/elastic/beats/v7/metricbeat/module/system"
 
 	"github.com/stretchr/testify/assert"
 )
 
 func TestDataNameFilter(t *testing.T) {
-	sysinit.InitModule("./_meta/testdata")
-	conf := map[string]interface{}{
+	conf := map[string]any{
 		"module":                 "system",
 		"metricsets":             []string{"diskio"},
 		"diskio.include_devices": []string{"sdb", "sdb1", "sdb2"},
@@ -41,11 +40,11 @@ func TestDataNameFilter(t *testing.T) {
 	f := mbtest.NewReportingMetricSetV2Error(t, conf)
 	data, errs := mbtest.ReportingFetchV2Error(f)
 	assert.Empty(t, errs)
-	assert.Equal(t, 3, len(data))
+	assert.Len(t, data, 3)
 }
 
 func TestDataEmptyFilter(t *testing.T) {
-	conf := map[string]interface{}{
+	conf := map[string]any{
 		"module":     "system",
 		"metricsets": []string{"diskio"},
 		"hostfs":     "./_meta/testdata",
@@ -54,7 +53,7 @@ func TestDataEmptyFilter(t *testing.T) {
 	f := mbtest.NewReportingMetricSetV2Error(t, conf)
 	data, errs := mbtest.ReportingFetchV2Error(f)
 	assert.Empty(t, errs)
-	assert.Equal(t, 10, len(data))
+	assert.Len(t, data, 10)
 
 }
 
@@ -83,8 +82,8 @@ func TestData(t *testing.T) {
 	}
 }
 
-func getConfig() map[string]interface{} {
-	return map[string]interface{}{
+func getConfig() map[string]any {
+	return map[string]any{
 		"module":     "system",
 		"metricsets": []string{"diskio"},
 	}

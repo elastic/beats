@@ -19,8 +19,8 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common/flowhash"
 	"github.com/elastic/beats/v7/libbeat/conditions"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/netflow/decoder/record"
-	"github.com/elastic/elastic-agent-libs/mapstr"
 )
 
 func toBeatEvent(flow record.Record, internalNetworks []string) (event beat.Event) {
@@ -327,13 +327,15 @@ func flowToBeatEvent(flow record.Record, internalNetworks []string) beat.Event {
 		ecsNetwork["name"] = ssid
 	}
 
-	ecsNetwork["community_id"] = flowhash.CommunityID.Hash(flowhash.Flow{
+	if communityid := flowhash.CommunityID.Hash(flowhash.Flow{
 		SourceIP:        srcIP,
 		SourcePort:      srcPort,
 		DestinationIP:   dstIP,
 		DestinationPort: dstPort,
 		Protocol:        uint8(protocol),
-	})
+	}); communityid != "" {
+		ecsNetwork["community_id"] = communityid
+	}
 
 	if len(ecsFlow) > 0 {
 		event.Fields["flow"] = ecsFlow
@@ -383,7 +385,7 @@ func getKeyUint64(dict record.Map, key string) (value uint64, found bool) {
 }
 
 func getKeyUint64Alternatives(dict record.Map, keys ...string) (value uint64, found bool) {
-	var iface interface{}
+	var iface any
 	for _, key := range keys {
 		if iface, found = dict[key]; found {
 			if value, found = iface.(uint64); found {
@@ -414,7 +416,7 @@ func getKeyIP(dict record.Map, key string) (value net.IP, found bool) {
 
 // Replaces each net.HardwareAddr in the dictionary with its string representation
 // because HardwareAddr doesn't implement Marshaler interface.
-func fixMacAddresses(dict map[string]interface{}) {
+func fixMacAddresses(dict map[string]any) {
 	for key, value := range dict {
 		if addr, ok := value.(net.HardwareAddr); ok {
 			if len(addr) == 0 {

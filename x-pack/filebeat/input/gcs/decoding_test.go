@@ -18,12 +18,19 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/libbeat/management/status"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/x-pack/libbeat/reader/decoder"
 )
 
 // all test files are read from the "testdata" directory
 const testDataPath = "testdata"
+
+type noopReporter struct{}
+
+// UpdateStatus is no-op
+func (n noopReporter) UpdateStatus(status status.Status, msg string) {}
 
 func TestDecoding(t *testing.T) {
 	logp.TestingSetup()
@@ -35,18 +42,18 @@ func TestDecoding(t *testing.T) {
 		contentType   string
 		numEvents     int
 		assertAgainst string
-		config        decoderConfig
+		config        decoder.Config
 	}{
 		{
 			name:          "gzip_csv",
 			file:          "txn.csv.gz",
 			numEvents:     4,
 			assertAgainst: "txn.json",
-			config: decoderConfig{
-				Codec: &codecConfig{
-					CSV: &csvCodecConfig{
+			config: decoder.Config{
+				Codec: &decoder.CodecConfig{
+					CSV: &decoder.CSVCodecConfig{
 						Enabled: true,
-						Comma:   ptr[configRune](' '),
+						Comma:   new(decoder.Rune(' ')),
 					},
 				},
 			},
@@ -56,11 +63,24 @@ func TestDecoding(t *testing.T) {
 			file:          "txn.csv",
 			numEvents:     4,
 			assertAgainst: "txn.json",
-			config: decoderConfig{
-				Codec: &codecConfig{
-					CSV: &csvCodecConfig{
+			config: decoder.Config{
+				Codec: &decoder.CodecConfig{
+					CSV: &decoder.CSVCodecConfig{
 						Enabled: true,
-						Comma:   ptr[configRune](' '),
+						Comma:   new(decoder.Rune(' ')),
+					},
+				},
+			},
+		},
+		{
+			name:      "parquet",
+			file:      "../../../../libbeat/reader/parquet/testdata/vpc_flow.gz.parquet",
+			numEvents: 652,
+			config: decoder.Config{
+				Codec: &decoder.CodecConfig{
+					Parquet: &decoder.ParquetCodecConfig{
+						Enabled:   true,
+						BatchSize: 1,
 					},
 				},
 			},
@@ -79,7 +99,7 @@ func TestDecoding(t *testing.T) {
 			}
 			defer f.Close()
 			p := &pub{t: t}
-			j := newJob(&storage.BucketHandle{}, &storage.ObjectAttrs{Name: "test_object"}, "gs://test_uri", newState(), &Source{}, p, nil, log, false)
+			j := newJob(&storage.BucketHandle{}, &storage.ObjectAttrs{Name: "test_object"}, "gs://test_uri", newState(), &Source{}, p, noopReporter{}, nil, log, false)
 			j.src.ReaderConfig.Decoding = tc.config
 			err = j.decode(context.Background(), f, "test")
 			if err != nil {
@@ -87,6 +107,15 @@ func TestDecoding(t *testing.T) {
 			}
 
 			events := p.events
+
+			ids := make(map[any]struct{}, len(events))
+			for _, event := range events {
+				ids[event.Meta["_id"]] = struct{}{}
+			}
+			assert.Len(t, ids, len(events), "events from the same object must have unique IDs")
+			if tc.numEvents != 0 {
+				assert.Len(t, events, tc.numEvents, "unexpected number of events")
+			}
 			if tc.assertAgainst != "" {
 				targetData := readJSONFromFile(t, filepath.Join(testDataPath, tc.assertAgainst))
 				assert.Equal(t, len(targetData), len(events))
@@ -106,7 +135,7 @@ type pub struct {
 	events []beat.Event
 }
 
-func (p *pub) Publish(e beat.Event, _cursor interface{}) error {
+func (p *pub) Publish(e beat.Event, _cursor any) error {
 	p.t.Logf("%v\n", e.Fields)
 	p.events = append(p.events, e)
 	return nil
@@ -130,7 +159,7 @@ func readJSONFromFile(t *testing.T, filepath string) []string {
 var codecConfigTests = []struct {
 	name    string
 	yaml    string
-	want    decoderConfig
+	want    decoder.Config
 	wantErr error
 }{
 	{
@@ -142,13 +171,14 @@ codec:
     comma: ' '
     comment: '#'
 `,
-		want: decoderConfig{&codecConfig{
-			CSV: &csvCodecConfig{
-				Enabled: true,
-				Comma:   ptr[configRune](' '),
-				Comment: '#',
-			},
-		}},
+		want: decoder.Config{
+			Codec: &decoder.CodecConfig{
+				CSV: &decoder.CSVCodecConfig{
+					Enabled: true,
+					Comma:   new(decoder.Rune(' ')),
+					Comment: '#',
+				},
+			}},
 	},
 	{
 		name: "no_comma",
@@ -157,11 +187,12 @@ codec:
   csv:
     enabled: true
 `,
-		want: decoderConfig{&codecConfig{
-			CSV: &csvCodecConfig{
-				Enabled: true,
-			},
-		}},
+		want: decoder.Config{
+			Codec: &decoder.CodecConfig{
+				CSV: &decoder.CSVCodecConfig{
+					Enabled: true,
+				},
+			}},
 	},
 	{
 		name: "null_comma",
@@ -171,12 +202,13 @@ codec:
     enabled: true
     comma: "\u0000"
 `,
-		want: decoderConfig{&codecConfig{
-			CSV: &csvCodecConfig{
-				Enabled: true,
-				Comma:   ptr[configRune]('\x00'),
-			},
-		}},
+		want: decoder.Config{
+			Codec: &decoder.CodecConfig{
+				CSV: &decoder.CSVCodecConfig{
+					Enabled: true,
+					Comma:   new(decoder.Rune('\x00')),
+				},
+			}},
 	},
 	{
 		name: "bad_rune",
@@ -198,7 +230,7 @@ func TestCodecConfig(t *testing.T) {
 				t.Fatalf("unexpected error unmarshaling config: %v", err)
 			}
 
-			var got decoderConfig
+			var got decoder.Config
 			err = c.Unpack(&got)
 			if !sameError(err, test.wantErr) {
 				t.Errorf("unexpected error unpacking config: got:%v want:%v", err, test.wantErr)
@@ -221,5 +253,3 @@ func sameError(a, b error) bool {
 		return a.Error() == b.Error()
 	}
 }
-
-func ptr[T any](v T) *T { return &v }

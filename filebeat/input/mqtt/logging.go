@@ -21,9 +21,8 @@ import (
 	"sync"
 
 	libmqtt "github.com/eclipse/paho.mqtt.golang"
-	"go.uber.org/zap"
 
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 var setupLoggingOnce sync.Once
@@ -44,9 +43,9 @@ var (
 	_ libmqtt.Logger = new(warnLogger)
 )
 
-func setupLibraryLogging() {
+func setupLibraryLogging(logger *logp.Logger) {
 	setupLoggingOnce.Do(func() {
-		logger := logp.NewLogger("libmqtt", zap.AddCallerSkip(1))
+		logger = logger.Named("libmqtt")
 		libmqtt.CRITICAL = &errorLogger{log: logger}
 		libmqtt.DEBUG = &debugLogger{log: logger}
 		libmqtt.ERROR = &errorLogger{log: logger}
@@ -54,26 +53,26 @@ func setupLibraryLogging() {
 	})
 }
 
-func (l *debugLogger) Println(v ...interface{}) {
+func (l *debugLogger) Println(v ...any) {
 	l.log.Debug(v...)
 }
 
-func (l *debugLogger) Printf(format string, v ...interface{}) {
+func (l *debugLogger) Printf(format string, v ...any) {
 	l.log.Debugf(format, v...)
 }
 
-func (l *errorLogger) Println(v ...interface{}) {
+func (l *errorLogger) Println(v ...any) {
 	l.log.Error(v...)
 }
 
-func (l *errorLogger) Printf(format string, v ...interface{}) {
+func (l *errorLogger) Printf(format string, v ...any) {
 	l.log.Errorf(format, v...)
 }
 
-func (l *warnLogger) Println(v ...interface{}) {
+func (l *warnLogger) Println(v ...any) {
 	l.log.Warn(v...)
 }
 
-func (l *warnLogger) Printf(format string, v ...interface{}) {
+func (l *warnLogger) Printf(format string, v ...any) {
 	l.log.Warnf(format, v...)
 }

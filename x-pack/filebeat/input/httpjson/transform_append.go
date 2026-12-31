@@ -7,9 +7,10 @@ package httpjson
 import (
 	"fmt"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/libbeat/management/status"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 const appendName = "append"
@@ -31,15 +32,16 @@ type appendt struct {
 	doNotLogFailure     bool
 	valueType           valueType
 
-	runFunc func(ctx *transformContext, transformable transformable, key string, val interface{}) error
+	runFunc func(ctx *transformContext, transformable transformable, key string, val any) error
 
-	log *logp.Logger
+	status status.StatusReporter
+	log    *logp.Logger
 }
 
 func (appendt) transformName() string { return appendName }
 
-func newAppendRequest(cfg *conf.C, log *logp.Logger) (transform, error) {
-	append, err := newAppend(cfg, log)
+func newAppendRequest(cfg *conf.C, stat status.StatusReporter, log *logp.Logger) (transform, error) {
+	append, err := newAppend(cfg, stat, log)
 	if err != nil {
 		return nil, err
 	}
@@ -58,8 +60,8 @@ func newAppendRequest(cfg *conf.C, log *logp.Logger) (transform, error) {
 	return &append, nil
 }
 
-func newAppendResponse(cfg *conf.C, log *logp.Logger) (transform, error) {
-	append, err := newAppend(cfg, log)
+func newAppendResponse(cfg *conf.C, stat status.StatusReporter, log *logp.Logger) (transform, error) {
+	append, err := newAppend(cfg, stat, log)
 	if err != nil {
 		return nil, err
 	}
@@ -74,8 +76,8 @@ func newAppendResponse(cfg *conf.C, log *logp.Logger) (transform, error) {
 	return &append, nil
 }
 
-func newAppendPagination(cfg *conf.C, log *logp.Logger) (transform, error) {
-	append, err := newAppend(cfg, log)
+func newAppendPagination(cfg *conf.C, stat status.StatusReporter, log *logp.Logger) (transform, error) {
+	append, err := newAppend(cfg, stat, log)
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +96,7 @@ func newAppendPagination(cfg *conf.C, log *logp.Logger) (transform, error) {
 	return &append, nil
 }
 
-func newAppend(cfg *conf.C, log *logp.Logger) (appendt, error) {
+func newAppend(cfg *conf.C, stat status.StatusReporter, log *logp.Logger) (appendt, error) {
 	c := &appendConfig{}
 	if err := cfg.Unpack(c); err != nil {
 		return appendt{}, fmt.Errorf("fail to unpack the append configuration: %w", err)
@@ -111,6 +113,7 @@ func newAppend(cfg *conf.C, log *logp.Logger) (appendt, error) {
 	}
 
 	return appendt{
+		status:              stat,
 		log:                 log,
 		targetInfo:          ti,
 		value:               c.Value,
@@ -122,7 +125,11 @@ func newAppend(cfg *conf.C, log *logp.Logger) (appendt, error) {
 }
 
 func (append *appendt) run(ctx *transformContext, tr transformable) (transformable, error) {
-	value, err := append.value.Execute(ctx, tr, append.targetInfo.Name, append.defaultValue, append.log)
+	stat := append.status
+	if append.doNotLogFailure {
+		stat = ignoreEmptyValueReporter{stat}
+	}
+	value, err := append.value.Execute(ctx, tr, append.targetInfo.Name, append.defaultValue, stat, append.log)
 	if err != nil && append.failOnTemplateError {
 		if append.doNotLogFailure {
 			err = notLogged{err}
@@ -142,8 +149,8 @@ func (append *appendt) run(ctx *transformContext, tr transformable) (transformab
 	return tr, nil
 }
 
-func appendToCommonMap(m mapstr.M, key string, val interface{}) error {
-	var value interface{}
+func appendToCommonMap(m mapstr.M, key string, val any) error {
+	var value any
 	strVal, isString := val.(string)
 	if found, _ := m.HasKey(key); found {
 		prev, _ := m.GetValue(key)
@@ -153,14 +160,14 @@ func appendToCommonMap(m mapstr.M, key string, val interface{}) error {
 				return fmt.Errorf("can't append a %T value to a string list", val)
 			}
 			value = append(t, strVal)
-		case []interface{}:
+		case []any:
 			value = append(t, val)
 		default:
-			value = []interface{}{prev, val}
+			value = []any{prev, val}
 		}
 
 	} else {
-		value = []interface{}{val}
+		value = []any{val}
 	}
 	if _, err := m.Put(key, value); err != nil {
 		return err
@@ -168,11 +175,11 @@ func appendToCommonMap(m mapstr.M, key string, val interface{}) error {
 	return nil
 }
 
-func appendBody(ctx *transformContext, transformable transformable, key string, value interface{}) error {
+func appendBody(ctx *transformContext, transformable transformable, key string, value any) error {
 	return appendToCommonMap(transformable.body(), key, value)
 }
 
-func appendHeader(ctx *transformContext, transformable transformable, key string, value interface{}) error {
+func appendHeader(ctx *transformContext, transformable transformable, key string, value any) error {
 	v, ok := value.(string)
 	if !ok {
 		return fmt.Errorf("headers can only contain string values, but got: %T", value)
@@ -181,7 +188,7 @@ func appendHeader(ctx *transformContext, transformable transformable, key string
 	return nil
 }
 
-func appendURLParams(ctx *transformContext, transformable transformable, key string, value interface{}) error {
+func appendURLParams(ctx *transformContext, transformable transformable, key string, value any) error {
 	v, ok := value.(string)
 	if !ok {
 		return fmt.Errorf("URL params can only contain string values, but got: %T", value)

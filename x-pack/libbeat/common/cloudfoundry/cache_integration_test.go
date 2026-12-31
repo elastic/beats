@@ -15,17 +15,18 @@ import (
 
 	"github.com/cloudfoundry-community/go-cfclient"
 
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 	cftest "github.com/elastic/beats/v7/x-pack/libbeat/common/cloudfoundry/test"
-	"github.com/elastic/elastic-agent-libs/logp"
 )
 
 func TestGetApps(t *testing.T) {
-	var conf Config
-	err := conf.MustNewConfigFrom(cftest.GetConfigFromEnv(t)).Unpack(&conf)
+	var cfg Config
+	err := config.MustNewConfigFrom(cftest.GetConfigFromEnv(t)).Unpack(&cfg)
 	require.NoError(t, err)
 
 	log := logp.NewLogger("cloudfoundry")
-	hub := NewHub(&conf, "filebeat", log)
+	hub := NewHub(&cfg, "filebeat", log)
 
 	client, err := hub.Client()
 	require.NoError(t, err)
@@ -38,7 +39,7 @@ func TestGetApps(t *testing.T) {
 		if len(apps) == 0 {
 			t.Skip("no apps in account?")
 		}
-		client, err := hub.ClientWithCache()
+		client, err := hub.ClientWithCache(t.TempDir())
 		require.NoError(t, err)
 		defer client.Close()
 
@@ -49,7 +50,7 @@ func TestGetApps(t *testing.T) {
 	})
 
 	t.Run("handle error when application is not available", func(t *testing.T) {
-		client, err := hub.ClientWithCache()
+		client, err := hub.ClientWithCache(t.TempDir())
 		require.NoError(t, err)
 		defer client.Close()
 
@@ -68,7 +69,7 @@ func TestGetApps(t *testing.T) {
 		})
 
 		t.Run("second call, in cache, faster, same response", func(t *testing.T) {
-			for i := 0; i < 10; i++ {
+			for range 10 {
 				startTime := time.Now()
 				testNotExists(t)
 				require.True(t, firstTimeDuration > time.Now().Sub(startTime))

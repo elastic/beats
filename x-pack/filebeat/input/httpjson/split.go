@@ -10,8 +10,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/libbeat/management/status"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 var (
@@ -36,17 +37,18 @@ type split struct {
 	keyField         string
 	isRoot           bool
 	delimiter        string
+	status           status.StatusReporter
 	log              *logp.Logger
 }
 
 // newSplitResponse returns a new split based on the provided config and
 // logging to the provided logger, tagging the split as the root of the chain.
-func newSplitResponse(cfg *splitConfig, log *logp.Logger) (*split, error) {
+func newSplitResponse(cfg *splitConfig, stat status.StatusReporter, log *logp.Logger) (*split, error) {
 	if cfg == nil {
 		return nil, nil
 	}
 
-	split, err := newSplit(cfg, log)
+	split, err := newSplit(cfg, stat, log)
 	if err != nil {
 		return nil, err
 	}
@@ -57,7 +59,7 @@ func newSplitResponse(cfg *splitConfig, log *logp.Logger) (*split, error) {
 
 // newSplit returns a new split based on the provided config and
 // logging to the provided logger.
-func newSplit(c *splitConfig, log *logp.Logger) (*split, error) {
+func newSplit(c *splitConfig, stat status.StatusReporter, log *logp.Logger) (*split, error) {
 	ti, err := getTargetInfo(c.Target)
 	if err != nil {
 		return nil, err
@@ -67,14 +69,14 @@ func newSplit(c *splitConfig, log *logp.Logger) (*split, error) {
 		return nil, fmt.Errorf("invalid target type: %s", ti.Type)
 	}
 
-	ts, err := newBasicTransformsFromConfig(registeredTransforms, c.Transforms, responseNamespace, log)
+	ts, err := newBasicTransformsFromConfig(registeredTransforms, c.Transforms, responseNamespace, stat, log)
 	if err != nil {
 		return nil, err
 	}
 
 	var s *split
 	if c.Split != nil {
-		s, err = newSplit(c.Split, log)
+		s, err = newSplit(c.Split, stat, log)
 		if err != nil {
 			return nil, err
 		}
@@ -89,6 +91,7 @@ func newSplit(c *splitConfig, log *logp.Logger) (*split, error) {
 		delimiter:        c.DelimiterString,
 		transforms:       ts,
 		child:            s,
+		status:           stat,
 		log:              log,
 	}, nil
 }
@@ -132,7 +135,7 @@ func (s *split) split(ctx context.Context, trCtx *transformContext, root mapstr.
 
 	switch s.kind {
 	case "", splitTypeArr:
-		varr, ok := v.([]interface{})
+		varr, ok := v.([]any)
 		if !ok {
 			return errExpectedSplitArr
 		}
@@ -212,7 +215,7 @@ func (s *split) split(ctx context.Context, trCtx *transformContext, root mapstr.
 			h.handleEvent(ctx, root)
 			return errEmptyField
 		}
-		for _, substr := range strings.Split(vstr, s.delimiter) {
+		for substr := range strings.SplitSeq(vstr, s.delimiter) {
 			if err := s.processMessageSplitString(ctx, trCtx, root, substr, h); err != nil {
 				s.log.Debug(err)
 			}
@@ -226,7 +229,7 @@ func (s *split) split(ctx context.Context, trCtx *transformContext, root mapstr.
 
 // processMessage processes an array or map split result value, v, via h after performing
 // any necessary transformations. If key is "", the value is an element of an array.
-func (s *split) processMessage(ctx context.Context, trCtx *transformContext, root mapstr.M, key string, v interface{}, h handler) error {
+func (s *split) processMessage(ctx context.Context, trCtx *transformContext, root mapstr.M, key string, v any, h handler) error {
 	obj, ok := toMapStr(v, s.targetInfo.Name)
 	if !ok {
 		return errExpectedSplitObj
@@ -235,8 +238,9 @@ func (s *split) processMessage(ctx context.Context, trCtx *transformContext, roo
 		_, _ = obj.Put(s.keyField, key)
 	}
 
-	clone := root.Clone()
+	var clone mapstr.M
 	if s.keepParent {
+		clone = root.Clone()
 		_, _ = clone.Put(s.targetInfo.Name, v)
 	} else {
 		clone = obj
@@ -262,16 +266,16 @@ func (s *split) processMessage(ctx context.Context, trCtx *transformContext, roo
 	return nil
 }
 
-func toMapStr(v interface{}, key string) (mapstr.M, bool) {
+func toMapStr(v any, key string) (mapstr.M, bool) {
 	if v == nil {
 		return mapstr.M{}, false
 	}
 	switch t := v.(type) {
 	case mapstr.M:
 		return t, true
-	case map[string]interface{}:
+	case map[string]any:
 		return mapstr.M(t), true
-	case string, []bool, []int, []string, []interface{}:
+	case string, []bool, []int, []string, []any:
 		return mapstr.M{key: t}, true
 	}
 	return mapstr.M{}, false

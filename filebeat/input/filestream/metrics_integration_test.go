@@ -22,18 +22,21 @@ package filestream
 import (
 	"context"
 	"testing"
+	"uuid"
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	"github.com/elastic/beats/v7/libbeat/beatmonitoring"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 func TestFilestreamMetrics(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	inp := env.mustCreateInput(map[string]interface{}{
-		"id":                                     "fake-ID",
+	id := uuid.NewV4().String()
+	inp := env.mustCreateInput(map[string]any{
+		"id":                                     id,
 		"paths":                                  []string{env.abspath(testlogName)},
 		"prospector.scanner.check_interval":      "24h",
 		"close.on_state_change.check_interval":   "100ms",
@@ -41,9 +44,9 @@ func TestFilestreamMetrics(t *testing.T) {
 		"prospector.scanner.fingerprint.enabled": false,
 		"file_identity.native":                   map[string]any{},
 		"message_max_bytes":                      20,
-		"parsers": []map[string]interface{}{
+		"parsers": []map[string]any{
 			{
-				"multiline": map[string]interface{}{
+				"multiline": map[string]any{
 					"type":      "pattern",
 					"pattern":   "^multiline",
 					"negate":    true,
@@ -59,13 +62,13 @@ func TestFilestreamMetrics(t *testing.T) {
 	env.mustWriteToFile(testlogName, testlines)
 
 	ctx, cancelInput := context.WithCancel(context.Background())
-	env.startInput(ctx, inp)
+	env.startInput(ctx, id, inp)
 
 	env.waitUntilEventCount(3)
-	env.requireOffsetInRegistry(testlogName, "fake-ID", len(testlines))
+	env.requireOffsetInRegistry(testlogName, id, len(testlines))
 	env.waitUntilHarvesterIsDone()
 
-	checkMetrics(t, "fake-ID", expectedMetrics{
+	checkMetrics(t, env.monitoring, id, expectedMetrics{
 		FilesOpened:       1,
 		FilesClosed:       1,
 		FilesActive:       0,
@@ -84,8 +87,9 @@ func TestFilestreamMessageMaxBytesTruncatedMetric(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	inp := env.mustCreateInput(map[string]interface{}{
-		"id":                                     "fake-ID",
+	id := uuid.NewV4().String()
+	inp := env.mustCreateInput(map[string]any{
+		"id":                                     id,
 		"paths":                                  []string{env.abspath(testlogName)},
 		"prospector.scanner.check_interval":      "24h",
 		"close.on_state_change.check_interval":   "100ms",
@@ -99,13 +103,13 @@ func TestFilestreamMessageMaxBytesTruncatedMetric(t *testing.T) {
 	env.mustWriteToFile(testlogName, testlines)
 
 	ctx, cancelInput := context.WithCancel(context.Background())
-	env.startInput(ctx, inp)
+	env.startInput(ctx, id, inp)
 
 	env.waitUntilEventCount(4)
-	env.requireOffsetInRegistry(testlogName, "fake-ID", len(testlines))
+	env.requireOffsetInRegistry(testlogName, id, len(testlines))
 	env.waitUntilHarvesterIsDone()
 
-	checkMetrics(t, "fake-ID", expectedMetrics{
+	checkMetrics(t, env.monitoring, id, expectedMetrics{
 		FilesOpened:       1,
 		FilesClosed:       1,
 		FilesActive:       0,
@@ -124,17 +128,18 @@ func TestFilestreamMultilineMaxLinesTruncatedMetric(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	inp := env.mustCreateInput(map[string]interface{}{
-		"id":                                     "fake-ID",
+	id := uuid.NewV4().String()
+	inp := env.mustCreateInput(map[string]any{
+		"id":                                     id,
 		"paths":                                  []string{env.abspath(testlogName)},
 		"prospector.scanner.check_interval":      "24h",
 		"close.on_state_change.check_interval":   "100ms",
 		"close.on_state_change.inactive":         "2s",
 		"prospector.scanner.fingerprint.enabled": false,
 		"file_identity.native":                   map[string]any{},
-		"parsers": []map[string]interface{}{
+		"parsers": []map[string]any{
 			{
-				"multiline": map[string]interface{}{
+				"multiline": map[string]any{
 					"type":      "pattern",
 					"pattern":   "^multiline",
 					"negate":    true,
@@ -150,13 +155,13 @@ func TestFilestreamMultilineMaxLinesTruncatedMetric(t *testing.T) {
 	env.mustWriteToFile(testlogName, testlines)
 
 	ctx, cancelInput := context.WithCancel(context.Background())
-	env.startInput(ctx, inp)
+	env.startInput(ctx, id, inp)
 
 	env.waitUntilEventCount(3)
-	env.requireOffsetInRegistry(testlogName, "fake-ID", len(testlines))
+	env.requireOffsetInRegistry(testlogName, id, len(testlines))
 	env.waitUntilHarvesterIsDone()
 
-	checkMetrics(t, "fake-ID", expectedMetrics{
+	checkMetrics(t, env.monitoring, id, expectedMetrics{
 		FilesOpened:       1,
 		FilesClosed:       1,
 		FilesActive:       0,
@@ -182,17 +187,17 @@ type expectedMetrics struct {
 	ProcessingErrors  uint64
 }
 
-func checkMetrics(t *testing.T, id string, expected expectedMetrics) {
-	reg, ok := monitoring.GetNamespace("dataset").GetRegistry().Get(id).(*monitoring.Registry)
+func checkMetrics(t *testing.T, mon beatmonitoring.Monitoring, id string, expected expectedMetrics) {
+	reg, ok := mon.InputsRegistry().Get(id).(*monitoring.Registry)
 	require.True(t, ok, "registry not found")
 
-	require.Equal(t, id, reg.Get("id").(*monitoring.String).Get(), "id")
-	require.Equal(t, "filestream", reg.Get("input").(*monitoring.String).Get(), "input")
-	require.Equal(t, expected.FilesOpened, reg.Get("files_opened_total").(*monitoring.Uint).Get(), "files_opened_total")
-	require.Equal(t, expected.FilesClosed, reg.Get("files_closed_total").(*monitoring.Uint).Get(), "files_closed_total")
-	require.Equal(t, expected.MessagesRead, reg.Get("messages_read_total").(*monitoring.Uint).Get(), "messages_read_total")
-	require.Equal(t, expected.MessagesTruncated, reg.Get("messages_truncated_total").(*monitoring.Uint).Get(), "messages_truncated_total")
-	require.Equal(t, expected.BytesProcessed, reg.Get("bytes_processed_total").(*monitoring.Uint).Get(), "bytes_processed_total")
-	require.Equal(t, expected.EventsProcessed, reg.Get("events_processed_total").(*monitoring.Uint).Get(), "events_processed_total")
-	require.Equal(t, expected.ProcessingErrors, reg.Get("processing_errors_total").(*monitoring.Uint).Get(), "processing_errors_total")
+	require.Equal(t, id, reg.Get("id").(*monitoring.String).Get(), "id")                                                                   //nolint:errcheck // ignore
+	require.Equal(t, "filestream", reg.Get("input").(*monitoring.String).Get(), "input")                                                   //nolint:errcheck // ignore
+	require.Equal(t, expected.FilesOpened, reg.Get("files_opened_total").(*monitoring.Uint).Get(), "files_opened_total")                   //nolint:errcheck // ignore
+	require.Equal(t, expected.FilesClosed, reg.Get("files_closed_total").(*monitoring.Uint).Get(), "files_closed_total")                   //nolint:errcheck // ignore
+	require.Equal(t, expected.MessagesRead, reg.Get("messages_read_total").(*monitoring.Uint).Get(), "messages_read_total")                //nolint:errcheck // ignore
+	require.Equal(t, expected.MessagesTruncated, reg.Get("messages_truncated_total").(*monitoring.Uint).Get(), "messages_truncated_total") //nolint:errcheck // ignore
+	require.Equal(t, expected.BytesProcessed, reg.Get("bytes_processed_total").(*monitoring.Uint).Get(), "bytes_processed_total")          //nolint:errcheck // ignore
+	require.Equal(t, expected.EventsProcessed, reg.Get("events_processed_total").(*monitoring.Uint).Get(), "events_processed_total")       //nolint:errcheck // ignore
+	require.Equal(t, expected.ProcessingErrors, reg.Get("processing_errors_total").(*monitoring.Uint).Get(), "processing_errors_total")    //nolint:errcheck // ignore
 }

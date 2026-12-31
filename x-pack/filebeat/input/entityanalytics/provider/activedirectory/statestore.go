@@ -15,12 +15,21 @@ import (
 )
 
 var (
-	usersBucket = []byte("users")
-	stateBucket = []byte("state")
+	usersBucket   = []byte("users")
+	devicesBucket = []byte("devices")
+	groupsBucket  = []byte("groups")
+	stateBucket   = []byte("state")
 
 	whenChangedKey = []byte("when_changed")
 	lastSyncKey    = []byte("last_sync")
 	lastUpdateKey  = []byte("last_update")
+)
+
+// Kinds of entity, each with its own whenChanged cursor.
+const (
+	kindUser   = "user"
+	kindDevice = "device"
+	kindGroup  = "group"
 )
 
 //go:generate stringer -type State
@@ -33,6 +42,7 @@ const (
 	Deleted
 )
 
+// User is an Active Directory entity. It may be a person or a computer.
 type User struct {
 	activedirectory.Entry `json:"activedirectory"`
 	State                 State `json:"state"`
@@ -44,14 +54,21 @@ type stateStore struct {
 	tx *kvstore.Transaction
 
 	// whenChanged is the last whenChanged time in the set of
-	// users and their associated groups.
+	// users, devices and empty groups and their associated groups.
 	whenChanged time.Time
+	// cursors holds the last whenChanged time for each kind of entity,
+	// keyed by kind. Each kind has its own, so that an incremental
+	// update does not skip changes to one kind made after the update
+	// fetched another.
+	cursors map[string]time.Time
 
 	// lastSync and lastUpdate are the times of the first update
 	// or sync operation of users/groups.
 	lastSync   time.Time
 	lastUpdate time.Time
 	users      map[string]*User
+	devices    map[string]*User
+	groups     map[string]*User
 }
 
 // newStateStore creates a new instance of stateStore. It will open a new write
@@ -66,8 +83,11 @@ func newStateStore(store *kvstore.Store) (*stateStore, error) {
 	}
 
 	s := stateStore{
-		users: make(map[string]*User),
-		tx:    tx,
+		cursors: make(map[string]time.Time),
+		users:   make(map[string]*User),
+		devices: make(map[string]*User),
+		groups:  make(map[string]*User),
+		tx:      tx,
 	}
 
 	err = s.tx.Get(stateBucket, lastSyncKey, &s.lastSync)
@@ -81,6 +101,19 @@ func newStateStore(store *kvstore.Store) (*stateStore, error) {
 	err = s.tx.Get(stateBucket, whenChangedKey, &s.whenChanged)
 	if err != nil && !errIsItemNotFound(err) {
 		return nil, fmt.Errorf("unable to get last change time from state: %w", err)
+	}
+	for _, kind := range []string{kindUser, kindDevice, kindGroup} {
+		var t time.Time
+		err = s.tx.Get(stateBucket, cursorKey(kind), &t)
+		switch {
+		case err == nil:
+			s.cursors[kind] = t
+		case errIsItemNotFound(err):
+			// State from before cursors were kept for each kind.
+			s.cursors[kind] = s.whenChanged
+		default:
+			return nil, fmt.Errorf("unable to get last %s change time from state: %w", kind, err)
+		}
 	}
 
 	err = s.tx.ForEach(usersBucket, func(key, value []byte) error {
@@ -96,8 +129,45 @@ func newStateStore(store *kvstore.Store) (*stateStore, error) {
 	if err != nil && !errIsItemNotFound(err) {
 		return nil, fmt.Errorf("unable to get users from state: %w", err)
 	}
+	err = s.tx.ForEach(devicesBucket, func(key, value []byte) error {
+		var d User
+		err = json.Unmarshal(value, &d)
+		if err != nil {
+			return fmt.Errorf("unable to unmarshal device from state: %w", err)
+		}
+		s.devices[d.ID] = &d
+
+		return nil
+	})
+	if err != nil && !errIsItemNotFound(err) {
+		return nil, fmt.Errorf("unable to get devices from state: %w", err)
+	}
+	err = s.tx.ForEach(groupsBucket, func(key, value []byte) error {
+		var g User
+		err = json.Unmarshal(value, &g)
+		if err != nil {
+			return fmt.Errorf("unable to unmarshal group from state: %w", err)
+		}
+		s.groups[g.ID] = &g
+
+		return nil
+	})
+	if err != nil && !errIsItemNotFound(err) {
+		return nil, fmt.Errorf("unable to get groups from state: %w", err)
+	}
 
 	return &s, nil
+}
+
+// advance moves the whenChanged cursor for kind, and the whenChanged time of
+// s, forward to t if t is later.
+func (s *stateStore) advance(kind string, t time.Time) {
+	if t.After(s.cursors[kind]) {
+		s.cursors[kind] = t
+	}
+	if t.After(s.whenChanged) {
+		s.whenChanged = t
+	}
 }
 
 // storeUser stores a user. If the user does not exist in the store, then the
@@ -115,17 +185,33 @@ func (s *stateStore) storeUser(u activedirectory.Entry) *User {
 	return &su
 }
 
-// len returns the number of user entries in the state store.
-func (s *stateStore) len() int {
-	return len(s.users)
+// storeUser stores a user. If the user does not exist in the store, then the
+// user will be marked as discovered. Otherwise, the user will be marked
+// as modified.
+func (s *stateStore) storeDevice(d activedirectory.Entry) *User {
+	sd := User{Entry: d}
+	if existing, ok := s.devices[d.ID]; ok {
+		sd.State = Modified
+		*existing = sd
+	} else {
+		sd.State = Discovered
+		s.devices[d.ID] = &sd
+	}
+	return &sd
 }
 
-// forEach iterates over all users in the state store. Changes to the
-// User's fields will be reflected in the state store.
-func (s *stateStore) forEach(fn func(*User)) {
-	for _, u := range s.users {
-		fn(u)
+// storeGroup stores an empty group. If the group does not exist in the store,
+// then it will be marked as discovered. Otherwise, it will be marked as modified.
+func (s *stateStore) storeGroup(g activedirectory.Entry) *User {
+	sg := User{Entry: g}
+	if existing, ok := s.groups[g.ID]; ok {
+		sg.State = Modified
+		*existing = sg
+	} else {
+		sg.State = Discovered
+		s.groups[g.ID] = &sg
 	}
+	return &sg
 }
 
 // close will close out the stateStore. If commit is true, the staged values on the
@@ -168,6 +254,15 @@ func (s *stateStore) close(commit bool) (err error) {
 			return fmt.Errorf("unable to save last change time to state: %w", err)
 		}
 	}
+	for kind, t := range s.cursors {
+		if t.IsZero() {
+			continue
+		}
+		err = s.tx.Set(stateBucket, cursorKey(kind), &t)
+		if err != nil {
+			return fmt.Errorf("unable to save last %s change time to state: %w", kind, err)
+		}
+	}
 
 	for key, value := range s.users {
 		if value.State == Deleted {
@@ -182,8 +277,39 @@ func (s *stateStore) close(commit bool) (err error) {
 			return fmt.Errorf("unable to save user %q to state: %w", key, err)
 		}
 	}
+	for key, value := range s.devices {
+		if value.State == Deleted {
+			err = s.tx.Delete(devicesBucket, []byte(key))
+			if err != nil {
+				return fmt.Errorf("unable to delete device %q from state: %w", key, err)
+			}
+			continue
+		}
+		err = s.tx.Set(devicesBucket, []byte(key), value)
+		if err != nil {
+			return fmt.Errorf("unable to save device %q to state: %w", key, err)
+		}
+	}
+	for key, value := range s.groups {
+		if value.State == Deleted {
+			err = s.tx.Delete(groupsBucket, []byte(key))
+			if err != nil {
+				return fmt.Errorf("unable to delete group %q from state: %w", key, err)
+			}
+			continue
+		}
+		err = s.tx.Set(groupsBucket, []byte(key), value)
+		if err != nil {
+			return fmt.Errorf("unable to save group %q to state: %w", key, err)
+		}
+	}
 
 	return s.tx.Commit()
+}
+
+// cursorKey returns the key of the whenChanged cursor for kind.
+func cursorKey(kind string) []byte {
+	return []byte("when_changed." + kind)
 }
 
 // getLastSync retrieves the last full synchronization time from the kvstore

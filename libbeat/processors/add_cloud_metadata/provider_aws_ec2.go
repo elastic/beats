@@ -24,18 +24,19 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 
 	awssdk "github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awscfg "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials/ec2rolecreds"
 	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
 
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
+	conf "github.com/elastic/beats/v7/pkg/config"
 )
 
 const (
@@ -68,7 +69,7 @@ var ec2MetadataFetcher = provider{
 	DefaultEnabled: true,
 
 	Create: func(_ string, config *conf.C) (metadataFetcher, error) {
-		ec2Schema := func(m map[string]interface{}) mapstr.M {
+		ec2Schema := func(m map[string]any) mapstr.M {
 			meta := mapstr.M{
 				"cloud": mapstr.M{
 					"service": mapstr.M{
@@ -91,11 +92,23 @@ func fetchRawProviderMetadata(
 	ctx context.Context,
 	client http.Client,
 	result *result,
+	logger *logp.Logger,
 ) {
-	logger := logp.NewLogger("add_cloud_metadata")
+	logger = logger.Named("add_cloud_metadata")
+
+	// generate AWS specific client with overriding requirements
+	var awsHTTPClient awshttp.BuildableClient
+	awsHTTPClient = *awsHTTPClient.WithTimeout(client.Timeout).WithTransportOptions(func(tr *http.Transport) {
+		transport, ok := client.Transport.(*http.Transport)
+		if ok {
+			tr.TLSClientConfig = transport.TLSClientConfig
+		}
+
+		tr.DisableKeepAlives = true
+	})
 
 	// LoadDefaultConfig loads the EC2 role credentials
-	awsConfig, err := awscfg.LoadDefaultConfig(context.TODO(), awscfg.WithHTTPClient(&client))
+	awsConfig, err := awscfg.LoadDefaultConfig(context.TODO(), awscfg.WithHTTPClient(&awsHTTPClient))
 	if err != nil {
 		result.err = fmt.Errorf("failed loading AWS default configuration: %w", err)
 		return
@@ -108,16 +121,16 @@ func fetchRawProviderMetadata(
 		return
 	}
 
-	awsRegion := instanceIdentity.InstanceIdentityDocument.Region
-	accountID := instanceIdentity.InstanceIdentityDocument.AccountID
-	instanceID := instanceIdentity.InstanceIdentityDocument.InstanceID
+	awsRegion := instanceIdentity.Region
+	accountID := instanceIdentity.AccountID
+	instanceID := instanceIdentity.InstanceID
 
-	_, _ = result.metadata.Put("cloud.instance.id", instanceIdentity.InstanceIdentityDocument.InstanceID)
-	_, _ = result.metadata.Put("cloud.machine.type", instanceIdentity.InstanceIdentityDocument.InstanceType)
+	_, _ = result.metadata.Put("cloud.instance.id", instanceIdentity.InstanceID)
+	_, _ = result.metadata.Put("cloud.machine.type", instanceIdentity.InstanceType)
 	_, _ = result.metadata.Put("cloud.region", awsRegion)
-	_, _ = result.metadata.Put("cloud.availability_zone", instanceIdentity.InstanceIdentityDocument.AvailabilityZone)
+	_, _ = result.metadata.Put("cloud.availability_zone", instanceIdentity.AvailabilityZone)
 	_, _ = result.metadata.Put("cloud.account.id", accountID)
-	_, _ = result.metadata.Put("cloud.image.id", instanceIdentity.InstanceIdentityDocument.ImageID)
+	_, _ = result.metadata.Put("cloud.image.id", instanceIdentity.ImageID)
 
 	// AWS Region must be set to be able to get EC2 Tags
 	awsConfig.Region = awsRegion
@@ -175,7 +188,7 @@ func getTagsFromIMDS(ctx context.Context, client IMDSClient, logger *logp.Logger
 		return tags, false
 	}
 
-	for _, tag := range strings.Split(string(b), "\n") {
+	for tag := range strings.SplitSeq(string(b), "\n") {
 		tagPath := fmt.Sprintf("%s/%s", tagsCategory, tag)
 		b, err := getMetadataHelper(ctx, client, tagPath, logger)
 		if err != nil {

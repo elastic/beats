@@ -22,7 +22,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestReplaceStringInDashboard(t *testing.T) {
@@ -109,7 +110,7 @@ func TestReplaceIndexInDashboardObject(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		result := ReplaceIndexInDashboardObject(test.pattern, test.dashboard)
+		result := ReplaceIndexInDashboardObject(test.pattern, test.dashboard, logptest.NewTestingLogger(t, ""))
 		assert.Equal(t, string(test.expected), string(result))
 	}
 }
@@ -147,7 +148,7 @@ func TestReplaceIndexInIndexPattern(t *testing.T) {
 			input: mapstr.M{
 				"id":   "phonybeat-*",
 				"type": "index-pattern",
-				"attributes": interface{}(mapstr.M{
+				"attributes": any(mapstr.M{
 					"title":         "phonybeat-*",
 					"timeFieldName": "@timestamp",
 				})},
@@ -155,7 +156,7 @@ func TestReplaceIndexInIndexPattern(t *testing.T) {
 			expected: mapstr.M{
 				"id":   "otherindex-*",
 				"type": "index-pattern",
-				"attributes": interface{}(mapstr.M{
+				"attributes": any(mapstr.M{
 					"title":         "otherindex-*",
 					"timeFieldName": "@timestamp",
 				})},

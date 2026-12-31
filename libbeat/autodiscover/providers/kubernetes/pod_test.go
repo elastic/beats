@@ -15,14 +15,16 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//go:build linux || darwin || windows
+
 package kubernetes
 
 import (
 	"sync"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
 	"github.com/stretchr/testify/assert"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -34,12 +36,12 @@ import (
 	caches "k8s.io/client-go/tools/cache"
 
 	"github.com/elastic/beats/v7/libbeat/autodiscover/template"
-	"github.com/elastic/elastic-agent-autodiscover/bus"
-	"github.com/elastic/elastic-agent-autodiscover/kubernetes"
-	"github.com/elastic/elastic-agent-autodiscover/kubernetes/metadata"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/autodiscover/bus"
+	"github.com/elastic/beats/v7/pkg/autodiscover/kubernetes"
+	"github.com/elastic/beats/v7/pkg/autodiscover/kubernetes/metadata"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestGenerateHints(t *testing.T) {
@@ -341,13 +343,12 @@ func TestGenerateHints(t *testing.T) {
 	}
 
 	cfg := defaultConfig()
-
+	logger := logptest.NewTestingLogger(t, "")
 	p := pod{
 		config: cfg,
-		logger: logp.NewLogger("kubernetes.pod"),
+		logger: logger.Named("kubernetes.pod"),
 	}
 	for _, test := range tests {
-		test := test
 		t.Run(test.name, func(t *testing.T) {
 			assert.Equal(t, test.result, p.GenerateHints(test.event))
 		})
@@ -363,10 +364,7 @@ func TestPod_EmitEvent(t *testing.T) {
 	containerImage := "elastic/filebeat:6.3.0"
 	node := "node"
 	cid := "005f3b90-4b9d-12f8-acf0-31020a840133.filebeat"
-	UUID, err := uuid.NewV4()
-	if err != nil {
-		t.Fatal(err)
-	}
+	UUID := uuid.NewV4()
 
 	typeMeta := metav1.TypeMeta{
 		Kind:       "Pod",
@@ -1949,9 +1947,10 @@ func TestPod_EmitEvent(t *testing.T) {
 
 	client := k8sfake.NewSimpleClientset()
 	addResourceMetadata := metadata.GetDefaultResourceMetadataConfig()
+	logger := logptest.NewTestingLogger(t, "")
 	for _, test := range tests {
 		t.Run(test.Message, func(t *testing.T) {
-			mapper, err := template.NewConfigMapper(nil, nil, nil)
+			mapper, err := template.NewConfigMapper(nil, nil, nil, logger)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1959,9 +1958,9 @@ func TestPod_EmitEvent(t *testing.T) {
 			metaGen := metadata.NewPodMetadataGenerator(conf.NewConfig(), nil, client, nil, nil, nil, nil, addResourceMetadata)
 			p := &Provider{
 				config:    defaultConfig(),
-				bus:       bus.New(logp.NewLogger("bus"), "test"),
+				bus:       bus.New(logptest.NewTestingLogger(t, "bus"), "test"),
 				templates: mapper,
-				logger:    logp.NewLogger("kubernetes"),
+				logger:    logger.Named("kubernetes"),
 			}
 
 			pub := &publisher{b: p.bus}
@@ -1970,7 +1969,7 @@ func TestPod_EmitEvent(t *testing.T) {
 				config:      defaultConfig(),
 				publishFunc: pub.publish,
 				uuid:        UUID,
-				logger:      logp.NewLogger("kubernetes.pod"),
+				logger:      logger.Named("kubernetes.pod"),
 			}
 
 			p.eventManager = NewMockPodEventerManager(pod)
@@ -2015,21 +2014,21 @@ func TestNamespacePodUpdater(t *testing.T) {
 		}}
 
 	cases := map[string]struct {
-		pods     []interface{}
-		expected []interface{}
+		pods     []any
+		expected []any
 	}{
 		"no pods": {},
 		"two pods but only one in namespace": {
-			pods: []interface{}{
+			pods: []any{
 				pod("onepod", "foo"),
 				pod("onepod", "bar"),
 			},
-			expected: []interface{}{
+			expected: []any{
 				pod("onepod", "foo"),
 			},
 		},
 		"two pods but none in namespace": {
-			pods: []interface{}{
+			pods: []any{
 				pod("onepod", "bar"),
 				pod("otherpod", "bar"),
 			},
@@ -2054,7 +2053,7 @@ func TestNamespacePodUpdater(t *testing.T) {
 
 			updater.OnUpdate(namespace1)
 
-			assert.EqualValues(t, c.expected, handler.objects)
+			assert.Equal(t, c.expected, handler.objects)
 		})
 	}
 }
@@ -2078,22 +2077,22 @@ func TestNodePodUpdater(t *testing.T) {
 	}
 
 	cases := map[string]struct {
-		pods []interface{}
+		pods []any
 
-		expected []interface{}
+		expected []any
 	}{
 		"no pods": {},
 		"two pods but only one in node": {
-			pods: []interface{}{
+			pods: []any{
 				pod("onepod", "foo"),
 				pod("onepod", "bar"),
 			},
-			expected: []interface{}{
+			expected: []any{
 				pod("onepod", "foo"),
 			},
 		},
 		"two pods but none in node": {
-			pods: []interface{}{
+			pods: []any{
 				pod("onepod", "bar"),
 				pod("otherpod", "bar"),
 			},
@@ -2120,17 +2119,14 @@ func TestNodePodUpdater(t *testing.T) {
 			//This is when the update happens.
 			updater.OnUpdate(node1)
 
-			assert.EqualValues(t, c.expected, handler.objects)
+			assert.Equal(t, c.expected, handler.objects)
 		})
 	}
 }
 
 func TestPodEventer_Namespace_Node_Watcher(t *testing.T) {
 	client := k8sfake.NewSimpleClientset()
-	uuid, err := uuid.NewV4()
-	if err != nil {
-		t.Fatal(err)
-	}
+	uuid := uuid.NewV4()
 
 	tests := []struct {
 		cfg         mapstr.M
@@ -2214,35 +2210,35 @@ func TestPodEventer_Namespace_Node_Watcher(t *testing.T) {
 			err = config.Unpack(&c)
 			assert.NoError(t, err)
 
-			eventer, err := NewPodEventer(uuid, config, client, nil)
+			eventer, err := NewPodEventer(uuid, config, client, nil, logptest.NewTestingLogger(t, ""))
 			if err != nil {
 				t.Fatal(err)
 			}
 
-			namespaceWatcher := eventer.(*pod).namespaceWatcher
-			nodeWatcher := eventer.(*pod).nodeWatcher
+			namespaceWatcher := eventer.(*pod).namespaceWatcher //nolint:errcheck // test type assertion
+			nodeWatcher := eventer.(*pod).nodeWatcher           //nolint:errcheck // test type assertion
 
 			if test.expectedNil {
-				assert.Equalf(t, nil, namespaceWatcher, "Namespace "+test.msg)
-				assert.Equalf(t, nil, nodeWatcher, "Node "+test.msg)
+				assert.Nilf(t, namespaceWatcher, "Namespace "+test.msg)
+				assert.Nilf(t, nodeWatcher, "Node "+test.msg)
 			} else {
-				assert.NotEqualf(t, nil, namespaceWatcher, "Namespace "+test.msg)
-				assert.NotEqualf(t, nil, nodeWatcher, "Node "+test.msg)
+				assert.NotNilf(t, namespaceWatcher, "Namespace "+test.msg)
+				assert.NotNilf(t, nodeWatcher, "Node "+test.msg)
 			}
 		})
 	}
 }
 
 type mockUpdaterHandler struct {
-	objects []interface{}
+	objects []any
 }
 
-func (h *mockUpdaterHandler) OnUpdate(obj interface{}) {
+func (h *mockUpdaterHandler) OnUpdate(obj any) {
 	h.objects = append(h.objects, obj)
 }
 
 type mockUpdaterStore struct {
-	objects []interface{}
+	objects []any
 }
 
 var store caches.Store
@@ -2279,7 +2275,7 @@ func (s *mockUpdaterWatcher) Store() caches.Store {
 func (s *mockUpdaterWatcher) AddEventHandler(kubernetes.ResourceEventHandler) {
 }
 
-func (s *mockUpdaterStore) List() []interface{} {
+func (s *mockUpdaterStore) List() []any {
 	return s.objects
 }
 

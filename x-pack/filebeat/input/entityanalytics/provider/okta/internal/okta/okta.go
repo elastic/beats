@@ -14,10 +14,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 // ISO8601 is the time format accepted by Okta queries.
@@ -89,14 +90,26 @@ type Factor struct {
 // See https://developer.okta.com/docs/api/openapi/okta-management/management/tag/RoleAssignmentAUser/#tag/RoleAssignmentAUser/operation/listAssignedRolesForUser
 // and https://developer.okta.com/docs/api/openapi/okta-management/management/tag/RoleAssignmentBGroup/#tag/RoleAssignmentBGroup/operation/listGroupAssignedRoles.
 type Role struct {
-	ID             string    `json:"id"`
-	Label          string    `json:"label"`
-	Type           string    `json:"type"`
-	Status         string    `json:"status"`
-	Created        time.Time `json:"created"`
-	LastUpdated    time.Time `json:"lastUpdated"`
-	AssignmentType string    `json:"assignmentType"`
-	Links          HAL       `json:"_links"`
+	ID             string       `json:"id"`
+	RoleID         string       `json:"role,omitempty"` // role definition ID; present for CUSTOM roles
+	Label          string       `json:"label"`
+	Type           string       `json:"type"`
+	Status         string       `json:"status"`
+	Created        time.Time    `json:"created"`
+	LastUpdated    time.Time    `json:"lastUpdated"`
+	AssignmentType string       `json:"assignmentType"`
+	Links          HAL          `json:"_links"`
+	Permissions    []Permission `json:"permissions,omitempty"`
+}
+
+// Permission is an Okta role permission.
+//
+// See https://developer.okta.com/docs/api/openapi/okta-management/management/tags/roleecustompermission.
+type Permission struct {
+	Label       string    `json:"label"`
+	Created     time.Time `json:"created"`
+	LastUpdated time.Time `json:"lastUpdated"`
+	Links       HAL       `json:"_links,omitempty"`
 }
 
 // Device is an Okta device's details.
@@ -210,8 +223,8 @@ func GetUserDetails(ctx context.Context, cli *http.Client, host, key, user strin
 	return getDetails[User](ctx, cli, u, endpoint, key, user == "", omit, lim, log)
 }
 
-// GetUserFactors returns Okta group roles using the groups API endpoint. host is the
-// Okta user domain and key is the API token to use for the query. group must not be empty.
+// GetUserFactors returns Okta user factors using the users API endpoint. host is the
+// Okta user domain and key is the API token to use for the query. user must not be empty.
 //
 // See GetUserDetails for details of the query and rate limit parameters.
 //
@@ -232,8 +245,8 @@ func GetUserFactors(ctx context.Context, cli *http.Client, host, key, user strin
 	return getDetails[Factor](ctx, cli, u, endpoint, key, true, OmitNone, lim, log)
 }
 
-// GetUserRoles returns Okta group roles using the groups API endpoint. host is the
-// Okta user domain and key is the API token to use for the query. group must not be empty.
+// GetUserRoles returns Okta user roles using the users API endpoint. host is the
+// Okta user domain and key is the API token to use for the query. user must not be empty.
 //
 // See GetUserDetails for details of the query and rate limit parameters.
 //
@@ -276,6 +289,29 @@ func GetUserGroupDetails(ctx context.Context, cli *http.Client, host, key, user 
 	return getDetails[Group](ctx, cli, u, endpoint, key, true, OmitNone, lim, log)
 }
 
+// GetUserDevices returns Okta device details for devices enrolled by the provided user
+// using the list user devices API. host is the Okta user domain and key is the API
+// token to use for the query. user must not be empty.
+//
+// See GetUserDetails for details of the query and rate limit parameters.
+//
+// See https://developer.okta.com/docs/api/openapi/okta-management/management/tags/userresources/other/listuserdevices for details.
+func GetUserDevices(ctx context.Context, cli *http.Client, host, key, user string, lim *RateLimiter, log *logp.Logger) ([]Device, http.Header, error) {
+	if user == "" {
+		return nil, nil, errors.New("no user specified")
+	}
+
+	const endpoint = "/api/v1/users/{user}/devices"
+	path := strings.Replace(endpoint, "{user}", user, 1)
+
+	u := &url.URL{
+		Scheme: "https",
+		Host:   host,
+		Path:   path,
+	}
+	return getDetails[Device](ctx, cli, u, endpoint, key, true, OmitNone, lim, log)
+}
+
 // GetGroupRoles returns Okta group roles using the groups API endpoint. host is the
 // Okta user domain and key is the API token to use for the query. group must not be empty.
 //
@@ -287,7 +323,7 @@ func GetGroupRoles(ctx context.Context, cli *http.Client, host, key, group strin
 		return nil, nil, errors.New("no group specified")
 	}
 
-	const endpoint = "/api/v1/groups/{group}/rules"
+	const endpoint = "/api/v1/groups/{group}/roles"
 	path := strings.Replace(endpoint, "{group}", group, 1)
 
 	u := &url.URL{
@@ -296,6 +332,35 @@ func GetGroupRoles(ctx context.Context, cli *http.Client, host, key, group strin
 		Path:   path,
 	}
 	return getDetails[Role](ctx, cli, u, endpoint, key, true, OmitNone, lim, log)
+}
+
+// GetRolePermissions returns the permissions for an Okta role using the IAM roles API endpoint.
+// host is the Okta user domain and key is the API token to use for the query. roleID must not be empty.
+//
+// This call requires the okta.roles.read OAuth2 scope and only applies to custom roles (type CUSTOM).
+//
+// See https://developer.okta.com/docs/api/openapi/okta-management/management/tags/roleecustompermission.
+func GetRolePermissions(ctx context.Context, cli *http.Client, host, key, roleID string, lim *RateLimiter, log *logp.Logger) ([]Permission, http.Header, error) {
+	if roleID == "" {
+		return nil, nil, errors.New("no role ID specified")
+	}
+
+	const endpoint = "/api/v1/iam/roles/{roleId}/permissions"
+	path := strings.Replace(endpoint, "{roleId}", roleID, 1)
+
+	u := &url.URL{
+		Scheme: "https",
+		Host:   host,
+		Path:   path,
+	}
+	// The permissions endpoint returns {"permissions":[...]} not a plain JSON array,
+	// so we use permissionsWrapper with all=false to let getDetails unmarshal it as a
+	// single object, then unwrap the slice.
+	result, h, err := getDetails[permissionsWrapper](ctx, cli, u, endpoint, key, false, OmitNone, lim, log)
+	if err != nil || len(result) == 0 {
+		return nil, h, err
+	}
+	return result[0].Permissions, h, nil
 }
 
 // GetDeviceDetails returns Okta device details using the list devices API endpoint. host is the
@@ -358,9 +423,25 @@ func GetDeviceUsers(ctx context.Context, cli *http.Client, host, key, device str
 	return users, h, nil
 }
 
+// SupervisedUser holds the subset of Okta user fields used for the supervises enrichment.
+type SupervisedUser struct {
+	ID    string `json:"id"`
+	Email string `json:"email"`
+	// Username is the Okta login field from the user profile, which serves as the unique
+	// identifier used for authentication — equivalent to a username.
+	// See https://developer.okta.com/docs/reference/api/users/#default-profile-properties for details.
+	Username string `json:"username"`
+}
+
 // entity is an Okta entity analytics entity.
 type entity interface {
-	User | Group | Role | Factor | Device | devUser
+	User | Group | Role | Factor | Device | devUser | permissionsWrapper
+}
+
+// permissionsWrapper is used to deserialise the /api/v1/iam/roles/{roleId}/permissions
+// response, which returns {"permissions":[...]} rather than a plain JSON array.
+type permissionsWrapper struct {
+	Permissions []Permission `json:"permissions"`
 }
 
 type devUser struct {
@@ -378,9 +459,6 @@ func getDetails[E entity](ctx context.Context, cli *http.Client, u *url.URL, end
 	const maxRetries = 5
 
 	for {
-		if retryCount > maxRetries {
-			return nil, nil, fmt.Errorf("maximum retries (%d) finished without success", maxRetries)
-		}
 		if retryCount > 0 {
 			log.Warnw("retrying...", "retry", retryCount, "max", maxRetries)
 		}
@@ -395,33 +473,73 @@ func getDetails[E entity](ctx context.Context, cli *http.Client, u *url.URL, end
 			contentType += "; " + omit.String()
 		}
 		req.Header.Set("Content-Type", contentType)
-		req.Header.Set("Authorization", fmt.Sprintf("SSWS %s", key))
+
+		// Set Authorization header based on authentication method
+		if key != "" {
+			// API token authentication
+			req.Header.Set("Authorization", fmt.Sprintf("SSWS %s", key))
+		}
+		// For OAuth2, the Authorization header is automatically set by the OAuth2 client
 
 		err = lim.Wait(ctx, endpoint, u, log)
 		if err != nil {
 			return nil, nil, err
 		}
-		resp, err := cli.Do(req)
-		if err != nil {
-			return nil, nil, err
-		}
-		defer resp.Body.Close()
-		err = lim.Update(endpoint, resp.Header, log)
-		if err != nil {
-			io.Copy(io.Discard, resp.Body)
-			return nil, nil, err
-		}
 
+		var (
+			resp *http.Response
+			body bytes.Buffer
+		)
+		err = func() error {
+			resp, err = cli.Do(req) //nolint:bodyclose // closed in the closure; resp is captured so the linter can't trace it
+			if err != nil {
+				return err
+			}
+			defer resp.Body.Close()
+			err = lim.Update(endpoint, resp.Header, log)
+			if err != nil {
+				io.Copy(io.Discard, resp.Body) //nolint:errcheck // this is a discard; we don't care about the error
+				return err
+			}
+
+			if resp.StatusCode == http.StatusTooManyRequests {
+				return nil
+			}
+
+			n, err := io.Copy(&body, resp.Body)
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				return fmt.Errorf("%s: empty response body", resp.Status)
+			}
+
+			return nil
+		}()
+		if err != nil {
+			return nil, nil, err
+		}
 		if resp.StatusCode == http.StatusTooManyRequests {
 			log.Warnw("received 429 Too Many Requests")
 			retryCount++
+			if retryCount > maxRetries {
+				return nil, nil, fmt.Errorf("maximum retries (%d) finished without success: %s", maxRetries, resp.Status)
+			}
+			// The rate limiter also waits for the reset when it has the
+			// rate limit headers, but not with a fixed limit.
+			err = sleep(ctx, rateLimitWait(resp.Header, retryCount, time.Now()))
+			if err != nil {
+				return nil, nil, err
+			}
 			continue
 		}
 
-		var body bytes.Buffer
-		n, err := io.Copy(&body, resp.Body)
-		if n == 0 || err != nil {
-			return nil, nil, err
+		if resp.StatusCode != http.StatusOK {
+			err = responseError(resp.Status, body.Bytes())
+			if resp.StatusCode == http.StatusNotFound {
+				err = NotFoundError{err}
+			}
+			return nil, resp.Header, err
 		}
 
 		if all {
@@ -429,7 +547,7 @@ func getDetails[E entity](ctx context.Context, cli *http.Client, u *url.URL, end
 			var e []E
 			err = json.Unmarshal(body.Bytes(), &e)
 			if err != nil {
-				err = recoverError(body.Bytes())
+				err = decodeError(resp.Status, body.Bytes(), err)
 			}
 			return e, resp.Header, err
 		}
@@ -437,22 +555,84 @@ func getDetails[E entity](ctx context.Context, cli *http.Client, u *url.URL, end
 		var e [1]E
 		err = json.Unmarshal(body.Bytes(), &e[0])
 		if err != nil {
-			err = recoverError(body.Bytes())
+			err = decodeError(resp.Status, body.Bytes(), err)
 		}
 		return e[:], resp.Header, err
 	}
 }
 
-// recoverError returns an error based on the returned Okta API error. Error
-// detection here depends on Okta errors being a JSON object while we are
-// requesting a JSON array.
-func recoverError(msg []byte) error {
-	var e Error
-	err := json.Unmarshal(msg, &e)
+// rateLimitWait returns how long to wait after the retry-th 429 response in
+// a row, with header h, before trying again. It is the time until the rate
+// limit resets, given by the X-Rate-Limit-Reset header, up to maxWait. The
+// reset time is in the server's clock, so it is measured from h's Date
+// header when there is one. Without a reset time, the wait starts at one
+// second and doubles with each retry.
+func rateLimitWait(h http.Header, retry int, now time.Time) time.Duration {
+	secs, err := strconv.ParseInt(h.Get("X-Rate-Limit-Reset"), 10, 64)
 	if err != nil {
-		return err
+		return min(time.Second<<(retry-1), maxWait)
 	}
-	return &e
+	if date, err := http.ParseTime(h.Get("Date")); err == nil {
+		now = date
+	}
+	return min(max(time.Unix(secs, 0).Sub(now), 0), maxWait)
+}
+
+// sleep waits for d, or until ctx is done.
+func sleep(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// NotFoundError is the error for a 404 (Not Found) response.
+type NotFoundError struct {
+	err error
+}
+
+func (e NotFoundError) Error() string { return e.err.Error() }
+func (e NotFoundError) Unwrap() error { return e.err }
+
+// responseError returns an error for a failed response with the given
+// status and body. It wraps the Okta API error in body if there is one, and
+// otherwise includes the start of body, marked as truncated if it is cut
+// short.
+func responseError(status string, body []byte) error {
+	if e := oktaError(body); e != nil {
+		return fmt.Errorf("%s: %w", status, e)
+	}
+	const maxBody = 256
+	if len(body) > maxBody {
+		// Drop invalid UTF-8, including a character split by the cut.
+		return fmt.Errorf("%s: %s (truncated)", status, strings.ToValidUTF8(string(body[:maxBody]), ""))
+	}
+	return fmt.Errorf("%s: %s", status, strings.ToValidUTF8(string(body), ""))
+}
+
+// decodeError returns an error for a successful response with the given
+// status and body that could not be decoded, with the decoding error err.
+// It wraps the Okta API error in body if there is one. It does not include
+// body otherwise, because a successful response may hold user details.
+func decodeError(status string, body []byte, err error) error {
+	if e := oktaError(body); e != nil {
+		return fmt.Errorf("%s: %w", status, e)
+	}
+	return fmt.Errorf("%s: decode response: %w", status, err)
+}
+
+// oktaError returns the Okta API error in body, or nil if body does not
+// hold one.
+func oktaError(body []byte) *Error {
+	var e Error
+	if err := json.Unmarshal(body, &e); err == nil && e.Summary != "" {
+		return &e
+	}
+	return nil
 }
 
 // Error is an Okta API error value.

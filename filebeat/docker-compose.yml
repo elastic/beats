@@ -1,6 +1,5 @@
-version: '2.3'
 services:
-  # This is a proxy used to block "docker-compose up" until all services are healthy.
+  # This is a proxy used to block "docker compose up" until all services are healthy.
   # See: https://github.com/docker/compose/issues/4369
   proxy_dep:
     image: busybox
@@ -47,13 +46,13 @@ services:
       - 1883:1883
 
   redis:
-    build: ${PWD}/input/redis/_meta
+    build: ${ES_BEATS}/testing/environments/docker/redis
     ports:
       - 6379:6379
 
   redis-tls:
     build:
-      context: ${PWD}/input/redis/_meta
+      context: ${ES_BEATS}/testing/environments/docker/redis
       dockerfile: Dockerfile-tls
     ports:
       - 6380:6379

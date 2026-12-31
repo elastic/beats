@@ -10,8 +10,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 const allocID = "43205e0e-3d55-f561-83cb-bed15e23b862"
@@ -47,8 +48,8 @@ func executeTest(t *testing.T, cfgLogsPath string, source string, expectedResult
 		cfg.SetString("logs_path", -1, cfgLogsPath)
 	}
 
-	logMatcher, err := newLogsPathMatcher(*cfg)
-	assert.Nil(t, err)
+	logMatcher, err := newLogsPathMatcher(*cfg, logp.NewNopLogger())
+	assert.NoError(t, err)
 
 	input := mapstr.M{
 		"log": mapstr.M{

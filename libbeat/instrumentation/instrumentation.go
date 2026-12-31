@@ -28,9 +28,9 @@ import (
 	"go.elastic.co/apm/v2"
 	apmtransport "go.elastic.co/apm/v2/transport"
 
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/transport"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/transport"
 )
 
 // Instrumentation is an interface that can return an APM tracer a net.listener
@@ -73,11 +73,11 @@ type Config struct {
 
 type urls []*url.URL
 
-func (u *urls) Unpack(c interface{}) error {
+func (u *urls) Unpack(c any) error {
 	if c == nil {
 		return nil
 	}
-	hosts, ok := c.([]interface{})
+	hosts, ok := c.([]any)
 	if !ok {
 		return fmt.Errorf("hosts must be a list, got: %#v", c)
 	}
@@ -134,7 +134,7 @@ type HeapProfiling struct {
 }
 
 // New configures and returns an instrumentation object for tracing
-func New(cfg *config.C, beatName, beatVersion string) (Instrumentation, error) {
+func New(cfg *config.C, beatName, beatVersion string, logger *logp.Logger) (Instrumentation, error) {
 	if !cfg.HasField("instrumentation") {
 		return &instrumentation{}, nil
 	}
@@ -155,12 +155,12 @@ func New(cfg *config.C, beatName, beatVersion string) (Instrumentation, error) {
 		return nil, fmt.Errorf("could not create tracer, err: %v", err)
 	}
 
-	return initTracer(c, beatName, beatVersion)
+	return initTracer(c, beatName, beatVersion, logger)
 }
 
-func initTracer(cfg Config, beatName, beatVersion string) (*instrumentation, error) {
+func initTracer(cfg Config, beatName, beatVersion string, logger *logp.Logger) (*instrumentation, error) {
 
-	logger := logp.NewLogger("tracing")
+	logger = logger.Named("tracing")
 
 	if !cfg.IsEnabled() {
 		os.Setenv("ELASTIC_APM_ACTIVE", "false")
@@ -242,6 +242,6 @@ type warningLogger struct {
 }
 
 // Warningf logs a message at warning level.
-func (l warningLogger) Warningf(format string, args ...interface{}) {
+func (l warningLogger) Warningf(format string, args ...any) {
 	l.Warnf(format, args...)
 }

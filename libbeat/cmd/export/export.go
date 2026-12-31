@@ -24,7 +24,7 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/idxmgmt"
 	"github.com/elastic/beats/v7/libbeat/version"
-	libversion "github.com/elastic/elastic-agent-libs/version"
+	libversion "github.com/elastic/beats/v7/pkg/version"
 )
 
 type stdoutClient struct {
@@ -102,7 +102,7 @@ func (c *fileClient) Write(component string, name string, body string) error {
 	return err
 }
 
-func fatalf(msg string, vs ...interface{}) {
+func fatalf(msg string, vs ...any) {
 	fmt.Fprintf(os.Stderr, msg, vs...)
 	fmt.Fprintln(os.Stderr)
 	os.Exit(1)

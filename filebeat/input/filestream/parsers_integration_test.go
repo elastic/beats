@@ -22,21 +22,26 @@ package filestream
 import (
 	"context"
 	"testing"
+	"time"
+	"uuid"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestParsersAgentLogs(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	inp := env.mustCreateInput(map[string]interface{}{
+	id := uuid.NewV4().String()
+	inp := env.mustCreateInput(map[string]any{
 		"id":                                     "fake-ID",
 		"paths":                                  []string{env.abspath(testlogName)},
 		"prospector.scanner.check_interval":      "1ms",
 		"file_identity.native":                   map[string]any{},
 		"prospector.scanner.fingerprint.enabled": false,
-		"parsers": []map[string]interface{}{
+		"parsers": []map[string]any{
 			{
-				"ndjson": map[string]interface{}{
+				"ndjson": map[string]any{
 					"message_key":    "log",
 					"overwrite_keys": true,
 				},
@@ -48,7 +53,7 @@ func TestParsersAgentLogs(t *testing.T) {
 	env.mustWriteToFile(testlogName, testline)
 
 	ctx, cancelInput := context.WithCancel(context.Background())
-	env.startInput(ctx, inp)
+	env.startInput(ctx, id, inp)
 
 	env.waitUntilEventCount(1)
 	env.requireOffsetInRegistry(testlogName, "fake-ID", len(testline))
@@ -66,15 +71,16 @@ func TestParsersIncludeMessage(t *testing.T) {
 
 	testlogName := "test.log"
 	readLine := "include this"
-	inp := env.mustCreateInput(map[string]interface{}{
+	id := uuid.NewV4().String()
+	inp := env.mustCreateInput(map[string]any{
 		"id":                                     "fake-ID",
 		"paths":                                  []string{env.abspath(testlogName)},
 		"prospector.scanner.check_interval":      "100ms",
 		"file_identity.native":                   map[string]any{},
 		"prospector.scanner.fingerprint.enabled": false,
-		"parsers": []map[string]interface{}{
+		"parsers": []map[string]any{
 			{
-				"include_message": map[string]interface{}{
+				"include_message": map[string]any{
 					"patterns": "^" + readLine + "$",
 				},
 			},
@@ -85,7 +91,7 @@ func TestParsersIncludeMessage(t *testing.T) {
 	env.mustWriteToFile(testlogName, logs)
 
 	ctx, cancelInput := context.WithCancel(context.Background())
-	env.startInput(ctx, inp)
+	env.startInput(ctx, id, inp)
 
 	env.waitUntilEventCount(1)
 	env.requireOffsetInRegistry(testlogName, "fake-ID", len(logs))
@@ -101,15 +107,16 @@ func TestParsersDockerLogsFiltering(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	inp := env.mustCreateInput(map[string]interface{}{
+	id := uuid.NewV4().String()
+	inp := env.mustCreateInput(map[string]any{
 		"id":                                     "fake-ID",
 		"paths":                                  []string{env.abspath(testlogName)},
 		"prospector.scanner.check_interval":      "1ms",
 		"file_identity.native":                   map[string]any{},
 		"prospector.scanner.fingerprint.enabled": false,
-		"parsers": []map[string]interface{}{
+		"parsers": []map[string]any{
 			{
-				"ndjson": map[string]interface{}{
+				"ndjson": map[string]any{
 					"message_key": "log",
 					"target":      "",
 				},
@@ -125,7 +132,7 @@ func TestParsersDockerLogsFiltering(t *testing.T) {
 	env.mustWriteToFile(testlogName, testline)
 
 	ctx, cancelInput := context.WithCancel(context.Background())
-	env.startInput(ctx, inp)
+	env.startInput(ctx, id, inp)
 
 	env.waitUntilEventCount(2)
 	env.requireOffsetInRegistry(testlogName, "fake-ID", len(testline))
@@ -142,15 +149,16 @@ func TestParsersSimpleJSONOverwrite(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	inp := env.mustCreateInput(map[string]interface{}{
+	id := uuid.NewV4().String()
+	inp := env.mustCreateInput(map[string]any{
 		"id":                                     "fake-ID",
 		"paths":                                  []string{env.abspath(testlogName)},
 		"prospector.scanner.check_interval":      "1ms",
 		"file_identity.native":                   map[string]any{},
 		"prospector.scanner.fingerprint.enabled": false,
-		"parsers": []map[string]interface{}{
+		"parsers": []map[string]any{
 			{
-				"ndjson": map[string]interface{}{
+				"ndjson": map[string]any{
 					"message_key":    "message",
 					"target":         "",
 					"overwrite_keys": true,
@@ -163,7 +171,7 @@ func TestParsersSimpleJSONOverwrite(t *testing.T) {
 	env.mustWriteToFile(testlogName, testline)
 
 	ctx, cancelInput := context.WithCancel(context.Background())
-	env.startInput(ctx, inp)
+	env.startInput(ctx, id, inp)
 
 	env.waitUntilEventCount(1)
 	env.requireOffsetInRegistry(testlogName, "fake-ID", len(testline))
@@ -180,15 +188,16 @@ func TestParsersTimestampInJSONMessage(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	inp := env.mustCreateInput(map[string]interface{}{
+	id := uuid.NewV4().String()
+	inp := env.mustCreateInput(map[string]any{
 		"id":                                     "fake-ID",
 		"paths":                                  []string{env.abspath(testlogName)},
 		"prospector.scanner.check_interval":      "1ms",
 		"file_identity.native":                   map[string]any{},
 		"prospector.scanner.fingerprint.enabled": false,
-		"parsers": []map[string]interface{}{
+		"parsers": []map[string]any{
 			{
-				"ndjson": map[string]interface{}{
+				"ndjson": map[string]any{
 					"target":         "",
 					"overwrite_keys": true,
 					"add_error_key":  true,
@@ -205,7 +214,7 @@ func TestParsersTimestampInJSONMessage(t *testing.T) {
 	env.mustWriteToFile(testlogName, testline)
 
 	ctx, cancelInput := context.WithCancel(context.Background())
-	env.startInput(ctx, inp)
+	env.startInput(ctx, id, inp)
 
 	env.waitUntilEventCount(3)
 	env.requireOffsetInRegistry(testlogName, "fake-ID", len(testline))
@@ -223,15 +232,16 @@ func TestParsersJavaElasticsearchLogs(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	inp := env.mustCreateInput(map[string]interface{}{
+	id := uuid.NewV4().String()
+	inp := env.mustCreateInput(map[string]any{
 		"id":                                     "fake-ID",
 		"paths":                                  []string{env.abspath(testlogName)},
 		"prospector.scanner.check_interval":      "1ms",
 		"file_identity.native":                   map[string]any{},
 		"prospector.scanner.fingerprint.enabled": false,
-		"parsers": []map[string]interface{}{
+		"parsers": []map[string]any{
 			{
-				"multiline": map[string]interface{}{
+				"multiline": map[string]any{
 					"type":    "pattern",
 					"pattern": "^\\[",
 					"negate":  true,
@@ -246,7 +256,7 @@ func TestParsersJavaElasticsearchLogs(t *testing.T) {
 	env.mustWriteToFile(testlogName, testlines)
 
 	ctx, cancelInput := context.WithCancel(context.Background())
-	env.startInput(ctx, inp)
+	env.startInput(ctx, id, inp)
 
 	env.waitUntilEventCount(20)
 	env.requireOffsetInRegistry(testlogName, "fake-ID", len(testlines))
@@ -260,15 +270,16 @@ func TestParsersCStyleLog(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	inp := env.mustCreateInput(map[string]interface{}{
+	id := uuid.NewV4().String()
+	inp := env.mustCreateInput(map[string]any{
 		"id":                                     "fake-ID",
 		"paths":                                  []string{env.abspath(testlogName)},
 		"prospector.scanner.check_interval":      "1ms",
 		"file_identity.native":                   map[string]any{},
 		"prospector.scanner.fingerprint.enabled": false,
-		"parsers": []map[string]interface{}{
+		"parsers": []map[string]any{
 			{
-				"multiline": map[string]interface{}{
+				"multiline": map[string]any{
 					"type":    "pattern",
 					"pattern": "\\\\$",
 					"negate":  false,
@@ -289,7 +300,7 @@ The total should be 4 lines covered
 	env.mustWriteToFile(testlogName, testlines)
 
 	ctx, cancelInput := context.WithCancel(context.Background())
-	env.startInput(ctx, inp)
+	env.startInput(ctx, id, inp)
 
 	env.waitUntilEventCount(4)
 	env.requireOffsetInRegistry(testlogName, "fake-ID", len(testlines))
@@ -303,15 +314,16 @@ func TestParsersRabbitMQMultilineLog(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	inp := env.mustCreateInput(map[string]interface{}{
+	id := uuid.NewV4().String()
+	inp := env.mustCreateInput(map[string]any{
 		"id":                                     "fake-ID",
 		"paths":                                  []string{env.abspath(testlogName)},
 		"prospector.scanner.check_interval":      "1ms",
 		"file_identity.native":                   map[string]any{},
 		"prospector.scanner.fingerprint.enabled": false,
-		"parsers": []map[string]interface{}{
+		"parsers": []map[string]any{
 			{
-				"multiline": map[string]interface{}{
+				"multiline": map[string]any{
 					"type":    "pattern",
 					"pattern": "^=[A-Z]+",
 					"negate":  true,
@@ -327,18 +339,29 @@ connection <0.23893.109>, channel 3 - soft error:
 {amqp_error,not_found,
             "no queue 'bucket-1' in vhost '/'",
             'queue.declare'}
+
+
 =ERROR REPORT==== 3-Feb-2016::03:10:32 ===
 connection <0.23893.109>, channel 3 - soft error:
 {amqp_error,not_found,
             "no queue 'bucket-1' in vhost '/'",
             'queue.declare'}
+
+
+=ERROR REPORT==== 3-Feb-2016::03:10:32 ===
+connection <0.23893.109>, channel 3 - soft error:
+{amqp_error,not_found,
+            "no queue 'bucket-1' in vhost '/'",
+            'queue.declare'}
+
+
 `)
 	env.mustWriteToFile(testlogName, testlines)
 
 	ctx, cancelInput := context.WithCancel(context.Background())
-	env.startInput(ctx, inp)
+	env.startInput(ctx, id, inp)
 
-	env.waitUntilEventCount(2)
+	env.waitUntilEventCount(3)
 	env.requireOffsetInRegistry(testlogName, "fake-ID", len(testlines))
 
 	cancelInput()
@@ -350,15 +373,16 @@ func TestParsersMultilineMaxLines(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	inp := env.mustCreateInput(map[string]interface{}{
+	id := uuid.NewV4().String()
+	inp := env.mustCreateInput(map[string]any{
 		"id":                                     "fake-ID",
 		"paths":                                  []string{env.abspath(testlogName)},
 		"prospector.scanner.check_interval":      "1ms",
 		"file_identity.native":                   map[string]any{},
 		"prospector.scanner.fingerprint.enabled": false,
-		"parsers": []map[string]interface{}{
+		"parsers": []map[string]any{
 			{
-				"multiline": map[string]interface{}{
+				"multiline": map[string]any{
 					"type":      "pattern",
 					"pattern":   "^\\[",
 					"negate":    true,
@@ -374,7 +398,7 @@ func TestParsersMultilineMaxLines(t *testing.T) {
 	env.mustWriteToFile(testlogName, testlines)
 
 	ctx, cancelInput := context.WithCancel(context.Background())
-	env.startInput(ctx, inp)
+	env.startInput(ctx, id, inp)
 
 	env.waitUntilEventCount(3)
 	env.requireOffsetInRegistry(testlogName, "fake-ID", len(testlines))
@@ -396,15 +420,16 @@ func TestParsersMultilineTimeout(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	inp := env.mustCreateInput(map[string]interface{}{
+	id := uuid.NewV4().String()
+	inp := env.mustCreateInput(map[string]any{
 		"id":                                     "fake-ID",
 		"paths":                                  []string{env.abspath(testlogName)},
 		"prospector.scanner.check_interval":      "1ms",
 		"file_identity.native":                   map[string]any{},
 		"prospector.scanner.fingerprint.enabled": false,
-		"parsers": []map[string]interface{}{
+		"parsers": []map[string]any{
 			{
-				"multiline": map[string]interface{}{
+				"multiline": map[string]any{
 					"type":      "pattern",
 					"pattern":   "^\\[",
 					"negate":    true,
@@ -420,12 +445,15 @@ func TestParsersMultilineTimeout(t *testing.T) {
   First Line
   Second Line
 `)
+	start := time.Now()
 	env.mustWriteToFile(testlogName, testlines)
 
 	ctx, cancelInput := context.WithCancel(context.Background())
-	env.startInput(ctx, inp)
+	env.startInput(ctx, id, inp)
 
 	env.waitUntilEventCount(1)
+	require.GreaterOrEqual(t, time.Since(start), 100*time.Millisecond,
+		"the multiline event must not be flushed before multiline.timeout elapses")
 	env.requireOffsetInRegistry(testlogName, "fake-ID", len(testlines))
 
 	moreLines := []byte(`  This should not be third
@@ -463,16 +491,17 @@ func TestParsersMultilineMaxBytes(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	inp := env.mustCreateInput(map[string]interface{}{
+	id := uuid.NewV4().String()
+	inp := env.mustCreateInput(map[string]any{
 		"id":                                     "fake-ID",
 		"paths":                                  []string{env.abspath(testlogName)},
 		"prospector.scanner.check_interval":      "1ms",
 		"message_max_bytes":                      50,
 		"file_identity.native":                   map[string]any{},
 		"prospector.scanner.fingerprint.enabled": false,
-		"parsers": []map[string]interface{}{
+		"parsers": []map[string]any{
 			{
-				"multiline": map[string]interface{}{
+				"multiline": map[string]any{
 					"type":    "pattern",
 					"pattern": "^\\[",
 					"negate":  true,
@@ -487,7 +516,7 @@ func TestParsersMultilineMaxBytes(t *testing.T) {
 	env.mustWriteToFile(testlogName, testlines)
 
 	ctx, cancelInput := context.WithCancel(context.Background())
-	env.startInput(ctx, inp)
+	env.startInput(ctx, id, inp)
 
 	env.waitUntilEventCount(3)
 	env.requireOffsetInRegistry(testlogName, "fake-ID", len(testlines))
@@ -507,16 +536,17 @@ func TestParsersCloseTimeoutWithMultiline(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	inp := env.mustCreateInput(map[string]interface{}{
+	id := uuid.NewV4().String()
+	inp := env.mustCreateInput(map[string]any{
 		"id":                                     "fake-ID",
 		"paths":                                  []string{env.abspath(testlogName)},
 		"prospector.scanner.check_interval":      "1ms",
 		"close.reader.after_interval":            "1s",
 		"file_identity.native":                   map[string]any{},
 		"prospector.scanner.fingerprint.enabled": false,
-		"parsers": []map[string]interface{}{
+		"parsers": []map[string]any{
 			{
-				"multiline": map[string]interface{}{
+				"multiline": map[string]any{
 					"type":    "pattern",
 					"pattern": "^\\[",
 					"negate":  true,
@@ -533,7 +563,7 @@ func TestParsersCloseTimeoutWithMultiline(t *testing.T) {
 	env.mustWriteToFile(testlogName, testlines)
 
 	ctx, cancelInput := context.WithCancel(context.Background())
-	env.startInput(ctx, inp)
+	env.startInput(ctx, id, inp)
 
 	env.waitUntilEventCount(1)
 	env.requireOffsetInRegistry(testlogName, "fake-ID", len(testlines))
@@ -574,16 +604,17 @@ func TestParsersConsecutiveNewline(t *testing.T) {
 	env := newInputTestingEnvironment(t)
 
 	testlogName := "test.log"
-	inp := env.mustCreateInput(map[string]interface{}{
+	id := uuid.NewV4().String()
+	inp := env.mustCreateInput(map[string]any{
 		"id":                                     "fake-ID",
 		"paths":                                  []string{env.abspath(testlogName)},
 		"prospector.scanner.check_interval":      "1ms",
 		"close.reader.after_interval":            "1s",
 		"file_identity.native":                   map[string]any{},
 		"prospector.scanner.fingerprint.enabled": false,
-		"parsers": []map[string]interface{}{
+		"parsers": []map[string]any{
 			{
-				"multiline": map[string]interface{}{
+				"multiline": map[string]any{
 					"type":    "pattern",
 					"pattern": "^\\[",
 					"negate":  true,
@@ -611,7 +642,7 @@ SetAdCodeMiddleware.default_ad_code route
 	env.mustWriteToFile(testlogName, testlines)
 
 	ctx, cancelInput := context.WithCancel(context.Background())
-	env.startInput(ctx, inp)
+	env.startInput(ctx, id, inp)
 
 	env.waitUntilEventCount(2)
 	env.requireOffsetInRegistry(testlogName, "fake-ID", len(testlines))
@@ -620,6 +651,179 @@ SetAdCodeMiddleware.default_ad_code route
 		line1[:len(line1)-1],
 		line2[:len(line2)-1],
 	})
+
+	cancelInput()
+	env.waitUntilInputStops()
+}
+
+// test_invalid_config from test_multiline.py
+func TestParsersMultilineInvalidConfig(t *testing.T) {
+	env := newInputTestingEnvironment(t)
+
+	testlogName := "test.log"
+	_, err := env.createInput(map[string]any{
+		"id":                                     "fake-ID",
+		"paths":                                  []string{env.abspath(testlogName)},
+		"prospector.scanner.check_interval":      "1ms",
+		"file_identity.native":                   map[string]any{},
+		"prospector.scanner.fingerprint.enabled": false,
+		"parsers": []map[string]any{
+			{
+				"multiline": map[string]any{
+					"type":  "pattern",
+					"match": "after",
+				},
+			},
+		},
+	})
+	require.ErrorContains(t, err, "multiline.pattern cannot be empty")
+}
+
+// TestParsersMultilineAppendedWhileParked reproduces
+// https://github.com/elastic/beats/issues/54599: the lines of one multiline
+// event arrive after the harvester caught up with the file and parked, each in
+// its own read slice, with pauses shorter than multiline.timeout. They must be
+// published as a single event rather than split at every slice boundary.
+func TestParsersMultilineAppendedWhileParked(t *testing.T) {
+	const (
+		lineGap          = 300 * time.Millisecond
+		multilineTimeout = 1500 * time.Millisecond
+		first            = "[2015] hello world\n"
+		want             = "[2015] hello world\n  First Line\n  Second Line\n  Third Line"
+	)
+	more := []string{"  First Line\n", "  Second Line\n", "  Third Line\n"}
+
+	env := newInputTestingEnvironment(t)
+
+	testlogName := "test.log"
+	id := uuid.NewV4().String()
+	inp := env.mustCreateInput(map[string]any{
+		"id":                                     "fake-ID",
+		"paths":                                  []string{env.abspath(testlogName)},
+		"prospector.scanner.check_interval":      "1ms",
+		"file_identity.native":                   map[string]any{},
+		"prospector.scanner.fingerprint.enabled": false,
+		// Poll often so every appended line is read in a slice of its own.
+		"backoff": map[string]any{"init": "50ms", "max": "100ms"},
+		"parsers": []map[string]any{
+			{
+				"multiline": map[string]any{
+					"type":    "pattern",
+					"pattern": "^\\[",
+					"negate":  true,
+					"match":   "after",
+					"timeout": multilineTimeout.String(),
+				},
+			},
+		},
+	})
+
+	total := len(first)
+	env.mustWriteToFile(testlogName, []byte(first))
+
+	ctx, cancelInput := context.WithCancel(context.Background())
+	env.startInput(ctx, id, inp)
+
+	// The harvester has read the first line, kept it buffered and parked.
+	env.WaitLogsContains("End of file reached", 30*time.Second,
+		"the harvester must reach EOF and park")
+
+	var lastAppend time.Time
+	for _, line := range more {
+		time.Sleep(lineGap)
+		require.Empty(t, env.pipeline.GetAllEvents(),
+			"an incomplete multiline event must not be published")
+
+		total += len(line)
+		lastAppend = time.Now()
+		env.mustAppendToFile(testlogName, []byte(line))
+	}
+
+	require.Never(t, func() bool { return len(env.pipeline.GetAllEvents()) > 0 },
+		multilineTimeout-500*time.Millisecond, 20*time.Millisecond,
+		"the event must not be flushed before multiline.timeout elapses")
+
+	env.waitUntilEventCount(1)
+	require.GreaterOrEqual(t, time.Since(lastAppend), multilineTimeout,
+		"the event must be flushed only after multiline.timeout elapsed since the last line")
+	env.requireOffsetInRegistry(testlogName, "fake-ID", total)
+	require.Equal(t, []string{want}, env.getOutputMessages(),
+		"the lines must be published as one multiline event")
+
+	// Append a second incomplete event and shut down before multiline.timeout:
+	// read_until_eof must drain and flush the buffered lines on stop.
+	const shutdownEvent = "[2015] before shutdown\n  trailing line\n"
+	total += len(shutdownEvent)
+	env.mustAppendToFile(testlogName, []byte(shutdownEvent))
+
+	cancelInput()
+	env.waitUntilInputStops()
+
+	env.requireOffsetInRegistry(testlogName, "fake-ID", total)
+	require.Equal(
+		t,
+		[]string{want, "[2015] before shutdown\n  trailing line"},
+		env.getOutputMessages(),
+		"shutting down must flush the incomplete multiline event",
+	)
+}
+
+func TestParsersMultilineIncludeMessageWouldBlock(t *testing.T) {
+	const (
+		multilineTimeout = 200 * time.Millisecond
+		drop1            = "[2015] DROP first\n  dropped cont\n"
+		keep1            = "[2015] KEEP first\n"
+		keepCont         = "  kept cont\n"
+	)
+
+	env := newInputTestingEnvironment(t)
+	testlogName := "test.log"
+	id := uuid.NewV4().String()
+	inp := env.mustCreateInput(map[string]any{
+		"id":                                     "fake-ID",
+		"paths":                                  []string{env.abspath(testlogName)},
+		"prospector.scanner.check_interval":      "1ms",
+		"file_identity.native":                   map[string]any{},
+		"prospector.scanner.fingerprint.enabled": false,
+		"backoff":                                map[string]any{"init": "20ms", "max": "50ms"},
+		"parsers": []map[string]any{
+			{
+				"multiline": map[string]any{
+					"type":    "pattern",
+					"pattern": "^\\[",
+					"negate":  true,
+					"match":   "after",
+					"timeout": multilineTimeout.String(),
+				},
+			},
+			{
+				"include_message": map[string]any{
+					"patterns": []string{"KEEP"},
+				},
+			},
+		},
+	})
+
+	total := len(drop1) + len(keep1)
+	env.mustWriteToFile(testlogName, []byte(drop1+keep1))
+
+	ctx, cancelInput := context.WithCancel(t.Context())
+	env.startInput(ctx, id, inp)
+
+	env.WaitLogsContains("End of file reached", 10*time.Second,
+		"harvester must park with keep1 buffered")
+
+	total += len(keepCont)
+	env.mustAppendToFile(testlogName, []byte(keepCont))
+
+	env.waitUntilEventCount(1)
+	env.requireOffsetInRegistry(testlogName, "fake-ID", total)
+	require.Equal(
+		t,
+		[]string{"[2015] KEEP first\n  kept cont"},
+		env.getOutputMessages(),
+		"published event must match filtered multiline message",
+	)
 
 	cancelInput()
 	env.waitUntilInputStops()

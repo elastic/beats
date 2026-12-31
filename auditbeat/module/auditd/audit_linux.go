@@ -20,8 +20,10 @@ package auditd
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,12 +31,11 @@ import (
 	"time"
 
 	"github.com/elastic/beats/v7/auditbeat/ab"
-	"github.com/elastic/beats/v7/libbeat/common"
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	"github.com/elastic/beats/v7/metricbeat/mb/parse"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 	"github.com/elastic/go-libaudit/v2"
 	"github.com/elastic/go-libaudit/v2/aucoalesce"
 	"github.com/elastic/go-libaudit/v2/auparse"
@@ -65,7 +66,7 @@ const (
 )
 
 var (
-	auditdMetrics         = monitoring.Default.NewRegistry(moduleName)
+	auditdMetrics         = monitoring.Default.GetOrCreateRegistry(moduleName)
 	reassemblerGapsMetric = monitoring.NewInt(auditdMetrics, "reassembler_seq_gaps")
 	kernelLostMetric      = monitoring.NewInt(auditdMetrics, "kernel_lost")
 	userspaceLostMetric   = monitoring.NewInt(auditdMetrics, "userspace_lost")
@@ -95,6 +96,10 @@ type MetricSet struct {
 		counter uint32
 	}
 	backpressureStrategy backpressureStrategy
+
+	// receiverDone is closed when the goroutine started by receiveEvents has
+	// returned. It is nil until that goroutine is started.
+	receiverDone chan struct{}
 }
 
 // New constructs a new MetricSet.
@@ -104,7 +109,7 @@ func New(base mb.BaseMetricSet) (mb.MetricSet, error) {
 		return nil, fmt.Errorf("failed to unpack the auditd config: %w", err)
 	}
 
-	log := logp.NewLogger(moduleName)
+	log := base.Logger().Named(moduleName)
 	_, _, kernel, _ := kernelVersion()
 	log.Infof("auditd module is running as euid=%v on kernel=%v", os.Geteuid(), kernel)
 
@@ -115,6 +120,7 @@ func New(base mb.BaseMetricSet) (mb.MetricSet, error) {
 
 	client, err := newAuditClient(&config, log)
 	if err != nil {
+		control.Close()
 		return nil, fmt.Errorf("failed to create audit data client: %w", err)
 	}
 
@@ -147,34 +153,16 @@ func newAuditClient(c *Config, log *logp.Logger) (*libaudit.AuditClient, error) 
 	return libaudit.NewAuditClient(nil)
 }
 
-func closeAuditClient(client *libaudit.AuditClient, log *logp.Logger) {
-	discard := func(bytes []byte) ([]syscall.NetlinkMessage, error) {
-		return nil, nil
-	}
-	// Drain the netlink channel in parallel to Close() to prevent a deadlock.
-	// This goroutine will terminate once receive from netlink errors (EBADF,
-	// EBADFD, or any other error). This happens because the fd is closed.
-	go func() {
-		for {
-			_, err := client.Netlink.Receive(true, discard)
-			switch {
-			case err == nil, errors.Is(err, syscall.EINTR):
-			case errors.Is(err, syscall.EAGAIN):
-				time.Sleep(50 * time.Millisecond)
-			default:
-				return
-			}
-		}
-	}()
-	if err := client.Close(); err != nil {
-		log.Errorw("Error closing audit monitoring client", "error", err)
-	}
-}
-
 // Run initializes the audit client and receives audit messages from the
 // kernel until the reporter's done channel is closed.
 func (ms *MetricSet) Run(reporter mb.PushReporterV2) {
-	defer closeAuditClient(ms.client, ms.log)
+	// stop is closed when Run returns, whether the reporter is done or Run
+	// gives up early. It is what stops the receive goroutine.
+	stop := make(chan struct{})
+	defer func() {
+		close(stop)
+		ms.stopReceiver()
+	}()
 	defer ms.control.Close()
 
 	// Don't attempt to change configuration if audit rules are locked (enabled == 2).
@@ -189,7 +177,7 @@ func (ms *MetricSet) Run(reporter mb.PushReporterV2) {
 	}
 
 	if status.Enabled == auditLocked {
-		err := errors.New("Skipping rule configuration: Audit rules are locked")
+		err := errors.New("skipping rule configuration: Audit rules are locked")
 		reporter.Error(err)
 	} else if err := ms.addRules(reporter); err != nil {
 		reporter.Error(err)
@@ -197,15 +185,17 @@ func (ms *MetricSet) Run(reporter mb.PushReporterV2) {
 		return
 	}
 
-	out, err := ms.receiveEvents(reporter.Done())
+	out, err := ms.receiveEvents(stop)
 	if err != nil {
 		reporter.Error(err)
 		ms.log.Errorw("Failure receiving audit events", "error", err)
 		return
 	}
 
+	// Use the control socket: ms.client is being read by the receive
+	// goroutine, which can consume the ACK that SetImmutable waits for.
 	if ms.config.Immutable && status.Enabled != auditLocked {
-		if err := ms.client.SetImmutable(libaudit.WaitForReply); err != nil {
+		if err := ms.control.SetImmutable(libaudit.WaitForReply); err != nil {
 			reporter.Error(err)
 			ms.log.Errorw("Failure setting audit config as immutable", "error", err)
 			return
@@ -213,39 +203,7 @@ func (ms *MetricSet) Run(reporter mb.PushReporterV2) {
 	}
 
 	if ms.kernelLost.enabled {
-		client, err := libaudit.NewAuditClient(nil)
-		if err != nil {
-			reporter.Error(err)
-			ms.log.Errorw("Failure creating audit monitoring client", "error", err)
-		}
-		go func() {
-			defer func() { // Close the most recently allocated "client" instance.
-				if client != nil {
-					closeAuditClient(client, ms.log)
-				}
-			}()
-			timer := time.NewTicker(lostEventsUpdateInterval)
-			defer timer.Stop()
-			for {
-				select {
-				case <-reporter.Done():
-					return
-				case <-timer.C:
-					if status, err := client.GetStatus(); err == nil {
-						ms.updateKernelLostMetric(status.Lost)
-					} else {
-						ms.log.Error("get status request failed:", err)
-						closeAuditClient(client, ms.log)
-						client, err = libaudit.NewAuditClient(nil)
-						if err != nil {
-							ms.log.Errorw("Failure creating audit monitoring client", "error", err)
-							reporter.Error(err)
-							return
-						}
-					}
-				}
-			}
-		}()
+		go ms.monitorKernelLost(reporter, newMonitorClient, lostEventsUpdateInterval)
 	}
 
 	// Spawn the stream buffer consumers
@@ -288,7 +246,7 @@ func (ms *MetricSet) addRules(reporter mb.PushReporterV2) error {
 	if err != nil {
 		return fmt.Errorf("failed to create audit client for adding rules: %w", err)
 	}
-	defer closeAuditClient(client, ms.log)
+	defer client.Close()
 
 	// Delete existing rules.
 	n, err := client.DeleteRules()
@@ -416,17 +374,93 @@ func (ms *MetricSet) initClient() error {
 }
 
 func (ms *MetricSet) setPID(retries int) (err error) {
-	if err = ms.client.SetPID(libaudit.WaitForReply); err == nil || !errors.Is(err, syscall.ENOBUFS) || retries == 0 {
-		return err
+	noParse := func([]byte) ([]syscall.NetlinkMessage, error) {
+		return nil, nil
 	}
-	// At this point the netlink channel is congested (ENOBUFS).
-	// Drain and close the client, then retry with a new client.
-	closeAuditClient(ms.client, ms.log)
-	if ms.client, err = newAuditClient(&ms.config, ms.log); err != nil {
-		return fmt.Errorf("failed to recover from ENOBUFS: %w", err)
+
+	// run the SetPID logic in a retry loop, since the startup process can be fragile.
+	for range retries {
+		// This call will block on send, which isn't great, but the reply can *also* time out
+		// or return something like ENOBUFS.
+		err = ms.client.SetPID(libaudit.WaitForReply)
+		switch {
+		case err == nil:
+			return nil
+		case errors.Is(err, syscall.EINTR):
+			// SetPID wraps a lot of logic, so we'll only ever get an EINTR on a send, the receive will always retry
+			continue
+		case errors.Is(err, syscall.ENOBUFS):
+			ms.log.Info("Recovering from ENOBUFS during setup...")
+			// the netlink connection is losing data. Try to drain and send again.
+			// This is technically dropping data, but auditbeat is configured as best-effort anyway, and we'll drop events under high load anyway.
+			maxRecv := 10000
+			for range maxRecv {
+				var retryOuter bool // hack because of how switch/break statements work
+				_, err = ms.client.Netlink.Receive(true, noParse)
+				switch {
+				case err == nil, errors.Is(err, syscall.EINTR), errors.Is(err, syscall.ENOBUFS):
+					continue
+				case errors.Is(err, syscall.EAGAIN):
+					// means receive would block, try to set our PID again
+					retryOuter = true
+				default:
+					return fmt.Errorf("failed to recover from ENOBUFS: %w", err)
+				}
+
+				if retryOuter {
+					break
+				}
+			}
+		default:
+			return fmt.Errorf("failed to set PID for auditbeat, got %w", err)
+		}
 	}
-	ms.log.Info("Recovering from ENOBUFS ...")
-	return ms.setPID(retries - 1)
+
+	return fmt.Errorf("could not set PID for audit process after %d attempts", retries)
+}
+
+// monitorKernelLost polls the kernel's lost event counter every interval until
+// the reporter is done or an audit client cannot be created. It uses its own
+// client, made by newClient, so that requests do not compete with the event
+// stream, and closes the client before returning.
+func (ms *MetricSet) monitorKernelLost(reporter mb.PushReporterV2, newClient func() (*libaudit.AuditClient, error), interval time.Duration) {
+	client, err := newClient()
+	if err != nil {
+		err = fmt.Errorf("failed to create audit client for lost event monitoring: %w", err)
+		reporter.Error(err)
+		ms.log.Errorw("Failure creating audit monitoring client", "error", err)
+		return
+	}
+	// client is replaced below, so close whichever one is current on return.
+	defer func() {
+		if client != nil {
+			client.Close()
+		}
+	}()
+
+	timer := time.NewTicker(interval)
+	defer timer.Stop()
+	for {
+		select {
+		case <-reporter.Done():
+			return
+		case <-timer.C:
+			status, err := client.GetStatus()
+			if err == nil {
+				ms.updateKernelLostMetric(status.Lost)
+				continue
+			}
+			ms.log.Errorw("Failure getting audit status for lost event monitoring", "error", err)
+			client.Close()
+			client, err = newClient()
+			if err != nil {
+				err = fmt.Errorf("failed to create audit client for lost event monitoring: %w", err)
+				ms.log.Errorw("Failure creating audit monitoring client", "error", err)
+				reporter.Error(err)
+				return
+			}
+		}
+	}
 }
 
 func (ms *MetricSet) updateKernelLostMetric(lost uint32) {
@@ -442,9 +476,77 @@ func (ms *MetricSet) updateKernelLostMetric(lost uint32) {
 		}
 		logFn("kernel lost events: %d (total: %d)", delta, lost)
 	} else {
-		ms.log.Warnf("kernel lost event counter reset from %d to %d", ms.kernelLost, lost)
+		ms.log.Warnf("kernel lost event counter reset from %d to %d", ms.kernelLost.counter, lost)
 	}
 	ms.kernelLost.counter = lost
+}
+
+func newMonitorClient() (*libaudit.AuditClient, error) {
+	return libaudit.NewAuditClient(nil)
+}
+
+// receiverStopTimeout caps how long stopReceiver waits for the receive
+// goroutine to stop and the data client to be closed. Waking the reader is
+// quick: the kernel answers the wake-up request at once. What can take long is
+// the request itself. While the audit backlog is over its limit the kernel
+// makes the sender sleep after it has answered, for up to
+// audit_backlog_wait_time (60s by default), and closing a unicast client sends
+// a request too. The timeout does not bound that sleep. It only keeps Run from
+// waiting for all of it. A stop under that condition was seen to take close to
+// 6s (kernel 7.0), so the value leaves room for that.
+const receiverStopTimeout = 15 * time.Second
+
+// stopReceiver waits for the receive goroutine and closes the data client.
+//
+// Closing a descriptor does not interrupt a recvfrom that is blocked on it. A
+// goroutine left in Receive when the client is closed returns only when the
+// next message arrives, and then reads from whatever the descriptor number
+// refers to by then. So the goroutine is woken and waited for first, and the
+// client is closed only once nothing reads from it.
+func (ms *MetricSet) stopReceiver() {
+	client, receiverDone := ms.client, ms.receiverDone
+	if receiverDone == nil {
+		// The receive goroutine was never started.
+		client.Close()
+		return
+	}
+
+	// One goroutine wakes the reader, waits for it and closes the client, in
+	// that order, so that the client is never used after it is closed.
+	// stopReceiver does not wait for it forever: the kernel makes a sender
+	// sleep while the audit backlog is over its limit, and a reply can be
+	// lost. The goroutine finishes on its own then. Until it does the client
+	// stays open, and a unicast client stays registered as the audit daemon:
+	// a metricset started in this process meanwhile fails to set the audit
+	// PID with EEXIST.
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		// The kernel answers a request on the socket it was sent from, with
+		// the status or, without CAP_AUDIT_CONTROL, with an error. Either
+		// makes Receive return, and the receive goroutine drops both.
+		if _, err := client.GetStatusAsync(false); err != nil {
+			ms.log.Warnw("Failure waking up the audit receive goroutine", "error", err)
+		}
+		<-receiverDone
+		client.Close()
+	}()
+
+	select {
+	case <-closed:
+	case <-time.After(receiverStopTimeout):
+		const consequence = " The audit data client stays open until then. With a unicast socket " +
+			"it keeps the audit PID, and starting the module again in this process fails with " +
+			"\"An audit process is already running\"."
+		// Log which step is late
+		select {
+		case <-receiverDone:
+			ms.log.Warn("Timed out waiting for a request on the audit socket to return. " +
+				"The receive goroutine has stopped." + consequence)
+		default:
+			ms.log.Warn("Timed out waiting for the audit receive goroutine to stop." + consequence)
+		}
+	}
 }
 
 func (ms *MetricSet) receiveEvents(done <-chan struct{}) (<-chan []*auparse.AuditMessage, error) {
@@ -469,16 +571,33 @@ func (ms *MetricSet) receiveEvents(done <-chan struct{}) (<-chan []*auparse.Audi
 	}
 	go maintain(done, reassembler)
 
+	receiverDone := make(chan struct{})
+	ms.receiverDone = receiverDone
 	go func() {
+		defer close(receiverDone)
 		defer ms.log.Debug("receiveEvents goroutine exited")
-		defer close(out)
+		// out is not closed as maintain() sends on it too and can still be doing
+		// that when this goroutine returns. Closing the channel risks a panic
+		// and since nobody waits on that, it's safe to leave it be.
 		defer reassembler.Close()
 
 		for {
+			// done is what stops this goroutine. Run closes it, and
+			// stopReceiver makes a blocked Receive return so that it gets here.
+			select {
+			case <-done:
+				return
+			default:
+			}
+
 			raw, err := ms.client.Receive(false)
 			if err != nil {
 				if errors.Is(err, syscall.EBADF) {
-					// Client has been closed.
+					// The descriptor is gone. stopReceiver closes the
+					// client only once this goroutine has returned, so
+					// this is not the way out on a normal stop. It keeps
+					// the loop from spinning if the client is closed by
+					// anything else.
 					break
 				}
 				continue
@@ -621,13 +740,13 @@ func buildMetricbeatEvent(msgs []*auparse.AuditMessage, config Config) mb.Event 
 	normalizeEventFields(auditEvent, out.RootFields)
 
 	// User set for related.user
-	var userSet common.StringSet
+	var userSet map[string]struct{}
 	if config.ResolveIDs {
-		userSet = make(common.StringSet)
+		userSet = make(map[string]struct{})
 	}
 
 	// Copy user.*/group.* fields from event
-	setECSEntity := func(key string, ent aucoalesce.ECSEntityData, root mapstr.M, set common.StringSet) {
+	setECSEntity := func(key string, ent aucoalesce.ECSEntityData, root mapstr.M, set map[string]struct{}) {
 		if ent.ID == "" && ent.Name == "" {
 			return
 		}
@@ -644,7 +763,7 @@ func buildMetricbeatEvent(msgs []*auparse.AuditMessage, config Config) mb.Event 
 		if ent.Name != "" {
 			_, _ = root.Put(nameField, ent.Name)
 			if set != nil {
-				set.Add(ent.Name)
+				set[ent.Name] = struct{}{}
 			}
 		} else {
 			_ = root.Delete(nameField)
@@ -657,10 +776,9 @@ func buildMetricbeatEvent(msgs []*auparse.AuditMessage, config Config) mb.Event 
 	setECSEntity("user.changes", auditEvent.ECS.User.Changes, out.RootFields, userSet)
 	setECSEntity("group", auditEvent.ECS.Group, out.RootFields, nil)
 
-	if userSet != nil {
-		if userSet.Count() != 0 {
-			_, _ = out.RootFields.Put("related.user", userSet.ToSlice())
-		}
+	if len(userSet) != 0 {
+		relatedUser := slices.Compact(slices.Sorted(maps.Keys(userSet)))
+		_, _ = out.RootFields.Put("related.user", relatedUser)
 	}
 	getStringField := func(key string, m mapstr.M) (str string) {
 		if asIf, _ := m.GetValue(key); asIf != nil {

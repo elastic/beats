@@ -18,6 +18,7 @@ import os
 import sys
 import time
 import typing
+import urllib.error
 import urllib.request
 from ruamel.yaml import YAML
 
@@ -27,10 +28,6 @@ ACTIVE_BRANCHES_URL = "https://storage.googleapis.com/artifacts-api/snapshots/br
 
 class InputError(Exception):
     """ Exception raised for input errors """
-
-
-class UrlOpenError(Exception):
-    """ Exception raised when hitting errors retrieving content from a URL """
 
 
 def fail_with_error(msg):
@@ -58,12 +55,12 @@ def get_json_with_retries(uri, retries=3, delay=5) -> typing.Dict:
             with urllib.request.urlopen(uri) as response:
                 data = response.read().decode('utf-8')
                 return json.loads(data)
-        except UrlOpenError as e:
+        except urllib.error.URLError as e:  # also covers its subclass HTTPError
             print(f"Error: [{e}] when downloading from [{uri}]")
             print(f"Retrying in {delay} seconds ...")
             time.sleep(delay)
         except json.JSONDecodeError as e:
-            fail_with_error(f"Error [{e}] when deserialing JSON from [{uri}]")
+            fail_with_error(f"Error [{e}] when deserializing JSON from [{uri}]")
     fail_with_error(f"Failed to retrieve JSON content from [{uri}] after [{retries}] retries")
     return {}  # for IDE typing checks
 
@@ -73,7 +70,8 @@ def get_release_branches() -> typing.List[str]:
     try:
         release_branches = [branch for branch in resp["branches"]]
     except KeyError:
-        fail_with_error(f'''Didn't find the excepted structure ["branches"] in the response [{resp}] from [{ACTIVE_BRANCHES_URL}]''')
+        fail_with_error(
+            f'''Didn't find the excepted structure ["branches"] in the response [{resp}] from [{ACTIVE_BRANCHES_URL}]''')
 
     return release_branches
 
@@ -103,7 +101,8 @@ if __name__ == '__main__':
 
     target_branches = sorted(list(set(release_branches).difference(exclude_branches)))
     if len(target_branches) == 0 or target_branches[0].isspace():
-        fail_with_error(f"Calculated target branches were empty! You passed EXCLUDE_BRANCHES={exclude_branches} and release branches are {release_branches} the difference of which results in {target_branches}.")
+        fail_with_error(
+            f"Calculated target branches were empty! You passed EXCLUDE_BRANCHES={exclude_branches} and release branches are {release_branches} the difference of which results in {target_branches}.")
 
     pipeline = generate_pipeline(pipelines_to_trigger, branches=target_branches)
     print('# yaml-language-server: $schema=https://raw.githubusercontent.com/buildkite/pipeline-schema/main/schema.json')

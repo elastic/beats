@@ -24,27 +24,28 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/elastic/elastic-agent-autodiscover/bus"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/keystore"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/autodiscover/bus"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/keystore"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestConfigsMapping(t *testing.T) {
-	logp.TestingSetup()
+	logp.TestingSetup() //nolint:staticcheck // legacy test logger setup
 
-	config, _ := conf.NewConfigFrom(map[string]interface{}{
+	config, _ := conf.NewConfigFrom(map[string]any{
 		"correct": "config",
 	})
 
-	configPorts, _ := conf.NewConfigFrom(map[string]interface{}{
+	configPorts, _ := conf.NewConfigFrom(map[string]any{
 		"correct": "config",
 		"hosts":   [1]string{"1.2.3.4:8080"},
 	})
 
 	const envValue = "valuefromenv"
-	configFromEnv, _ := conf.NewConfigFrom(map[string]interface{}{
+	configFromEnv, _ := conf.NewConfigFrom(map[string]any{
 		"correct": envValue,
 	})
 
@@ -144,6 +145,8 @@ func TestConfigsMapping(t *testing.T) {
 		},
 	}
 
+	logger := logptest.NewTestingLogger(t, "")
+
 	for _, test := range tests {
 		var mappings MapperSettings
 		config, err := conf.NewConfigWithYAML([]byte(test.mapping), "")
@@ -155,7 +158,7 @@ func TestConfigsMapping(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		mapper, err := NewConfigMapper(mappings, nil, nil)
+		mapper, err := NewConfigMapper(mappings, nil, nil, logger)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -168,7 +171,7 @@ func TestConfigsMapping(t *testing.T) {
 func TestConfigsMappingKeystore(t *testing.T) {
 	secret := "mapping_secret"
 	//expected config
-	config, _ := conf.NewConfigFrom(map[string]interface{}{
+	config, _ := conf.NewConfigFrom(map[string]any{
 		"correct":  "config",
 		"password": secret,
 	})
@@ -198,6 +201,8 @@ func TestConfigsMappingKeystore(t *testing.T) {
 		},
 	}
 
+	logger := logptest.NewTestingLogger(t, "")
+
 	for _, test := range tests {
 		var mappings MapperSettings
 		config, err := conf.NewConfigWithYAML([]byte(test.mapping), "")
@@ -209,7 +214,7 @@ func TestConfigsMappingKeystore(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		mapper, err := NewConfigMapper(mappings, keystore, nil)
+		mapper, err := NewConfigMapper(mappings, keystore, nil, logger)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -222,7 +227,7 @@ func TestConfigsMappingKeystore(t *testing.T) {
 func TestConfigsMappingKeystoreProvider(t *testing.T) {
 	secret := "mapping_provider_secret"
 	//expected config
-	config, _ := conf.NewConfigFrom(map[string]interface{}{
+	config, _ := conf.NewConfigFrom(map[string]any{
 		"correct":  "config",
 		"password": secret,
 	})
@@ -253,6 +258,8 @@ func TestConfigsMappingKeystoreProvider(t *testing.T) {
 	}
 
 	keystoreProvider := newMockKeystoreProvider(secret)
+	logger := logptest.NewTestingLogger(t, "")
+
 	for _, test := range tests {
 		var mappings MapperSettings
 		config, err := conf.NewConfigWithYAML([]byte(test.mapping), "")
@@ -264,7 +271,7 @@ func TestConfigsMappingKeystoreProvider(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		mapper, err := NewConfigMapper(mappings, keystore, keystoreProvider)
+		mapper, err := NewConfigMapper(mappings, keystore, keystoreProvider, logger)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -305,7 +312,7 @@ func TestNilConditionConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = NewConfigMapper(mappings, nil, nil)
+	_, err = NewConfigMapper(mappings, nil, nil, logptest.NewTestingLogger(t, ""))
 	assert.NoError(t, err)
 	assert.Nil(t, mappings[0].ConditionConfig)
 }
@@ -324,8 +331,8 @@ func createAnExistingKeystore(path string, secret string) keystore.Keystore {
 		panic(err)
 	}
 
-	writableKeystore.Store("PASSWORD", []byte(secret))
-	writableKeystore.Save()
+	writableKeystore.Store("PASSWORD", []byte(secret)) //nolint:errcheck // test helper
+	writableKeystore.Save()                            //nolint:errcheck // test helper
 	return keyStore
 }
 

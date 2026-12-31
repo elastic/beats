@@ -2,6 +2,8 @@
 // or more contributor license agreements. Licensed under the Elastic License;
 // you may not use this file except in compliance with the Elastic License.
 
+//go:build !requirefips
+
 package billing
 
 import (
@@ -9,13 +11,10 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/x-pack/metricbeat/module/azure"
-	"github.com/elastic/elastic-agent-libs/logp"
 
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
-	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/consumption/armconsumption"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/costmanagement/armcostmanagement"
 )
@@ -46,45 +45,26 @@ type UsageService struct {
 }
 
 // NewService builds a new UsageService using the given config.
-func NewService(config azure.Config) (*UsageService, error) {
-	cloudServicesConfig := cloud.AzurePublic.Services
-
-	resourceManagerConfig := cloudServicesConfig[cloud.ResourceManager]
-
-	if config.ResourceManagerEndpoint != "" && config.ResourceManagerEndpoint != azure.DefaultBaseURI {
-		resourceManagerConfig.Endpoint = config.ResourceManagerEndpoint
-	}
-
-	if config.ResourceManagerAudience != "" {
-		resourceManagerConfig.Audience = config.ResourceManagerAudience
-	}
-
-	cloudServicesConfig[cloud.ResourceManager] = resourceManagerConfig
-
-	clientOptions := policy.ClientOptions{
-		Cloud: cloud.Configuration{
-			Services:                     cloudServicesConfig,
-			ActiveDirectoryAuthorityHost: config.ActiveDirectoryEndpoint,
-		},
-	}
-
-	credential, err := azidentity.NewClientSecretCredential(config.TenantId, config.ClientId, config.ClientSecret, &azidentity.ClientSecretCredentialOptions{
-		ClientOptions: clientOptions,
-	})
+func NewService(config azure.Config, logger *logp.Logger) (*UsageService, error) {
+	credential, err := azure.NewCredential(config, policy.ClientOptions{
+		Cloud: azure.BuildCloudConfig(config),
+	}, logger)
 	if err != nil {
 		return nil, fmt.Errorf("couldn't create client credentials: %w", err)
 	}
 
-	usageDetailsClient, err := armconsumption.NewUsageDetailsClient(credential, &arm.ClientOptions{
-		ClientOptions: clientOptions,
-	})
+	// Both billing clients share the same throttling mitigations: a ClientType
+	// header, a retry budget sized for Cost Management's per-minute quotas, and a
+	// policy that translates Azure's vendor specific rate limit hints into the
+	// Retry-After header azcore understands. See retry.go.
+	clientOptions := newClientOptions(config, logger)
+
+	usageDetailsClient, err := armconsumption.NewUsageDetailsClient(credential, &clientOptions)
 	if err != nil {
 		return nil, fmt.Errorf("couldn't create usage details client: %w", err)
 	}
 
-	forecastsClient, err := armcostmanagement.NewForecastClient(credential, &arm.ClientOptions{
-		ClientOptions: clientOptions,
-	})
+	forecastsClient, err := armcostmanagement.NewForecastClient(credential, &clientOptions)
 	if err != nil {
 		return nil, fmt.Errorf("couldn't create forecast client: %w", err)
 	}
@@ -93,7 +73,7 @@ func NewService(config azure.Config) (*UsageService, error) {
 		usageDetailsClient: usageDetailsClient,
 		forecastClient:     forecastsClient,
 		context:            context.Background(),
-		log:                logp.NewLogger("azure billing service"),
+		log:                logger.Named("azure billing service"),
 	}
 
 	return &service, nil

@@ -15,7 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 func TestPolicy_CustomRetryPolicy(t *testing.T) {
@@ -136,6 +136,7 @@ func TestPolicy_CustomRetryPolicy(t *testing.T) {
 			p := &Policy{
 				fn:         tt.fields.fn,
 				expression: tt.fields.expression,
+				status:     noopReporter{},
 				log:        tt.fields.log,
 			}
 			got, err := p.CustomRetryPolicy(tt.args.ctx, tt.args.resp, tt.args.err)

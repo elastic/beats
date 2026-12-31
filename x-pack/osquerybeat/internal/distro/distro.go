@@ -10,11 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
-var (
-	ErrUnsupportedOS = errors.New("unsupported OS")
-)
+var ErrUnsupportedOS = errors.New("unsupported OS")
 
 var (
 	DataDir        = filepath.Clean("build/data")
@@ -23,32 +22,28 @@ var (
 )
 
 const (
-	osqueryDownloadBaseURL = "https://pkg.osquery.io"
-	osqueryName            = "osquery"
-	osqueryDName           = "osqueryd"
-	osqueryDarwinApp       = "osquery.app"
-	osqueryDarwinPath      = "opt/osquery/lib/" + osqueryDarwinApp
+	osqueryDownloadBaseURL       = "https://pkg.osquery.io"
+	osqueryDownloadGithubBaseURL = "https://github.com/osquery/osquery/releases/download"
+	osqueryName                  = "osquery"
+	osqueryDName                 = "osqueryd"
+	osqueryDarwinApp             = "osquery.app"
+	osqueryDarwinPath            = "opt/osquery/lib/" + osqueryDarwinApp
 
-	osqueryCertsPEM         = "certs.pem"
-	osqueryCertsPath        = "certs/" + osqueryCertsPEM
-	osqueryLinuxPath        = "opt/osquery/bin"
-	osqueryCertsLinuxPath   = "opt/osquery/share/osquery/certs/" + osqueryCertsPEM
-	osqueryCertsDarwinPath  = "private/var/osquery/certs/" + osqueryCertsPEM
-	osqueryCertsWindowsPath = "osquery/certs/" + osqueryCertsPEM
+	osqueryCertsPEM            = "certs.pem"
+	osqueryCertsPath           = "certs/" + osqueryCertsPEM
+	osqueryLinuxPath           = "opt/osquery/bin"
+	osqueryCertsLinuxPath      = "opt/osquery/share/osquery/certs/" + osqueryCertsPEM
+	osqueryCertsDarwinPath     = "private/var/osquery/certs/" + osqueryCertsPEM
+	osqueryCertsWindowsPath    = "osquery/certs/" + osqueryCertsPEM
+	osqueryCertsWindowsZipPath = "Program Files/" + osqueryCertsWindowsPath
 
 	osqueryLensesLinuxDir  = "opt/osquery/share/osquery/lenses"
 	osqueryLensesDarwinDir = "private/var/osquery/lenses"
 
 	osqueryLensesDir = "lenses"
 
-	osqueryVersion = "5.13.1"
-	osqueryMSIExt  = ".msi"
-	osqueryPkgExt  = ".pkg"
-
-	osqueryDistroDarwinSHA256   = "cd42851dd902b2ed14df6be2c68f038136b80daed633ed9bab6d73bb43cf2483"
-	osqueryDistroLinuxSHA256    = "727636602200771255bbb2f973051c17e9a6c47bc4a94fe56228058ad0345bbf"
-	osqueryDistroLinuxARMSHA256 = "76cc80dc9ead8762790eb5574fa1fec8529231221b83d30465510b3c621b3519"
-	osqueryDistroWindowsSHA256  = "1e98207411ec6edee7a35b9cb32463d445cd236e3bec830a9a9c69eaf48ada51"
+	osqueryPkgExt = ".pkg"
+	osqueryZipExt = ".zip"
 )
 
 type OSArch struct {
@@ -91,6 +86,14 @@ func OsquerydPath(dir string) string {
 	return OsquerydPathForOS(runtime.GOOS, dir)
 }
 
+func OsquerydWindowsZipPath() string {
+	return OsquerydWindowsZipPlatformPath("windows_arm64")
+}
+
+func OsquerydWindowsZipPlatformPath(platform string) string {
+	return filepath.Join(osqueryName+"-"+osqueryVersion+"."+platform, "Program Files", "osquery", "osqueryd", "osqueryd.exe")
+}
+
 func OsquerydCertsPath(dir string) string {
 	return filepath.Join(dir, osqueryCertsPath)
 }
@@ -117,6 +120,14 @@ func OsquerydCertsDarwinDistroPath() string {
 
 func OsquerydCertsWindowsDistroPath() string {
 	return osqueryCertsWindowsPath
+}
+
+func OsquerydCertsWindowsZipDistroPath() string {
+	return OsquerydCertsWindowsZipPlatformDistroPath("windows_arm64")
+}
+
+func OsquerydCertsWindowsZipPlatformDistroPath(platform string) string {
+	return osqueryName + "-" + osqueryVersion + "." + platform + "/" + osqueryCertsWindowsZipPath
 }
 
 func OsquerydLensesLinuxDistroDir() string {
@@ -148,6 +159,10 @@ type Spec struct {
 }
 
 func (s Spec) DistroFilename() string {
+	if s.PackSuffix == osqueryZipExt {
+		// The short suffix is used by the Windows ARM64 archive.
+		return osqueryName + "-" + osqueryVersion + ".windows_arm64" + s.PackSuffix
+	}
 	return osqueryName + "-" + osqueryVersion + s.PackSuffix
 }
 
@@ -164,21 +179,16 @@ func (s Spec) InstalledFilename() string {
 
 func (s Spec) InstalledMode() os.FileMode {
 	if s.Extract {
-		return 0755
+		return 0o755
 	}
-	return 0644
+	return 0o644
 }
 
 func (s Spec) URL(osname string) string {
+	if strings.HasSuffix(s.PackSuffix, osqueryZipExt) {
+		return osqueryDownloadGithubBaseURL + "/" + osqueryVersion + "/" + s.DistroFilename()
+	}
 	return osqueryDownloadBaseURL + "/" + osname + "/" + s.DistroFilename()
-}
-
-var specs = map[OSArch]Spec{
-	{"linux", "amd64"}:   {"_1.linux_x86_64.tar.gz", osqueryDistroLinuxSHA256, true},
-	{"linux", "arm64"}:   {"_1.linux_aarch64.tar.gz", osqueryDistroLinuxARMSHA256, true},
-	{"darwin", "amd64"}:  {osqueryPkgExt, osqueryDistroDarwinSHA256, true},
-	{"darwin", "arm64"}:  {osqueryPkgExt, osqueryDistroDarwinSHA256, true},
-	{"windows", "amd64"}: {osqueryMSIExt, osqueryDistroWindowsSHA256, true},
 }
 
 func GetSpec(osarch OSArch) (spec Spec, err error) {

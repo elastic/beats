@@ -17,9 +17,9 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 
 	bay "github.com/elastic/bayeux"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 type eventCaptor struct {
@@ -55,7 +55,6 @@ func (ec *eventCaptor) Done() <-chan struct{} {
 
 func TestInput(t *testing.T) {
 	t.Skip("flaky test: https://github.com/elastic/beats/issues/33423")
-	logp.TestingSetup(logp.WithSelectors("cometd input", "cometd"))
 
 	// Setup the input config.
 	config := conf.MustNewConfigFrom(mapstr.M{
@@ -84,8 +83,9 @@ func TestInput(t *testing.T) {
 		BeatDone: make(chan struct{}),
 	}
 
+	logger := logptest.NewTestingLogger(t, "")
 	// Setup the input
-	input, err := NewInput(config, connector, inputContext)
+	input, err := NewInput(config, connector, inputContext, logger)
 	require.NoError(t, err)
 	require.NotNil(t, input)
 

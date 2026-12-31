@@ -23,7 +23,7 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/idxmgmt/lifecycle"
 	"github.com/elastic/beats/v7/libbeat/template"
-	"github.com/elastic/elastic-agent-libs/version"
+	"github.com/elastic/beats/v7/pkg/version"
 )
 
 // ClientHandler defines the interface between a remote service and the Manager for ILM and templates.
@@ -40,7 +40,7 @@ type clientHandler struct {
 // ESClient defines the minimal interface required for the index manager to
 // prepare an index.
 type ESClient interface {
-	Request(method, path string, pipeline string, params map[string]string, body interface{}) (int, []byte, error)
+	Request(method, path string, pipeline string, params map[string]string, body any) (int, []byte, error)
 	GetVersion() version.V
 	IsServerless() bool
 }
@@ -64,7 +64,7 @@ func NewESClientHandler(client ESClient, info beat.Info, cfg lifecycle.RawConfig
 	if err != nil {
 		return nil, fmt.Errorf("error creating ES handler: %w", err)
 	}
-	loader, err := template.NewESLoader(client, esHandler)
+	loader, err := template.NewESLoader(client, esHandler, info.Logger, info.Paths)
 	if err != nil {
 		return nil, fmt.Errorf("error creating ES loader: %w", err)
 	}
@@ -78,5 +78,5 @@ func NewFileClientHandler(client FileClient, info beat.Info, cfg lifecycle.RawCo
 	if err != nil {
 		return nil, fmt.Errorf("error creating client handler: %w", err)
 	}
-	return NewClientHandler(mgmt, template.NewFileLoader(client, mgmt.Mode() == lifecycle.DSL)), nil
+	return NewClientHandler(mgmt, template.NewFileLoader(client, mgmt.Mode() == lifecycle.DSL, info.Logger, info.Paths)), nil
 }

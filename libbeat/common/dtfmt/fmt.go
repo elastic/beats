@@ -36,11 +36,11 @@ type Formatter struct {
 }
 
 var ctxPool = &sync.Pool{
-	New: func() interface{} { return &ctx{} },
+	New: func() any { return &ctx{} },
 }
 
 func newCtx() *ctx {
-	return ctxPool.Get().(*ctx)
+	return ctxPool.Get().(*ctx) //nolint:errcheck // Pool.New always returns *ctx
 }
 
 func newCtxWithSize(sz int) *ctx {
@@ -242,7 +242,7 @@ func parsePatternTo(b *builder, pattern string) error {
 			}
 
 		default:
-			return fmt.Errorf("unsupport format '%c'", tok)
+			return fmt.Errorf("unsupported format '%c'", tok)
 
 		}
 	}

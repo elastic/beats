@@ -23,11 +23,12 @@ import (
 	"time"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
+	"github.com/elastic/beats/v7/libbeat/beatmonitoring"
 	"github.com/elastic/beats/v7/libbeat/monitoring/report"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 // List of metrics that are gauges. This is used to identify metrics that should
@@ -70,13 +71,20 @@ var gauges = map[string]bool{
 	"system.load.norm.1":                   true,
 	"system.load.norm.5":                   true,
 	"system.load.norm.15":                  true,
+
+	"filebeat.filestream.files_matched":          true,
+	"filebeat.filestream.files_unique":           true,
+	"filebeat.filestream.files_no_ingest_target": true,
+	"filebeat.filestream.files_ignored":          true,
+	"filebeat.filestream.files_empty":            true,
+	"filebeat.filestream.scan_errors":            true,
 }
 
-// isGauge returns true when the given metric key name represents a gauge value.
+// IsGauge returns true when the given metric key name represents a gauge value.
 // Any metric name suffixed in '_gauge' or containing '.histogram.' is
 // treated as a gauge. Other metrics can specifically be marked as gauges
 // through the list maintained in this package.
-func isGauge(key string) bool {
+func IsGauge(key string) bool {
 	if strings.HasSuffix(key, "_gauge") || strings.Contains(key, ".histogram.") {
 		return true
 	}
@@ -90,24 +98,34 @@ var strConsts = map[string]bool{
 	"beat.info.version":      true,
 }
 
-var (
-	// StartTime is the time that the process was started.
-	StartTime = time.Now()
-)
-
-type reporter struct {
+type Reporter struct {
 	config
 	wg         sync.WaitGroup
 	done       chan struct{}
 	registries map[string]*monitoring.Registry
+	startTime  time.Time
+
+	// extraMetrics, if set, is merged into the "metrics" snapshot without
+	// overwriting existing metrics. It is only called when a snapshot is taken.
+	extraMetrics func() monitoring.FlatSnapshot
 
 	// output
 	logger *logp.Logger
 }
 
-// MakeReporter returns a new Reporter that periodically reports metrics via
-// logp. If cfg is nil defaults will be used.
-func MakeReporter(beat beat.Info, cfg *conf.C) (report.Reporter, error) {
+// Option customizes a Reporter.
+type Option func(*Reporter)
+
+// WithExtraMetrics merges the metrics returned by extra into the "metrics"
+// namespace of every report, without overwriting existing metrics.
+func WithExtraMetrics(extra func() monitoring.FlatSnapshot) Option {
+	return func(r *Reporter) { r.extraMetrics = extra }
+}
+
+// MakeReporter returns a new Reporter that periodically reports
+// metrics via logp. If cfg is nil defaults will be used.  If pointers
+// to monitoring registries are nil, defaults will be used.
+func MakeReporter(beat beat.Info, cfg *conf.C, mon beatmonitoring.Monitoring, opts ...Option) (report.Reporter, error) {
 	config := defaultConfig()
 	if cfg != nil {
 		if err := cfg.Unpack(&config); err != nil {
@@ -115,45 +133,69 @@ func MakeReporter(beat beat.Info, cfg *conf.C) (report.Reporter, error) {
 		}
 	}
 
-	r := &reporter{
+	r := &Reporter{
 		config:     config,
 		done:       make(chan struct{}),
-		logger:     logp.NewLogger("monitoring"),
+		logger:     beat.Logger.Named("monitoring"),
+		startTime:  time.Now(),
 		registries: map[string]*monitoring.Registry{},
 	}
 
-	for _, ns := range r.config.Namespaces {
-		reg := monitoring.GetNamespace(ns).GetRegistry()
-
-		// That 'stats' namespace is reported as 'metrics' in the Elasticsearch
-		// reporter so use the same name for consistency.
-		if ns == "stats" {
-			ns = "metrics"
-		}
-		r.registries[ns] = reg
+	for _, opt := range opts {
+		opt(r)
 	}
 
-	r.wg.Add(1)
-	go func() {
-		defer r.wg.Done()
+	for _, ns := range config.Namespaces {
+		name, reg := registryForNamespace(mon, ns)
+		if name == "" {
+			r.logger.Warnf("Ignoring unknown namespace %q in logging.metrics.namespaces", ns)
+			continue
+		}
+		if reg == nil {
+			continue
+		}
+		r.registries[name] = reg
+	}
+
+	r.wg.Go(func() {
 		r.snapshotLoop()
-	}()
+	})
 	return r, nil
 }
 
-func (r *reporter) Stop() {
+func registryForNamespace(mon beatmonitoring.Monitoring, ns string) (string, *monitoring.Registry) {
+	switch ns {
+	case "stats", "metrics":
+		// That 'stats' namespace is reported as 'metrics' in the Elasticsearch
+		// reporter so use the same name for consistency.
+		return "metrics", mon.StatsRegistry()
+	case "info":
+		return "info", mon.InfoRegistry()
+	case "state":
+		return "state", mon.StateRegistry()
+	case "dataset":
+		return "dataset", mon.InputsRegistry()
+	default:
+		return "", nil
+	}
+}
+
+func (r *Reporter) Stop() {
 	close(r.done)
 	r.wg.Wait()
 }
 
-func (r *reporter) snapshotLoop() {
+func (r *Reporter) snapshotLoop() {
+	if r.Period == 0 {
+		r.logger.Infof("Skipping metrics logging")
+		return
+	}
 	r.logger.Infof("Starting metrics logging every %v", r.Period)
 	defer r.logger.Infof("Stopping metrics logging.")
 	defer func() {
 		snaps := map[string]monitoring.FlatSnapshot{}
 		for name, reg := range r.registries {
-			snap := makeSnapshot(reg)
-			snaps[name] = snap
+			snaps[name] = r.snapshot(name, reg)
 		}
 		r.logTotals(snaps)
 	}()
@@ -171,7 +213,7 @@ func (r *reporter) snapshotLoop() {
 
 		snaps := make(map[string]monitoring.FlatSnapshot, len(r.registries))
 		for name, reg := range r.registries {
-			snap := makeSnapshot(reg)
+			snap := r.snapshot(name, reg)
 			lastSnap := lastSnaps[name]
 			lastSnaps[name] = snap
 			delta := makeDeltaSnapshot(lastSnap, snap)
@@ -182,7 +224,7 @@ func (r *reporter) snapshotLoop() {
 	}
 }
 
-func (r *reporter) logSnapshot(snaps map[string]monitoring.FlatSnapshot) {
+func (r *Reporter) logSnapshot(snaps map[string]monitoring.FlatSnapshot) {
 	var snapsLen int
 	for _, s := range snaps {
 		snapsLen += snapshotLen(s)
@@ -196,9 +238,35 @@ func (r *reporter) logSnapshot(snaps map[string]monitoring.FlatSnapshot) {
 	r.logger.Infof("No non-zero metrics in the last %v", r.Period)
 }
 
-func (r *reporter) logTotals(snaps map[string]monitoring.FlatSnapshot) {
+func (r *Reporter) logTotals(snaps map[string]monitoring.FlatSnapshot) {
 	r.logger.Infow("Total metrics", toKeyValuePairs(snaps)...)
-	r.logger.Infof("Uptime: %v", time.Since(StartTime))
+	r.logger.Infof("Uptime: %v", time.Since(r.startTime))
+}
+
+// snapshot takes a snapshot of reg, merging in the extra metrics for "metrics".
+func (r *Reporter) snapshot(name string, reg *monitoring.Registry) monitoring.FlatSnapshot {
+	snap := makeSnapshot(reg)
+	if name == "metrics" && r.extraMetrics != nil {
+		mergeSnapshot(&snap, r.extraMetrics())
+	}
+	return snap
+}
+
+// mergeSnapshot adds the metrics of extra to dst, keeping dst's value on conflict.
+func mergeSnapshot(dst *monitoring.FlatSnapshot, extra monitoring.FlatSnapshot) {
+	mergeNoOverwrite(dst.Bools, extra.Bools)
+	mergeNoOverwrite(dst.Ints, extra.Ints)
+	mergeNoOverwrite(dst.Floats, extra.Floats)
+	mergeNoOverwrite(dst.Strings, extra.Strings)
+	mergeNoOverwrite(dst.StringSlices, extra.StringSlices)
+}
+
+func mergeNoOverwrite[V any](dst, src map[string]V) {
+	for k, v := range src {
+		if _, ok := dst[k]; !ok {
+			dst[k] = v
+		}
+	}
 }
 
 func makeSnapshot(R *monitoring.Registry) monitoring.FlatSnapshot {
@@ -224,7 +292,7 @@ func makeDeltaSnapshot(prev, cur monitoring.FlatSnapshot) monitoring.FlatSnapsho
 	}
 
 	for k, i := range cur.Ints {
-		if isGauge(k) {
+		if IsGauge(k) {
 			delta.Ints[k] = i
 		} else {
 			if p := prev.Ints[k]; p != i {
@@ -234,7 +302,7 @@ func makeDeltaSnapshot(prev, cur monitoring.FlatSnapshot) monitoring.FlatSnapsho
 	}
 
 	for k, f := range cur.Floats {
-		if isGauge(k) {
+		if IsGauge(k) {
 			delta.Floats[k] = f
 		} else if p := prev.Floats[k]; p != f {
 			delta.Floats[k] = f - p
@@ -248,8 +316,8 @@ func snapshotLen(s monitoring.FlatSnapshot) int {
 	return len(s.Bools) + len(s.Floats) + len(s.Ints) + len(s.Strings)
 }
 
-func toKeyValuePairs(snaps map[string]monitoring.FlatSnapshot) []interface{} {
-	args := []interface{}{logp.Namespace("monitoring")}
+func toKeyValuePairs(snaps map[string]monitoring.FlatSnapshot) []any {
+	args := []any{logp.Namespace("monitoring")}
 
 	for name, snap := range snaps {
 		data := make(mapstr.M, snapshotLen(snap))

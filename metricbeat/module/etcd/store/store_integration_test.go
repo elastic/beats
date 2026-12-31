@@ -26,11 +26,9 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/tests/compose"
 	mbtest "github.com/elastic/beats/v7/metricbeat/mb/testing"
-	"github.com/elastic/elastic-agent-libs/logp"
 )
 
 func TestFetch(t *testing.T) {
-	logp.TestingSetup()
 	service := compose.EnsureUp(t, "etcd")
 
 	ms := mbtest.NewFetcher(t, getConfig(service.Host()))
@@ -48,8 +46,8 @@ func TestData(t *testing.T) {
 	f.WriteEvents(t, "")
 }
 
-func getConfig(host string) map[string]interface{} {
-	return map[string]interface{}{
+func getConfig(host string) map[string]any {
+	return map[string]any{
 		"module":     "etcd",
 		"metricsets": []string{"store"},
 		"hosts":      []string{host},

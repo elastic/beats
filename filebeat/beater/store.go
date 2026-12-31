@@ -18,46 +18,219 @@
 package beater
 
 import (
+	"context"
+	"fmt"
+	"sync"
 	"time"
 
+	"github.com/open-telemetry/opentelemetry-collector-contrib/extension/storage/filestorage"
+	"go.opentelemetry.io/collector/component"
+	"go.opentelemetry.io/collector/confmap"
+
 	"github.com/elastic/beats/v7/filebeat/config"
+	"github.com/elastic/beats/v7/filebeat/registrar"
 	"github.com/elastic/beats/v7/libbeat/beat"
+	"github.com/elastic/beats/v7/libbeat/features"
 	"github.com/elastic/beats/v7/libbeat/statestore"
+	"github.com/elastic/beats/v7/libbeat/statestore/backend"
+	"github.com/elastic/beats/v7/libbeat/statestore/backend/es"
 	"github.com/elastic/beats/v7/libbeat/statestore/backend/memlog"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/paths"
+	"github.com/elastic/beats/v7/libbeat/statestore/backend/otelstorage"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/paths"
 )
 
-type filebeatStore struct {
-	registry      *statestore.Registry
-	storeName     string
-	cleanInterval time.Duration
+var (
+	_ statestore.States = (*filebeatStore)(nil)
+
+	globalMu     sync.Mutex
+	globalStores = map[string]*sharedRegistries{}
+)
+
+type sharedRegistries struct {
+	refCount   int
+	registry   *statestore.Registry
+	esRegistry *statestore.Registry
+	notifier   *es.Notifier
 }
 
-func openStateStore(info beat.Info, logger *logp.Logger, cfg config.Registry) (*filebeatStore, error) {
-	memlog, err := memlog.New(logger, memlog.Settings{
-		Root:     paths.Resolve(paths.Data, cfg.Path),
-		FileMode: cfg.Permissions,
-	})
-	if err != nil {
-		return nil, err
+type filebeatStore struct {
+	shared        *sharedRegistries
+	storeName     string
+	cleanInterval time.Duration
+	storeKey      string // key into globalStores (path + backend)
+
+	// Notifies the Elasticsearch store about configuration change
+	// which is available only after the beat runtime manager connects to the Agent
+	// and receives the output configuration
+	notifier *es.Notifier
+}
+
+func storeKey(resolvedPath, backendName string) string {
+	if backendName == "" {
+		backendName = "memlog"
+	}
+	return backendName + "://" + resolvedPath
+}
+
+func openStateStore(ctx context.Context, info beat.Info, logger *logp.Logger, cfg config.Registry) (*filebeatStore, error) {
+	resolvedPath := info.Paths.Resolve(paths.Data, cfg.Path)
+	key := storeKey(resolvedPath, cfg.Backend)
+
+	globalMu.Lock()
+	defer globalMu.Unlock()
+
+	shared, ok := globalStores[key]
+	if !ok {
+		// Migrate only on first open: the shared store may be writing.
+		if err := registrar.NewMigrator(cfg, logger, info.Paths).Run(); err != nil {
+			return nil, fmt.Errorf("failed to migrate registry file: %w", err)
+		}
+
+		var (
+			reg backend.Registry
+			err error
+		)
+
+		switch cfg.Backend {
+		case "otel_file_storage":
+			fsCfg, fsErr := filestorageConfigFromRegistry(cfg, resolvedPath)
+			if fsErr != nil {
+				return nil, fsErr
+			}
+			recvID, idErr := otelReceiverIDFromBeat(info)
+			if idErr != nil {
+				return nil, idErr
+			}
+			reg, err = otelstorage.NewFileStorage(ctx, otelstorage.Settings{
+				Config:     fsCfg,
+				ReceiverID: recvID,
+				Logger:     logger,
+			})
+		case "memlog", "":
+			reg, err = memlog.New(logger, memlog.Settings{
+				Root:     resolvedPath,
+				FileMode: cfg.Permissions,
+			})
+		default:
+			return nil, fmt.Errorf("unknown registry backend: %q", cfg.Backend)
+		}
+		if err != nil {
+			return nil, err
+		}
+
+		shared = &sharedRegistries{
+			registry: statestore.NewRegistry(reg),
+		}
+
+		if features.IsElasticsearchStateStoreEnabled() {
+			switch cfg.ESStorageExtension {
+			case nil:
+				// The notifier is a concurrency-safe pub/sub broadcaster shared between
+				// the es.Registry (subscriber) and all filebeatStore wrappers (publishers).
+				// Multiple Notify() calls are idempotent, so sharing across wrappers is safe.
+				shared.notifier = es.NewNotifier()
+				shared.esRegistry = statestore.NewRegistry(es.New(ctx, logger, shared.notifier, info))
+			default:
+				shared.esRegistry = statestore.NewRegistry(cfg.ESStorageExtension)
+			}
+		}
+
+		globalStores[key] = shared
 	}
 
+	shared.refCount++
+
 	return &filebeatStore{
-		registry:      statestore.NewRegistry(memlog),
+		shared:        shared,
 		storeName:     info.Beat,
 		cleanInterval: cfg.CleanInterval,
+		storeKey:      key,
+		notifier:      shared.notifier,
 	}, nil
 }
 
 func (s *filebeatStore) Close() {
-	s.registry.Close()
+	globalMu.Lock()
+	defer globalMu.Unlock()
+
+	s.shared.refCount--
+	if s.shared.refCount == 0 {
+		_ = s.shared.registry.Close()
+		if s.shared.esRegistry != nil {
+			_ = s.shared.esRegistry.Close()
+		}
+		delete(globalStores, s.storeKey)
+	}
 }
 
-func (s *filebeatStore) Access() (*statestore.Store, error) {
-	return s.registry.Get(s.storeName)
+// StoreFor returns the store for the input type and ID. It uses file storage by default.
+func (s *filebeatStore) StoreFor(typ, id string) (*statestore.Store, error) {
+	if s.usesES(typ) {
+		return s.shared.esRegistry.Get(s.esStoreName(id))
+	}
+	return s.shared.registry.Get(s.storeName)
+}
+
+// StoreKey returns the identifier of the shared persistent registry backend.
+func (s *filebeatStore) StoreKey(typ, id string) string {
+	if s.usesES(typ) {
+		return s.storeKey + "::es::" + s.esStoreName(id)
+	}
+	return s.storeKey
+}
+
+func (s *filebeatStore) usesES(typ string) bool {
+	return features.IsElasticsearchStateStoreEnabledForInput(typ) && s.shared.esRegistry != nil
+}
+
+func (s *filebeatStore) esStoreName(id string) string {
+	if id == "" {
+		return s.storeName
+	}
+	return id
 }
 
 func (s *filebeatStore) CleanupInterval() time.Duration {
 	return s.cleanInterval
+}
+
+// filestorageConfigFromRegistry builds a filestorage.Config from the user's
+// registry configuration. When no otel_file_storage section is provided,
+// factory defaults are used with CreateDirectory defaulting to true and
+// DirectoryPermissions defaulting to 0700 so that standalone Filebeat creates
+// its registry directory automatically.
+// When the user provides an explicit otel_file_storage section, their
+// CreateDirectory value is honored as-is.
+func filestorageConfigFromRegistry(cfg config.Registry, resolvedPath string) (*filestorage.Config, error) {
+	out := otelstorage.DefaultFileStorageConfig()
+	out.Directory = resolvedPath
+
+	const defaultDirPerms = "0700"
+	if cfg.FileStorage == nil {
+		out.CreateDirectory = true
+		out.DirectoryPermissions = defaultDirPerms
+	} else {
+		cm := confmap.NewFromStringMap(cfg.FileStorage)
+		if err := cm.Unmarshal(out); err != nil {
+			return nil, fmt.Errorf("failed to parse otel_file_storage config: %w", err)
+		}
+		out.Directory = resolvedPath
+		if out.CreateDirectory && cfg.FileStorage["directory_permissions"] == nil {
+			out.DirectoryPermissions = defaultDirPerms
+		}
+	}
+
+	return out, nil
+}
+
+// otelReceiverIDFromBeat returns the OpenTelemetry receiver [component.ID] used by the
+// file_storage backend for per-client file naming. Standalone Filebeat does not expose a
+// separate config key; the running beat name (e.g. "filebeat") is used.
+func otelReceiverIDFromBeat(info beat.Info) (component.ID, error) {
+	var id component.ID
+	if err := id.UnmarshalText([]byte(info.Beat)); err != nil {
+		return id, fmt.Errorf("invalid beat name for otel_file_storage registry: %w", err)
+	}
+	return id, nil
 }

@@ -21,19 +21,16 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/elastic/beats/v7/filebeat/backup"
 	"github.com/elastic/beats/v7/filebeat/channel"
 	cfg "github.com/elastic/beats/v7/filebeat/config"
 	"github.com/elastic/beats/v7/filebeat/fileset"
 	_ "github.com/elastic/beats/v7/filebeat/include"
 	"github.com/elastic/beats/v7/filebeat/input"
 	"github.com/elastic/beats/v7/filebeat/input/filestream"
-	"github.com/elastic/beats/v7/filebeat/input/filestream/takeover"
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/filebeat/input/v2/compat"
 	"github.com/elastic/beats/v7/filebeat/registrar"
@@ -41,24 +38,20 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/cfgfile"
 	"github.com/elastic/beats/v7/libbeat/common/cfgwarn"
+	"github.com/elastic/beats/v7/libbeat/common/reload"
 	"github.com/elastic/beats/v7/libbeat/esleg/eslegclient"
 	"github.com/elastic/beats/v7/libbeat/management"
 	"github.com/elastic/beats/v7/libbeat/monitoring/inputmon"
 	"github.com/elastic/beats/v7/libbeat/outputs/elasticsearch"
 	"github.com/elastic/beats/v7/libbeat/publisher/pipetool"
 	"github.com/elastic/beats/v7/libbeat/statestore"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/monitoring"
-	"github.com/elastic/elastic-agent-libs/paths"
-	"github.com/elastic/go-concert/unison"
+	"github.com/elastic/beats/v7/libbeat/statestore/backend"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 
 	// Add filebeat level processors
-	_ "github.com/elastic/beats/v7/filebeat/processor/add_kubernetes_metadata"
 	_ "github.com/elastic/beats/v7/libbeat/processors/decode_csv_fields"
-
-	// include all filebeat specific autodiscover features
-	_ "github.com/elastic/beats/v7/filebeat/autodiscover"
 )
 
 const pipelinesWarning = "Filebeat is unable to load the ingest pipelines for the configured" +
@@ -66,24 +59,33 @@ const pipelinesWarning = "Filebeat is unable to load the ingest pipelines for th
 	" already loaded the ingest pipelines or are using Logstash pipelines, you" +
 	" can ignore this warning."
 
+// defaultShutdownDrainTimeout bounds how long Filebeat waits on shutdown for
+// already-published events to be acknowledged (and their cursors written to the
+// registry) when shutdown_timeout is not configured. It matches the default
+// publisher pipeline WaitClose, preserving the bounded drain the framework used
+// to perform before disconnecting the pipeline (issue #49794).
+const defaultShutdownDrainTimeout = time.Second
+
 var once = flag.Bool("once", false, "Run filebeat only once until all harvesters reach EOF")
 
 // Filebeat is a beater object. Contains all objects needed to run the beat
 type Filebeat struct {
-	config         *cfg.Config
-	moduleRegistry *fileset.ModuleRegistry
-	pluginFactory  PluginFactory
-	done           chan struct{}
-	stopOnce       sync.Once // wraps the Stop() method
-	pipeline       beat.PipelineConnector
+	config                   *cfg.Config
+	moduleRegistry           *fileset.ModuleRegistry
+	pluginFactory            PluginFactory
+	done                     chan struct{}
+	stopOnce                 sync.Once // wraps the Stop() method
+	pipeline                 beat.PipelineConnector
+	logger                   *logp.Logger
+	otelStatusFactoryWrapper func(cfgfile.RunnerFactory) cfgfile.RunnerFactory
+	runReady                 *closeOnce
+	ctx                      context.Context
+	cancelCtx                context.CancelFunc
 }
 
-type PluginFactory func(beat.Info, *logp.Logger, StateStore) []v2.Plugin
+type PluginFactory func(beat.Info, statestore.States) []v2.Plugin
 
-type StateStore interface {
-	Access() (*statestore.Store, error)
-	CleanupInterval() time.Duration
-}
+var _ backend.WithESStateStoreExtension = (*Filebeat)(nil)
 
 // New creates a new Filebeat pointer instance.
 func New(plugins PluginFactory) beat.Creator {
@@ -95,13 +97,24 @@ func New(plugins PluginFactory) beat.Creator {
 func newBeater(b *beat.Beat, plugins PluginFactory, rawConfig *conf.C) (beat.Beater, error) {
 	config := cfg.DefaultConfig
 	if err := rawConfig.Unpack(&config); err != nil {
-		return nil, fmt.Errorf("Error reading config file: %w", err)
+		return nil, fmt.Errorf("Error reading config file: %w", err) //nolint:staticcheck //Keep old behavior
 	}
+
+	// Report the effective shutdown drain bound to the framework so its shutdown
+	// watchdog waits for our drain (plus a small margin) instead of force-closing
+	// the pipeline early. This mirrors the bound used in Run: the configured
+	// shutdown_timeout, or the short default when it is unset.
+	drainTimeout := config.ShutdownTimeout
+	if drainTimeout <= 0 {
+		drainTimeout = defaultShutdownDrainTimeout
+	}
+	b.ShutdownTimeout = drainTimeout
 
 	if err := cfgwarn.CheckRemoved6xSettings(
 		rawConfig,
 		"prospectors",
 		"config.prospectors",
+		"config_dir",
 		"registry_file",
 		"registry_file_permissions",
 		"registry_flush",
@@ -125,33 +138,10 @@ func newBeater(b *beat.Beat, plugins PluginFactory, rawConfig *conf.C) (beat.Bea
 		return nil, err
 	}
 
-	if err := config.FetchConfigs(); err != nil {
-		return nil, err
-	}
-
 	if b.API != nil {
-		if err = inputmon.AttachHandler(b.API.Router()); err != nil {
-			return nil, fmt.Errorf("failed attach inputs api to monitoring endpoint server: %w", err)
+		if err = inputmon.AttachHandler(b.API.Router(), b.Monitoring.InputsRegistry()); err != nil {
+			return nil, fmt.Errorf("failed to attach input API to monitoring endpoint server: %w", err)
 		}
-	}
-
-	if b.Manager != nil {
-		b.Manager.RegisterDiagnosticHook("input_metrics", "Metrics from active inputs.",
-			"input_metrics.json", "application/json", func() []byte {
-				data, err := inputmon.MetricSnapshotJSON()
-				if err != nil {
-					logp.L().Warnw("Failed to collect input metric snapshot for Agent diagnostics.", "error", err)
-					return []byte(err.Error())
-				}
-				return data
-			})
-
-		b.Manager.RegisterDiagnosticHook(
-			"registry",
-			"Filebeat's registry",
-			"registry.tar.gz",
-			"application/octet-stream",
-			gzipRegistry)
 	}
 
 	// Add inputs created by the modules
@@ -163,13 +153,13 @@ func newBeater(b *beat.Beat, plugins PluginFactory, rawConfig *conf.C) (beat.Bea
 		haveEnabledInputs = true
 	}
 
-	if !config.ConfigInput.Enabled() && !config.ConfigModules.Enabled() && !haveEnabledInputs && config.Autodiscover == nil && !b.Manager.Enabled() {
+	if !config.ConfigInput.Enabled() && !config.ConfigModules.Enabled() && !haveEnabledInputs && config.Autodiscover == nil && !management.UnderAgent() {
 		if !b.InSetupCmd {
 			return nil, fmt.Errorf("no modules or inputs enabled and configuration reloading disabled. What files do you want me to watch?")
 		}
 
 		// in the `setup` command, log this only as a warning
-		logp.Warn("Setup called, but no modules enabled.")
+		b.Info.Logger.Warn("Setup called, but no modules enabled.")
 	}
 
 	if *once && config.ConfigInput.Enabled() && config.ConfigModules.Enabled() {
@@ -177,14 +167,20 @@ func newBeater(b *beat.Beat, plugins PluginFactory, rawConfig *conf.C) (beat.Bea
 	}
 
 	if config.IsInputEnabled("stdin") && len(enabledInputs) > 1 {
-		return nil, fmt.Errorf("stdin requires to be run in exclusive mode, configured inputs: %s", strings.Join(enabledInputs, ", "))
+		return nil, fmt.Errorf("stdin must be run in exclusive mode, configured inputs: %s", strings.Join(enabledInputs, ", "))
 	}
+
+	ctx, cn := context.WithCancel(context.Background())
 
 	fb := &Filebeat{
 		done:           make(chan struct{}),
+		runReady:       &closeOnce{ch: make(chan struct{})},
 		config:         &config,
 		moduleRegistry: moduleRegistry,
 		pluginFactory:  plugins,
+		logger:         b.Info.Logger,
+		ctx:            ctx,
+		cancelCtx:      cn,
 	}
 
 	err = fb.setupPipelineLoaderCallback(b)
@@ -197,8 +193,8 @@ func newBeater(b *beat.Beat, plugins PluginFactory, rawConfig *conf.C) (beat.Bea
 
 // setupPipelineLoaderCallback sets the callback function for loading pipelines during setup.
 func (fb *Filebeat) setupPipelineLoaderCallback(b *beat.Beat) error {
-	if b.Config.Output.Name() != "elasticsearch" && !b.Manager.Enabled() {
-		logp.Warn(pipelinesWarning)
+	if b.Config.Output.Name() != "elasticsearch" && !management.UnderAgent() {
+		fb.logger.Warn(pipelinesWarning)
 		return nil
 	}
 
@@ -206,14 +202,14 @@ func (fb *Filebeat) setupPipelineLoaderCallback(b *beat.Beat) error {
 	b.OverwritePipelinesCallback = func(esConfig *conf.C) error {
 		ctx, cancel := context.WithCancel(context.TODO())
 		defer cancel()
-		esClient, err := eslegclient.NewConnectedClient(ctx, esConfig, "Filebeat")
+		esClient, err := eslegclient.NewConnectedClient(ctx, esConfig, b.Info)
 		if err != nil {
 			return err
 		}
 
 		// When running the subcommand setup, configuration from modules.d directories
 		// have to be loaded using cfg.Reloader. Otherwise those configurations are skipped.
-		pipelineLoaderFactory := newPipelineLoaderFactory(ctx, b.Config.Output.Config())
+		pipelineLoaderFactory := newPipelineLoaderFactory(ctx, b.Config.Output.Config(), b.Info)
 		enableAllFilesets, _ := b.BeatConfig.Bool("config.modules.enable_all_filesets", -1)
 		forceEnableModuleFilesets, _ := b.BeatConfig.Bool("config.modules.force_enable_module_filesets", -1)
 		filesetOverrides := fileset.FilesetOverrides{
@@ -231,7 +227,7 @@ func (fb *Filebeat) setupPipelineLoaderCallback(b *beat.Beat) error {
 				newPath := strings.TrimSuffix(origPath, ".yml")
 				_ = fb.config.ConfigModules.SetString("path", -1, newPath)
 			}
-			modulesLoader := cfgfile.NewReloader(logp.L().Named("module.reloader"), fb.pipeline, fb.config.ConfigModules)
+			modulesLoader := cfgfile.NewReloader(fb.logger.Named("module.reloader"), fb.pipeline, fb.config.ConfigModules, b.Info.Paths)
 			modulesLoader.Load(modulesFactory)
 		}
 
@@ -240,11 +236,21 @@ func (fb *Filebeat) setupPipelineLoaderCallback(b *beat.Beat) error {
 	return nil
 }
 
+func (fb *Filebeat) WithOtelFactoryWrapper(wrapper cfgfile.FactoryWrapper) {
+	fb.otelStatusFactoryWrapper = wrapper
+}
+
+func (fb *Filebeat) WithESStateStoreExtension(esStateStoreExtension backend.Registry) {
+	fb.config.Registry.ESStorageExtension = esStateStoreExtension
+}
+
 // loadModulesPipelines is called when modules are configured to do the initial
 // setup.
 func (fb *Filebeat) loadModulesPipelines(b *beat.Beat) error {
 	if b.Config.Output.Name() != "elasticsearch" {
-		logp.Warn(pipelinesWarning)
+		if !management.UnderAgent() {
+			fb.logger.Warn(pipelinesWarning)
+		}
 		return nil
 	}
 
@@ -255,7 +261,7 @@ func (fb *Filebeat) loadModulesPipelines(b *beat.Beat) error {
 
 	// register pipeline loading to happen every time a new ES connection is
 	// established
-	callback := func(esClient *eslegclient.Connection) error {
+	callback := func(esClient *eslegclient.Connection, _ *logp.Logger) error {
 		return fb.moduleRegistry.LoadPipelines(esClient, overwritePipelines)
 	}
 	_, err := elasticsearch.RegisterConnectCallback(callback)
@@ -267,8 +273,26 @@ func (fb *Filebeat) loadModulesPipelines(b *beat.Beat) error {
 func (fb *Filebeat) Run(b *beat.Beat) error {
 	var err error
 	config := fb.config
+	if b.Manager != nil {
+		b.Manager.RegisterDiagnosticHook("input_metrics", "Metrics from active inputs.",
+			"input_metrics.json", "application/json", func() []byte {
+				data, err := inputmon.MetricSnapshotJSON(b.Monitoring.InputsRegistry())
+				if err != nil {
+					b.Info.Logger.Warnw("Failed to collect input metric snapshot for Agent diagnostics.", "error", err)
+					return []byte(err.Error())
+				}
+				return data
+			})
 
-	if !fb.moduleRegistry.Empty() {
+		b.Manager.RegisterDiagnosticHook(
+			"registry",
+			"Filebeat's registry",
+			"registry.tar.gz",
+			"application/octet-stream",
+			gzipRegistry(b.Info.Logger, b.Info.Paths))
+	}
+
+	if !fb.moduleRegistry.Empty() && beat.SetupPipelinesEnabled(b.BeatConfig) {
 		err = fb.loadModulesPipelines(b)
 		if err != nil {
 			return err
@@ -276,17 +300,9 @@ func (fb *Filebeat) Run(b *beat.Beat) error {
 	}
 
 	waitFinished := newSignalWait()
-	waitEvents := newSignalWait()
 
 	// count active events for waiting on shutdown
-	var reg *monitoring.Registry
-
-	if b.Info.Monitoring.Namespace != nil {
-		reg = b.Info.Monitoring.Namespace.GetRegistry().GetRegistry("stats")
-		if reg == nil {
-			reg = b.Info.Monitoring.Namespace.GetRegistry().NewRegistry("stats")
-		}
-	}
+	reg := b.Monitoring.StatsRegistry()
 	wgEvents := &eventCounter{
 		count: monitoring.NewInt(reg, "filebeat.events.active"), // Gauge
 		added: monitoring.NewUint(reg, "filebeat.events.added"),
@@ -294,39 +310,80 @@ func (fb *Filebeat) Run(b *beat.Beat) error {
 	}
 	finishedLogger := newFinishedLogger(wgEvents)
 
-	registryMigrator := registrar.NewMigrator(config.Registry)
-	if err := registryMigrator.Run(); err != nil {
-		logp.Err("Failed to migrate registry file: %+v", err)
+	// Start the check-in loop, so Filebeat can respond to Elastic Agent,
+	// but it won't start any inputs/output
+	if err := b.Manager.PreInit(); err != nil {
+		fb.runReady.Close()
 		return err
 	}
 
-	stateStore, err := openStateStore(b.Info, logp.NewLogger("filebeat"), config.Registry)
+	// Ensure that we only call b.Manager.Stop out of order
+	// if Run has failed early/before b.Manager.PostInit() was called.
+	managerEarlyStop := b.Manager.Stop
+	defer func() {
+		if managerEarlyStop != nil {
+			managerEarlyStop()
+		}
+	}()
+
+	// Close runReady so that Stop does not block waiting for Run to reach its
+	// ready state, regardless of how Run exits. This must be deferred after
+	// the managerEarlyStop defer above so that it runs first in LIFO order:
+	// managerEarlyStop calls Stop, which waits on runReady.ch, so runReady
+	// must be closed before Stop is called to avoid a 5-second timeout on
+	// every early-exit error path.
+	defer fb.runReady.Close()
+
+	stateStore, err := openStateStore(fb.ctx, b.Info, fb.logger.Named("filebeat"), config.Registry)
 	if err != nil {
-		logp.Err("Failed to open state store: %+v", err)
+		fb.logger.Errorf("Failed to open state store: %+v", err)
 		return err
 	}
 	defer stateStore.Close()
 
-	err = filestream.ValidateInputIDs(config.Inputs, logp.NewLogger("input.filestream"))
-	if err != nil {
-		logp.Err("invalid filestream configuration: %+v", err)
-		return err
+	if b.API != nil {
+		b.API.SetStateInspectorRegistry(stateStore.shared.registry, stateStore.storeName)
 	}
-	err = processLogInputTakeOver(stateStore, config)
+
+	// If notifier is set, configure the listener for output configuration
+	// The notifier passes the elasticsearch output configuration down to the Elasticsearch backed state storage
+	// in order to allow it fully configure
+	if stateStore.notifier != nil {
+		b.OutputConfigReloader = reload.ReloadableFunc(func(r *reload.ConfigWithMeta) error {
+			outCfg := conf.Namespace{}
+			if err := r.Config.Unpack(&outCfg); err != nil || outCfg.Name() != "elasticsearch" {
+				fb.logger.Errorf("Failed to unpack the output config: %v", err)
+				return nil
+			}
+
+			// Create a new config with the output configuration. Since r.Config is a pointer, a copy is required to
+			// avoid concurrent map read and write.
+			// See https://github.com/elastic/beats/issues/42815
+			configCopy, err := conf.NewConfigFrom(outCfg.Config())
+			if err != nil {
+				fb.logger.Errorf("Failed to create a new config from the output config: %v", err)
+				return nil
+			}
+			stateStore.notifier.Notify(configCopy)
+			return nil
+		})
+	}
+
+	err = filestream.ValidateInputIDs(config.Inputs, fb.logger.Named("input.filestream"))
 	if err != nil {
-		logp.Err("Failed to attempt filestream state take over: %+v", err)
+		fb.logger.Errorf("invalid filestream configuration: %+v", err)
 		return err
 	}
 
 	// Setup registrar to persist state
-	registrar, err := registrar.New(stateStore, finishedLogger, config.Registry.FlushTimeout)
+	registrar, err := registrar.New(stateStore, finishedLogger, config.Registry.FlushTimeout, fb.logger)
 	if err != nil {
-		logp.Err("Could not init registrar: %v", err)
+		fb.logger.Errorf("Could not init registrar: %v", err)
 		return err
 	}
 
 	// Make sure all events that were published in
-	registrarChannel := newRegistrarLogger(registrar)
+	registrarChannel := newRegistrarLogger(registrar, fb.logger)
 
 	// setup event counting for startup and a global common ACKer, such that all events will be
 	// routed to the reigstrar after they've been ACKed.
@@ -346,26 +403,24 @@ func (fb *Filebeat) Run(b *beat.Beat) error {
 	outDone := make(chan struct{}) // outDone closes down all active pipeline connections
 	pipelineConnector := channel.NewOutletFactory(outDone).Create
 
-	inputsLogger := logp.NewLogger("input")
-	v2Inputs := fb.pluginFactory(b.Info, inputsLogger, stateStore)
-	v2InputLoader, err := v2.NewLoader(inputsLogger, v2Inputs, "type", cfg.DefaultType)
+	inputInfo := b.Info
+	inputInfo.Logger = b.Info.Logger.Named("input")
+	v2Inputs := fb.pluginFactory(inputInfo, stateStore)
+	v2InputLoader, err := v2.NewLoader(inputInfo.Logger, v2Inputs, "type", cfg.DefaultType)
 	if err != nil {
 		panic(err) // loader detected invalid state.
 	}
 
-	var inputTaskGroup unison.TaskGroup
-	defer func() {
-		_ = inputTaskGroup.Stop()
-	}()
-	if err := v2InputLoader.Init(&inputTaskGroup); err != nil {
-		logp.Err("Failed to initialize the input managers: %v", err)
-		return err
-	}
+	defer v2InputLoader.Close()
 
 	inputLoader := channel.RunnerFactoryWithCommonInputSettings(b.Info, compat.Combine(
-		compat.RunnerFactory(inputsLogger, b.Info, v2InputLoader),
-		input.NewRunnerFactory(pipelineConnector, registrar, fb.done),
+		compat.RunnerFactory(inputInfo, b.Monitoring.InputsRegistry(), v2InputLoader),
+		input.NewRunnerFactory(pipelineConnector, registrar, fb.done, b.Info),
 	))
+
+	if fb.otelStatusFactoryWrapper != nil {
+		inputLoader = fb.otelStatusFactoryWrapper(inputLoader)
+	}
 
 	// Create a ES connection factory for dynamic modules pipeline loading
 	var pipelineLoaderFactory fileset.PipelineLoaderFactory
@@ -376,15 +431,19 @@ func (fb *Filebeat) Run(b *beat.Beat) error {
 	// the context.
 	pipelineFactoryCtx, cancelPipelineFactoryCtx := context.WithCancel(context.Background())
 	defer cancelPipelineFactoryCtx()
-	if b.Config.Output.Name() == "elasticsearch" {
-		pipelineLoaderFactory = newPipelineLoaderFactory(pipelineFactoryCtx, b.Config.Output.Config())
-	} else {
-		logp.Warn(pipelinesWarning)
+	if beat.SetupPipelinesEnabled(b.BeatConfig) {
+		if b.Config.Output.Name() == "elasticsearch" {
+			pipelineLoaderFactory = newPipelineLoaderFactory(pipelineFactoryCtx, b.Config.Output.Config(), b.Info)
+		} else {
+			if !management.UnderAgent() {
+				fb.logger.Warn(pipelinesWarning)
+			}
+		}
 	}
 	moduleLoader := fileset.NewFactory(inputLoader, b.Info, pipelineLoaderFactory, config.OverwritePipelines)
-	crawler, err := newCrawler(inputLoader, moduleLoader, config.Inputs, fb.done, *once)
+	crawler, err := newCrawler(inputLoader, moduleLoader, config.Inputs, fb.done, *once, fb.logger, b.Info.Paths)
 	if err != nil {
-		logp.Err("Could not init crawler: %v", err)
+		fb.logger.Errorf("Could not init crawler: %v", err)
 		return err
 	}
 
@@ -392,13 +451,14 @@ func (fb *Filebeat) Run(b *beat.Beat) error {
 	// The current order is: registrar, publisher, spooler, crawler
 	// That means, crawler is stopped first.
 
-	// Start the registrar
-	err = registrar.Start()
-	if err != nil {
-		return fmt.Errorf("Could not start registrar: %w", err)
-	}
-
-	// Stopping registrar will write last state
+	// The registrar is started by the first V1 input to be created (see
+	// input.RunnerFactory.Create), which includes any input that fell back to
+	// the V1 loader after a V2 creation error. When only V2 inputs (eg.
+	// filestream) are running it is never started, so the registry is not
+	// scanned for state that cannot arrive.
+	//
+	// Stopping registrar will write last state in cases where a registrar was actually
+	// started. When nothing is started this is a no-op.
 	defer registrar.Stop()
 
 	// Stopping publisher (might potentially drop items)
@@ -409,35 +469,32 @@ func (fb *Filebeat) Run(b *beat.Beat) error {
 		close(outDone) // finally close all active connections to publisher pipeline
 	}()
 
-	// Wait for all events to be processed or timeout
-	defer waitEvents.Wait()
-
 	if config.OverwritePipelines {
-		logp.Debug("modules", "Existing Ingest pipelines will be updated")
+		fb.logger.Debug("modules", "Existing Ingest pipelines will be updated")
 	}
 
 	err = crawler.Start(fb.pipeline, config.ConfigInput, config.ConfigModules)
 	if err != nil {
 		crawler.Stop()
 		cancelPipelineFactoryCtx()
-		return fmt.Errorf("Failed to start crawler: %w", err)
+		return fmt.Errorf("Failed to start crawler: %w", err) //nolint:staticcheck //Keep old behavior
 	}
 
 	// If run once, add crawler completion check as alternative to done signal
 	if *once {
 		runOnce := func() {
-			logp.Info("Running filebeat once. Waiting for completion ...")
+			fb.logger.Info("Running filebeat once. Waiting for completion ...")
 			crawler.WaitForCompletion()
-			logp.Info("All data collection completed. Shutting down.")
+			fb.logger.Info("All data collection completed. Shutting down.")
 		}
 		waitFinished.Add(runOnce)
 	}
 
 	// Register reloadable list of inputs and modules
-	inputs := cfgfile.NewRunnerList(management.DebugK, inputLoader, fb.pipeline)
+	inputs := cfgfile.NewRunnerList(management.DebugK, inputLoader, fb.pipeline, fb.logger)
 	b.Registry.MustRegisterInput(inputs)
 
-	modules := cfgfile.NewRunnerList(management.DebugK, moduleLoader, fb.pipeline)
+	modules := cfgfile.NewRunnerList(management.DebugK, moduleLoader, fb.pipeline, fb.logger)
 
 	var adiscover *autodiscover.Autodiscover
 	if fb.config.Autodiscover != nil {
@@ -451,6 +508,8 @@ func (fb *Filebeat) Run(b *beat.Beat) error {
 			autodiscover.QueryConfig(),
 			config.Autodiscover,
 			b.Keystore,
+			fb.logger,
+			b.Info.Paths,
 		)
 		if err != nil {
 			return err
@@ -458,53 +517,64 @@ func (fb *Filebeat) Run(b *beat.Beat) error {
 	}
 	adiscover.Start()
 
-	// We start the manager when all the subsystem are initialized and ready to received events.
-	if err := b.Manager.Start(); err != nil {
-		return err
-	}
+	b.Manager.PostInit()
+	managerEarlyStop = nil
 
 	// Add done channel to wait for shutdown signal
 	waitFinished.AddChan(fb.done)
+	// Safe for Shutdown to be called
+	fb.runReady.Close()
 	waitFinished.Wait()
 
-	// Stop reloadable lists, autodiscover -> Stop crawler -> stop inputs -> stop harvesters
-	// Note: waiting for crawlers to stop here in order to install wgEvents.Wait
-	//       after all events have been enqueued for publishing. Otherwise wgEvents.Wait
-	//       or publisher might panic due to concurrent updates.
+	// Stop reloadable lists, autodiscover -> Stop crawler -> stop inputs -> stop harvesters.
+	// The inputs are stopped first so no new events are produced; the events
+	// already enqueued are drained from the pipeline below, while the registrar
+	// and input state stores are still running.
 	inputs.Stop()
 	modules.Stop()
 	adiscover.Stop()
 	crawler.Stop()
 	cancelPipelineFactoryCtx()
 
-	timeout := fb.config.ShutdownTimeout
-	// Checks if on shutdown it should wait for all events to be published
-	waitPublished := fb.config.ShutdownTimeout > 0 || *once
-	if waitPublished {
-		// Wait for registrar to finish writing registry
+	// In "--once" mode Filebeat is a batch run: it has read its inputs to EOF and
+	// must publish every event before exiting. When no shutdown_timeout is
+	// configured, wait unbounded for all published events to be acknowledged
+	// before disconnecting, matching the historical --once drain (issue #49794).
+	// A partial final batch is flushed by the queue's flush timeout, so this
+	// terminates once the input is fully sent; an explicit stop (fb.done) still
+	// breaks the wait. A configured shutdown_timeout instead bounds the drain via
+	// the Disconnect below. Without this, a slow output (e.g. Elasticsearch) that
+	// cannot ack within the default drain would drop events on a --once run.
+	if *once && fb.config.ShutdownTimeout <= 0 {
+		waitEvents := newSignalWait()
 		waitEvents.Add(withLog(wgEvents.Wait,
-			"Continue shutdown: All enqueued events being published."))
-		// Wait for either timeout or all events having been ACKed by outputs.
-		if fb.config.ShutdownTimeout > 0 {
-			logp.Info("Shutdown output timer started. Waiting for max %v.", timeout)
-			waitEvents.Add(withLog(waitDuration(timeout),
-				"Continue shutdown: Time out waiting for events being published."))
-		} else {
-			waitEvents.AddChan(fb.done)
-		}
+			"Continue shutdown: All enqueued events have been published.", fb.logger))
+		waitEvents.AddChan(fb.done)
+		waitEvents.Wait()
 	}
 
-	// Stop the manager and stop the connection to any dependent services.
-	// The Manager started to have a working implementation when
-	// https://github.com/elastic/beats/pull/34416 was merged.
-	// This is intended to enable TLS certificates reload on a long
-	// running Beat.
+	// The Beater owns shutdown sequencing (issue #49794): now that the inputs are
+	// stopped, drain the publisher pipeline so the events we already published are
+	// acknowledged — and their cursors written to the registry and input state
+	// stores — while those stores are still running. The stores are closed by the
+	// defers above (registrar.Stop, stateStore.Close), which run only after Run
+	// returns, so the acknowledgments delivered during this drain are persisted.
+	// This also flushes any partial final batch the queue is still holding.
 	//
-	// However calling b.Manager.Stop() here messes up the behavior of the
-	// --once flag because it makes Filebeat exit early.
-	// So if --once is passed, we don't call b.Manager.Stop().
-	if !*once {
-		b.Manager.Stop()
+	// The drain is bounded so a stuck output cannot block shutdown forever:
+	// ShutdownTimeout when configured, otherwise a short default matching the
+	// bounded drain the framework historically performed before disconnecting the
+	// pipeline. The framework also disconnects the pipeline after Run returns, but
+	// Disconnect is idempotent, so this is the effective drain.
+	timeout := fb.config.ShutdownTimeout
+	if timeout <= 0 {
+		timeout = defaultShutdownDrainTimeout
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	fb.logger.Infof("Shutdown drain started. Waiting up to %v for events to be acknowledged.", timeout)
+	if err := b.Publisher.Disconnect(shutdownCtx); err != nil {
+		fb.logger.Errorf("Error draining the publisher pipeline on shutdown: %v", err)
 	}
 
 	return nil
@@ -512,90 +582,49 @@ func (fb *Filebeat) Run(b *beat.Beat) error {
 
 // Stop is called on exit to stop the crawling, spooling and registration processes.
 func (fb *Filebeat) Stop() {
-	logp.Info("Stopping filebeat")
+	fb.StopWithContext(context.Background())
+}
 
-	// Stop Filebeat
-	fb.stopOnce.Do(func() { close(fb.done) })
+// StopWithContext is like Stop but respects ctx when waiting for Run to reach
+// its ready state, so the caller's deadline is not consumed by the wait.
+func (fb *Filebeat) StopWithContext(ctx context.Context) {
+	fb.logger.Info("Stopping filebeat")
+
+	// Wait for Run to reach waitFinished.Wait() before closing done, so that
+	// Stop is never delivered before the beater is ready to handle it.
+	select {
+	case <-fb.runReady.ch:
+	case <-ctx.Done():
+		fb.logger.Warn("Context cancelled waiting for Run to reach ready state; stopping anyway")
+	case <-time.After(5 * time.Second):
+		fb.logger.Warn("Timed out waiting for Run to reach ready state; stopping anyway")
+	}
+
+	fb.stopOnce.Do(func() {
+		close(fb.done)
+		fb.cancelCtx()
+	})
 }
 
 // Create a new pipeline loader (es client) factory
-func newPipelineLoaderFactory(ctx context.Context, esConfig *conf.C) fileset.PipelineLoaderFactory {
+func newPipelineLoaderFactory(ctx context.Context, esConfig *conf.C, info beat.Info) fileset.PipelineLoaderFactory {
 	pipelineLoaderFactory := func() (fileset.PipelineLoader, error) {
-		esClient, err := eslegclient.NewConnectedClient(ctx, esConfig, "Filebeat")
+		esClient, err := eslegclient.NewConnectedClient(ctx, esConfig, info)
 		if err != nil {
-			return nil, fmt.Errorf("Error creating Elasticsearch client: %w", err)
+			return nil, fmt.Errorf("Error creating Elasticsearch client: %w", err) //nolint:staticcheck //Keep old behavior
 		}
 		return esClient, nil
 	}
 	return pipelineLoaderFactory
 }
 
-// some of the filestreams might want to take over the loginput state
-// if their `take_over` flag is set to `true`.
-func processLogInputTakeOver(stateStore StateStore, config *cfg.Config) error {
-	inputs, err := fetchInputConfiguration(config)
-	if err != nil {
-		return fmt.Errorf("Failed to fetch input configuration when attempting take over: %w", err)
-	}
-	if len(inputs) == 0 {
-		return nil
-	}
-
-	store, err := stateStore.Access()
-	if err != nil {
-		return fmt.Errorf("Failed to access state when attempting take over: %w", err)
-	}
-	defer store.Close()
-	logger := logp.NewLogger("filestream-takeover")
-
-	registryHome := paths.Resolve(paths.Data, config.Registry.Path)
-	registryHome = filepath.Join(registryHome, "filebeat")
-
-	backuper := backup.NewRegistryBackuper(logger, registryHome)
-
-	return takeover.TakeOverLogInputStates(logger, store, backuper, inputs)
+type closeOnce struct {
+	ch   chan struct{}
+	once sync.Once
 }
 
-// fetches all the defined input configuration available at Filebeat startup including external files.
-func fetchInputConfiguration(config *cfg.Config) (inputs []*conf.C, err error) {
-	if len(config.Inputs) == 0 {
-		inputs = []*conf.C{}
-	} else {
-		inputs = config.Inputs
-	}
-
-	// reading external input configuration if defined
-	var dynamicInputCfg cfgfile.DynamicConfig
-	if config.ConfigInput != nil {
-		err = config.ConfigInput.Unpack(&dynamicInputCfg)
-		if err != nil {
-			return nil, fmt.Errorf("failed to unpack the dynamic input configuration: %w", err)
-		}
-	}
-	if dynamicInputCfg.Path == "" {
-		return inputs, nil
-	}
-
-	cfgPaths, err := filepath.Glob(dynamicInputCfg.Path)
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve external input configuration paths: %w", err)
-	}
-
-	if len(cfgPaths) == 0 {
-		return inputs, nil
-	}
-
-	// making a copy so we can safely extend the slice
-	inputs = make([]*conf.C, len(config.Inputs))
-	copy(inputs, config.Inputs)
-
-	for _, p := range cfgPaths {
-		externalInputs, err := cfgfile.LoadList(p)
-		if err != nil {
-			return nil, fmt.Errorf("failed to load external input configuration: %w", err)
-		}
-		inputs = append(inputs, externalInputs...)
-	}
-
-	return inputs, nil
+func (coc *closeOnce) Close() {
+	coc.once.Do(func() {
+		close(coc.ch)
+	})
 }

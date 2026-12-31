@@ -97,8 +97,6 @@ func TestSplitHostnamePort(t *testing.T) {
 		},
 	}
 	for _, test := range urlTests {
-		test := test
-
 		t.Run(test.name, func(t *testing.T) {
 			url := &url.URL{
 				Scheme: test.scheme,
@@ -120,7 +118,7 @@ func TestSplitHostnamePort(t *testing.T) {
 					t.Errorf("Unexpected host for %#v: expected %q, got %q", request, test.expectedHost, host)
 				}
 				if port != test.expectedPort {
-					t.Errorf("Unexpected port for %#v: expected %q, got %q", request, test.expectedPort, port)
+					t.Errorf("Unexpected port for %#v: expected %d, got %d", request, test.expectedPort, port)
 				}
 			}
 
@@ -148,14 +146,30 @@ func TestNonZeroRedirect(t *testing.T) {
 
 	var via []*http.Request
 	// Test requests within the limit
-	for i := 0; i < limit; i++ {
+	for range limit {
 		req := makeTestHTTPRequest(t)
-		assert.Nil(t, checker(req, via))
+		assert.NoError(t, checker(req, via))
 		via = append(via, req)
 	}
 
 	// We are now at the limit, this request should fail
 	assert.Equal(t, http.ErrUseLastResponse, checker(makeTestHTTPRequest(t), via))
+}
+
+func TestRedirectLimitIndependentOfVia(t *testing.T) {
+	limit := 5
+	var redirects []string
+	checker := makeCheckRedirect(limit, &redirects)
+
+	// SPNEGO starts a new Client.Do per hop, so via stays length 1. The limit still applies.
+	via := []*http.Request{makeTestHTTPRequest(t)}
+	for range limit - 1 {
+		req := makeTestHTTPRequest(t)
+		assert.NoError(t, checker(req, via), "redirects within the limit should be allowed")
+	}
+
+	assert.Equal(t, http.ErrUseLastResponse, checker(makeTestHTTPRequest(t), via), "limit must apply even when via does not grow")
+	assert.Len(t, redirects, limit, "every hop should still be recorded")
 }
 
 func TestRequestBuildingWithCustomHost(t *testing.T) {

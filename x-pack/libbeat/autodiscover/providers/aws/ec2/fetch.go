@@ -6,14 +6,14 @@ package ec2
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
-	"go.uber.org/multierr"
 
+	"github.com/elastic/beats/v7/pkg/logp"
 	awsauto "github.com/elastic/beats/v7/x-pack/libbeat/autodiscover/providers/aws"
-	"github.com/elastic/elastic-agent-libs/logp"
 )
 
 // fetcher is an interface that can fetch a list of ec2Instance objects without pagination being necessary.
@@ -55,18 +55,19 @@ func (amf *apiMultiFetcher) fetch(ctx context.Context) ([]*ec2Instance, error) {
 		}
 	}
 
-	return results, multierr.Combine(errs...)
+	return results, errors.Join(errs...)
 }
 
 // apiFetcher is a concrete implementation of fetcher that hits the real AWS API.
 type apiFetcher struct {
 	client ec2.DescribeInstancesAPIClient
+	log    *logp.Logger
 }
 
-func newAPIFetcher(clients []ec2.DescribeInstancesAPIClient) fetcher {
+func newAPIFetcher(clients []ec2.DescribeInstancesAPIClient, log *logp.Logger) fetcher {
 	fetchers := make([]fetcher, len(clients))
 	for idx, client := range clients {
-		fetchers[idx] = &apiFetcher{client}
+		fetchers[idx] = &apiFetcher{client, log}
 	}
 	return &apiMultiFetcher{fetchers}
 }
@@ -90,12 +91,12 @@ func (f *apiFetcher) fetch(ctx context.Context) ([]*ec2Instance, error) {
 		taskPool:  sync.Pool{},
 		context:   ctx,
 		cancel:    cancel,
-		logger:    logp.NewLogger("autodiscover-ec2-fetch"),
+		logger:    f.log.Named("autodiscover-ec2-fetch"),
 	}
 
 	// Limit concurrency against the AWS API by creating a pool of objects
 	// This is hard coded for now. The concurrency limit of 10 was set semi-arbitrarily.
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		ir.taskPool.Put(nil)
 	}
 
@@ -130,7 +131,7 @@ func (p *fetchRequest) fetch() ([]*ec2Instance, error) {
 
 	// Since everything is async we have to retrieve any errors that occurred from here
 	if len(p.errs) > 0 {
-		return nil, multierr.Combine(p.errs...)
+		return nil, errors.Join(p.errs...)
 	}
 
 	return p.ec2Instances, nil

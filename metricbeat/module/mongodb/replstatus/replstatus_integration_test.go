@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//go:build integration
+//go:build integration && !requirefips
 
 package replstatus
 
@@ -35,7 +35,8 @@ import (
 	mbtest "github.com/elastic/beats/v7/metricbeat/mb/testing"
 	"github.com/elastic/beats/v7/metricbeat/module/mongodb"
 
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestFetch(t *testing.T) {
@@ -95,8 +96,8 @@ func TestData(t *testing.T) {
 	}
 }
 
-func getConfig(host string) map[string]interface{} {
-	return map[string]interface{}{
+func getConfig(host string) map[string]any {
+	return map[string]any{
 		"module":     "mongodb",
 		"metricsets": []string{"replstatus"},
 		"hosts":      []string{host},
@@ -107,7 +108,7 @@ func initiateReplicaSet(t *testing.T, host string) error {
 	uri := "mongodb://" + host
 	client, err := mongodb.NewClient(mongodb.ModuleConfig{
 		Hosts: []string{host},
-	}, uri, time.Second*5, readpref.PrimaryMode)
+	}, uri, time.Second*5, readpref.PrimaryMode, logp.NewNopLogger())
 	if err != nil {
 		return fmt.Errorf("could not create mongodb client: %w", err)
 	}

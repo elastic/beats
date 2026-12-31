@@ -19,6 +19,8 @@ package channel
 
 import (
 	"fmt"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,11 +30,14 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/beat/events"
 	"github.com/elastic/beats/v7/libbeat/processors"
-	"github.com/elastic/beats/v7/libbeat/processors/actions"
+	_ "github.com/elastic/beats/v7/libbeat/processors/actions"
+	"github.com/elastic/beats/v7/libbeat/processors/actions/addfields"
 	_ "github.com/elastic/beats/v7/libbeat/processors/add_cloud_metadata"
 	_ "github.com/elastic/beats/v7/libbeat/processors/add_kubernetes_metadata"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestProcessorsForConfig(t *testing.T) {
@@ -87,7 +92,7 @@ func TestProcessorsForConfig(t *testing.T) {
 		"Set field in ClientConfig": {
 			clientCfg: beat.ClientConfig{
 				Processing: beat.ProcessingConfig{
-					Processor: makeProcessors(actions.NewAddFields(mapstr.M{
+					Processor: makeProcessors(addfields.NewAddFields(mapstr.M{
 						"fields": mapstr.M{"testField": "clientConfig"},
 					}, false, true)),
 				},
@@ -100,7 +105,7 @@ func TestProcessorsForConfig(t *testing.T) {
 			configStr: `processors: [add_fields: {fields: {testField: inputConfig}}]`,
 			clientCfg: beat.ClientConfig{
 				Processing: beat.ProcessingConfig{
-					Processor: makeProcessors(actions.NewAddFields(mapstr.M{
+					Processor: makeProcessors(addfields.NewAddFields(mapstr.M{
 						"fields": mapstr.M{"testField": "clientConfig"},
 					}, false, true)),
 				},
@@ -114,6 +119,7 @@ func TestProcessorsForConfig(t *testing.T) {
 		if test.event.Fields == nil {
 			test.event.Fields = mapstr.M{}
 		}
+		test.beatInfo.Logger = logptest.NewTestingLogger(t, "")
 		config, err := conf.NewConfigFrom(test.configStr)
 		if err != nil {
 			t.Errorf("[%s] %v", description, err)
@@ -176,7 +182,7 @@ func TestProcessorsForConfigIsFlat(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	editor, err := newCommonConfigEditor(beat.Info{}, config)
+	editor, err := newCommonConfigEditor(beat.Info{Logger: logptest.NewTestingLogger(t, "")}, config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +191,7 @@ func TestProcessorsForConfigIsFlat(t *testing.T) {
 	require.NoError(t, err)
 
 	lst := clientCfg.Processing.Processor
-	assert.Equal(t, 2, len(lst.(*processors.Processors).List))
+	assert.Len(t, lst.(*processors.Processors).List, 2) //nolint:errcheck //Safe to ignore in tests
 }
 
 // setRawIndex is a bare-bones processor to set the raw_index field to a
@@ -209,7 +215,8 @@ func (p *setRawIndex) String() string {
 
 // makeProcessors wraps one or more bare Processor objects in Processors.
 func makeProcessors(procs ...beat.Processor) *processors.Processors {
-	procList := processors.NewList(nil)
+	logger, _ := logp.NewDevelopmentLogger("")
+	procList := processors.NewList(logger)
 	procList.List = procs
 	return procList
 }
@@ -231,10 +238,16 @@ service.type: "module"
 pipeline: "test"
 index: "%{[fields.log_type]}-%{[agent.version]}-%{+yyyy.MM.dd}"
 `
+	// illumos: this specific test requires add_kubernetes_metadata for side-effects
+	//   in this test which trigger issues for the stubbed version provided for
+	//   illumos (see prior comment about the side-effects being the purpose).
+	if runtime.GOOS == "illumos" {
+		configYAML = strings.ReplaceAll(configYAML, "\n  - add_kubernetes_metadata: ~", "")
+	}
 	cfg, err := conf.NewConfigWithYAML([]byte(configYAML), configYAML)
 	require.NoError(t, err)
 
-	b := beat.Info{} // not important for the test
+	b := beat.Info{Logger: logptest.NewTestingLogger(t, "")} // not important for the test
 	rf := &runnerFactoryMock{
 		clientCount: 3, // we will create 3 clients from the wrapped pipeline
 	}

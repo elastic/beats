@@ -8,8 +8,8 @@ package mock
 import (
 	"context"
 
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider/azuread/authenticator"
-	"github.com/elastic/elastic-agent-libs/logp"
 )
 
 // DefaultTokenValue provides a default token value.
@@ -24,6 +24,9 @@ type mock struct {
 func (a *mock) Token(ctx context.Context) (string, error) {
 	return a.tokenValue, nil
 }
+
+// Expire is not used for this implementation.
+func (a *mock) Expire() {}
 
 // SetLogger is not used for this implementation.
 func (a *mock) SetLogger(_ *logp.Logger) {}

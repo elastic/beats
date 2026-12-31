@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/x-pack/metricbeat/module/containerd"
-	"github.com/elastic/elastic-agent-libs/mapstr"
 
 	"github.com/elastic/beats/v7/libbeat/common/cfgwarn"
 
@@ -72,7 +72,7 @@ func init() {
 // New creates a new instance of the MetricSet. New is responsible for unpacking
 // any MetricSet specific configuration options if there are any.
 func New(base mb.BaseMetricSet) (mb.MetricSet, error) {
-	cfgwarn.Beta("The containerd cpu metricset is beta.")
+	base.Logger().Warn(cfgwarn.Beta("The containerd cpu metricset is beta."))
 
 	pc, err := prometheus.NewPrometheusClient(base)
 	if err != nil {

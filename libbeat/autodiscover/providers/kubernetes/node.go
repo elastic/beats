@@ -15,28 +15,28 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//go:build !aix
+//go:build linux || darwin || windows
 
 package kubernetes
 
 import (
 	"fmt"
 	"time"
+	"uuid"
 
-	"github.com/elastic/elastic-agent-autodiscover/utils"
+	"github.com/elastic/beats/v7/pkg/autodiscover/utils"
 
-	"github.com/gofrs/uuid/v5"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	k8s "k8s.io/client-go/kubernetes"
 
-	"github.com/elastic/elastic-agent-autodiscover/bus"
-	"github.com/elastic/elastic-agent-autodiscover/kubernetes"
-	"github.com/elastic/elastic-agent-autodiscover/kubernetes/metadata"
+	"github.com/elastic/beats/v7/pkg/autodiscover/bus"
+	"github.com/elastic/beats/v7/pkg/autodiscover/kubernetes"
+	"github.com/elastic/beats/v7/pkg/autodiscover/kubernetes/metadata"
 
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 type node struct {
@@ -49,14 +49,22 @@ type node struct {
 }
 
 // NewNodeEventer creates an eventer that can discover and process node objects
-func NewNodeEventer(uuid uuid.UUID, cfg *config.C, client k8s.Interface, publish func(event []bus.Event)) (Eventer, error) {
-	logger := logp.NewLogger("autodiscover.node")
+func NewNodeEventer(
+	uuid uuid.UUID,
+	cfg *config.C,
+	client k8s.Interface,
+	publish func(event []bus.Event),
+	logger *logp.Logger) (Eventer, error) {
 
+	logger = logger.Named("node")
 	config := defaultConfig()
 	err := cfg.Unpack(&config)
 	if err != nil {
 		return nil, err
 	}
+
+	// log warning about any unsupported params
+	config.checkUnsupportedParams(logger)
 
 	// Ensure that node is set correctly whenever the scope is set to "node". Make sure that node is empty
 	// when cluster scope is enforced.
@@ -82,7 +90,7 @@ func NewNodeEventer(uuid uuid.UUID, cfg *config.C, client k8s.Interface, publish
 		Node:         config.Node,
 		IsUpdated:    isUpdated,
 		HonorReSyncs: true,
-	}, nil)
+	}, nil, logger)
 
 	if err != nil {
 		return nil, fmt.Errorf("couldn't create watcher for %T due to error %w", &kubernetes.Node{}, err)
@@ -102,14 +110,18 @@ func NewNodeEventer(uuid uuid.UUID, cfg *config.C, client k8s.Interface, publish
 }
 
 // OnAdd ensures processing of node objects that are newly created
-func (n *node) OnAdd(obj interface{}) {
+func (n *node) OnAdd(obj any) {
 	n.logger.Debugf("Watcher Node add: %+v", obj)
-	n.emit(obj.(*kubernetes.Node), "start")
+	n.emit(obj.(*kubernetes.Node), "start") //nolint // existing check
 }
 
 // OnUpdate ensures processing of node objects that are updated
-func (n *node) OnUpdate(obj interface{}) {
-	node := obj.(*kubernetes.Node)
+func (n *node) OnUpdate(obj any) {
+	node, ok := obj.(*kubernetes.Node)
+	if !ok {
+		n.logger.Errorf("Unexpected type expecting *kubernetes.Node: %+v", obj)
+		return
+	}
 	if node.GetObjectMeta().GetDeletionTimestamp() != nil {
 		n.logger.Debugf("Watcher Node update (terminating): %+v", obj)
 		// Node is terminating, don't reload its configuration and ignore the event as long as node is Ready.
@@ -125,9 +137,14 @@ func (n *node) OnUpdate(obj interface{}) {
 }
 
 // OnDelete ensures processing of node objects that are deleted
-func (n *node) OnDelete(obj interface{}) {
+func (n *node) OnDelete(obj any) {
 	n.logger.Debugf("Watcher Node delete: %+v", obj)
-	time.AfterFunc(n.config.CleanupTimeout, func() { n.emit(obj.(*kubernetes.Node), "stop") })
+	time.AfterFunc(n.config.CleanupTimeout, func() {
+		node, ok := obj.(*kubernetes.Node)
+		if ok {
+			n.emit(node, "stop")
+		}
+	})
 }
 
 // GenerateHints creates hints needed for hints builder
@@ -139,11 +156,13 @@ func (n *node) GenerateHints(event bus.Event) bus.Event {
 	var kubeMeta mapstr.M
 	rawMeta, ok := event["kubernetes"]
 	if ok {
-		kubeMeta = rawMeta.(mapstr.M)
-		// The builder base config can configure any of the field values of kubernetes if need be.
-		e["kubernetes"] = kubeMeta
-		if rawAnn, ok := kubeMeta["annotations"]; ok {
-			annotations = rawAnn.(mapstr.M)
+		kubeMeta, ok = rawMeta.(mapstr.M)
+		if ok {
+			// The builder base config can configure any of the field values of kubernetes if need be.
+			e["kubernetes"] = kubeMeta
+			if rawAnn, ok := kubeMeta["annotations"]; ok {
+				annotations = rawAnn.(mapstr.M) //nolint:errcheck // type validated by map lookup
+			}
 		}
 	}
 	if host, ok := event["host"]; ok {
@@ -214,7 +233,7 @@ func (n *node) emit(node *kubernetes.Node, flag string) {
 	n.publish([]bus.Event{event})
 }
 
-func isUpdated(o, n interface{}) bool {
+func isUpdated(o, n any) bool {
 	old, _ := o.(*kubernetes.Node)
 	new, _ := n.(*kubernetes.Node)
 

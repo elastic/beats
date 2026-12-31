@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io/ioutil"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -27,10 +26,11 @@ import (
 	"github.com/elastic/beats/v7/libbeat/esleg/eslegclient"
 	"github.com/elastic/beats/v7/libbeat/mapping"
 	"github.com/elastic/beats/v7/libbeat/version"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
 	"github.com/elastic/beats/v7/winlogbeat/module"
 	"github.com/elastic/beats/v7/x-pack/winlogbeat/module/wintest"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/transport/httpcommon"
 )
 
 var update = flag.Bool("update", false, "update golden files")
@@ -82,7 +82,7 @@ func testIngestPipeline(t *testing.T, pipeline, pattern string, p *params) {
 		t.Fatal(err)
 	}
 	if *wintest.KeepRunning {
-		fmt.Fprintln(os.Stdout, "Use this to manually cleanup containers: docker-compose", "-p", devtools.DockerComposeProjectName(), "rm", "--stop", "--force")
+		fmt.Fprintln(os.Stdout, "Use this to manually cleanup containers: docker", "compose", "-p", devtools.DockerComposeProjectName(), "rm", "--stop", "--force")
 	}
 	t.Cleanup(func() {
 		stop := !*wintest.KeepRunning
@@ -100,7 +100,7 @@ func testIngestPipeline(t *testing.T, pipeline, pattern string, p *params) {
 		Password:         pass,
 		CompressionLevel: 3,
 		Transport:        httpcommon.HTTPTransportSettings{Timeout: time.Minute},
-	})
+	}, logptest.NewTestingLogger(t, ""))
 	if err != nil {
 		t.Fatalf("unexpected error making connection: %v", err)
 	}
@@ -116,6 +116,7 @@ func testIngestPipeline(t *testing.T, pipeline, pattern string, p *params) {
 	info := beat.Info{
 		IndexPrefix: indexPrefix,
 		Version:     version.GetDefaultVersion(),
+		Logger:      logptest.NewTestingLogger(t, ""),
 	}
 	loaded, err := module.UploadPipelines(info, conn, true)
 	if err != nil {
@@ -126,6 +127,7 @@ func testIngestPipeline(t *testing.T, pipeline, pattern string, p *params) {
 		"powershell_operational",
 		"routing",
 		"security",
+		"security_standard",
 		"sysmon",
 	}
 	if len(loaded) != len(wantPipelines) {
@@ -207,7 +209,7 @@ func testIngestPipeline(t *testing.T, pipeline, pattern string, p *params) {
 
 // assertEqual asserts that the two objects are deeply equal. If not it will
 // error the test and output a diff of the two objects' JSON representation.
-func assertEqual(t testing.TB, expected, actual interface{}) bool {
+func assertEqual(t testing.TB, expected, actual any) bool {
 	t.Helper()
 
 	if reflect.DeepEqual(expected, actual) {
@@ -233,7 +235,7 @@ func writeGolden(t testing.TB, source, dir string, events []mapstr.M) {
 	}
 
 	outPath := filepath.Join(dir, filepath.Base(source)+".golden.json")
-	if err := ioutil.WriteFile(outPath, data, 0o644); err != nil {
+	if err := os.WriteFile(outPath, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -241,7 +243,7 @@ func writeGolden(t testing.TB, source, dir string, events []mapstr.M) {
 func readGolden(t testing.TB, source, dir string) []mapstr.M {
 	inPath := filepath.Join(dir, filepath.Base(source)+".golden.json")
 
-	data, err := ioutil.ReadFile(inPath)
+	data, err := os.ReadFile(inPath)
 	if err != nil {
 		t.Fatal(err)
 	}

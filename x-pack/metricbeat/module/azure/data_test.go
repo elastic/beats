@@ -2,6 +2,8 @@
 // or more contributor license agreements. Licensed under the Elastic License;
 // you may not use this file except in compliance with the Elastic License.
 
+//go:build !requirefips
+
 package azure
 
 import (
@@ -85,7 +87,7 @@ func TestMapToKeyValuePoints(t *testing.T) {
 				Timestamp:     timestamp,
 				ResourceId:    resourceId,
 				ResourceSubId: resourceSubId,
-				Dimensions:    map[string]interface{}{},
+				Dimensions:    map[string]any{},
 			},
 		}
 
@@ -147,7 +149,7 @@ func TestMapToKeyValuePoints(t *testing.T) {
 				Timestamp:     timestamp,
 				ResourceId:    resourceId,
 				ResourceSubId: resourceSubId,
-				Dimensions:    map[string]interface{}{},
+				Dimensions:    map[string]any{},
 			}, {
 				Key:           fmt.Sprintf("%s.%s", metricName, "max"),
 				Value:         &maxValue,
@@ -156,7 +158,7 @@ func TestMapToKeyValuePoints(t *testing.T) {
 				Timestamp:     timestamp,
 				ResourceId:    resourceId,
 				ResourceSubId: resourceSubId,
-				Dimensions:    map[string]interface{}{},
+				Dimensions:    map[string]any{},
 			}, {
 				Key:           fmt.Sprintf("%s.%s", metricName, "avg"),
 				Value:         &avgValue,
@@ -165,7 +167,7 @@ func TestMapToKeyValuePoints(t *testing.T) {
 				Timestamp:     timestamp,
 				ResourceId:    resourceId,
 				ResourceSubId: resourceSubId,
-				Dimensions:    map[string]interface{}{},
+				Dimensions:    map[string]any{},
 			},
 			{
 				Key:           fmt.Sprintf("%s.%s", metricName, "total"),
@@ -175,7 +177,7 @@ func TestMapToKeyValuePoints(t *testing.T) {
 				Timestamp:     timestamp,
 				ResourceId:    resourceId,
 				ResourceSubId: resourceSubId,
-				Dimensions:    map[string]interface{}{},
+				Dimensions:    map[string]any{},
 			},
 			{
 				Key:           fmt.Sprintf("%s.%s", metricName, "count"),
@@ -185,7 +187,7 @@ func TestMapToKeyValuePoints(t *testing.T) {
 				Timestamp:     timestamp,
 				ResourceId:    resourceId,
 				ResourceSubId: resourceSubId,
-				Dimensions:    map[string]interface{}{},
+				Dimensions:    map[string]any{},
 			},
 		}
 
@@ -220,7 +222,7 @@ func TestMapToKeyValuePoints(t *testing.T) {
 				Timestamp:     timestamp,
 				ResourceId:    resourceId,
 				ResourceSubId: resourceSubId,
-				Dimensions:    map[string]interface{}{},
+				Dimensions:    map[string]any{},
 			},
 			{
 				Key:           fmt.Sprintf("%s.%s", metricName, "max"),
@@ -230,7 +232,7 @@ func TestMapToKeyValuePoints(t *testing.T) {
 				Timestamp:     timestamp,
 				ResourceId:    resourceId,
 				ResourceSubId: resourceSubId,
-				Dimensions:    map[string]interface{}{},
+				Dimensions:    map[string]any{},
 			},
 			{
 				Key:           fmt.Sprintf("%s.%s", metricName, "avg"),
@@ -240,7 +242,7 @@ func TestMapToKeyValuePoints(t *testing.T) {
 				Timestamp:     timestamp,
 				ResourceId:    resourceId,
 				ResourceSubId: resourceSubId,
-				Dimensions:    map[string]interface{}{},
+				Dimensions:    map[string]any{},
 			},
 			{
 				Key:           fmt.Sprintf("%s.%s", metricName, "total"),
@@ -250,7 +252,7 @@ func TestMapToKeyValuePoints(t *testing.T) {
 				Timestamp:     timestamp,
 				ResourceId:    resourceId,
 				ResourceSubId: resourceSubId,
-				Dimensions:    map[string]interface{}{},
+				Dimensions:    map[string]any{},
 			},
 			{
 				Key:           fmt.Sprintf("%s.%s", metricName, "count"),
@@ -260,7 +262,7 @@ func TestMapToKeyValuePoints(t *testing.T) {
 				Timestamp:     timestamp,
 				ResourceId:    resourceId,
 				ResourceSubId: resourceSubId,
-				Dimensions:    map[string]interface{}{},
+				Dimensions:    map[string]any{},
 			},
 		}
 

@@ -98,6 +98,51 @@ func TestParseRFC5424(t *testing.T) {
 				rawSDValue: `[exampleSDID@32473 iut="3" eventSource="Application" eventID="1011"][examplePriority@32473 class="high"]`,
 			},
 		},
+		"sd-with-bare-backslash": {
+			in: `<165>1 2003-10-11T22:14:15.003Z mymachine.example.com evntslog - ID47 [exampleSDID@32473 DisplayName="Domain\Username"] This is a message`,
+			want: message{
+				timestamp:  mustParseTime(time.RFC3339Nano, "2003-10-11T22:14:15.003Z", nil),
+				priority:   165,
+				facility:   20,
+				severity:   5,
+				version:    1,
+				hostname:   "mymachine.example.com",
+				process:    "evntslog",
+				msgID:      "ID47",
+				msg:        "This is a message",
+				rawSDValue: `[exampleSDID@32473 DisplayName="Domain\Username"]`,
+			},
+		},
+		"sd-with-escaped-backslash": {
+			in: `<165>1 2003-10-11T22:14:15.003Z mymachine.example.com evntslog - ID47 [exampleSDID@32473 DisplayName="Domain\\Username"] This is a message`,
+			want: message{
+				timestamp:  mustParseTime(time.RFC3339Nano, "2003-10-11T22:14:15.003Z", nil),
+				priority:   165,
+				facility:   20,
+				severity:   5,
+				version:    1,
+				hostname:   "mymachine.example.com",
+				process:    "evntslog",
+				msgID:      "ID47",
+				msg:        "This is a message",
+				rawSDValue: `[exampleSDID@32473 DisplayName="Domain\\Username"]`,
+			},
+		},
+		"sd-with-escaped-quote": {
+			in: `<165>1 2003-10-11T22:14:15.003Z mymachine.example.com evntslog - ID47 [exampleSDID@32473 key="value with \"quotes\""] This is a message`,
+			want: message{
+				timestamp:  mustParseTime(time.RFC3339Nano, "2003-10-11T22:14:15.003Z", nil),
+				priority:   165,
+				facility:   20,
+				severity:   5,
+				version:    1,
+				hostname:   "mymachine.example.com",
+				process:    "evntslog",
+				msgID:      "ID47",
+				msg:        "This is a message",
+				rawSDValue: `[exampleSDID@32473 key="value with \"quotes\""]`,
+			},
+		},
 		"sd-with-escape": {
 			in: `<165>1 2003-10-11T22:14:15.003Z mymachine.example.com evntslog - ID47 [exampleSDID@32473 iut="3" eventSource="Application" eventID="1011" somekey="[value\] more data"][examplePriority@32473 class="high"] This is a message`,
 			want: message{
@@ -217,7 +262,6 @@ func TestParseRFC5424(t *testing.T) {
 	}
 
 	for name, tc := range tests {
-		tc := tc
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
@@ -256,7 +300,6 @@ func BenchmarkParseRFC5424(b *testing.B) {
 	}
 
 	for name, bc := range tests {
-		bc := bc
 		b.Run(name, func(b *testing.B) {
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
@@ -286,7 +329,6 @@ func TestIsRFC5424(t *testing.T) {
 	}
 
 	for name, tc := range tests {
-		tc := tc
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
@@ -313,7 +355,6 @@ func BenchmarkIsRFC5424(b *testing.B) {
 	}
 
 	for name, bc := range tests {
-		bc := bc
 		b.Run(name, func(b *testing.B) {
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {

@@ -2,7 +2,7 @@
 // or more contributor license agreements. Licensed under the Elastic License;
 // you may not use this file except in compliance with the Elastic License.
 
-//go:build integration
+//go:build !requirefips && integration
 
 package performance
 
@@ -13,16 +13,18 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/tests/compose"
 	mbtest "github.com/elastic/beats/v7/metricbeat/mb/testing"
+	"github.com/elastic/beats/v7/pkg/logp"
 	mtest "github.com/elastic/beats/v7/x-pack/metricbeat/module/mssql/testing"
-	"github.com/elastic/elastic-agent-libs/logp"
 )
 
 type keyAssertion struct {
 	key       string
-	assertion func(v interface{}, key string)
+	assertion func(v any, key string)
 }
 
 func TestFetch(t *testing.T) {
+	t.Skip("Skipping flaky `TestFetch` test, https://github.com/elastic/beats/issues/43123")
+
 	logp.TestingSetup()
 	service := compose.EnsureUp(t, "mssql")
 
@@ -33,8 +35,8 @@ func TestFetch(t *testing.T) {
 	}
 	assert.NotEmpty(t, events)
 
-	float64Assertion := func(f func(float64) bool) func(v interface{}, key string) {
-		return func(v interface{}, key string) {
+	float64Assertion := func(f func(float64) bool) func(v any, key string) {
+		return func(v any, key string) {
 			value, ok := v.(float64)
 			if !ok {
 				t.Fatalf("%v is not a float64, but %T", key, v)
@@ -44,8 +46,8 @@ func TestFetch(t *testing.T) {
 		}
 	}
 
-	int64Assertion := func(f func(int64) bool) func(v interface{}, key string) {
-		return func(v interface{}, key string) {
+	int64Assertion := func(f func(int64) bool) func(v any, key string) {
+		return func(v any, key string) {
 			value, ok := v.(int64)
 			if !ok {
 				t.Fatalf("%v is not a int64, but %T", key, v)

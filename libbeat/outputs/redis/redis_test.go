@@ -25,8 +25,9 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/outputs"
 	_ "github.com/elastic/beats/v7/libbeat/outputs/codec/json"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 type checker func(*testing.T, outputs.Group)
@@ -47,43 +48,43 @@ func clientsLen(required int) checker {
 
 func clientPassword(index int, pass string) checker {
 	return func(t *testing.T, group outputs.Group) {
-		redisClient := group.Clients[index].(*backoffClient)
+		redisClient := group.Clients[index].(*backoffClient) //nolint:errcheck //This is a test file, can ignore
 		assert.Equal(t, redisClient.client.password, pass)
 	}
 }
 
 func TestMakeRedis(t *testing.T) {
 	tests := map[string]struct {
-		config map[string]interface{}
+		config map[string]any
 		valid  bool
 		checks checker
 	}{
 		"no host": {
-			config: map[string]interface{}{
+			config: map[string]any{
 				"hosts": []string{},
 			},
 		},
 		"invald scheme": {
-			config: map[string]interface{}{
+			config: map[string]any{
 				"hosts": []string{"redisss://localhost:6379"},
 			},
 		},
 		"Single host": {
-			config: map[string]interface{}{
+			config: map[string]any{
 				"hosts": []string{"localhost:6379"},
 			},
 			valid:  true,
 			checks: checks(clientsLen(1), clientPassword(0, "")),
 		},
 		"Multiple hosts": {
-			config: map[string]interface{}{
+			config: map[string]any{
 				"hosts": []string{"redis://localhost:6379", "rediss://localhost:6380"},
 			},
 			valid:  true,
 			checks: clientsLen(2),
 		},
 		"Default password": {
-			config: map[string]interface{}{
+			config: map[string]any{
 				"hosts":    []string{"redis://localhost:6379"},
 				"password": "defaultPassword",
 			},
@@ -91,7 +92,7 @@ func TestMakeRedis(t *testing.T) {
 			checks: checks(clientsLen(1), clientPassword(0, "defaultPassword")),
 		},
 		"Specific and default password": {
-			config: map[string]interface{}{
+			config: map[string]any{
 				"hosts":    []string{"redis://localhost:6379", "rediss://:mypassword@localhost:6380"},
 				"password": "defaultPassword",
 			},
@@ -106,6 +107,8 @@ func TestMakeRedis(t *testing.T) {
 	beatInfo := beat.Info{Beat: "libbeat", Version: "1.2.3"}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
+			logger := logptest.NewTestingLogger(t, "")
+			beatInfo.Logger = logger
 			cfg, err := config.NewConfigFrom(test.config)
 			assert.NoError(t, err)
 			groups, err := makeRedis(nil, beatInfo, outputs.NewNilObserver(), cfg)
@@ -122,39 +125,39 @@ func TestMakeRedis(t *testing.T) {
 
 func TestKeySelection(t *testing.T) {
 	cases := map[string]struct {
-		cfg   map[string]interface{}
+		cfg   map[string]any
 		event beat.Event
 		want  string
 	}{
 		"key configured": {
-			cfg:  map[string]interface{}{"key": "test"},
+			cfg:  map[string]any{"key": "test"},
 			want: "test",
 		},
 		"key must keep case": {
-			cfg:  map[string]interface{}{"key": "Test"},
+			cfg:  map[string]any{"key": "Test"},
 			want: "Test",
 		},
 		"key setting": {
-			cfg: map[string]interface{}{
-				"keys": []map[string]interface{}{{"key": "test"}},
+			cfg: map[string]any{
+				"keys": []map[string]any{{"key": "test"}},
 			},
 			want: "test",
 		},
 		"keys setting must keep case": {
-			cfg: map[string]interface{}{
-				"keys": []map[string]interface{}{{"key": "Test"}},
+			cfg: map[string]any{
+				"keys": []map[string]any{{"key": "Test"}},
 			},
 			want: "Test",
 		},
 		"use event field": {
-			cfg: map[string]interface{}{"key": "test-%{[field]}"},
+			cfg: map[string]any{"key": "test-%{[field]}"},
 			event: beat.Event{
 				Fields: mapstr.M{"field": "from-event"},
 			},
 			want: "test-from-event",
 		},
 		"use event field must keep case": {
-			cfg: map[string]interface{}{"key": "Test-%{[field]}"},
+			cfg: map[string]any{"key": "Test-%{[field]}"},
 			event: beat.Event{
 				Fields: mapstr.M{"field": "From-Event"},
 			},
@@ -164,7 +167,7 @@ func TestKeySelection(t *testing.T) {
 
 	for name, test := range cases {
 		t.Run(name, func(t *testing.T) {
-			selector, err := buildKeySelector(config.MustNewConfigFrom(test.cfg))
+			selector, err := buildKeySelector(config.MustNewConfigFrom(test.cfg), logptest.NewTestingLogger(t, ""))
 			if err != nil {
 				t.Fatalf("Failed to parse configuration: %v", err)
 			}

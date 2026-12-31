@@ -19,20 +19,21 @@ package token
 
 import (
 	"fmt"
-	"io/ioutil"
+	"os"
 
 	"github.com/elastic/beats/v7/libbeat/autodiscover"
 	"github.com/elastic/beats/v7/libbeat/common/cfgwarn"
 	"github.com/elastic/beats/v7/libbeat/conditions"
-	"github.com/elastic/elastic-agent-autodiscover/bus"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/autodiscover/bus"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 type tokenAppender struct {
 	TokenPath string
 	Condition conditions.Condition
+	logger    *logp.Logger
 }
 
 // InitializeModule initializes this module.
@@ -45,26 +46,27 @@ func InitializeModule() {
 
 // NewTokenAppender creates a token appender that can append a bearer token required to authenticate with
 // protected endpoints
-func NewTokenAppender(cfg *conf.C) (autodiscover.Appender, error) {
-	cfgwarn.Deprecate("7.0.0", "token appender is deprecated in favor of bearer_token_file config parameter")
+func NewTokenAppender(cfg *conf.C, logger *logp.Logger) (autodiscover.Appender, error) {
+	logger.Warn(cfgwarn.Deprecate("7.0.0", "token appender is deprecated in favor of bearer_token_file config parameter"))
 	conf := defaultConfig()
 
 	err := cfg.Unpack(&conf)
 	if err != nil {
-		return nil, fmt.Errorf("unable to unpack config due to error: %v", err)
+		return nil, fmt.Errorf("unable to unpack config due to error: %w", err)
 	}
 
 	var cond conditions.Condition
 	if conf.ConditionConfig != nil {
 		// Attempt to create a condition. If fails then report error
-		cond, err = conditions.NewCondition(conf.ConditionConfig)
+		cond, err = conditions.NewCondition(conf.ConditionConfig, logger)
 		if err != nil {
-			return nil, fmt.Errorf("unable to create condition due to error: %v", err)
+			return nil, fmt.Errorf("unable to create condition due to error: %w", err)
 		}
 	}
 	appender := tokenAppender{
 		TokenPath: conf.TokenPath,
 		Condition: cond,
+		logger:    logger,
 	}
 
 	return &appender, nil
@@ -85,19 +87,19 @@ func (t *tokenAppender) Append(event bus.Event) {
 	}
 
 	// Check if the condition is met. Attempt to append only if that is the case.
-	if t.Condition == nil || t.Condition.Check(mapstr.M(event)) == true {
+	if t.Condition == nil || t.Condition.Check(mapstr.M(event)) {
 		tok := t.getAuthHeaderFromToken()
 		// If token is empty then just return
 		if tok == "" {
 			return
 		}
-		for i := 0; i < len(cfgs); i++ {
+		for i := range cfgs {
 			// Unpack the config
 			cfg := cfgs[i]
 			c := mapstr.M{}
 			err := cfg.Unpack(&c)
 			if err != nil {
-				logp.Debug("kubernetes.config", "unable to unpack config due to error: %v", err)
+				t.logger.Named("kubernetes.config").Debugf("unable to unpack config due to error: %v", err)
 				continue
 			}
 			var headers mapstr.M
@@ -117,7 +119,7 @@ func (t *tokenAppender) Append(event bus.Event) {
 			// Repack the configuration
 			newCfg, err := conf.NewConfigFrom(&c)
 			if err != nil {
-				logp.Debug("kubernetes.config", "unable to repack config due to error: %v", err)
+				t.logger.Named("kubernetes.config").Debugf("unable to repack config due to error: %v", err)
 				continue
 			}
 			cfgs[i] = newCfg
@@ -131,9 +133,9 @@ func (t *tokenAppender) getAuthHeaderFromToken() string {
 	var token string
 
 	if t.TokenPath != "" {
-		b, err := ioutil.ReadFile(t.TokenPath)
+		b, err := os.ReadFile(t.TokenPath)
 		if err != nil {
-			logp.Err("Reading token file failed with err: %v", err)
+			t.logger.Errorf("Reading token file failed with err: %v", err)
 		}
 
 		if len(b) != 0 {

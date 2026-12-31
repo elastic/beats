@@ -23,7 +23,7 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 // EventModifier is a function that can modifies an Event. This is typically
@@ -204,11 +204,11 @@ func TransformMapStrToEvent(module string, m mapstr.M, err error) Event {
 	return event
 }
 
-func tryToMapStr(v interface{}) (mapstr.M, bool) {
+func tryToMapStr(v any) (mapstr.M, bool) {
 	switch m := v.(type) {
 	case mapstr.M:
 		return m, true
-	case map[string]interface{}:
+	case map[string]any:
 		return mapstr.M(m), true
 	default:
 		return nil, false

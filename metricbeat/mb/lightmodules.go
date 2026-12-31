@@ -19,14 +19,14 @@ package mb
 
 import (
 	"fmt"
-	"io/ioutil"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/elastic/beats/v7/libbeat/common"
 	"github.com/elastic/beats/v7/libbeat/processors"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 const (
@@ -41,10 +41,10 @@ type LightModulesSource struct {
 }
 
 // NewLightModulesSource creates a new LightModulesSource
-func NewLightModulesSource(paths ...string) *LightModulesSource {
+func NewLightModulesSource(logger *logp.Logger, paths ...string) *LightModulesSource {
 	return &LightModulesSource{
 		paths: paths,
-		log:   logp.NewLogger("registry.lightmodules"),
+		log:   logger.Named("registry.lightmodules"),
 	}
 }
 
@@ -60,12 +60,7 @@ func (s *LightModulesSource) HasModule(moduleName string) bool {
 		s.log.Errorf("Failed to get list of light module names: %v", err)
 		return false
 	}
-	for _, name := range names {
-		if name == moduleName {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(names, moduleName)
 }
 
 // DefaultMetricSets list the default metricsets for a given module
@@ -109,12 +104,7 @@ func (s *LightModulesSource) HasMetricSet(moduleName, metricSetName string) bool
 		return false
 	}
 
-	for _, name := range moduleConfig.MetricSets {
-		if name == metricSetName {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(moduleConfig.MetricSets, metricSetName)
 }
 
 // MetricSetRegistration obtains a registration for a light metric set
@@ -167,7 +157,7 @@ func (s *LightModulesSource) ProcessorsForMetricSet(r *Register, moduleName stri
 	if !ok {
 		return nil, fmt.Errorf("unknown metricset '%s' in module '%s'", metricSetName, moduleName)
 	}
-	return processors.New(metricSet.Processors)
+	return processors.New(metricSet.Processors, r.log)
 }
 
 // LightModule contains the definition of a light module
@@ -257,10 +247,10 @@ func (s *LightModulesSource) moduleNames() ([]string, error) {
 	modules := make(map[string]bool)
 	for _, dir := range s.paths {
 		if _, err := os.Stat(dir); os.IsNotExist(err) {
-			s.log.Debugf("Light modules directory '%d' doesn't exist", dir)
+			s.log.Debugf("Light modules directory '%s' doesn't exist", dir)
 			continue
 		}
-		files, err := ioutil.ReadDir(dir)
+		files, err := os.ReadDir(dir)
 		if err != nil {
 			return nil, fmt.Errorf("listing modules on path '%s': %w", dir, err)
 		}

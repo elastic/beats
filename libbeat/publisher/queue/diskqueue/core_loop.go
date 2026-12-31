@@ -17,7 +17,12 @@
 
 package diskqueue
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+
+	"github.com/elastic/beats/v7/libbeat/publisher/queue"
+)
 
 // This file contains the queue's "core loop" -- the central goroutine
 // that owns all queue state that is not encapsulated in one of the
@@ -39,6 +44,13 @@ func (dq *diskQueue) run() {
 
 			// After a write request, there may be data ready to send to the
 			// writer loop.
+			dq.maybeWritePending()
+
+		case responseChan := <-dq.producerCancelChan:
+			dq.handleProducerCancel(responseChan)
+
+			// Requests unblocked by the cancellation may be ready to send to
+			// the writer loop.
 			dq.maybeWritePending()
 
 		case ackedSegmentID := <-dq.acks.segmentACKChan:
@@ -97,7 +109,9 @@ func (dq *diskQueue) handleProducerWriteRequest(request producerWriteRequest) {
 		dq.logger.Warnf(
 			"Rejecting event with size %v because the segment buffer limit is %v",
 			frameSize, dq.settings.maxValidFrameSize())
-		request.responseChan <- false
+		request.responseChan <- fmt.Errorf(
+			"%w: event size %d exceeds the segment buffer limit %d",
+			queue.ErrRejected, frameSize, dq.settings.maxValidFrameSize())
 		return
 	}
 
@@ -111,15 +125,31 @@ func (dq *diskQueue) handleProducerWriteRequest(request producerWriteRequest) {
 		// pending list and report success, then dispatch it to the
 		// writer loop if no other requests are outstanding.
 		dq.enqueueWriteFrame(request.frame)
-		dq.observer.AddEvent(int(request.frame.sizeOnDisk()))
-		request.responseChan <- true
+		dq.observer.AddEvent(int(request.frame.sizeOnDisk())) //nolint:gosec // G115 Conversion from uint64 to int is safe here.
+		request.responseChan <- nil
 	} else {
 		// The queue is too full. Either add the request to blockedProducers,
 		// or send an immediate reject.
 		if request.shouldBlock {
 			dq.blockedProducers = append(dq.blockedProducers, request)
 		} else {
-			request.responseChan <- false
+			request.responseChan <- errQueueFull
+		}
+	}
+}
+
+// handleProducerCancel withdraws the blocked request answering on
+// responseChan, keeping the others in order. A request that is no longer
+// blocked has already been answered, so it is left alone.
+func (dq *diskQueue) handleProducerCancel(responseChan chan error) {
+	for i, request := range dq.blockedProducers {
+		if request.responseChan == responseChan {
+			dq.blockedProducers = slices.Delete(dq.blockedProducers, i, i+1)
+			responseChan <- errCancelled
+			// The withdrawn request may have been holding back requests
+			// behind it that fit now.
+			dq.maybeUnblockProducers()
+			return
 		}
 	}
 }
@@ -168,7 +198,7 @@ func (dq *diskQueue) handleReaderLoopResponse(response readerLoopResponse) {
 
 		dq.logger.Errorf(
 			"Error reading segment file %s: %v",
-			dq.settings.segmentPath(segment.id), response.err)
+			dq.settings.segmentPath(segment.id, dq.paths), response.err)
 	}
 }
 
@@ -190,7 +220,7 @@ func (dq *diskQueue) handleDeleterLoopResponse(response deleterLoopResponse) {
 			// For the metrics observer, we (can) only report the size of the raw
 			// events, not the segment header, so subtract that here so it doesn't
 			// look like we're deleting more than was added in the first place.
-			removedByteCount += int(dq.segments.acked[i].byteCount - dq.segments.acked[i].headerSize())
+			removedByteCount += int(dq.segments.acked[i].byteCount - dq.segments.acked[i].headerSize()) //nolint:gosec // G115 Conversion from uint64 to int is safe here.
 		}
 	}
 	dq.observer.RemoveEvents(removedEventCount, removedByteCount)
@@ -268,7 +298,7 @@ func (dq *diskQueue) handleShutdown() {
 	// If there are any blocked producers still hoping for space to open up
 	// in the queue, send them the bad news.
 	for _, request := range dq.blockedProducers {
-		request.responseChan <- false
+		request.responseChan <- queue.ErrClosed
 	}
 	dq.blockedProducers = nil
 
@@ -310,6 +340,9 @@ func (dq *diskQueue) handleShutdown() {
 		dq.handleDeleterLoopResponse(response)
 	}
 	close(dq.deleterLoop.requestChan)
+
+	// signal that we're done closing
+	close(dq.done)
 }
 
 // If the pendingFrames list is nonempty, and there are no outstanding
@@ -383,8 +416,6 @@ func (dq *diskQueue) maybeReadPending() {
 		// the reading position to the end of the segment header.
 		// The first segment we read might not have the initial nextReadPosition
 		// set to 0 if it was already partially read on a previous run.
-		// However that can only happen when nextReadFrameID == 0, so in that
-		// case firstFrameID is already initialized to the correct value.
 		segment.firstFrameID = dq.segments.nextReadFrameID
 		dq.segments.nextReadPosition = segment.headerSize()
 	}
@@ -420,7 +451,8 @@ func (dq *diskQueue) maybeUnblockProducers() {
 		}
 		// Add the frame to pendingFrames and report success.
 		dq.enqueueWriteFrame(request.frame)
-		request.responseChan <- true
+		dq.observer.AddEvent(int(request.frame.sizeOnDisk())) //nolint:gosec // G115 Conversion from uint64 to int is safe here.
+		request.responseChan <- nil
 		unblockedCount++
 	}
 	if unblockedCount > 0 {

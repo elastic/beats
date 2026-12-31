@@ -26,9 +26,9 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 func TestDNSProcessorRun(t *testing.T) {
@@ -37,9 +37,9 @@ func TestDNSProcessorRun(t *testing.T) {
 	p := &processor{
 		config:   c,
 		resolver: &stubResolver{},
-		log:      logp.NewLogger(logName),
+		log:      logptest.NewTestingLogger(t, logName),
 	}
-	p.config.reverseFlat = map[string]string{
+	p.reverseFlat = map[string]string{
 		"source.ip": "source.domain",
 	}
 	t.Log(p.String())
@@ -60,7 +60,7 @@ func TestDNSProcessorRun(t *testing.T) {
 
 	const forwardDomain = "www." + gatewayName
 	t.Run("append", func(t *testing.T) {
-		p.config.Action = actionAppend
+		p.Action = actionAppend
 
 		event, err := p.Run(&beat.Event{
 			Fields: mapstr.M{
@@ -79,7 +79,7 @@ func TestDNSProcessorRun(t *testing.T) {
 	})
 
 	t.Run("replace", func(t *testing.T) {
-		p.config.Action = actionReplace
+		p.Action = actionReplace
 
 		event, err := p.Run(&beat.Event{
 			Fields: mapstr.M{
@@ -105,7 +105,7 @@ func TestDNSProcessorRun(t *testing.T) {
 		p := &processor{
 			config:   config,
 			resolver: &stubResolver{},
-			log:      logp.NewLogger(logName),
+			log:      logptest.NewTestingLogger(t, logName),
 		}
 
 		event := &beat.Event{
@@ -130,10 +130,10 @@ func TestDNSProcessorTagOnFailure(t *testing.T) {
 	p := &processor{
 		config:   defaultConfig(),
 		resolver: &stubResolver{},
-		log:      logp.NewLogger(logName),
+		log:      logptest.NewTestingLogger(t, logName),
 	}
-	p.config.TagOnFailure = []string{"_lookup_failed"}
-	p.config.reverseFlat = map[string]string{
+	p.TagOnFailure = []string{"_lookup_failed"}
+	p.reverseFlat = map[string]string{
 		"source.ip":      "source.domain",
 		"destination.ip": "destination.domain",
 	}
@@ -151,7 +151,7 @@ func TestDNSProcessorTagOnFailure(t *testing.T) {
 
 	v, _ := event.GetValue("tags")
 	if assert.Len(t, v, 1) {
-		assert.ElementsMatch(t, v, p.config.TagOnFailure)
+		assert.ElementsMatch(t, v, p.TagOnFailure)
 	}
 }
 
@@ -161,12 +161,12 @@ func TestDNSProcessorRunInParallel(t *testing.T) {
 
 	conf := defaultConfig()
 	reg := monitoring.NewRegistry()
-	cache, err := newLookupCache(reg, conf.cacheConfig, &stubResolver{})
+	cache, err := newLookupCache(reg, conf.CacheConfig, &stubResolver{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &processor{config: conf, resolver: cache, log: logp.NewLogger(logName)}
-	p.config.reverseFlat = map[string]string{"source.ip": "source.domain"}
+	p := &processor{config: conf, resolver: cache, log: logptest.NewTestingLogger(t, logName)}
+	p.reverseFlat = map[string]string{"source.ip": "source.domain"}
 
 	const numGoroutines = 10
 	const numEvents = 500
@@ -174,10 +174,10 @@ func TestDNSProcessorRunInParallel(t *testing.T) {
 	// Start several goroutines.
 	g, _ := errgroup.WithContext(context.Background())
 
-	for i := 0; i < numGoroutines; i++ {
+	for range numGoroutines {
 		g.Go(func() error {
 			// Execute processor.
-			for i := 0; i < numEvents; i++ {
+			for i := range numEvents {
 				_, err := p.Run(&beat.Event{
 					Fields: mapstr.M{
 						"source.ip": "192.168.0." + strconv.Itoa(i%256),

@@ -5,6 +5,7 @@
 package cloudwatch
 
 import (
+	"crypto/fips140"
 	"fmt"
 	"maps"
 	"reflect"
@@ -22,8 +23,8 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/common"
 	"github.com/elastic/beats/v7/metricbeat/mb"
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/x-pack/metricbeat/module/aws"
-	"github.com/elastic/elastic-agent-libs/logp"
 )
 
 const checkns = "AWS/ApiGateway"
@@ -103,7 +104,7 @@ type namespaceDetail struct {
 // New creates a new instance of the MetricSet. New is responsible for unpacking
 // any MetricSet specific configuration options if there are any.
 func New(base mb.BaseMetricSet) (mb.MetricSet, error) {
-	logger := logp.NewLogger(aws.ModuleName + "." + metricsetName)
+	logger := base.Logger().Named(aws.ModuleName + "." + metricsetName)
 	metricSet, err := aws.NewMetricSet(base)
 	if err != nil {
 		return nil, fmt.Errorf("error creating aws metricset: %w", err)
@@ -148,8 +149,8 @@ func (m *MetricSet) Fetch(report mb.ReporterV2) error {
 
 	// Get listMetricDetailTotal and namespaceDetailTotal from configuration
 	listMetricDetailTotal, namespaceDetailTotal := m.readCloudwatchConfig()
-	m.logger.Debugf("listMetricDetailTotal = %s", listMetricDetailTotal)
-	m.logger.Debugf("namespaceDetailTotal = %s", namespaceDetailTotal)
+	m.logger.Debugf("listMetricDetailTotal = %v", listMetricDetailTotal)
+	m.logger.Debugf("namespaceDetailTotal = %v", namespaceDetailTotal)
 
 	var config aws.Config
 	err = m.Module().UnpackConfig(&config)
@@ -157,20 +158,30 @@ func (m *MetricSet) Fetch(report mb.ReporterV2) error {
 		return err
 	}
 
+	// Starting from Go 1.24, when FIPS 140-3 mode is active, fips140.Enabled() will return true.
+	// So, regardless of whether `fips_enabled` is set to true or false, when FIPS 140-3 mode is active, the
+	// resolver will resolve to the FIPS endpoint.
+	// See: https://go.dev/doc/security/fips140#fips-140-3-mode
+	if fips140.Enabled() {
+		config.AWSConfig.FIPSEnabled = true
+	}
+
 	// Create events based on listMetricDetailTotal from configuration
 	if len(listMetricDetailTotal.metricsWithStats) != 0 {
-		for _, regionName := range m.MetricSet.RegionsList {
+		for _, regionName := range m.RegionsList {
 			m.logger.Debugf("Collecting metrics from AWS region %s", regionName)
-			beatsConfig := m.MetricSet.AwsConfig.Copy()
+			beatsConfig := m.AwsConfig.Copy()
 			beatsConfig.Region = regionName
 			APIClients, err := m.createAwsRequiredClients(beatsConfig, regionName, config)
 			if err != nil {
-				m.Logger().Warn("skipping metrics list from region '%s'", regionName)
+				m.Logger().Warnf("skipping metrics list from region '%s': %v", regionName, err)
+				continue
 			}
 
 			eventsWithIdentifier, err := m.createEvents(APIClients.CloudWatchClient, APIClients.Resourcegroupstaggingapi, listMetricDetailTotal.metricsWithStats, listMetricDetailTotal.resourceTypeFilters, infoapi, regionName, startTime, endTime)
 			if err != nil {
-				return fmt.Errorf("createEvents failed for region %s: %w", regionName, err)
+				m.Logger().Errorf("createEvents failed for region %s, skipping region: %v", regionName, err)
+				continue
 			}
 
 			m.logger.Debugf("Collected metrics of metrics = %d", len(eventsWithIdentifier))
@@ -183,9 +194,9 @@ func (m *MetricSet) Fetch(report mb.ReporterV2) error {
 	}
 
 	// Create events based on namespaceDetailTotal from configuration
-	for _, regionName := range m.MetricSet.RegionsList {
+	for _, regionName := range m.RegionsList {
 		m.logger.Debugf("Collecting metrics from AWS region %s", regionName)
-		beatsConfig := m.MetricSet.AwsConfig.Copy()
+		beatsConfig := m.AwsConfig.Copy()
 		beatsConfig.Region = regionName
 
 		APIClients, err := m.createAwsRequiredClients(beatsConfig, regionName, config)
@@ -200,13 +211,13 @@ func (m *MetricSet) Fetch(report mb.ReporterV2) error {
 		if len(namespaceDetailTotal) == 0 {
 			listMetricsOutput, err = aws.GetListMetricsOutput("*", regionName, m.Period, m.IncludeLinkedAccounts, m.OwningAccount, m.MonitoringAccountID, APIClients.CloudWatchClient)
 			if err != nil {
-				m.Logger().Errorf("Error while retrieving the list of metrics for region %s and namespace %s: %w", regionName, "*", err)
+				m.Logger().Errorf("Error while retrieving the list of metrics for region %s and namespace %s: %v", regionName, "*", err)
 			}
 		} else {
 			for namespace := range namespaceDetailTotal {
 				listMetricsOutputPerNamespace, err := aws.GetListMetricsOutput(namespace, regionName, m.Period, m.IncludeLinkedAccounts, m.OwningAccount, m.MonitoringAccountID, APIClients.CloudWatchClient)
 				if err != nil {
-					m.Logger().Errorf("Error while retrieving the list of metrics for region %s and namespace %s: %w", regionName, namespace, err)
+					m.Logger().Errorf("Error while retrieving the list of metrics for region %s and namespace %s: %v", regionName, namespace, err)
 				}
 				listMetricsOutput = append(listMetricsOutput, listMetricsOutputPerNamespace...)
 			}
@@ -263,7 +274,8 @@ func (m *MetricSet) Fetch(report mb.ReporterV2) error {
 			}
 			eventsWithIdentifier, err := m.createEvents(APIClients.CloudWatchClient, APIClients.Resourcegroupstaggingapi, filteredMetricWithStatsTotal, resourceTypeTagFilters, infoapi, regionName, startTime, endTime)
 			if err != nil {
-				return fmt.Errorf("createEvents failed for region %s: %w", regionName, err)
+				m.Logger().Errorf("createEvents failed for region %s and namespace %s, skipping: %v", regionName, namespace, err)
+				continue
 			}
 
 			m.logger.Debugf("Collected number of metrics = %d", len(eventsWithIdentifier))
@@ -411,14 +423,14 @@ func (m *MetricSet) readCloudwatchConfig() (listMetricWithDetail, map[string][]n
 			}
 
 			if config.ResourceType != "" {
-				resourceTypesWithTags[config.ResourceType] = m.MetricSet.TagsFilter
+				resourceTypesWithTags[config.ResourceType] = m.TagsFilter
 			}
 			continue
 		}
 
 		configPerNamespace := namespaceDetail{
 			names:              config.MetricName,
-			tags:               m.MetricSet.TagsFilter,
+			tags:               m.TagsFilter,
 			statistics:         config.Statistic,
 			resourceTypeFilter: config.ResourceType,
 			dimensions:         cloudwatchDimensions,
@@ -464,20 +476,20 @@ func createMetricDataQueries(listMetricsTotal []metricsWithStatistics, dataGranu
 func constructLabel(metric aws.MetricWithID, statistic string) string {
 	// label = accountID + accountLabel + metricName + namespace + statistic + periodLabel + dimKeys + dimValues
 	label := strings.Join([]string{metric.AccountID, aws.LabelConst.AccountLabel, *metric.Metric.MetricName, *metric.Metric.Namespace, statistic, aws.LabelConst.PeriodLabel}, aws.LabelConst.LabelSeparator)
-	dimNames := ""
-	dimValues := ""
+	var dimNames strings.Builder
+	var dimValues strings.Builder
 	for i, dim := range metric.Metric.Dimensions {
-		dimNames += *dim.Name
-		dimValues += *dim.Value
+		dimNames.WriteString(*dim.Name)
+		dimValues.WriteString(*dim.Value)
 		if i != len(metric.Metric.Dimensions)-1 {
-			dimNames += dimensionSeparator
-			dimValues += dimensionSeparator
+			dimNames.WriteString(dimensionSeparator)
+			dimValues.WriteString(dimensionSeparator)
 		}
 	}
 
-	if dimNames != "" && dimValues != "" {
-		label += aws.LabelConst.LabelSeparator + dimNames
-		label += aws.LabelConst.LabelSeparator + dimValues
+	if dimNames.String() != "" && dimValues.String() != "" {
+		label += aws.LabelConst.LabelSeparator + dimNames.String()
+		label += aws.LabelConst.LabelSeparator + dimValues.String()
 	}
 	return label
 }
@@ -524,7 +536,7 @@ func insertRootFields(event mb.Event, metricValue float64, labels []string) mb.E
 
 	dimNames := strings.Split(labels[aws.LabelConst.IdentifierNameIdx], ",")
 	dimValues := strings.Split(labels[aws.LabelConst.IdentifierValueIdx], ",")
-	for i := 0; i < len(dimNames); i++ {
+	for i := range dimNames {
 		_, _ = event.RootFields.Put("aws.dimensions."+dimNames[i], dimValues[i])
 	}
 	return event
@@ -570,7 +582,7 @@ func (m *MetricSet) createEvents(svcCloudwatch cloudwatch.GetMetricDataAPIClient
 					continue
 				}
 
-				identifierValue := labels[aws.LabelConst.IdentifierValueIdx] + fmt.Sprint("-", valI)
+				identifierValue := labels[aws.LabelConst.AccountIdIdx] + "-" + labels[aws.LabelConst.IdentifierValueIdx] + fmt.Sprint("-", valI)
 				if _, ok := events[identifierValue]; !ok {
 					events[identifierValue] = aws.InitEvent(regionName, labels[aws.LabelConst.AccountLabelIdx], labels[aws.LabelConst.AccountIdIdx], metricDataResult.Timestamps[valI], labels[aws.LabelConst.PeriodLabelIdx])
 				}
@@ -631,15 +643,15 @@ func (m *MetricSet) createEvents(svcCloudwatch cloudwatch.GetMetricDataAPIClient
 				}
 
 				identifierValue := labels[aws.LabelConst.IdentifierValueIdx]
-				uniqueIdentifierValue := identifierValue + fmt.Sprint("-", valI)
+				uniqueIdentifierValue := labels[aws.LabelConst.AccountIdIdx] + "-" + identifierValue + fmt.Sprint("-", valI)
 
 				// add tags to event based on identifierValue
 				// Check if identifier includes dimensionSeparator (comma in this case),
 				// split the identifier and check for each sub-identifier.
 				// For example, identifier might be [storageType, s3BucketName].
 				// And tags are only store under s3BucketName in resourceTagMap.
-				subIdentifiers := strings.Split(identifierValue, dimensionSeparator)
-				for _, subIdentifier := range subIdentifiers {
+				subIdentifiers := strings.SplitSeq(identifierValue, dimensionSeparator)
+				for subIdentifier := range subIdentifiers {
 
 					if len(infoAPImap) > 0 { // If infoAPImap includes data
 						if valAPIName, ok := infoAPImap[subIdentifier]; ok {

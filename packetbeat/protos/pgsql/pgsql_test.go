@@ -22,6 +22,7 @@ package pgsql
 import (
 	"encoding/hex"
 	"net"
+	"slices"
 	"testing"
 	"time"
 
@@ -29,8 +30,8 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 
 	"github.com/elastic/beats/v7/packetbeat/procs"
 	"github.com/elastic/beats/v7/packetbeat/protos"
@@ -53,6 +54,10 @@ func pgsqlModForTests(store *eventStore) *pgsqlPlugin {
 	}
 
 	var pgsql pgsqlPlugin
+	logger := logp.NewNopLogger()
+	pgsql.log = logger
+	pgsql.debug = logger.Named("pgsql")
+	pgsql.detail = logger.Named("pgsqldetailed")
 	config := defaultConfig
 	pgsql.init(callback, &procs.ProcessesWatcher{}, &config)
 	return &pgsql
@@ -179,6 +184,114 @@ func TestPgsqlParser_response(t *testing.T) {
 
 	if stream.message.size != 202 {
 		t.Errorf("Wrong message size %d", stream.message.size)
+	}
+}
+
+// Test a DataRow that that reports as having only one row, but actually has two.
+func TestPgslMaliciousDataRowLen(t *testing.T) {
+	data := "540000001a00016100000000000001000000170004ffffffff0000" + "4400000010000200000001580000000159"
+	pgsql := pgsqlModForTests(nil)
+	message, err := hex.DecodeString(string(data))
+	assert.NoError(t, err)
+
+	stream := &pgsqlStream{data: message, message: new(pgsqlMessage)}
+
+	// make sure we don't panic
+	ok, complete := pgsql.pgsqlMessageParser(stream)
+	assert.False(t, ok)
+	assert.False(t, complete)
+}
+
+// rowDescription2 describes two text-format columns, "a" and "b". It is the
+// preamble the DataRow tests below need so that parseDataRow knows the column
+// formats.
+const rowDescription2 = "540000002e0002" +
+	"6100" + "00000000" + "0001" + "00000019" + "ffff" + "ffffffff" + "0000" +
+	"6200" + "00000000" + "0002" + "00000019" + "ffff" + "ffffffff" + "0000"
+
+// Test a DataRow whose second column is NULL, which the protocol encodes as a
+// column length of -1.
+func TestPgsqlParser_nullColumn(t *testing.T) {
+	pgsql := pgsqlModForTests(nil)
+
+	data := rowDescription2 +
+		"440000000f0002" + "00000001" + "58" + "ffffffff" + // DataRow: "X", NULL
+		"430000000d53454c454354203100" + // CommandComplete "SELECT 1"
+		"5a0000000549" // ReadyForQuery
+
+	message, err := hex.DecodeString(data)
+	if err != nil {
+		t.Fatalf("hex.DecodeString(data) = %v; want no error", err)
+	}
+
+	stream := &pgsqlStream{data: message, message: new(pgsqlMessage)}
+
+	ok, complete := pgsql.pgsqlMessageParser(stream)
+	if !ok {
+		t.Error("pgsqlMessageParser ok = false; want true")
+	}
+	if !complete {
+		t.Error("pgsqlMessageParser complete = false; want true")
+	}
+	if stream.message.numberOfRows != 1 {
+		t.Errorf("numberOfRows = %d; want 1", stream.message.numberOfRows)
+	}
+	want := []string{"X", ""}
+	if len(stream.message.rows) != 1 || !slices.Equal(stream.message.rows[0], want) {
+		t.Errorf("rows = %v; want [%v]", stream.message.rows, want)
+	}
+}
+
+// Test a DataRow with a column length below -1, which no value can have.
+func TestPgsqlParser_negativeColumnLength(t *testing.T) {
+	pgsql := pgsqlModForTests(nil)
+
+	data := rowDescription2 +
+		"440000000f0002" + "00000001" + "58" + "fffffffe" + // second length is -2
+		"430000000d53454c454354203100" + // CommandComplete, so only the bad length can fail the parse
+		"5a0000000549" // ReadyForQuery
+
+	message, err := hex.DecodeString(data)
+	if err != nil {
+		t.Fatalf("hex.DecodeString(data) = %v; want no error", err)
+	}
+
+	stream := &pgsqlStream{data: message, message: new(pgsqlMessage)}
+
+	ok, complete := pgsql.pgsqlMessageParser(stream)
+	if ok {
+		t.Error("pgsqlMessageParser ok = true; want false")
+	}
+	if complete {
+		t.Error("pgsqlMessageParser complete = true; want false")
+	}
+}
+
+// Test a DataRow that ends part-way through a column length field.
+func TestPgsqlParser_truncatedColumnLength(t *testing.T) {
+	pgsql := pgsqlModForTests(nil)
+
+	// The row claims two columns but leaves only two bytes where the second
+	// column's four-byte length should be.
+	data := rowDescription2 +
+		"440000000d0002" + "00000001" + "58" + "0000" +
+		"430000000d53454c454354203100" + // CommandComplete, so only the short row can fail the parse
+		"5a0000000549" // ReadyForQuery
+
+	message, err := hex.DecodeString(data)
+	if err != nil {
+		t.Fatalf("hex.DecodeString(data) = %v; want no error", err)
+	}
+
+	stream := &pgsqlStream{data: message, message: new(pgsqlMessage)}
+
+	// make sure we don't panic
+	ok, complete := pgsql.pgsqlMessageParser(stream)
+	if ok {
+		t.Error("pgsqlMessageParser ok = true; want false")
+	}
+	if complete {
+		t.Error("pgsqlMessageParser complete = true; want false")
 	}
 }
 

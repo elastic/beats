@@ -14,22 +14,19 @@ import (
 	"github.com/elastic/beats/v7/auditbeat/ab"
 	"github.com/elastic/beats/v7/auditbeat/core"
 	"github.com/elastic/beats/v7/auditbeat/helper/hasher"
-	abtest "github.com/elastic/beats/v7/auditbeat/testing"
 	mbtest "github.com/elastic/beats/v7/metricbeat/mb/testing"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/x-pack/auditbeat/module/system"
-	"github.com/elastic/elastic-agent-libs/mapstr"
 	"github.com/elastic/go-sysinfo/types"
 )
 
 func TestData(t *testing.T) {
-	defer abtest.SetupDataDir(t)()
-
 	f := mbtest.NewReportingMetricSetV2WithRegistry(t, getConfig(), ab.Registry)
 
 	// Set lastState and add test process to cache so it will be reported as stopped.
-	f.(*SysInfoMetricSet).lastState = time.Now()
+	f.(*SysInfoMetricSet).lastState = time.Now() //nolint:errcheck // unchecked type assertion
 	p := testProcess()
-	f.(*SysInfoMetricSet).cache.DiffAndUpdateCache(convertToCacheable([]*Process{p}))
+	f.(*SysInfoMetricSet).cache.DiffAndUpdateCache([]*Process{p}) //nolint:errcheck // unchecked type assertion
 
 	events, errs := mbtest.ReportingFetchV2(f)
 	if len(errs) > 0 {
@@ -44,8 +41,8 @@ func TestData(t *testing.T) {
 	mbtest.WriteEventToDataJSON(t, fullEvent, "")
 }
 
-func getConfig() map[string]interface{} {
-	return map[string]interface{}{
+func getConfig() map[string]any {
+	return map[string]any{
 		"module":   system.ModuleName,
 		"datasets": []string{"process"},
 
@@ -68,7 +65,7 @@ func TestProcessEvent(t *testing.T) {
 		assert.False(t, containsError)
 	}
 
-	expectedRootFields := map[string]interface{}{
+	expectedRootFields := map[string]any{
 		"event.kind":     "event",
 		"event.category": []string{"process"},
 		"event.type":     []string{"start"},

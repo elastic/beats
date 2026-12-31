@@ -8,8 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-
-	"go.uber.org/multierr"
 )
 
 // Parser is generated from a ragel state machine using the following command:
@@ -35,9 +33,9 @@ var (
 
 // Field is CEF extension field value.
 type Field struct {
-	String    string      // Raw value.
-	Type      DataType    // Data type from CEF guide.
-	Interface interface{} // Converted value.
+	String    string   // Raw value.
+	Type      DataType // Data type from CEF guide.
+	Interface any      // Converted value.
 }
 
 // Event is a single CEF message.
@@ -131,15 +129,14 @@ func (e *Event) Unpack(data string, opts ...Option) error {
 	}
 
 	var errs []error
-	var err error
-	if err = e.unpack(data); err != nil {
-		errs = append(errs, err)
+	if recoveredErrs := e.unpack(data); recoveredErrs != nil {
+		errs = append(errs, recoveredErrs...)
 		if len(e.Extensions) == 0 {
 			// We must have failed in the headers,
 			// so go back for the extensions.
-			err = e.recoverExtensions(data)
-			if err != nil {
-				errs = append(errs, err)
+			recoveredErrs = e.recoverExtensions(data)
+			if recoveredErrs != nil {
+				errs = append(errs, recoveredErrs...)
 			}
 		}
 	}
@@ -159,6 +156,7 @@ func (e *Event) Unpack(data string, opts ...Option) error {
 			continue
 		}
 
+		var err error
 		field.Interface, err = toType(field.String, mapping.Type, &settings)
 		if err != nil {
 			// Drop the key because the field value is invalid.
@@ -174,7 +172,7 @@ func (e *Event) Unpack(data string, opts ...Option) error {
 		}
 	}
 
-	return multierr.Combine(errs...)
+	return errors.Join(errs...)
 }
 
 type escapePosition struct {
@@ -189,7 +187,7 @@ func replaceEscapes(v string, startOffset int, escapes []escapePosition) string 
 	}
 
 	// Adjust escape offsets relative to the start offset of v.
-	for i := 0; i < len(escapes); i++ {
+	for i := range escapes {
 		escapes[i].start = escapes[i].start - startOffset
 		escapes[i].end = escapes[i].end - startOffset
 	}

@@ -37,7 +37,8 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/esleg/eslegclient"
 	"github.com/elastic/beats/v7/libbeat/outputs/outil"
-	"github.com/elastic/elastic-agent-libs/transport/httpcommon"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
 )
 
 // These constants are inserted into client http request headers and confirmed
@@ -184,7 +185,7 @@ func execClient(t *testing.T, env ...string) {
 
 func doClientPing(t *testing.T) {
 	serverURL := os.Getenv("TEST_SERVER_URL")
-	require.NotEqual(t, serverURL, "")
+	require.NotEmpty(t, serverURL)
 	proxy := os.Getenv("TEST_PROXY_URL")
 	// if TEST_PROXY_DISABLE is nonempty, set ClientSettings.ProxyDisable.
 	proxyDisable := os.Getenv("TEST_PROXY_DISABLE")
@@ -207,7 +208,8 @@ func doClientPing(t *testing.T) {
 
 		clientSettings.connection.Transport.Proxy.URL = &proxyURL
 	}
-	client, err := NewClient(clientSettings, nil)
+	logger := logptest.NewTestingLogger(t, "")
+	client, err := NewClient(clientSettings, nil, logger)
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(context.Background())

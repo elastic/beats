@@ -25,10 +25,12 @@ import (
 	"os/exec"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/prometheus/procfs"
 
@@ -37,8 +39,7 @@ import (
 	"github.com/elastic/beats/v7/libbeat/mapping"
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	mbtest "github.com/elastic/beats/v7/metricbeat/mb/testing"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/go-libaudit/v2"
 	"github.com/elastic/go-libaudit/v2/auparse"
 )
@@ -72,19 +73,110 @@ var (
 	}
 )
 
-func TestImmutable(t *testing.T) {
-	logp.TestingSetup()
+func TestSetPID(t *testing.T) {
+	cases := []struct {
+		clientMock    *MockNetlinkSendReceiver
+		controlMock   *MockNetlinkSendReceiver
+		name          string
+		expectedError bool
+		retries       int
+	}{
+		{
+			name: "enobufs-retry",
+			clientMock: NewMock().
+				returnSendValue(1).
+				returnReceiveError(syscall.ENOBUFS). // first recv fails
+				returnReceiveError(syscall.EAGAIN).  // second is eagain, indicating it would block
+				// now we retry the send
+				returnSendValue(1).
+				returnReceiveAckWithSeq(1),
 
+			controlMock:   NewMock().returnACK().returnStatus(),
+			expectedError: false,
+			retries:       2,
+		},
+		{
+			name: "no-error",
+			clientMock: NewMock().
+				returnSendValue(0).
+				returnACK(),
+			controlMock:   NewMock().returnACK().returnStatus(),
+			expectedError: false,
+			retries:       1,
+		},
+		{
+			name: "enobufs-retry-failure",
+			clientMock: NewMock().
+				returnSendValue(1).
+				returnReceiveError(syscall.ENOBUFS). // first recv fails
+				returnReceiveError(syscall.EAGAIN).  // second is eagain from the drain loop, indicating it would block
+				// now we retry the send with error again
+				returnSendValue(2).
+				returnReceiveError(syscall.ENOBUFS).
+				// drain, after two errors we'll return
+				returnReceiveError(syscall.EAGAIN),
+
+			controlMock:   NewMock().returnACK().returnStatus(),
+			expectedError: true,
+			retries:       1,
+		},
+		{
+			name: "write-return-badfd",
+			clientMock: NewMock().
+				returnSendValue(1).
+				returnReceiveError(syscall.EBADFD), // non-recoverable error
+
+			controlMock:   NewMock().returnACK().returnStatus(),
+			expectedError: true,
+			retries:       1,
+		},
+		{
+			name: "read-return-badfd",
+			clientMock: NewMock().
+				returnSendValue(1).
+				returnReceiveError(syscall.ENOBUFS). // first recv fails
+				returnReceiveError(syscall.EBADFD),  // non-recoverable error
+
+			controlMock:   NewMock().returnACK().returnStatus(),
+			expectedError: true,
+			retries:       1,
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			config := getConfig()
+			config["immutable"] = true
+
+			testMS := mbtest.NewPushMetricSetV2WithRegistry(t, config, ab.Registry)
+			auditMetricSet, ok := testMS.(*MetricSet)
+			if !ok {
+				t.Fatalf("Expected *MetricSet but got %T", testMS)
+			}
+
+			auditMetricSet.control.Close()
+			auditMetricSet.control = &libaudit.AuditClient{Netlink: testCase.controlMock}
+			auditMetricSet.client.Close()
+			auditMetricSet.client = &libaudit.AuditClient{Netlink: testCase.clientMock}
+
+			err := auditMetricSet.setPID(testCase.retries)
+			require.Equal(t, testCase.expectedError, err != nil, "got error '%s', expected '%v'", err, testCase.expectedError)
+		})
+	}
+
+}
+
+func TestImmutable(t *testing.T) {
 	// Create mocks of netlink client and control that provide the expected responses.
 	controlMock := NewMock().
-		// Get Status response for initClient
-		returnACK().returnStatus()
+		// Get Status response for Run
+		returnACK().returnStatus().
+		// ACK for SetImmutable, which is sent on the control socket.
+		returnACK()
 
 	mock := NewMock().
 		// Send expected ACKs for initialization
-		// With one extra for SetImmutable
 		returnACK().returnStatus().returnACK().returnACK().
-		returnACK().returnACK().returnACK().returnACK().
+		returnACK().returnACK().returnACK().
 		// Send one auditd message.
 		returnMessage(userLoginFailMsg)
 
@@ -109,6 +201,13 @@ func TestImmutable(t *testing.T) {
 	}
 	assertNoErrors(t, events)
 
+	// The immutable request must go on the control socket. The data socket
+	// is read by the receive goroutine, which can consume the reply.
+	assert.Eventually(t, func() bool {
+		return controlMock.sentImmutable() && controlMock.unread() == 0
+	}, time.Second, 10*time.Millisecond, "immutable request was not sent and acknowledged on the control socket")
+	assert.False(t, mock.sentImmutable(), "immutable request was sent on the data socket")
+
 	assertFieldsAreDocumented(t, events)
 
 	beatEvent := mbtest.StandardizeEvent(ms, events[0], core.AddDatasetToEvent)
@@ -116,8 +215,6 @@ func TestImmutable(t *testing.T) {
 }
 
 func TestData(t *testing.T) {
-	logp.TestingSetup()
-
 	// Create mocks of netlink client and control that provide the expected responses.
 	controlMock := NewMock().
 		// Get Status response for initClient
@@ -156,8 +253,6 @@ func TestData(t *testing.T) {
 }
 
 func TestLoginType(t *testing.T) {
-	logp.TestingSetup()
-
 	// Create mocks of netlink client and control that provide the expected responses.
 	controlMock := NewMock().
 		// Get Status response for initClient
@@ -194,7 +289,7 @@ func TestLoginType(t *testing.T) {
 
 	sort.Slice(events,
 		func(i, j int) bool {
-			return events[i].ModuleFields["sequence"].(uint32) < events[j].ModuleFields["sequence"].(uint32)
+			return events[i].ModuleFields["sequence"].(uint32) < events[j].ModuleFields["sequence"].(uint32) //nolint: errcheck //testcode
 		})
 
 	for idx, expected := range []mapstr.M{
@@ -267,8 +362,8 @@ func assertFieldsAreDocumented(t *testing.T, events []mb.Event) {
 	}
 }
 
-func getConfig() map[string]interface{} {
-	return map[string]interface{}{
+func getConfig() map[string]any {
+	return map[string]any{
 		"module":              "auditd",
 		"failure_mode":        "log",
 		"socket_type":         "unicast",
@@ -282,10 +377,9 @@ func TestUnicastClient(t *testing.T) {
 		t.Skip("-audit was not specified")
 	}
 
-	logp.TestingSetup()
 	FailIfAuditdIsRunning(t)
 
-	c := map[string]interface{}{
+	c := map[string]any{
 		"module":      "auditd",
 		"socket_type": "unicast",
 		"audit_rules": fmt.Sprintf(`
@@ -312,10 +406,9 @@ func TestMulticastClient(t *testing.T) {
 		t.Skip("no multicast support")
 	}
 
-	logp.TestingSetup()
 	FailIfAuditdIsRunning(t)
 
-	c := map[string]interface{}{
+	c := map[string]any{
 		"module":      "auditd",
 		"socket_type": "multicast",
 		"audit_rules": fmt.Sprintf(`

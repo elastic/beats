@@ -22,13 +22,19 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/toutoumomoma"
+
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/testing/testutils"
 )
 
 func TestExeObjParser(t *testing.T) {
@@ -53,6 +59,10 @@ func TestExeObjParser(t *testing.T) {
 					}
 				}
 
+				if hashAvailable() {
+					testutils.SkipIfFIPSOnly(t, "file parser uses MD5.")
+				}
+
 				got := make(mapstr.M)
 				err := exeObjParser(nil).Parse(got, target)
 				if err != nil {
@@ -61,11 +71,11 @@ func TestExeObjParser(t *testing.T) {
 
 				fields := []struct {
 					path string
-					cmp  func(a, b interface{}) bool
+					cmp  func(a, b any) bool
 				}{
-					{path: "import_hash", cmp: func(a, b interface{}) bool { return fmt.Sprint(a) == fmt.Sprint(b) }},
-					{path: "imphash", cmp: func(a, b interface{}) bool { return fmt.Sprint(a) == fmt.Sprint(b) }},
-					{path: "symhash", cmp: func(a, b interface{}) bool { return fmt.Sprint(a) == fmt.Sprint(b) }},
+					{path: "import_hash", cmp: func(a, b any) bool { return fmt.Sprint(a) == fmt.Sprint(b) }},
+					{path: "imphash", cmp: func(a, b any) bool { return fmt.Sprint(a) == fmt.Sprint(b) }},
+					{path: "symhash", cmp: func(a, b any) bool { return fmt.Sprint(a) == fmt.Sprint(b) }},
 					{path: "imports", cmp: approxImports(format, builder)},
 					{path: "imports_names_entropy", cmp: approxFloat64(0.1)},
 					{path: "imports_names_var_entropy", cmp: approxFloat64(0.01)},
@@ -73,13 +83,17 @@ func TestExeObjParser(t *testing.T) {
 					{path: "go_imports", cmp: approxImports(format, builder)},
 					{path: "go_imports_names_entropy", cmp: approxFloat64(0.1)},
 					{path: "go_imports_names_var_entropy", cmp: approxFloat64(0.01)},
-					{path: "go_stripped", cmp: func(a, b interface{}) bool { return a == b }},
+					{path: "go_stripped", cmp: func(a, b any) bool { return a == b }},
 					{path: "sections", cmp: approxSections(0.1)},
 				}
 
 				for _, f := range fields {
 					path := format + "." + f.path
 					wantV, wantErr := want[key].GetValue(path)
+					if _, ok := fileParserFor["file."+path]; !ok {
+						// The field is not available in this build.
+						wantV, wantErr = nil, mapstr.ErrKeyNotFound
+					}
 					gotV, gotErr := got.GetValue(path)
 					if gotErr != wantErr {
 						t.Errorf("unexpected error for %s %s: got:%v want:%v", key, path, gotErr, wantErr)
@@ -96,8 +110,111 @@ func TestExeObjParser(t *testing.T) {
 	}
 }
 
-func approxHash(format, builder string) func(a, b interface{}) bool {
-	return func(a, b interface{}) bool {
+// hashAvailable returns whether the build provides the MD5-based import
+// and symbol hash fields.
+func hashAvailable() bool {
+	_, ok := fileParserFor["file.pe.imphash"]
+	return ok
+}
+
+func TestExeObjParserFields(t *testing.T) {
+	tests := []struct {
+		format    string
+		field     string
+		needsHash bool
+	}{
+		{format: "elf", field: "go_imports_names_var_entropy"},
+		{format: "elf", field: "go_imports_names_entropy"},
+		{format: "elf", field: "go_imports"},
+		{format: "elf", field: "go_import_hash", needsHash: true},
+		{format: "macho", field: "imports_names_var_entropy"},
+		{format: "macho", field: "imports_names_entropy"},
+		{format: "macho", field: "imports"},
+		{format: "macho", field: "symhash", needsHash: true},
+		{format: "macho", field: "import_hash", needsHash: true},
+	}
+	for _, test := range tests {
+		t.Run(test.format+"."+test.field, func(t *testing.T) {
+			target := fmt.Sprintf("./testdata/go_%s_executable", test.format)
+			if _, ci := os.LookupEnv("CI"); ci {
+				if _, err := os.Stat(target); err != nil && errors.Is(err, fs.ErrNotExist) {
+					t.Skip("skipping test because target binary was not found: see https://github.com/elastic/beats/issues/38211")
+				}
+			}
+			if test.needsHash {
+				if !hashAvailable() {
+					t.Skip("hash fields are not available in this build")
+				}
+				testutils.SkipIfFIPSOnly(t, "file parser uses MD5.")
+			}
+
+			got := make(mapstr.M)
+			fields := map[string]bool{"file." + test.format + "." + test.field: true}
+			err := exeObjParser(fields).Parse(got, target)
+			if err != nil {
+				t.Fatalf("unexpected error calling exeObjParser.Parse: %v", err)
+			}
+
+			v, err := got.GetValue(test.format)
+			if err != nil {
+				t.Fatalf("no %s details: %v", test.format, err)
+			}
+			details, ok := v.(mapstr.M)
+			if !ok {
+				t.Fatalf("unexpected type for %s details: %T", test.format, v)
+			}
+			gotKeys := slices.Sorted(maps.Keys(details))
+			want := []string{test.field}
+			if !slices.Equal(gotKeys, want) {
+				t.Errorf("unexpected fields for %s.%s: got:%v want:%v", test.format, test.field, gotKeys, want)
+			}
+		})
+	}
+}
+
+func TestExeObjParserNotGo(t *testing.T) {
+	// The testdata executables are all Go executables, so use a
+	// system executable that is not.
+	const target = "/bin/sh"
+	if _, err := os.Stat(target); err != nil {
+		t.Skipf("skipping test because %s is not available: %v", target, err)
+	}
+
+	f, err := toutoumomoma.Open(target)
+	if err != nil {
+		t.Skipf("skipping test because %s is not a recognised executable: %v", target, err)
+	}
+	typ := strings.ToLower(f.Type())
+	f.Close()
+	if typ == "mach-o" {
+		typ = "macho"
+	}
+
+	fields := map[string]bool{
+		"file." + typ + ".go_imports":  true,
+		"file." + typ + ".go_stripped": true,
+	}
+	got := make(mapstr.M)
+	err = exeObjParser(fields).Parse(got, target)
+	if err != nil {
+		t.Fatalf("unexpected error calling exeObjParser.Parse: %v", err)
+	}
+
+	path := typ + ".go_stripped"
+	v, err := got.GetValue(path)
+	if err != nil {
+		t.Fatalf("no %s for non-Go executable: %v", path, err)
+	}
+	if v != false {
+		t.Errorf("unexpected %s for non-Go executable: got:%v want:false", path, v)
+	}
+	if _, err := got.GetValue(typ + ".go_imports"); err == nil {
+		t.Errorf("unexpected %s.go_imports for non-Go executable", typ)
+	}
+}
+
+func approxHash(format, builder string) func(a, b any) bool {
+	return func(a, b any) bool {
 		as := fmt.Sprint(a)
 		bs := fmt.Sprint(b)
 		if len(as) != len(bs) {
@@ -111,8 +228,8 @@ func approxHash(format, builder string) func(a, b interface{}) bool {
 	}
 }
 
-func approxImports(format, builder string) func(a, b interface{}) bool {
-	return func(a, b interface{}) bool {
+func approxImports(format, builder string) func(a, b any) bool {
+	return func(a, b any) bool {
 		as, ok := a.([]string)
 		if !ok {
 			return false
@@ -132,8 +249,8 @@ func approxImports(format, builder string) func(a, b interface{}) bool {
 	}
 }
 
-func approxFloat64(tol float64) func(a, b interface{}) bool {
-	return func(a, b interface{}) bool {
+func approxFloat64(tol float64) func(a, b any) bool {
+	return func(a, b any) bool {
 		af, ok := a.(float64)
 		if !ok {
 			return false
@@ -146,8 +263,8 @@ func approxFloat64(tol float64) func(a, b interface{}) bool {
 	}
 }
 
-func approxSections(tol float64) func(a, b interface{}) bool {
-	return func(a, b interface{}) bool {
+func approxSections(tol float64) func(a, b any) bool {
+	return func(a, b any) bool {
 		aObj, ok := a.([]objSection)
 		if !ok {
 			return false
@@ -176,10 +293,6 @@ func approxSections(tol float64) func(a, b interface{}) bool {
 		return true
 	}
 }
-
-func strPtr(s string) *string       { return &s }
-func float64Ptr(f float64) *float64 { return &f }
-func uint64Ptr(u uint64) *uint64    { return &u }
 
 func (o objSection) String() string {
 	name := "<nil>"
@@ -210,19 +323,19 @@ var want = map[string]mapstr.M{
 			"go_imports_names_var_entropy": 0.0014785066641319837,
 			"go_stripped":                  false,
 			"sections": []objSection{
-				{Name: strPtr(".text"), Size: uint64Ptr(0x8e400), Entropy: float64Ptr(6.17), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr(".rdata"), Size: uint64Ptr(0x9ea00), Entropy: float64Ptr(5.13), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr(".data"), Size: uint64Ptr(0x17a00), Entropy: float64Ptr(4.60), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr(".zdebug_abbrev"), Size: uint64Ptr(0x200), Entropy: float64Ptr(4.82), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr(".zdebug_line"), Size: uint64Ptr(0x1cc00), Entropy: float64Ptr(7.99), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr(".zdebug_frame"), Size: uint64Ptr(0x5800), Entropy: float64Ptr(7.92), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr(".debug_gdb_scripts"), Size: uint64Ptr(0x200), Entropy: float64Ptr(0.84), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr(".zdebug_info"), Size: uint64Ptr(0x32a00), Entropy: float64Ptr(7.99), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr(".zdebug_loc"), Size: uint64Ptr(0x1ba00), Entropy: float64Ptr(7.98), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr(".zdebug_ranges"), Size: uint64Ptr(0x9600), Entropy: float64Ptr(7.78), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr(".idata"), Size: uint64Ptr(0x600), Entropy: float64Ptr(3.61), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr(".reloc"), Size: uint64Ptr(0x6a00), Entropy: float64Ptr(5.44), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr(".symtab"), Size: uint64Ptr(0x17a00), Entropy: float64Ptr(5.12), VarEntropy: float64Ptr(0.0001)},
+				{Name: new(".text"), Size: new(uint64(0x8e400)), Entropy: new(6.17), VarEntropy: new(0.0001)},
+				{Name: new(".rdata"), Size: new(uint64(0x9ea00)), Entropy: new(5.13), VarEntropy: new(0.0001)},
+				{Name: new(".data"), Size: new(uint64(0x17a00)), Entropy: new(4.60), VarEntropy: new(0.0001)},
+				{Name: new(".zdebug_abbrev"), Size: new(uint64(0x200)), Entropy: new(4.82), VarEntropy: new(0.0001)},
+				{Name: new(".zdebug_line"), Size: new(uint64(0x1cc00)), Entropy: new(7.99), VarEntropy: new(0.0001)},
+				{Name: new(".zdebug_frame"), Size: new(uint64(0x5800)), Entropy: new(7.92), VarEntropy: new(0.0001)},
+				{Name: new(".debug_gdb_scripts"), Size: new(uint64(0x200)), Entropy: new(0.84), VarEntropy: new(0.0001)},
+				{Name: new(".zdebug_info"), Size: new(uint64(0x32a00)), Entropy: new(7.99), VarEntropy: new(0.0001)},
+				{Name: new(".zdebug_loc"), Size: new(uint64(0x1ba00)), Entropy: new(7.98), VarEntropy: new(0.0001)},
+				{Name: new(".zdebug_ranges"), Size: new(uint64(0x9600)), Entropy: new(7.78), VarEntropy: new(0.0001)},
+				{Name: new(".idata"), Size: new(uint64(0x600)), Entropy: new(3.61), VarEntropy: new(0.0001)},
+				{Name: new(".reloc"), Size: new(uint64(0x6a00)), Entropy: new(5.44), VarEntropy: new(0.0001)},
+				{Name: new(".symtab"), Size: new(uint64(0x17a00)), Entropy: new(5.12), VarEntropy: new(0.0001)},
 			},
 			"import_hash": "c7269d59926fa4252270f407e4dab043",
 			"imports": []string{
@@ -281,29 +394,29 @@ var want = map[string]mapstr.M{
 			"go_imports_names_var_entropy": 0.0073028693197579415,
 			"go_stripped":                  false,
 			"sections": []objSection{
-				{Name: strPtr(""), Size: uint64Ptr(0x0), Entropy: float64Ptr(0.0), VarEntropy: float64Ptr(0.0)},
-				{Name: strPtr(".text"), Size: uint64Ptr(0x7ffd6), Entropy: float64Ptr(6.17), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr(".rodata"), Size: uint64Ptr(0x35940), Entropy: float64Ptr(4.36), VarEntropy: float64Ptr(0.0005)},
-				{Name: strPtr(".shstrtab"), Size: uint64Ptr(0x17a), Entropy: float64Ptr(4.33), VarEntropy: float64Ptr(0.0019)},
-				{Name: strPtr(".typelink"), Size: uint64Ptr(0x4f0), Entropy: float64Ptr(3.77), VarEntropy: float64Ptr(0.0083)},
-				{Name: strPtr(".itablink"), Size: uint64Ptr(0x60), Entropy: float64Ptr(2.15), VarEntropy: float64Ptr(0.046)},
-				{Name: strPtr(".gosymtab"), Size: uint64Ptr(0x0), Entropy: float64Ptr(0.0), VarEntropy: float64Ptr(0.0)},
-				{Name: strPtr(".gopclntab"), Size: uint64Ptr(0x5a5c8), Entropy: float64Ptr(5.49), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr(".go.buildinfo"), Size: uint64Ptr(0x20), Entropy: float64Ptr(3.56), VarEntropy: float64Ptr(0.07)},
-				{Name: strPtr(".noptrdata"), Size: uint64Ptr(0x10720), Entropy: float64Ptr(5.61), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr(".data"), Size: uint64Ptr(0x7810), Entropy: float64Ptr(1.60), VarEntropy: float64Ptr(0.0004)},
-				{Name: strPtr(".bss"), Size: uint64Ptr(0x2ef48), Entropy: float64Ptr(0.0), VarEntropy: float64Ptr(0.0)},
-				{Name: strPtr(".noptrbss"), Size: uint64Ptr(0x5360), Entropy: float64Ptr(0.0), VarEntropy: float64Ptr(0.0)},
-				{Name: strPtr(".zdebug_abbrev"), Size: uint64Ptr(0x1e6), Entropy: float64Ptr(4.71), VarEntropy: float64Ptr(0.007)},
-				{Name: strPtr(".zdebug_line"), Size: uint64Ptr(0x30b61), Entropy: float64Ptr(5.93), VarEntropy: float64Ptr(0.0003)},
-				{Name: strPtr(".zdebug_frame"), Size: uint64Ptr(0xee0c), Entropy: float64Ptr(3.59), VarEntropy: float64Ptr(0.0002)},
-				{Name: strPtr(".debug_gdb_scripts"), Size: uint64Ptr(0x31), Entropy: float64Ptr(4.25), VarEntropy: float64Ptr(0.016)},
-				{Name: strPtr(".zdebug_info"), Size: uint64Ptr(0x79ef9), Entropy: float64Ptr(5.80), VarEntropy: float64Ptr(0.0002)},
-				{Name: strPtr(".zdebug_loc"), Size: uint64Ptr(0x919d5), Entropy: float64Ptr(2.62), VarEntropy: float64Ptr(0.0002)},
-				{Name: strPtr(".zdebug_ranges"), Size: uint64Ptr(0x313b0), Entropy: float64Ptr(2.20), VarEntropy: float64Ptr(0.0006)},
-				{Name: strPtr(".note.go.buildid"), Size: uint64Ptr(0x64), Entropy: float64Ptr(5.29), VarEntropy: float64Ptr(0.012)},
-				{Name: strPtr(".symtab"), Size: uint64Ptr(0xc5e8), Entropy: float64Ptr(3.21), VarEntropy: float64Ptr(0.0003)},
-				{Name: strPtr(".strtab"), Size: uint64Ptr(0xb2d6), Entropy: float64Ptr(4.81), VarEntropy: float64Ptr(0.0004)},
+				{Name: new(""), Size: new(uint64(0x0)), Entropy: new(0.0), VarEntropy: new(0.0)},
+				{Name: new(".text"), Size: new(uint64(0x7ffd6)), Entropy: new(6.17), VarEntropy: new(0.0001)},
+				{Name: new(".rodata"), Size: new(uint64(0x35940)), Entropy: new(4.36), VarEntropy: new(0.0005)},
+				{Name: new(".shstrtab"), Size: new(uint64(0x17a)), Entropy: new(4.33), VarEntropy: new(0.0019)},
+				{Name: new(".typelink"), Size: new(uint64(0x4f0)), Entropy: new(3.77), VarEntropy: new(0.0083)},
+				{Name: new(".itablink"), Size: new(uint64(0x60)), Entropy: new(2.15), VarEntropy: new(0.046)},
+				{Name: new(".gosymtab"), Size: new(uint64(0x0)), Entropy: new(0.0), VarEntropy: new(0.0)},
+				{Name: new(".gopclntab"), Size: new(uint64(0x5a5c8)), Entropy: new(5.49), VarEntropy: new(0.0001)},
+				{Name: new(".go.buildinfo"), Size: new(uint64(0x20)), Entropy: new(3.56), VarEntropy: new(0.07)},
+				{Name: new(".noptrdata"), Size: new(uint64(0x10720)), Entropy: new(5.61), VarEntropy: new(0.0001)},
+				{Name: new(".data"), Size: new(uint64(0x7810)), Entropy: new(1.60), VarEntropy: new(0.0004)},
+				{Name: new(".bss"), Size: new(uint64(0x2ef48)), Entropy: new(0.0), VarEntropy: new(0.0)},
+				{Name: new(".noptrbss"), Size: new(uint64(0x5360)), Entropy: new(0.0), VarEntropy: new(0.0)},
+				{Name: new(".zdebug_abbrev"), Size: new(uint64(0x1e6)), Entropy: new(4.71), VarEntropy: new(0.007)},
+				{Name: new(".zdebug_line"), Size: new(uint64(0x30b61)), Entropy: new(5.93), VarEntropy: new(0.0003)},
+				{Name: new(".zdebug_frame"), Size: new(uint64(0xee0c)), Entropy: new(3.59), VarEntropy: new(0.0002)},
+				{Name: new(".debug_gdb_scripts"), Size: new(uint64(0x31)), Entropy: new(4.25), VarEntropy: new(0.016)},
+				{Name: new(".zdebug_info"), Size: new(uint64(0x79ef9)), Entropy: new(5.80), VarEntropy: new(0.0002)},
+				{Name: new(".zdebug_loc"), Size: new(uint64(0x919d5)), Entropy: new(2.62), VarEntropy: new(0.0002)},
+				{Name: new(".zdebug_ranges"), Size: new(uint64(0x313b0)), Entropy: new(2.20), VarEntropy: new(0.0006)},
+				{Name: new(".note.go.buildid"), Size: new(uint64(0x64)), Entropy: new(5.29), VarEntropy: new(0.012)},
+				{Name: new(".symtab"), Size: new(uint64(0xc5e8)), Entropy: new(3.21), VarEntropy: new(0.0003)},
+				{Name: new(".strtab"), Size: new(uint64(0xb2d6)), Entropy: new(4.81), VarEntropy: new(0.0004)},
 			},
 			"import_hash":    "d41d8cd98f00b204e9800998ecf8427e",
 			"go_import_hash": "10bddcb4cee42080f76c88d9ff964491",
@@ -319,19 +432,19 @@ var want = map[string]mapstr.M{
 			"go_import_hash": "d41d8cd98f00b204e9800998ecf8427e",
 			"go_stripped":    true,
 			"sections": []objSection{
-				{Name: strPtr(""), Size: uint64Ptr(0x0), Entropy: float64Ptr(0.0), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr(".text"), Size: uint64Ptr(0x74f85), Entropy: float64Ptr(6.18), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr(".rodata"), Size: uint64Ptr(0x331e4), Entropy: float64Ptr(4.25), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr(".shstrtab"), Size: uint64Ptr(0x94), Entropy: float64Ptr(4.27), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr(".typelink"), Size: uint64Ptr(0x4ec), Entropy: float64Ptr(3.69), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr(".itablink"), Size: uint64Ptr(0x60), Entropy: float64Ptr(2.14), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr(".gosymtab"), Size: uint64Ptr(0x0), Entropy: float64Ptr(0.0), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr(".gopclntab"), Size: uint64Ptr(0x56370), Entropy: float64Ptr(5.42), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr(".go.buildinfo"), Size: uint64Ptr(0x20), Entropy: float64Ptr(3.56), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr(".noptrdata"), Size: uint64Ptr(0x10720), Entropy: float64Ptr(5.60), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr(".data"), Size: uint64Ptr(0x7570), Entropy: float64Ptr(1.54), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr(".bss"), Size: uint64Ptr(0x2ef48), Entropy: float64Ptr(0.0), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr(".noptrbss"), Size: uint64Ptr(0x5340), Entropy: float64Ptr(0.0), VarEntropy: float64Ptr(0.0001)},
+				{Name: new(""), Size: new(uint64(0x0)), Entropy: new(0.0), VarEntropy: new(0.0001)},
+				{Name: new(".text"), Size: new(uint64(0x74f85)), Entropy: new(6.18), VarEntropy: new(0.0001)},
+				{Name: new(".rodata"), Size: new(uint64(0x331e4)), Entropy: new(4.25), VarEntropy: new(0.0001)},
+				{Name: new(".shstrtab"), Size: new(uint64(0x94)), Entropy: new(4.27), VarEntropy: new(0.0001)},
+				{Name: new(".typelink"), Size: new(uint64(0x4ec)), Entropy: new(3.69), VarEntropy: new(0.0001)},
+				{Name: new(".itablink"), Size: new(uint64(0x60)), Entropy: new(2.14), VarEntropy: new(0.0001)},
+				{Name: new(".gosymtab"), Size: new(uint64(0x0)), Entropy: new(0.0), VarEntropy: new(0.0001)},
+				{Name: new(".gopclntab"), Size: new(uint64(0x56370)), Entropy: new(5.42), VarEntropy: new(0.0001)},
+				{Name: new(".go.buildinfo"), Size: new(uint64(0x20)), Entropy: new(3.56), VarEntropy: new(0.0001)},
+				{Name: new(".noptrdata"), Size: new(uint64(0x10720)), Entropy: new(5.60), VarEntropy: new(0.0001)},
+				{Name: new(".data"), Size: new(uint64(0x7570)), Entropy: new(1.54), VarEntropy: new(0.0001)},
+				{Name: new(".bss"), Size: new(uint64(0x2ef48)), Entropy: new(0.0), VarEntropy: new(0.0001)},
+				{Name: new(".noptrbss"), Size: new(uint64(0x5340)), Entropy: new(0.0), VarEntropy: new(0.0001)},
 			},
 		},
 	},
@@ -388,26 +501,26 @@ var want = map[string]mapstr.M{
 				"github.com/elastic/beats/v7/auditbeat/module/file_integrity/testdata/b.hash",
 			},
 			"sections": []objSection{
-				{Name: strPtr("__text"), Size: uint64Ptr(0x8be36), Entropy: float64Ptr(6.16), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__symbol_stub1"), Size: uint64Ptr(0x102), Entropy: float64Ptr(3.62), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__rodata"), Size: uint64Ptr(0x38b4f), Entropy: float64Ptr(4.37), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__typelink"), Size: uint64Ptr(0x550), Entropy: float64Ptr(3.64), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__itablink"), Size: uint64Ptr(0x78), Entropy: float64Ptr(2.63), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__gosymtab"), Size: uint64Ptr(0x0), Entropy: float64Ptr(0.0), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__gopclntab"), Size: uint64Ptr(0x614a0), Entropy: float64Ptr(5.46), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__go_buildinfo"), Size: uint64Ptr(0x20), Entropy: float64Ptr(3.79), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__nl_symbol_ptr"), Size: uint64Ptr(0x158), Entropy: float64Ptr(0.0), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__noptrdata"), Size: uint64Ptr(0x10780), Entropy: float64Ptr(5.59), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__data"), Size: uint64Ptr(0x7470), Entropy: float64Ptr(1.74), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__bss"), Size: uint64Ptr(0x2f068), Entropy: float64Ptr(6.13), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__noptrbss"), Size: uint64Ptr(0x51c0), Entropy: float64Ptr(5.65), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__zdebug_abbrev"), Size: uint64Ptr(0x117), Entropy: float64Ptr(7.16), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__zdebug_line"), Size: uint64Ptr(0x1d615), Entropy: float64Ptr(7.99), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__zdebug_frame"), Size: uint64Ptr(0x5b82), Entropy: float64Ptr(7.92), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__debug_gdb_scri"), Size: uint64Ptr(0x31), Entropy: float64Ptr(4.24), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__zdebug_info"), Size: uint64Ptr(0x33a7b), Entropy: float64Ptr(7.99), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__zdebug_loc"), Size: uint64Ptr(0x1a57f), Entropy: float64Ptr(7.98), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__zdebug_ranges"), Size: uint64Ptr(0x8371), Entropy: float64Ptr(7.89), VarEntropy: float64Ptr(0.0001)},
+				{Name: new("__text"), Size: new(uint64(0x8be36)), Entropy: new(6.16), VarEntropy: new(0.0001)},
+				{Name: new("__symbol_stub1"), Size: new(uint64(0x102)), Entropy: new(3.62), VarEntropy: new(0.0001)},
+				{Name: new("__rodata"), Size: new(uint64(0x38b4f)), Entropy: new(4.37), VarEntropy: new(0.0001)},
+				{Name: new("__typelink"), Size: new(uint64(0x550)), Entropy: new(3.64), VarEntropy: new(0.0001)},
+				{Name: new("__itablink"), Size: new(uint64(0x78)), Entropy: new(2.63), VarEntropy: new(0.0001)},
+				{Name: new("__gosymtab"), Size: new(uint64(0x0)), Entropy: new(0.0), VarEntropy: new(0.0001)},
+				{Name: new("__gopclntab"), Size: new(uint64(0x614a0)), Entropy: new(5.46), VarEntropy: new(0.0001)},
+				{Name: new("__go_buildinfo"), Size: new(uint64(0x20)), Entropy: new(3.79), VarEntropy: new(0.0001)},
+				{Name: new("__nl_symbol_ptr"), Size: new(uint64(0x158)), Entropy: new(0.0), VarEntropy: new(0.0001)},
+				{Name: new("__noptrdata"), Size: new(uint64(0x10780)), Entropy: new(5.59), VarEntropy: new(0.0001)},
+				{Name: new("__data"), Size: new(uint64(0x7470)), Entropy: new(1.74), VarEntropy: new(0.0001)},
+				{Name: new("__bss"), Size: new(uint64(0x2f068)), Entropy: new(6.13), VarEntropy: new(0.0001)},
+				{Name: new("__noptrbss"), Size: new(uint64(0x51c0)), Entropy: new(5.65), VarEntropy: new(0.0001)},
+				{Name: new("__zdebug_abbrev"), Size: new(uint64(0x117)), Entropy: new(7.16), VarEntropy: new(0.0001)},
+				{Name: new("__zdebug_line"), Size: new(uint64(0x1d615)), Entropy: new(7.99), VarEntropy: new(0.0001)},
+				{Name: new("__zdebug_frame"), Size: new(uint64(0x5b82)), Entropy: new(7.92), VarEntropy: new(0.0001)},
+				{Name: new("__debug_gdb_scri"), Size: new(uint64(0x31)), Entropy: new(4.24), VarEntropy: new(0.0001)},
+				{Name: new("__zdebug_info"), Size: new(uint64(0x33a7b)), Entropy: new(7.99), VarEntropy: new(0.0001)},
+				{Name: new("__zdebug_loc"), Size: new(uint64(0x1a57f)), Entropy: new(7.98), VarEntropy: new(0.0001)},
+				{Name: new("__zdebug_ranges"), Size: new(uint64(0x8371)), Entropy: new(7.89), VarEntropy: new(0.0001)},
 			},
 			"import_hash":                  "d3ccf195b62a9279c3c19af1080497ec",
 			"imports_names_entropy":        4.132925542571368,
@@ -421,19 +534,19 @@ var want = map[string]mapstr.M{
 	"garble_macho": {
 		"macho": mapstr.M{
 			"sections": []objSection{
-				{Name: strPtr("__text"), Size: uint64Ptr(0x80e52), Entropy: float64Ptr(6.17), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__symbol_stub1"), Size: uint64Ptr(0x102), Entropy: float64Ptr(3.62), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__rodata"), Size: uint64Ptr(0x367b3), Entropy: float64Ptr(4.28), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__typelink"), Size: uint64Ptr(0x554), Entropy: float64Ptr(3.85), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__itablink"), Size: uint64Ptr(0x78), Entropy: float64Ptr(2.61), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__gosymtab"), Size: uint64Ptr(0x0), Entropy: float64Ptr(0.0), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__gopclntab"), Size: uint64Ptr(0x5cf68), Entropy: float64Ptr(5.41), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__go_buildinfo"), Size: uint64Ptr(0x20), Entropy: float64Ptr(3.85), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__nl_symbol_ptr"), Size: uint64Ptr(0x158), Entropy: float64Ptr(0.0), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__noptrdata"), Size: uint64Ptr(0x10780), Entropy: float64Ptr(5.59), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__data"), Size: uint64Ptr(0x71f0), Entropy: float64Ptr(1.72), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__bss"), Size: uint64Ptr(0x2f088), Entropy: float64Ptr(6.13), VarEntropy: float64Ptr(0.0001)},
-				{Name: strPtr("__noptrbss"), Size: uint64Ptr(0x51a0), Entropy: float64Ptr(5.55), VarEntropy: float64Ptr(0.0001)},
+				{Name: new("__text"), Size: new(uint64(0x80e52)), Entropy: new(6.17), VarEntropy: new(0.0001)},
+				{Name: new("__symbol_stub1"), Size: new(uint64(0x102)), Entropy: new(3.62), VarEntropy: new(0.0001)},
+				{Name: new("__rodata"), Size: new(uint64(0x367b3)), Entropy: new(4.28), VarEntropy: new(0.0001)},
+				{Name: new("__typelink"), Size: new(uint64(0x554)), Entropy: new(3.85), VarEntropy: new(0.0001)},
+				{Name: new("__itablink"), Size: new(uint64(0x78)), Entropy: new(2.61), VarEntropy: new(0.0001)},
+				{Name: new("__gosymtab"), Size: new(uint64(0x0)), Entropy: new(0.0), VarEntropy: new(0.0001)},
+				{Name: new("__gopclntab"), Size: new(uint64(0x5cf68)), Entropy: new(5.41), VarEntropy: new(0.0001)},
+				{Name: new("__go_buildinfo"), Size: new(uint64(0x20)), Entropy: new(3.85), VarEntropy: new(0.0001)},
+				{Name: new("__nl_symbol_ptr"), Size: new(uint64(0x158)), Entropy: new(0.0), VarEntropy: new(0.0001)},
+				{Name: new("__noptrdata"), Size: new(uint64(0x10780)), Entropy: new(5.59), VarEntropy: new(0.0001)},
+				{Name: new("__data"), Size: new(uint64(0x71f0)), Entropy: new(1.72), VarEntropy: new(0.0001)},
+				{Name: new("__bss"), Size: new(uint64(0x2f088)), Entropy: new(6.13), VarEntropy: new(0.0001)},
+				{Name: new("__noptrbss"), Size: new(uint64(0x51a0)), Entropy: new(5.55), VarEntropy: new(0.0001)},
 			},
 			"import_hash": "d3ccf195b62a9279c3c19af1080497ec",
 			"imports": []string{

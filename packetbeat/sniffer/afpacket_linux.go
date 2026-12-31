@@ -32,8 +32,8 @@ import (
 	"golang.org/x/net/bpf"
 
 	"github.com/elastic/beats/v7/libbeat/monitoring/inputmon"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 type afpacketHandle struct {
@@ -46,10 +46,9 @@ type afpacketHandle struct {
 	metrics                      *metrics
 }
 
-func newAfpacketHandle(c afPacketConfig) (*afpacketHandle, error) {
+func newAfpacketHandle(c afPacketConfig, log *logp.Logger) (*afpacketHandle, error) {
 	var err error
 	var promiscEnabled bool
-	log := logp.NewLogger("sniffer")
 
 	if c.Promiscuous {
 		promiscEnabled, err = isPromiscEnabled(c.Device)
@@ -58,7 +57,7 @@ func newAfpacketHandle(c afPacketConfig) (*afpacketHandle, error) {
 		}
 
 		if !promiscEnabled {
-			if setPromiscErr := setPromiscMode(c.Device, true); setPromiscErr != nil {
+			if setPromiscErr := setPromiscMode(c.Device, true, log); setPromiscErr != nil {
 				log.Warnf("Failed to set promiscuous mode for device '%s'. "+
 					"Packetbeat may be unable to see any network traffic. Please follow packetbeat "+
 					"FAQ to learn about mitigation: Error: %v", c.Device, err)
@@ -134,7 +133,7 @@ func (h *afpacketHandle) Close() {
 	h.TPacket.Close()
 	// previous state detected only if auto mode was on
 	if h.promiscPreviousStateDetected {
-		if err := setPromiscMode(h.device, h.promiscPreviousState); err != nil {
+		if err := setPromiscMode(h.device, h.promiscPreviousState, h.log); err != nil {
 			h.log.Warnf("Failed to reset promiscuous mode for device '%s'. Your device might be in promiscuous mode.: %v", h.device, err)
 		}
 	}
@@ -166,9 +165,9 @@ func isPromiscEnabled(device string) (bool, error) {
 }
 
 // setPromiscMode enables promisc mode if configured. This is a no-op when device is 'any'.
-func setPromiscMode(device string, enabled bool) error {
+func setPromiscMode(device string, enabled bool, logger *logp.Logger) error {
 	if device == "any" {
-		logp.L().Named("sniffer").Warn("Cannot set promiscuous mode for device 'any'")
+		logger.Named("sniffer").Warn("Cannot set promiscuous mode for device 'any'")
 		return nil
 	}
 
@@ -208,7 +207,7 @@ func (m *metrics) close() {
 
 func newMetrics(id, device string, interval time.Duration, handle *afpacket.TPacket, log *logp.Logger) *metrics {
 	devID := fmt.Sprintf("%s-af_packet::%s", id, device)
-	reg, unreg := inputmon.NewInputRegistry("af_packet", devID, nil)
+	reg, unreg := inputmon.NewDeprecatedMetricsRegistry("af_packet", devID, nil)
 	out := &metrics{
 		unregister:         unreg,
 		device:             monitoring.NewString(reg, "device"),

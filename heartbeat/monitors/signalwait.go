@@ -20,7 +20,7 @@ package monitors
 import (
 	"time"
 
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 type signalWait struct {
@@ -82,9 +82,9 @@ func WaitDuration(d time.Duration) signaler {
 	return WaitTimer(time.NewTimer(d))
 }
 
-func WithLog(s signaler, msg string) signaler {
+func WithLog(s signaler, msg string, logger *logp.Logger) signaler {
 	return func() {
 		s()
-		logp.L().Infof("%v", msg)
+		logger.Infof("%v", msg)
 	}
 }

@@ -25,17 +25,18 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/elastic/beats/v7/libbeat/common/match"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 // InitMatchers initializes a list of compiled regular expressions.
 func InitMatchers(exprs ...string) ([]match.Matcher, error) {
 	result := []match.Matcher{}
 
+	logger, _ := logp.NewDevelopmentLogger("")
 	for _, exp := range exprs {
 		rexp, err := match.Compile(exp)
 		if err != nil {
-			logp.Err("Fail to compile the regexp %s: %s", exp, err)
+			logger.Errorf("Fail to compile the regexp %s: %s", exp, err)
 			return nil, err
 		}
 		result = append(result, rexp)

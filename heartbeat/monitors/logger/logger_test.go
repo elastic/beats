@@ -18,20 +18,20 @@
 package logger
 
 import (
+	"maps"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
-	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/elastic/beats/v7/heartbeat/eventext"
 	"github.com/elastic/beats/v7/heartbeat/monitors/wrappers/summarizer/jobsummary"
 	"github.com/elastic/beats/v7/libbeat/beat"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func generateFakeNetworkInfo() NetworkInfo {
@@ -57,10 +57,7 @@ func generateFakeNetworkInfo() NetworkInfo {
 
 func TestLogRun(t *testing.T) {
 	t.Run("should log the monitor completion", func(t *testing.T) {
-		core, observed := observer.New(zapcore.InfoLevel)
-		SetLogger(logp.NewLogger("t", zap.WrapCore(func(in zapcore.Core) zapcore.Core {
-			return zapcore.NewTee(in, core)
-		})))
+		log, observed := logptest.NewTestingLoggerWithObserver(t, "t")
 
 		durationUs := int64(5000 * time.Microsecond)
 		steps := 1337
@@ -75,7 +72,7 @@ func TestLogRun(t *testing.T) {
 		event := beat.Event{Fields: fields}
 		eventext.SetMeta(&event, META_STEP_COUNT, steps)
 
-		LogRun(&event)
+		LogRun(log, &event)
 
 		observedEntries := observed.All()
 		require.Len(t, observedEntries, 1)
@@ -97,10 +94,7 @@ func TestLogRun(t *testing.T) {
 	})
 
 	t.Run("should log network information if available", func(t *testing.T) {
-		core, observed := observer.New(zapcore.InfoLevel)
-		SetLogger(logp.NewLogger("t", zap.WrapCore(func(in zapcore.Core) zapcore.Core {
-			return zapcore.NewTee(in, core)
-		})))
+		log, observed := logptest.NewTestingLoggerWithObserver(t, "t")
 
 		durationUs := int64(5000 * time.Microsecond)
 		steps := 1337
@@ -113,14 +107,12 @@ func TestLogRun(t *testing.T) {
 		}
 		networkInfo := generateFakeNetworkInfo()
 		// Add network info to the event
-		for key, value := range networkInfo {
-			fields[key] = value
-		}
+		maps.Copy(fields, networkInfo)
 
 		event := beat.Event{Fields: fields}
 		eventext.SetMeta(&event, META_STEP_COUNT, steps)
 
-		LogRun(&event)
+		LogRun(log, &event)
 
 		observedEntries := observed.All()
 		require.Len(t, observedEntries, 1)

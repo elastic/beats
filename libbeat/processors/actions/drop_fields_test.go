@@ -20,14 +20,18 @@ package actions
 import (
 	"testing"
 
+	"go.opentelemetry.io/collector/pdata/pcommon"
+
 	"github.com/elastic/beats/v7/libbeat/common/match"
-	config2 "github.com/elastic/elastic-agent-libs/config"
+	"github.com/elastic/beats/v7/libbeat/otel/otelmap"
+	config2 "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestDropFieldRun(t *testing.T) {
@@ -45,10 +49,22 @@ func TestDropFieldRun(t *testing.T) {
 			Fields: []string{"field"},
 		}
 
+		inputFields := event.Fields.Clone()
 		newEvent, err := p.Run(event)
 		assert.NoError(t, err)
 		assert.Equal(t, mapstr.M{}, newEvent.Fields)
 		assert.Equal(t, event.Meta, newEvent.Meta)
+
+		// RunPdata parity: same input must produce the same result.
+		body := pcommon.NewMap()
+		require.NoError(t, otelmap.FromMapstr(body, inputFields))
+		drop, err := p.RunPdata(body)
+		require.NoError(t, err)
+		assert.False(t, drop)
+		legacyNorm := pcommon.NewMap()
+		require.NoError(t, otelmap.FromMapstr(legacyNorm, newEvent.Fields))
+		assert.Equal(t, otelmap.ToMapstr(legacyNorm), otelmap.ToMapstr(body),
+			"Run and RunPdata must produce identical output")
 	})
 
 	t.Run("Do not drop mandatory fields", func(t *testing.T) {
@@ -59,7 +75,7 @@ func TestDropFieldRun(t *testing.T) {
 			},
 		)
 
-		p, err := newDropFields(c)
+		p, err := newDropFields(c, logptest.NewTestingLogger(t, ""))
 		require.NoError(t, err)
 		process, ok := p.(*dropFields)
 		assert.True(t, ok)
@@ -72,10 +88,28 @@ func TestDropFieldRun(t *testing.T) {
 			Fields: []string{"@metadata.meta_field"},
 		}
 
+		inputMeta := event.Meta.Clone()
+		inputFields := event.Fields.Clone()
 		newEvent, err := p.Run(event)
 		assert.NoError(t, err)
 		assert.Equal(t, mapstr.M{}, newEvent.Meta)
 		assert.Equal(t, event.Fields, newEvent.Fields)
+
+		// RunPdata parity: @metadata is a nested map in the pdata body.
+		body := pcommon.NewMap()
+		require.NoError(t, otelmap.FromMapstr(body, inputFields))
+		require.NoError(t, otelmap.FromMapstr(body.PutEmptyMap("@metadata"), inputMeta))
+		drop, err := p.RunPdata(body)
+		require.NoError(t, err)
+		assert.False(t, drop)
+		expectedFields := newEvent.Fields.Clone()
+		if len(inputMeta) > 0 {
+			expectedFields["@metadata"] = newEvent.Meta
+		}
+		legacyNorm := pcommon.NewMap()
+		require.NoError(t, otelmap.FromMapstr(legacyNorm, expectedFields))
+		assert.Equal(t, otelmap.ToMapstr(legacyNorm), otelmap.ToMapstr(body),
+			"Run and RunPdata must produce identical output")
 	})
 
 	t.Run("supports a regexp field", func(t *testing.T) {
@@ -101,6 +135,7 @@ func TestDropFieldRun(t *testing.T) {
 			Fields:       []string{},
 		}
 
+		inputFields := event.Fields.Clone()
 		newEvent, err := p.Run(event)
 		assert.NoError(t, err)
 		assert.Equal(t, mapstr.M{
@@ -108,16 +143,27 @@ func TestDropFieldRun(t *testing.T) {
 				"subfield_1": "sf_1_value",
 			},
 		}, newEvent.Fields)
+
+		// RunPdata parity.
+		body := pcommon.NewMap()
+		require.NoError(t, otelmap.FromMapstr(body, inputFields))
+		drop, err := p.RunPdata(body)
+		require.NoError(t, err)
+		assert.False(t, drop)
+		legacyNorm := pcommon.NewMap()
+		require.NoError(t, otelmap.FromMapstr(legacyNorm, newEvent.Fields))
+		assert.Equal(t, otelmap.ToMapstr(legacyNorm), otelmap.ToMapstr(body),
+			"Run and RunPdata must produce identical output")
 	})
 }
 
 func TestNewDropFields(t *testing.T) {
 	t.Run("detects regexp fields and assign to RegexpFields property", func(t *testing.T) {
-		c := config2.MustNewConfigFrom(map[string]interface{}{
+		c := config2.MustNewConfigFrom(map[string]any{
 			"fields": []string{"/field_.*1/", "/second/", "third"},
 		})
 
-		procInt, err := newDropFields(c)
+		procInt, err := newDropFields(c, logptest.NewTestingLogger(t, ""))
 		assert.NoError(t, err)
 
 		processor, ok := procInt.(*dropFields)
@@ -128,11 +174,11 @@ func TestNewDropFields(t *testing.T) {
 	})
 
 	t.Run("returns error when regexp field is badly written", func(t *testing.T) {
-		c := config2.MustNewConfigFrom(map[string]interface{}{
+		c := config2.MustNewConfigFrom(map[string]any{
 			"fields": []string{"/[//"},
 		})
 
-		_, err := newDropFields(c)
+		_, err := newDropFields(c, logptest.NewTestingLogger(t, ""))
 
 		assert.Equal(t, "wrong configuration in drop_fields[0]=/[//. error parsing regexp: missing closing ]: `[/`", err.Error())
 	})

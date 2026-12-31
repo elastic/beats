@@ -18,6 +18,7 @@
 package outputs
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -27,37 +28,68 @@ import (
 	"go.uber.org/zap/zapcore"
 
 	"github.com/elastic/beats/v7/libbeat/management"
-	"github.com/elastic/beats/v7/libbeat/publisher/queue"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/libbeat/publisher"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/paths"
 )
 
 func TestDiskQueueUnderAgent(t *testing.T) {
+	const (
+		batchSize = 10
+		retry     = 3
+	)
 
-	type args struct {
-		cfg            string
-		batchSize      int
-		retry          int
-		encoderFactory queue.EncoderFactory
-		clients        []Client
-	}
 	tests := []struct {
-		name    string
-		args    args
-		want    Group
-		wantErr bool
+		name          string
+		cfg           func(tempDir string) string
+		pathsFunc     func(tempDir string) *paths.Path
+		wantStatePath func(tempDir string) string
 	}{
 		{
-			name: "Happy path",
-			args: args{
-				cfg: `
+			name: "explicit path in config",
+			cfg: func(tempDir string) string {
+				return fmt.Sprintf(`
                     disk:
                         max_size: 100MB
                         path: %s
-                `,
-				clients:   []Client{},
-				batchSize: 10,
-				retry:     3,
+                `, tempDir)
+			},
+			pathsFunc: func(string) *paths.Path { return paths.New() },
+			wantStatePath: func(tempDir string) string {
+				return filepath.Join(tempDir, "state.dat")
+			},
+		},
+		{
+			name: "falls back to beat data path",
+			cfg: func(string) string {
+				return `
+                    disk:
+                        max_size: 100MB
+                `
+			},
+			pathsFunc: func(tempDir string) *paths.Path {
+				return &paths.Path{Data: tempDir}
+			},
+			wantStatePath: func(tempDir string) string {
+				return filepath.Join(tempDir, "diskqueue", "state.dat")
+			},
+		},
+		{
+			name: "explicit path takes precedence over data path",
+			cfg: func(tempDir string) string {
+				return fmt.Sprintf(`
+                    disk:
+                        max_size: 100MB
+                        path: %s
+                `, filepath.Join(tempDir, "explicit"))
+			},
+			pathsFunc: func(tempDir string) *paths.Path {
+				return &paths.Path{Data: filepath.Join(tempDir, "data")}
+			},
+			wantStatePath: func(tempDir string) string {
+				return filepath.Join(tempDir, "explicit", "state.dat")
 			},
 		},
 	}
@@ -71,34 +103,119 @@ func TestDiskQueueUnderAgent(t *testing.T) {
 			tempDir := t.TempDir()
 
 			queueConfig := config.Namespace{}
-			conf, err := config.NewConfigFrom(fmt.Sprintf(tt.args.cfg, tempDir))
+			conf, err := config.NewConfigFrom(tt.cfg(tempDir))
 			require.NoError(t, err, "error parsing queue config")
 			err = queueConfig.Unpack(conf)
 			require.NoError(t, err, "error unpacking queue config")
 
 			management.SetUnderAgent(true)
 
-			actualGroup, err := Success(queueConfig, tt.args.batchSize, tt.args.retry, tt.args.encoderFactory, tt.args.clients...)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("Success() error = %v, wantErr %v", err, tt.wantErr)
-				return
-			}
+			beatPaths := tt.pathsFunc(tempDir)
 
-			if tt.wantErr {
-				// if an error was expected, we need no more assertions: return
-				return
-			}
-
-			require.NotNil(t, actualGroup)
-			require.NotNil(t, actualGroup.QueueFactory)
-
-			testlogger, _ := logp.NewInMemory("test-diskqueue", zapcore.EncoderConfig{})
-
-			actualQueue, err := actualGroup.QueueFactory(testlogger, nil, 1, nil)
+			successLogger, logBuf := logp.NewInMemoryLocal("test-diskqueue", zapcore.EncoderConfig{})
+			group, err := Success(queueConfig, batchSize, retry, nil, successLogger, beatPaths)
 			require.NoError(t, err)
-			require.NotNil(t, actualQueue)
-			// assert that the file exists in the path we specified
-			assert.FileExists(t, filepath.Join(tempDir, "state.dat"))
+			require.NotNil(t, group)
+			require.NotNil(t, group.QueueFactory)
+
+			assert.Contains(t, logBuf.String(), "unsupported and in technical preview")
+
+			queueLogger, _ := logp.NewInMemoryLocal("test-diskqueue", zapcore.EncoderConfig{})
+			q, err := group.QueueFactory(queueLogger, nil, 1, nil)
+			require.NoError(t, err)
+			require.NotNil(t, q)
+			defer func() { require.NoError(t, q.Close(true)) }()
+
+			assert.FileExists(t, tt.wantStatePath(tempDir))
 		})
 	}
 }
+
+func TestSuccessNetLoadBalanceFalse(t *testing.T) {
+	const (
+		batchSize = 10
+		retry     = 3
+	)
+
+	logger := logptest.NewTestingLogger(t, "test-successnet")
+	beatPaths := paths.New()
+	var queueCfg config.Namespace
+
+	t.Run("worker_one_single_backend", func(t *testing.T) {
+		backend := &stubNetworkClient{id: 0}
+		group, err := SuccessNet(queueCfg, false, batchSize, retry, nil, logger, beatPaths, 1, []NetworkClient{backend})
+		require.NoError(t, err)
+		require.Len(t, group.Clients, 1)
+		assert.Same(t, backend, group.Clients[0])
+	})
+
+	t.Run("worker_one_multiple_backends_one_failover", func(t *testing.T) {
+		netclients := []NetworkClient{
+			&stubNetworkClient{id: 0},
+			&stubNetworkClient{id: 1},
+			&stubNetworkClient{id: 2},
+		}
+		group, err := SuccessNet(queueCfg, false, batchSize, retry, nil, logger, beatPaths, 1, netclients)
+		require.NoError(t, err)
+		require.Len(t, group.Clients, 1)
+
+		failover, ok := group.Clients[0].(*failoverClient)
+		require.True(t, ok)
+		require.Len(t, failover.clients, 3)
+		assert.Equal(t, netclients, failover.clients)
+	})
+
+	t.Run("worker_two_columns_per_host", func(t *testing.T) {
+		netclients := []NetworkClient{
+			&stubNetworkClient{id: 0},
+			&stubNetworkClient{id: 0},
+			&stubNetworkClient{id: 1},
+			&stubNetworkClient{id: 1},
+		}
+		group, err := SuccessNet(queueCfg, false, batchSize, retry, nil, logger, beatPaths, 2, netclients)
+		require.NoError(t, err)
+		require.Len(t, group.Clients, 2)
+
+		col0, ok := group.Clients[0].(*failoverClient)
+		require.True(t, ok)
+		assert.Equal(t, []NetworkClient{netclients[0], netclients[2]}, col0.clients)
+
+		col1, ok := group.Clients[1].(*failoverClient)
+		require.True(t, ok)
+		assert.Equal(t, []NetworkClient{netclients[1], netclients[3]}, col1.clients)
+	})
+
+	t.Run("worker_mismatch", func(t *testing.T) {
+		netclients := []NetworkClient{
+			&stubNetworkClient{id: 0},
+			&stubNetworkClient{id: 1},
+			&stubNetworkClient{id: 2},
+		}
+		_, err := SuccessNet(queueCfg, false, batchSize, retry, nil, logger, beatPaths, 2, netclients)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "does not match host list")
+	})
+
+	t.Run("worker_defaults_to_one", func(t *testing.T) {
+		backend := &stubNetworkClient{id: 0}
+		group, err := SuccessNet(queueCfg, false, batchSize, retry, nil, logger, beatPaths, 0, []NetworkClient{backend})
+		require.NoError(t, err)
+		require.Len(t, group.Clients, 1)
+		assert.Same(t, backend, group.Clients[0])
+	})
+}
+
+type stubNetworkClient struct {
+	id int
+}
+
+func (c *stubNetworkClient) Close() error { return nil }
+
+func (c *stubNetworkClient) Connect(_ context.Context) error { return nil }
+
+func (c *stubNetworkClient) Publish(_ context.Context, batch publisher.Batch) error {
+	batch.ACK()
+	return nil
+}
+
+func (c *stubNetworkClient) String() string { return "stub" }

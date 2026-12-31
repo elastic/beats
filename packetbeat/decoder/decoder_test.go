@@ -20,12 +20,14 @@
 package decoder
 
 import (
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/elastic/beats/v7/packetbeat/flows"
 	"github.com/elastic/beats/v7/packetbeat/protos"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
@@ -91,7 +93,6 @@ var ipv4TcpDNS = []byte{
 
 // Test that DecodePacket decodes and IPv4/TCP packet and invokes the TCP processor.
 func TestDecodePacketData_ipv4Tcp(t *testing.T) {
-	logp.TestingSetup(logp.WithSelectors("decoder"))
 
 	p := gopacket.NewPacket(ipv4TcpDNS, layers.LinkTypeEthernet, gopacket.Default)
 	if p.ErrorLayer() != nil {
@@ -212,7 +213,7 @@ func newTestDecoder(t *testing.T) (*Decoder, *TestTCPProcessor, *TestUDPProcesso
 	icmp6Layer := &TestIcmp6Processor{}
 	tcpLayer := &TestTCPProcessor{}
 	udpLayer := &TestUDPProcessor{}
-	d, err := New(nil, layers.LinkTypeEthernet, icmp4Layer, icmp6Layer, tcpLayer, udpLayer)
+	d, err := New(nil, layers.LinkTypeEthernet, icmp4Layer, icmp6Layer, tcpLayer, udpLayer, false, logptest.NewTestingLogger(t, ""))
 	if err != nil {
 		t.Fatalf("Error creating decoder %v", err)
 	}
@@ -235,9 +236,13 @@ func TestFragment(t *testing.T) {
 	var payload []byte
 	t.Run("in_order", func(t *testing.T) {
 		d, tcp, udp := newTestDecoder(t)
-		for _, p := range packets {
+		for i, p := range packets {
 			d.OnPacket(p.Data(), &p.Metadata().CaptureInfo)
+			if i == 0 {
+				assert.Equal(t, len(d.fragments.collected), 1, "wrong fragment count")
+			}
 		}
+		assert.Equal(t, len(d.fragments.collected), 0, "wrong fragment count")
 
 		// Details confirmed by inspection of the test pcap with Wireshark.
 		assert.Nil(t, tcp.pkt, "unexpected non-nil TCP packet")
@@ -253,9 +258,7 @@ func TestFragment(t *testing.T) {
 	t.Run("out_of_order", func(t *testing.T) {
 		d, tcp, udp := newTestDecoder(t)
 
-		// Reverse the order of the packets.
-		for i := len(packets) - 1; i >= 0; i-- {
-			p := packets[i]
+		for _, p := range slices.Backward(packets) {
 			d.OnPacket(p.Data(), &p.Metadata().CaptureInfo)
 		}
 
@@ -267,5 +270,29 @@ func TestFragment(t *testing.T) {
 		assert.Equal(t, "192.168.178.24", udp.pkt.Tuple.DstIP.String(), "unexpected destination IP")
 		assert.Equal(t, uint16(35873), udp.pkt.Tuple.DstPort, "unexpected destination port")
 		assert.Equal(t, udp.pkt.Payload, payload, "unexpected payload")
+	})
+
+	t.Run("expiry_with_hole", func(t *testing.T) {
+		d, tcp, udp := newTestDecoder(t)
+		// we're only gonna insert 2/3 packets
+		assert.Equal(t, len(d.fragments.collected), 0, "UUU wrong fragment count")
+		d.OnPacket(packets[0].Data(), &packets[0].Metadata().CaptureInfo)
+		d.OnPacket(packets[1].Data(), &packets[1].Metadata().CaptureInfo)
+		assert.Equal(t, 1, len(d.fragments.collected), "LLL wrong fragment count")
+		d.fragments.maybePurge(time.Now())
+		assert.Equal(t, 1, len(d.fragments.collected), "YYY wrong fragment count")
+		// Now find the actual key, and make sure the 2 fragments are there
+		for _, col := range d.fragments.collected {
+			assert.Equal(t, 2, len(col.fragments))
+			assert.False(t, col.haveFinal)
+		}
+		// Sleep so that the next time we process a complete packet, the cache is flushed of the old entries.
+		time.Sleep(fragmentHold)
+		d.fragments.maybePurge(time.Now())
+		assert.Equal(t, len(d.fragments.collected), 0, "DDD wrong fragment count")
+
+		// Details confirmed by inspection of the test pcap with Wireshark.
+		assert.Nil(t, tcp.pkt, "unexpected non-nil TCP packet")
+		assert.Nil(t, udp.pkt, "unexpected non-nil UDP packet")
 	})
 }

@@ -38,10 +38,10 @@ import (
 	"github.com/elastic/beats/v7/packetbeat/pb"
 	"github.com/elastic/beats/v7/packetbeat/procs"
 	"github.com/elastic/beats/v7/packetbeat/protos"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 type dnsPlugin struct {
@@ -198,7 +198,12 @@ func (t *dnsTuple) revHashable() hashableDNSTuple {
 func (dns *dnsPlugin) getTransaction(k hashableDNSTuple) *dnsTransaction {
 	v := dns.transactions.Get(k)
 	if v != nil {
-		return v.(*dnsTransaction)
+		trans, ok := v.(*dnsTransaction)
+		if !ok {
+			dns.logger.Errorf("Value for key %v is not a *dnsTransaction", k)
+			return nil
+		}
+		return trans
 	}
 	return nil
 }
@@ -219,8 +224,8 @@ func init() {
 	protos.Register("dns", New)
 }
 
-func New(testMode bool, results protos.Reporter, watcher *procs.ProcessesWatcher, cfg *conf.C) (protos.Plugin, error) {
-	p := &dnsPlugin{logger: logp.NewLogger("dns")}
+func New(testMode bool, results protos.Reporter, watcher *procs.ProcessesWatcher, cfg *conf.C, logger *logp.Logger) (protos.Plugin, error) {
+	p := &dnsPlugin{logger: logger.Named("dns")}
 	config := defaultConfig
 	if !testMode {
 		if err := cfg.Unpack(&config); err != nil {
@@ -279,9 +284,18 @@ func newTransaction(ts time.Time, tuple dnsTuple, cmd common.ProcessTuple) *dnsT
 func (dns *dnsPlugin) deleteTransaction(k hashableDNSTuple) *dnsTransaction {
 	v := dns.transactions.Delete(k)
 	if v != nil {
-		return v.(*dnsTransaction)
+		trans, ok := v.(*dnsTransaction)
+		if !ok {
+			dns.logger.Errorf("Deleted value for key %v is not a *dnsTransaction", k)
+			return nil
+		}
+		return trans
 	}
 	return nil
+}
+
+func (dns *dnsPlugin) Close() {
+	dns.transactions.StopJanitor()
 }
 
 func (dns *dnsPlugin) GetPorts() []int {
@@ -499,8 +513,8 @@ func addDNSToMapStr(m mapstr.M, pbf *pb.Fields, dns *mkdns.Msg, authority bool, 
 			qMapStr["etld_plus_one"] = eTLDPlusOne
 			qMapStr["registered_domain"] = eTLDPlusOne
 
-			if idx := strings.IndexByte(eTLDPlusOne, '.'); idx != -1 {
-				qMapStr["top_level_domain"] = eTLDPlusOne[idx+1:]
+			if _, after, ok := strings.Cut(eTLDPlusOne, "."); ok {
+				qMapStr["top_level_domain"] = after
 			}
 
 			subdomain := strings.TrimRight(strings.TrimSuffix(q.Name, eTLDPlusOne), ".")

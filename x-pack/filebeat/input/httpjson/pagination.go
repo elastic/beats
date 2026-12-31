@@ -10,11 +10,13 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"text/template"
 
+	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/mito/lib/xml"
 
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 const paginationNamespace = "pagination"
@@ -23,11 +25,12 @@ type pagination struct {
 	client         *httpClient
 	requestFactory *requestFactory
 	decoder        decoderFunc
+	status         status.StatusReporter
 	log            *logp.Logger
 }
 
-func newPagination(config config, client *httpClient, log *logp.Logger) *pagination {
-	pagination := &pagination{client: client, log: log}
+func newPagination(config config, client *httpClient, stat status.StatusReporter, log *logp.Logger, userAgent string) *pagination {
+	pagination := &pagination{client: client, status: stat, log: log}
 	if config.Response == nil {
 		return pagination
 	}
@@ -38,8 +41,8 @@ func newPagination(config config, client *httpClient, log *logp.Logger) *paginat
 		return pagination
 	}
 
-	rts, _ := newBasicTransformsFromConfig(registeredTransforms, config.Request.Transforms, requestNamespace, log)
-	pts, _ := newBasicTransformsFromConfig(registeredTransforms, config.Response.Pagination, paginationNamespace, log)
+	rts, _ := newBasicTransformsFromConfig(registeredTransforms, config.Request.Transforms, requestNamespace, stat, log)
+	pts, _ := newBasicTransformsFromConfig(registeredTransforms, config.Response.Pagination, paginationNamespace, stat, log)
 
 	body := func() *mapstr.M {
 		if config.Response.RequestBodyOnPagination {
@@ -48,6 +51,15 @@ func newPagination(config config, client *httpClient, log *logp.Logger) *paginat
 		return &mapstr.M{}
 	}()
 
+	var allowedOrigins []*url.URL
+	for _, s := range config.Response.PaginationAllowedHosts {
+		u, err := url.Parse(s)
+		if err != nil {
+			continue // already validated by responseConfig.Validate
+		}
+		allowedOrigins = append(allowedOrigins, u)
+	}
+
 	requestFactory := newPaginationRequestFactory(
 		config.Request.Method,
 		config.Request.EncodeAs,
@@ -55,21 +67,27 @@ func newPagination(config config, client *httpClient, log *logp.Logger) *paginat
 		body,
 		append(rts, pts...),
 		config.Auth,
+		allowedOrigins,
+		stat,
 		log,
+		userAgent,
 	)
 	pagination.requestFactory = requestFactory
 	return pagination
 }
 
-func newPaginationRequestFactory(method, encodeAs string, url url.URL, body *mapstr.M, ts []basicTransform, authConfig *authConfig, log *logp.Logger) *requestFactory {
+func newPaginationRequestFactory(method, encodeAs string, u url.URL, body *mapstr.M, ts []basicTransform, authConfig *authConfig, allowedOrigins []*url.URL, stat status.StatusReporter, log *logp.Logger, userAgent string) *requestFactory {
 	// config validation already checked for errors here
 	rf := &requestFactory{
-		url:        url,
-		method:     method,
-		body:       body,
-		transforms: ts,
-		log:        log,
-		encoder:    registeredEncoders[encodeAs],
+		url:            u,
+		method:         method,
+		body:           body,
+		transforms:     ts,
+		log:            log,
+		userAgent:      userAgent,
+		encoder:        registeredEncoders[encodeAs],
+		originURL:      &u,
+		allowedOrigins: allowedOrigins,
 	}
 	if authConfig != nil && authConfig.Basic.isEnabled() {
 		rf.user = authConfig.Basic.User
@@ -92,9 +110,11 @@ type pageIterator struct {
 	done    bool
 
 	n int64
+
+	status status.StatusReporter
 }
 
-func (p *pagination) newPageIterator(stdCtx context.Context, trCtx *transformContext, resp *http.Response, xmlDetails map[string]xml.Detail) *pageIterator {
+func (p *pagination) newPageIterator(stdCtx context.Context, trCtx *transformContext, resp *http.Response, xmlDetails map[string]xml.Detail, stat status.StatusReporter) *pageIterator {
 	return &pageIterator{
 		pagination: p,
 		stdCtx:     stdCtx,
@@ -102,6 +122,7 @@ func (p *pagination) newPageIterator(stdCtx context.Context, trCtx *transformCon
 		resp:       resp,
 		xmlDetails: xmlDetails,
 		isFirst:    true,
+		status:     stat,
 	}
 }
 
@@ -123,17 +144,17 @@ func (iter *pageIterator) next() (*response, bool, error) {
 	}
 
 	httpReq, err := iter.pagination.requestFactory.newHTTPRequest(iter.stdCtx, iter.trCtx)
-	switch {
-	case err == nil:
-		// OK
-	case errors.Is(err, errNewURLValueNotSet),
-		errors.Is(err, errEmptyTemplateResult),
-		errors.Is(err, errExecutingTemplate):
-		// If this error happens here it means a transform
-		// did not find any new value and we can stop paginating without error.
-		iter.done = true
-		return nil, false, nil
-	default:
+	if err != nil {
+		var execErr template.ExecError
+		if errors.Is(err, errNewURLValueNotSet) ||
+			errors.Is(err, errEmptyTemplateResult) ||
+			errors.Is(err, errExecutingTemplate) ||
+			errors.As(err, &execErr) {
+			// If this error happens here it means a transform
+			// did not find any new value and we can stop paginating without error.
+			iter.done = true
+			return nil, false, nil
+		}
 		return nil, false, err
 	}
 
@@ -161,6 +182,7 @@ func (iter *pageIterator) next() (*response, bool, error) {
 func (iter *pageIterator) getPage() (*response, error) {
 	bodyBytes, err := io.ReadAll(iter.resp.Body)
 	if err != nil {
+		iter.status.UpdateStatus(status.Degraded, "failed to read page body: "+err.Error())
 		return nil, err
 	}
 	iter.resp.Body.Close()
@@ -182,6 +204,7 @@ func (iter *pageIterator) getPage() (*response, error) {
 			err = decode(iter.resp.Header.Get("Content-Type"), bodyBytes, &r)
 		}
 		if err != nil {
+			iter.status.UpdateStatus(status.Degraded, "failed to decode page: "+err.Error())
 			return nil, err
 		}
 	}

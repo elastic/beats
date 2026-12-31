@@ -12,9 +12,10 @@ import (
 
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/beat"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/paths"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
 	"github.com/elastic/go-concert/unison"
 )
 
@@ -33,6 +34,8 @@ func (p *testProvider) Create(c *config.C) (v2.Input, error) {
 
 	return nil, nil
 }
+
+func (p *testProvider) Close() {}
 
 type testInput struct {
 	name   string
@@ -61,13 +64,13 @@ func (n *testInput) Run(runCtx v2.Context, connector beat.PipelineConnector) err
 }
 
 func newTestProvider(input *testProvider) provider.FactoryFunc {
-	return func(logger *logp.Logger) (provider.Provider, error) {
+	return func(logger *logp.Logger, _ *paths.Path) (provider.Provider, error) {
 		return input, nil
 	}
 }
 
 func newTestErrProvider() provider.FactoryFunc {
-	return func(logger *logp.Logger) (provider.Provider, error) {
+	return func(logger *logp.Logger, _ *paths.Path) (provider.Provider, error) {
 		return nil, errors.New("test error")
 	}
 }
@@ -85,6 +88,7 @@ func TestInputManager_Create(t *testing.T) {
 
 	err = provider.Register("test-err", newTestErrProvider())
 	require.NoError(t, err)
+	path := paths.New()
 
 	t.Run("create-ok", func(t *testing.T) {
 		t.Parallel()
@@ -95,7 +99,7 @@ func TestInputManager_Create(t *testing.T) {
 		c, err := config.NewConfigFrom(&rawConf)
 		require.NoError(t, err)
 
-		plugin := Plugin(logp.L())
+		plugin := Plugin(logp.NewNopLogger(), nil, path)
 		inp, err := plugin.Manager.Create(c)
 		require.NoError(t, err)
 		require.Equal(t, testInputName, inp.Name())
@@ -110,7 +114,7 @@ func TestInputManager_Create(t *testing.T) {
 		c, err := config.NewConfigFrom(&rawConf)
 		require.NoError(t, err)
 
-		plugin := Plugin(logp.L())
+		plugin := Plugin(logp.NewNopLogger(), nil, path)
 		_, err = plugin.Manager.Create(c)
 
 		require.ErrorContains(t, err, "string value is not set accessing 'provider'")
@@ -125,7 +129,7 @@ func TestInputManager_Create(t *testing.T) {
 		c, err := config.NewConfigFrom(&rawConf)
 		require.NoError(t, err)
 
-		plugin := Plugin(logp.L())
+		plugin := Plugin(logp.NewNopLogger(), nil, path)
 		_, err = plugin.Manager.Create(c)
 
 		require.ErrorContains(t, err, ErrProviderUnknown.Error())
@@ -140,7 +144,7 @@ func TestInputManager_Create(t *testing.T) {
 		c, err := config.NewConfigFrom(&rawConf)
 		require.NoError(t, err)
 
-		plugin := Plugin(logp.L())
+		plugin := Plugin(logp.NewNopLogger(), nil, path)
 		_, err = plugin.Manager.Create(c)
 
 		require.ErrorContains(t, err, "test error")

@@ -24,16 +24,18 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/libbeat/version"
-	"github.com/elastic/elastic-agent-libs/config"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
 
 func TestInstrumentationConfig(t *testing.T) {
-	cfg := config.MustNewConfigFrom(map[string]interface{}{
-		"instrumentation": map[string]interface{}{
+	cfg := config.MustNewConfigFrom(map[string]any{
+		"instrumentation": map[string]any{
 			"enabled": "true",
 		},
 	})
-	instrumentation, err := New(cfg, "my-beat", version.GetDefaultVersion())
+	logger := logptest.NewTestingLogger(t, "")
+	instrumentation, err := New(cfg, "my-beat", version.GetDefaultVersion(), logger)
 	require.NoError(t, err)
 
 	tracer := instrumentation.Tracer()
@@ -43,14 +45,15 @@ func TestInstrumentationConfig(t *testing.T) {
 }
 
 func TestInstrumentationConfigExplicitHosts(t *testing.T) {
-	cfg := config.MustNewConfigFrom(map[string]interface{}{
-		"instrumentation": map[string]interface{}{
+	cfg := config.MustNewConfigFrom(map[string]any{
+		"instrumentation": map[string]any{
 			"enabled": "true",
 			"hosts":   []string{"localhost:8200"},
 		},
 	},
 	)
-	instrumentation, err := New(cfg, "my-beat", version.GetDefaultVersion())
+	logger := logptest.NewTestingLogger(t, "")
+	instrumentation, err := New(cfg, "my-beat", version.GetDefaultVersion(), logger)
 	require.NoError(t, err)
 	tracer := instrumentation.Tracer()
 	defer tracer.Close()
@@ -59,12 +62,14 @@ func TestInstrumentationConfigExplicitHosts(t *testing.T) {
 }
 
 func TestInstrumentationConfigListener(t *testing.T) {
-	cfg := config.MustNewConfigFrom(map[string]interface{}{
-		"instrumentation": map[string]interface{}{
+	cfg := config.MustNewConfigFrom(map[string]any{
+		"instrumentation": map[string]any{
 			"enabled": "true",
 		},
 	})
-	instrumentation, err := New(cfg, "apm-server", version.GetDefaultVersion())
+	logger := logptest.NewTestingLogger(t, "")
+
+	instrumentation, err := New(cfg, "apm-server", version.GetDefaultVersion(), logger)
 	require.NoError(t, err)
 
 	tracer := instrumentation.Tracer()
@@ -74,7 +79,9 @@ func TestInstrumentationConfigListener(t *testing.T) {
 }
 
 func TestAPMTracerDisabledByDefault(t *testing.T) {
-	instrumentation, err := New(config.NewConfig(), "beat", "8.0")
+	logger := logptest.NewTestingLogger(t, "")
+
+	instrumentation, err := New(config.NewConfig(), "beat", "8.0", logger)
 	require.NoError(t, err)
 	tracer := instrumentation.Tracer()
 	require.NotNil(t, tracer)
@@ -82,12 +89,14 @@ func TestAPMTracerDisabledByDefault(t *testing.T) {
 }
 
 func TestInstrumentationDisabled(t *testing.T) {
-	cfg := config.MustNewConfigFrom(map[string]interface{}{
-		"instrumentation": map[string]interface{}{
+	cfg := config.MustNewConfigFrom(map[string]any{
+		"instrumentation": map[string]any{
 			"enabled": "false",
 		},
 	})
-	instrumentation, err := New(cfg, "filebeat", version.GetDefaultVersion())
+	logger := logptest.NewTestingLogger(t, "")
+
+	instrumentation, err := New(cfg, "filebeat", version.GetDefaultVersion(), logger)
 	require.NoError(t, err)
 	require.NotNil(t, instrumentation)
 

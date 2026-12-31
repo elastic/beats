@@ -20,13 +20,14 @@
 package decode_xml_wineventlog
 
 import (
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/winlogbeat/sys/winevent"
-	"github.com/elastic/elastic-agent-libs/mapstr"
 )
 
 type nonWinDecoder struct{}
 
-func newDecoder(uint32) decoder {
+func newDecoder(uint32, *logp.Logger) decoder {
 	return nonWinDecoder{}
 }
 

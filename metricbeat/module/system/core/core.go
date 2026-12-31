@@ -26,8 +26,8 @@ import (
 	"github.com/elastic/beats/v7/libbeat/common/diagnostics"
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	"github.com/elastic/beats/v7/metricbeat/mb/parse"
-	metrics "github.com/elastic/elastic-agent-system-metrics/metric/cpu"
-	"github.com/elastic/elastic-agent-system-metrics/metric/system/resolve"
+	metrics "github.com/elastic/beats/v7/pkg/systemmetrics/metric/cpu"
+	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/resolve"
 )
 
 func init() {
@@ -50,7 +50,8 @@ func New(base mb.BaseMetricSet) (mb.MetricSet, error) {
 	if err := base.Module().UnpackConfig(&config); err != nil {
 		return nil, err
 	}
-
+	// log config related warnings
+	config.checkUnsupportedConfig(base.Logger())
 	opts, err := config.Validate()
 	if err != nil {
 		return nil, fmt.Errorf("error validating config: %w", err)

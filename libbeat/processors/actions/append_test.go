@@ -21,35 +21,37 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/elastic/beats/v7/libbeat/beat"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-)
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
-var log = logp.NewLogger("append_test")
+	"github.com/elastic/beats/v7/libbeat/beat"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+)
 
 func Test_cleanEmptyValues(t *testing.T) {
 	type args struct {
-		dirtyArr []interface{}
+		dirtyArr []any
 	}
 	tests := []struct {
 		description  string
 		args         args
-		wantCleanArr []interface{}
+		wantCleanArr []any
 	}{
 		{
 			description: "array with empty values",
 			args: args{
-				dirtyArr: []interface{}{"asdf", "", 12, "", nil},
+				dirtyArr: []any{"asdf", "", 12, "", nil},
 			},
-			wantCleanArr: []interface{}{"asdf", 12},
+			wantCleanArr: []any{"asdf", 12},
 		},
 		{
 			description: "array with no empty values",
 			args: args{
-				dirtyArr: []interface{}{"asdf", "asd", 12, 123},
+				dirtyArr: []any{"asdf", "asd", 12, 123},
 			},
-			wantCleanArr: []interface{}{"asdf", "asd", 12, 123},
+			wantCleanArr: []any{"asdf", "asd", 12, 123},
 		},
 	}
 	for _, tt := range tests {
@@ -62,6 +64,7 @@ func Test_cleanEmptyValues(t *testing.T) {
 }
 
 func Test_appendProcessor_appendValues(t *testing.T) {
+	log := logptest.NewTestingLogger(t, "append_test")
 	type fields struct {
 		config appendProcessorConfig
 		logger *logp.Logger
@@ -69,7 +72,7 @@ func Test_appendProcessor_appendValues(t *testing.T) {
 	type args struct {
 		target string
 		fields []string
-		values []interface{}
+		values []any
 		event  *beat.Event
 	}
 	tests := []struct {
@@ -182,6 +185,7 @@ func Test_appendProcessor_appendValues(t *testing.T) {
 }
 
 func Test_appendProcessor_Run(t *testing.T) {
+	log := logptest.NewTestingLogger(t, "append_test")
 	type fields struct {
 		config appendProcessorConfig
 		logger *logp.Logger
@@ -203,7 +207,7 @@ func Test_appendProcessor_Run(t *testing.T) {
 				config: appendProcessorConfig{
 					Fields:            []string{"array-one", "array-two", "concrete-field"},
 					TargetField:       "target",
-					Values:            []interface{}{"value1", "value2"},
+					Values:            []any{"value1", "value2"},
 					IgnoreMissing:     false,
 					IgnoreEmptyValues: false,
 					FailOnError:       true,
@@ -215,8 +219,8 @@ func Test_appendProcessor_Run(t *testing.T) {
 					Meta: mapstr.M{},
 					Fields: mapstr.M{
 						"concrete-field": "some-value",
-						"array-one":      []interface{}{"one", "", "two", "three"},
-						"array-two":      []interface{}{"four", "five", ""},
+						"array-one":      []any{"one", "", "two", "three"},
+						"array-two":      []any{"four", "five", ""},
 					},
 				},
 			},
@@ -225,9 +229,9 @@ func Test_appendProcessor_Run(t *testing.T) {
 				Meta: mapstr.M{},
 				Fields: mapstr.M{
 					"concrete-field": "some-value",
-					"array-one":      []interface{}{"one", "", "two", "three"},
-					"array-two":      []interface{}{"four", "five", ""},
-					"target":         []interface{}{"one", "", "two", "three", "four", "five", "", "some-value", "value1", "value2"},
+					"array-one":      []any{"one", "", "two", "three"},
+					"array-two":      []any{"four", "five", ""},
+					"target":         []any{"one", "", "two", "three", "four", "five", "", "some-value", "value1", "value2"},
 				},
 			},
 		},
@@ -254,7 +258,7 @@ func Test_appendProcessor_Run(t *testing.T) {
 				Meta: mapstr.M{},
 				Fields: mapstr.M{
 					"field":  "I'm being appended",
-					"target": []interface{}{"scaler-value", "I'm being appended"},
+					"target": []any{"scaler-value", "I'm being appended"},
 				},
 			},
 		},
@@ -264,7 +268,7 @@ func Test_appendProcessor_Run(t *testing.T) {
 				event: &beat.Event{
 					Meta: mapstr.M{},
 					Fields: mapstr.M{
-						"target": []interface{}{"value1", "value2"},
+						"target": []any{"value1", "value2"},
 						"field":  "I'm being appended",
 					},
 				},
@@ -273,7 +277,7 @@ func Test_appendProcessor_Run(t *testing.T) {
 				logger: log,
 				config: appendProcessorConfig{
 					Fields:      []string{"field"},
-					Values:      []interface{}{"value3", "value4"},
+					Values:      []any{"value3", "value4"},
 					TargetField: "target",
 				},
 			},
@@ -282,7 +286,60 @@ func Test_appendProcessor_Run(t *testing.T) {
 				Meta: mapstr.M{},
 				Fields: mapstr.M{
 					"field":  "I'm being appended",
-					"target": []interface{}{"value1", "value2", "I'm being appended", "value3", "value4"},
+					"target": []any{"value1", "value2", "I'm being appended", "value3", "value4"},
+				},
+			},
+		},
+		{
+			description: "append values when target field is []string",
+			args: args{
+				event: &beat.Event{
+					Meta: mapstr.M{},
+					Fields: mapstr.M{
+						"tags": []string{"forwarded", "another-tag-from-the-tags-field"},
+					},
+				},
+			},
+			fields: fields{
+				logger: log,
+				config: appendProcessorConfig{
+					TargetField: "tags",
+					Values:      []any{"foo_bar"},
+				},
+			},
+			wantErr: false,
+			want: &beat.Event{
+				Meta: mapstr.M{},
+				Fields: mapstr.M{
+					"tags": []any{"forwarded", "another-tag-from-the-tags-field", "foo_bar"},
+				},
+			},
+		},
+		{
+			description: "append values when source field is []string and remove duplicates",
+			args: args{
+				event: &beat.Event{
+					Meta: mapstr.M{},
+					Fields: mapstr.M{
+						"target": []any{"one"},
+						"field":  []string{"two", "two"},
+					},
+				},
+			},
+			fields: fields{
+				logger: log,
+				config: appendProcessorConfig{
+					Fields:         []string{"field"},
+					TargetField:    "target",
+					AllowDuplicate: false,
+				},
+			},
+			wantErr: false,
+			want: &beat.Event{
+				Meta: mapstr.M{},
+				Fields: mapstr.M{
+					"target": []any{"one", "two"},
+					"field":  []string{"two", "two"},
 				},
 			},
 		},
@@ -293,7 +350,7 @@ func Test_appendProcessor_Run(t *testing.T) {
 				config: appendProcessorConfig{
 					Fields:            []string{"array.one", "array.two", "concrete-field"},
 					TargetField:       "target",
-					Values:            []interface{}{"value1", "value2"},
+					Values:            []any{"value1", "value2"},
 					IgnoreMissing:     false,
 					IgnoreEmptyValues: false,
 					FailOnError:       true,
@@ -306,8 +363,8 @@ func Test_appendProcessor_Run(t *testing.T) {
 					Fields: mapstr.M{
 						"concrete-field": "some-value",
 						"array": mapstr.M{
-							"one": []interface{}{"one", "", "two", "three"},
-							"two": []interface{}{"four", "five", ""},
+							"one": []any{"one", "", "two", "three"},
+							"two": []any{"four", "five", ""},
 						},
 					},
 				},
@@ -318,10 +375,10 @@ func Test_appendProcessor_Run(t *testing.T) {
 				Fields: mapstr.M{
 					"concrete-field": "some-value",
 					"array": mapstr.M{
-						"one": []interface{}{"one", "", "two", "three"},
-						"two": []interface{}{"four", "five", ""},
+						"one": []any{"one", "", "two", "three"},
+						"two": []any{"four", "five", ""},
 					},
-					"target": []interface{}{"one", "", "two", "three", "four", "five", "", "some-value", "value1", "value2"},
+					"target": []any{"one", "", "two", "three", "four", "five", "", "some-value", "value1", "value2"},
 				},
 			},
 		},
@@ -332,7 +389,7 @@ func Test_appendProcessor_Run(t *testing.T) {
 				config: appendProcessorConfig{
 					Fields:            []string{"array-one", "array-two", "concrete-field"},
 					TargetField:       "target",
-					Values:            []interface{}{"value1", nil, "value2", "", nil},
+					Values:            []any{"value1", nil, "value2", "", nil},
 					IgnoreMissing:     false,
 					IgnoreEmptyValues: true,
 					FailOnError:       true,
@@ -344,8 +401,8 @@ func Test_appendProcessor_Run(t *testing.T) {
 					Meta: mapstr.M{},
 					Fields: mapstr.M{
 						"concrete-field": "",
-						"array-one":      []interface{}{"one", "", "two", "three"},
-						"array-two":      []interface{}{"four", "five", ""},
+						"array-one":      []any{"one", "", "two", "three"},
+						"array-two":      []any{"four", "five", ""},
 					},
 				},
 			},
@@ -354,9 +411,9 @@ func Test_appendProcessor_Run(t *testing.T) {
 				Meta: mapstr.M{},
 				Fields: mapstr.M{
 					"concrete-field": "",
-					"array-one":      []interface{}{"one", "", "two", "three"},
-					"array-two":      []interface{}{"four", "five", ""},
-					"target":         []interface{}{"one", "two", "three", "four", "five", "value1", "value2"},
+					"array-one":      []any{"one", "", "two", "three"},
+					"array-two":      []any{"four", "five", ""},
+					"target":         []any{"one", "two", "three", "four", "five", "value1", "value2"},
 				},
 			},
 		},
@@ -408,67 +465,204 @@ func Test_appendProcessor_Run(t *testing.T) {
 	}
 }
 
+// TestAppendSafety verifies that the append processor never leaves the event
+// in a partial state when an error occurs. Safety is guaranteed by code
+// structure: all reads (GetValue) happen before any writes (Delete + PutValue),
+// so an error during the read phase returns before the event is ever modified.
+func TestAppendSafety(t *testing.T) {
+	tests := []struct {
+		description string
+		config      appendProcessorConfig
+		fields      mapstr.M
+		wantErr     bool
+		wantTarget  []any // if non-nil, assert target field equals this
+	}{
+		{
+			description: "multiple source fields, middle missing, FailOnError=true",
+			config: appendProcessorConfig{
+				Fields:      []string{"field_a", "does_not_exist", "field_b"},
+				TargetField: "target",
+				FailOnError: true,
+			},
+			fields:  mapstr.M{"field_a": "value_a", "field_b": "value_b"},
+			wantErr: true,
+		},
+		{
+			description: "multiple source fields, first missing, FailOnError=true",
+			config: appendProcessorConfig{
+				Fields:      []string{"missing", "field_b", "field_c"},
+				TargetField: "target",
+				FailOnError: true,
+			},
+			fields:  mapstr.M{"field_b": "b", "field_c": "c"},
+			wantErr: true,
+		},
+		{
+			description: "multiple source fields, last missing, FailOnError=true",
+			config: appendProcessorConfig{
+				Fields:      []string{"field_a", "field_b", "missing"},
+				TargetField: "target",
+				FailOnError: true,
+			},
+			fields:  mapstr.M{"field_a": "a", "field_b": "b"},
+			wantErr: true,
+		},
+		{
+			description: "existing target preserved when source field missing",
+			config: appendProcessorConfig{
+				Fields:      []string{"field_a", "missing"},
+				TargetField: "target",
+				FailOnError: true,
+			},
+			fields:  mapstr.M{"target": []any{"original"}, "field_a": "a"},
+			wantErr: true,
+		},
+		{
+			description: "FailOnError=false with missing field returns event unchanged",
+			config: appendProcessorConfig{
+				Fields:      []string{"field_a", "missing"},
+				TargetField: "target",
+				FailOnError: false,
+			},
+			fields:  mapstr.M{"field_a": "a"},
+			wantErr: false,
+		},
+		{
+			description: "single source field, successful append",
+			config: appendProcessorConfig{
+				Fields:      []string{"source"},
+				TargetField: "target",
+				FailOnError: true,
+			},
+			fields:     mapstr.M{"source": "hello"},
+			wantTarget: []any{"hello"},
+		},
+		{
+			description: "target field exists, Delete+PutValue on same path succeeds",
+			config: appendProcessorConfig{
+				Fields:      []string{"source"},
+				TargetField: "target",
+				FailOnError: true,
+			},
+			fields:     mapstr.M{"target": "existing-scalar", "source": "new-value"},
+			wantTarget: []any{"existing-scalar", "new-value"},
+		},
+		{
+			description: "multiple source fields, all present, all values appended",
+			config: appendProcessorConfig{
+				Fields:      []string{"field_a", "field_b", "field_c"},
+				TargetField: "target",
+				Values:      []any{"static"},
+				FailOnError: true,
+			},
+			fields:     mapstr.M{"field_a": "a", "field_b": []any{"b1", "b2"}, "field_c": "c"},
+			wantTarget: []any{"a", "b1", "b2", "c", "static"},
+		},
+		{
+			description: "IgnoreMissing=true skips missing fields, appends the rest",
+			config: appendProcessorConfig{
+				Fields:        []string{"field_a", "missing_b", "field_c"},
+				TargetField:   "target",
+				FailOnError:   true,
+				IgnoreMissing: true,
+			},
+			fields:     mapstr.M{"field_a": "a", "field_c": "c"},
+			wantTarget: []any{"a", "c"},
+		},
+	}
+
+	log := logptest.NewTestingLogger(t, "append_safety_test")
+
+	for _, tt := range tests {
+		t.Run(tt.description, func(t *testing.T) {
+			event := &beat.Event{Meta: mapstr.M{}, Fields: tt.fields.Clone()}
+			original := tt.fields.Clone()
+
+			p := &appendProcessor{
+				config: tt.config,
+				logger: log.Named("append"),
+			}
+
+			got, err := p.Run(event)
+			assert.Same(t, event, got)
+
+			if tt.wantErr {
+				require.Error(t, err)
+
+				// Verify error.message is set before stripping.
+				errMsg, _ := got.Fields.GetValue("error.message")
+				assert.NotEmpty(t, errMsg, "error.message should be set on FailOnError")
+
+				// Strip error.message (added by FailOnError) before comparing.
+				got.Fields.Delete("error")
+				assert.Equal(t, original, got.Fields,
+					"event fields must be unchanged after error")
+				return
+			}
+
+			require.NoError(t, err)
+
+			if tt.wantTarget != nil {
+				v, getErr := got.GetValue(tt.config.TargetField)
+				require.NoError(t, getErr)
+				assert.Equal(t, tt.wantTarget, v)
+			} else {
+				assert.Equal(t, original, got.Fields,
+					"event fields must be unchanged")
+			}
+		})
+	}
+}
+
 func Test_removeDuplicates(t *testing.T) {
 	type args struct {
-		dirtyArr []interface{}
+		dirtyArr []any
 	}
 	tests := []struct {
 		description  string
 		args         args
-		wantCleanArr []interface{}
+		wantCleanArr []any
 	}{
 		{
 			description: "clean up integer array with duplicate values",
 			args: args{
-				dirtyArr: []interface{}{1, 1, 4, 2, 3, 3, 3, 2, 3, 3, 4, 5},
+				dirtyArr: []any{1, 1, 4, 2, 3, 3, 3, 2, 3, 3, 4, 5},
 			},
-			wantCleanArr: []interface{}{1, 4, 2, 3, 5},
+			wantCleanArr: []any{1, 4, 2, 3, 5},
 		},
 		{
 			description: "clean up string array with duplicate values",
 			args: args{
-				dirtyArr: []interface{}{"a", "b", "test", "a", "b"},
+				dirtyArr: []any{"a", "b", "test", "a", "b"},
 			},
-			wantCleanArr: []interface{}{"a", "b", "test"},
+			wantCleanArr: []any{"a", "b", "test"},
 		},
 		{
 			description: "clean up string array without duplicate values",
 			args: args{
-				dirtyArr: []interface{}{"a", "b", "test", "c", "d"},
+				dirtyArr: []any{"a", "b", "test", "c", "d"},
 			},
-			wantCleanArr: []interface{}{"a", "b", "test", "c", "d"},
+			wantCleanArr: []any{"a", "b", "test", "c", "d"},
 		},
 		{
 			description: "clean up integer array without duplicate values",
 			args: args{
-				dirtyArr: []interface{}{1, 2, 3, 4, 5},
+				dirtyArr: []any{1, 2, 3, 4, 5},
 			},
-			wantCleanArr: []interface{}{1, 2, 3, 4, 5},
+			wantCleanArr: []any{1, 2, 3, 4, 5},
+		},
+		{
+			description: "clean up non-comparable values without panic",
+			args: args{
+				dirtyArr: []any{[]string{"a", "b"}, []string{"a", "b"}, "test"},
+			},
+			wantCleanArr: []any{[]string{"a", "b"}, "test"},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.description, func(t *testing.T) {
 			gotCleanArr := removeDuplicates(tt.args.dirtyArr)
-			isError := false
-			temp := make(map[interface{}]bool, 0)
-			for _, val := range gotCleanArr {
-				temp[val] = true
-			}
-
-			if len(temp) != len(tt.wantCleanArr) {
-				isError = true
-			}
-
-			if !isError {
-				for _, val := range tt.wantCleanArr {
-					if _, ok := temp[val]; !ok {
-						isError = true
-						break
-					}
-				}
-			}
-
-			if isError {
+			if !reflect.DeepEqual(gotCleanArr, tt.wantCleanArr) {
 				t.Errorf("removeDuplicates() = %v, want %v", gotCleanArr, tt.wantCleanArr)
 			}
 		})

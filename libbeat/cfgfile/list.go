@@ -20,9 +20,8 @@ package cfgfile
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
-
-	"github.com/mitchellh/hashstructure"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common"
@@ -30,8 +29,10 @@ import (
 	"github.com/elastic/beats/v7/libbeat/common/reload"
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/libbeat/publisher/pipetool"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+
+	"github.com/gohugoio/hashstructure"
 )
 
 // RunnerList implements a reloadable.List of Runners
@@ -44,12 +45,12 @@ type RunnerList struct {
 }
 
 // NewRunnerList builds and returns a RunnerList
-func NewRunnerList(name string, factory RunnerFactory, pipeline beat.PipelineConnector) *RunnerList {
+func NewRunnerList(name string, factory RunnerFactory, pipeline beat.PipelineConnector, logger *logp.Logger) *RunnerList {
 	return &RunnerList{
 		runners:  map[uint64]Runner{},
 		factory:  factory,
 		pipeline: pipeline,
-		logger:   logp.NewLogger(name),
+		logger:   logger.Named(name),
 	}
 }
 
@@ -90,12 +91,24 @@ func (r *RunnerList) Reload(configs []*reload.ConfigWithMeta) error {
 
 	r.logger.Debugf("Starting reload procedure, current runners: %d", len(stopList))
 
-	// diff current & desired state, create action lists
+	enabled := make([]*reload.ConfigWithMeta, 0, len(configs))
+	enabledConfigs := make([]*config.C, 0, len(configs))
 	for _, config := range configs {
+		if !config.Config.Enabled() {
+			r.logger.Debug("Runner config is disabled, skipping")
+			continue
+		}
+		enabled = append(enabled, config)
+		enabledConfigs = append(enabledConfigs, config.Config)
+	}
+	SetRunnerConfigs(r.factory, r, enabledConfigs)
+
+	// diff current & desired state, create action lists
+	for _, config := range enabled {
 		hash, err := HashConfig(config.Config)
 		if err != nil {
 			r.logger.Errorf("Unable to hash given config: %s", err)
-			errs = append(errs, fmt.Errorf("Unable to hash given config: %w", err))
+			errs = append(errs, fmt.Errorf("Unable to hash given config: %w", err)) //nolint:staticcheck //Keep old behavior
 			continue
 		}
 
@@ -185,6 +198,9 @@ func (r *RunnerList) Stop() {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 
+	// The configs were set even if their runners failed to start.
+	SetRunnerConfigs(r.factory, r, nil)
+
 	if len(r.runners) == 0 {
 		return
 	}
@@ -219,7 +235,7 @@ func (r *RunnerList) Has(hash uint64) bool {
 
 // HashConfig hashes a given config.C
 func HashConfig(c *config.C) (uint64, error) {
-	var config map[string]interface{}
+	var config map[string]any
 	if err := c.Unpack(&config); err != nil {
 		return 0, err
 	}
@@ -228,9 +244,7 @@ func HashConfig(c *config.C) (uint64, error) {
 
 func (r *RunnerList) copyRunnerList() map[uint64]Runner {
 	list := make(map[uint64]Runner, len(r.runners))
-	for k, v := range r.runners {
-		list[k] = v
-	}
+	maps.Copy(list, r.runners)
 	return list
 }
 
@@ -238,6 +252,9 @@ func createRunner(factory RunnerFactory, pipeline beat.PipelineConnector, cfg *r
 	// Pass a copy of the config to the factory, this way if the factory modifies it,
 	// that doesn't affect the hash of the original one.
 	c, _ := config.NewConfigFrom(cfg.Config)
+	if run, ok := factory.(RunnerFactoryWithStatusReporter); ok && cfg.StatusReporter != nil {
+		return run.CreateWithReporter(pipetool.WithDynamicFields(pipeline, cfg.Meta), c, cfg.StatusReporter)
+	}
 	return factory.Create(pipetool.WithDynamicFields(pipeline, cfg.Meta), c)
 }
 

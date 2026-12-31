@@ -24,18 +24,18 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestCreateNilCondition(t *testing.T) {
-	cond, err := NewCondition(nil)
+	cond, err := NewCondition(nil, logptest.NewTestingLogger(t, ""))
 	assert.Nil(t, cond)
 	assert.Error(t, err)
 }
 
 func GetCondition(t *testing.T, config Config) Condition {
-	cond, err := NewCondition(&config)
+	cond, err := NewCondition(&config, logptest.NewTestingLogger(t, ""))
 	assert.NoError(t, err)
 	return cond
 }
@@ -46,7 +46,7 @@ func GetConditions(t *testing.T, configs []Config) []Condition {
 	for _, config := range configs {
 		conds = append(conds, GetCondition(t, config))
 	}
-	assert.True(t, len(conds) == len(configs))
+	assert.Len(t, configs, len(conds))
 
 	return conds
 }
@@ -68,7 +68,7 @@ var secdTestEvent = &beat.Event{
 			"ppid":     1,
 			"state":    "running",
 			"username": "monica",
-			"keywords": []interface{}{"foo", "bar"},
+			"keywords": []any{"foo", "bar"},
 		},
 		"tags":  []string{"auditbeat", "prod", "security"},
 		"type":  "process",
@@ -130,19 +130,17 @@ var httpResponseEventIPList = &beat.Event{
 
 func testConfig(t *testing.T, expected bool, event *beat.Event, config *Config) {
 	t.Helper()
-	logp.TestingSetup()
-	cond, err := NewCondition(config)
+	cond, err := NewCondition(config, logptest.NewTestingLogger(t, ""))
 	if assert.NoError(t, err) {
 		assert.Equal(t, expected, cond.Check(event))
 	}
 }
 
 func TestCombinedCondition(t *testing.T) {
-	logp.TestingSetup()
 	config := Config{
 		OR: []Config{
 			{
-				Range: &Fields{fields: map[string]interface{}{
+				Range: &Fields{fields: map[string]any{
 					"http.code.gte": 100,
 					"http.code.lt":  300,
 				}},
@@ -150,12 +148,12 @@ func TestCombinedCondition(t *testing.T) {
 			{
 				AND: []Config{
 					{
-						Equals: &Fields{fields: map[string]interface{}{
+						Equals: &Fields{fields: map[string]any{
 							"status": 200,
 						}},
 					},
 					{
-						Equals: &Fields{fields: map[string]interface{}{
+						Equals: &Fields{fields: map[string]any{
 							"type": "http",
 						}},
 					},

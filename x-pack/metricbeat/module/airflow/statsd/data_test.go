@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"runtime"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -18,11 +19,12 @@ import (
 	_ "github.com/elastic/beats/v7/libbeat/processors/actions"
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	mbtest "github.com/elastic/beats/v7/metricbeat/mb/testing"
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/x-pack/metricbeat/module/statsd/server"
 )
 
 func init() {
-	mb.Registry.SetSecondarySource(mb.NewLightModulesSource("../../../module"))
+	mb.Registry.SetSecondarySource(mb.NewLightModulesSource(logp.NewNopLogger(), "../../../module"))
 }
 
 const (
@@ -30,8 +32,8 @@ const (
 	STATSD_PORT = 8126
 )
 
-func getConfig() map[string]interface{} {
-	return map[string]interface{}{
+func getConfig() map[string]any {
+	return map[string]any{
 		"module":     "airflow",
 		"metricsets": []string{"statsd"},
 		"host":       STATSD_HOST,
@@ -42,7 +44,7 @@ func getConfig() map[string]interface{} {
 }
 
 func createEvent(data string, t *testing.T) {
-	udpAddr, err := net.ResolveUDPAddr("udp", fmt.Sprintf("%s:%d", STATSD_HOST, STATSD_PORT))
+	udpAddr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(STATSD_HOST, strconv.Itoa(int(STATSD_PORT))))
 	require.NoError(t, err)
 
 	conn, err := net.DialUDP("udp", nil, udpAddr)
@@ -60,7 +62,7 @@ func TestData(t *testing.T) {
 	ms := mbtest.NewPushMetricSetV2(t, getConfig())
 	var events []mb.Event
 	var reporter mb.PushReporterV2
-	done := make(chan interface{})
+	done := make(chan any)
 	wg := new(sync.WaitGroup)
 	wg.Add(1)
 	go func(wg *sync.WaitGroup) {

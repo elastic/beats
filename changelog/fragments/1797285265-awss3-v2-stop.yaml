@@ -1,0 +1,3 @@
+kind: bug-fix
+summary: Fix the aws-s3 V2 input deleting, delaying or skipping the work in progress when it stops, stalling every input's acknowledgements after a stop or a failed object download, and failing S3 backups after a stop.
+component: filebeat

@@ -25,8 +25,8 @@ import (
 	"github.com/elastic/beats/v7/libbeat/processors/add_formatted_index"
 	"github.com/elastic/beats/v7/libbeat/publisher/pipetool"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 type onCreateFactory struct {
@@ -144,7 +144,7 @@ func newCommonConfigEditor(
 			indexProcessor = add_formatted_index.New(timestampFormat)
 		}
 
-		userProcessors, err := processors.New(config.Processors)
+		userProcessors, err := processors.New(config.Processors, beatInfo.Logger)
 		if err != nil {
 			return clientCfg, err
 		}
@@ -170,7 +170,7 @@ func newCommonConfigEditor(
 		// 1. add support for index configuration via processor
 		// 2. add processors added by the input that wants to connect
 		// 3. add locally configured processors from the 'processors' settings
-		procs := processors.NewList(nil)
+		procs := processors.NewList(beatInfo.Logger)
 		if indexProcessor != nil {
 			procs.AddProcessor(indexProcessor)
 		}

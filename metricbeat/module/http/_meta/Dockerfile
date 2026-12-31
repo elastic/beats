@@ -1,4 +1,4 @@
-FROM golang:1.22.10
+FROM golang:1.27.4-bookworm
 
 COPY test/main.go main.go
 

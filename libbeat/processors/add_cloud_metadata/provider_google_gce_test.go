@@ -25,9 +25,10 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 const gceMetadataV1 = `{
@@ -313,14 +314,14 @@ func TestRetrieveGCEMetadata(t *testing.T) {
 	server := initGCETestServer(gceMetadataV1)
 	defer server.Close()
 
-	config, err := conf.NewConfigFrom(map[string]interface{}{
+	config, err := conf.NewConfigFrom(map[string]any{
 		"host": server.Listener.Addr().String(),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	p, err := New(config)
+	p, err := New(config, logptest.NewTestingLogger(t, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,14 +363,14 @@ func TestRetrieveGCEMetadataInK8s(t *testing.T) {
 	server := initGCETestServer(gceK8sMetadataV1)
 	defer server.Close()
 
-	config, err := conf.NewConfigFrom(map[string]interface{}{
+	config, err := conf.NewConfigFrom(map[string]any{
 		"host": server.Listener.Addr().String(),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	p, err := New(config)
+	p, err := New(config, logptest.NewTestingLogger(t, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,14 +418,14 @@ func TestRetrieveGCEMetadataInK8sNotOverriden(t *testing.T) {
 	server := initGCETestServer(gceK8sMetadataV1)
 	defer server.Close()
 
-	config, err := conf.NewConfigFrom(map[string]interface{}{
+	config, err := conf.NewConfigFrom(map[string]any{
 		"host": server.Listener.Addr().String(),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	p, err := New(config)
+	p, err := New(config, logptest.NewTestingLogger(t, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,14 +484,14 @@ func TestRetrieveGCEMetadataInK8sPartial(t *testing.T) {
 	server := initGCETestServer(gceK8sPartialMetadataV1)
 	defer server.Close()
 
-	config, err := conf.NewConfigFrom(map[string]interface{}{
+	config, err := conf.NewConfigFrom(map[string]any{
 		"host": server.Listener.Addr().String(),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	p, err := New(config)
+	p, err := New(config, logptest.NewTestingLogger(t, ""))
 	if err != nil {
 		t.Fatal(err)
 	}

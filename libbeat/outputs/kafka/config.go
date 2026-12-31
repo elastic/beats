@@ -21,7 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"math/rand"
+	"math/rand/v2"
 	"strings"
 	"time"
 
@@ -31,11 +31,11 @@ import (
 	"github.com/elastic/beats/v7/libbeat/common/transport/kerberos"
 	"github.com/elastic/beats/v7/libbeat/management"
 	"github.com/elastic/beats/v7/libbeat/outputs/codec"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/monitoring"
-	"github.com/elastic/elastic-agent-libs/monitoring/adapter"
-	"github.com/elastic/elastic-agent-libs/transport/tlscommon"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/monitoring"
+	"github.com/elastic/beats/v7/pkg/monitoring/adapter"
+	"github.com/elastic/beats/v7/pkg/transport/tlscommon"
 	"github.com/elastic/sarama"
 )
 
@@ -49,7 +49,7 @@ type header struct {
 	Value string `config:"value"`
 }
 
-type kafkaConfig struct {
+type KafkaConfig struct {
 	Hosts              []string                  `config:"hosts"               validate:"required"`
 	TLS                *tlscommon.Config         `config:"ssl"`
 	Kerberos           *kerberos.Config          `config:"kerberos"`
@@ -75,8 +75,8 @@ type kafkaConfig struct {
 	Password           string                    `config:"password"`
 	Codec              codec.Config              `config:"codec"`
 	Sasl               kafka.SaslConfig          `config:"sasl"`
-	EnableFAST         bool                      `config:"enable_krb5_fast"`
 	Queue              config.Namespace          `config:"queue"`
+	Idempotent         bool                      `config:"idempotent"`
 
 	// Currently only used for validation. Those values are later
 	// unpacked into temporary structs whenever they're necessary.
@@ -113,8 +113,8 @@ var compressionModes = map[string]sarama.CompressionCodec{
 	"zstd":   sarama.CompressionZSTD,
 }
 
-func defaultConfig() kafkaConfig {
-	return kafkaConfig{
+func defaultConfig() KafkaConfig {
+	return KafkaConfig{
 		Hosts:              nil,
 		TLS:                nil,
 		Kerberos:           nil,
@@ -149,7 +149,7 @@ func defaultConfig() kafkaConfig {
 	}
 }
 
-func readConfig(cfg *config.C) (*kafkaConfig, error) {
+func ReadConfig(cfg *config.C) (*KafkaConfig, error) {
 	c := defaultConfig()
 	if err := cfg.Unpack(&c); err != nil {
 		return nil, err
@@ -157,7 +157,7 @@ func readConfig(cfg *config.C) (*kafkaConfig, error) {
 	return &c, nil
 }
 
-func (c *kafkaConfig) Validate() error {
+func (c *KafkaConfig) Validate() error {
 	if len(c.Hosts) == 0 {
 		return errors.New("no hosts configured")
 	}
@@ -172,6 +172,10 @@ func (c *kafkaConfig) Validate() error {
 
 	if c.Username != "" && c.Password == "" {
 		return fmt.Errorf("password must be set when username is configured")
+	} else if c.Username == "" && c.Password != "" {
+		return fmt.Errorf("username must be set when password is configured")
+	} else if err := c.Sasl.ValidateWithUsernameAndPassword(c.Username != ""); err != nil {
+		return err
 	}
 
 	if c.Compression == "gzip" {
@@ -183,6 +187,22 @@ func (c *kafkaConfig) Validate() error {
 
 	if c.Topic == "" && len(c.Topics) == 0 {
 		return errors.New("either 'topic' or 'topics' must be defined")
+	}
+
+	if len(c.Headers) != 0 && c.Version < kafka.Version("0.11") {
+		return errors.New("including headers is not supported for kafka versions < 0.11")
+	}
+
+	if c.Idempotent {
+		if c.RequiredACKs == nil || *c.RequiredACKs != -1 {
+			return errors.New("idempotent mode requires required_acks to be set to -1")
+		}
+		if c.MaxRetries == 0 {
+			return errors.New("idempotent mode requires max_retries to be greater than 0")
+		}
+		if c.Version < kafka.Version("0.11.0.0") {
+			return errors.New("idempotent mode requires kafka version to be >= 0.11.0.0")
+		}
 	}
 
 	// When running under Elastic-Agent we do not support dynamic topic
@@ -197,13 +217,17 @@ func (c *kafkaConfig) Validate() error {
 	return nil
 }
 
-func newSaramaConfig(log *logp.Logger, config *kafkaConfig) (*sarama.Config, error) {
+func newSaramaConfig(log *logp.Logger, config *KafkaConfig) (*sarama.Config, error) {
 	partitioner, err := makePartitioner(log, config.Partition)
 	if err != nil {
 		return nil, err
 	}
 
 	k := sarama.NewConfig()
+	// If ApiVersionsRequest is set, then the client can negotiate down the
+	// version, making Version be a ceiling rather than a strict pinning.
+	// See https://github.com/IBM/sarama/releases/tag/v1.46.0 for details.
+	k.ApiVersionsRequest = false
 
 	// configure network level properties
 	timeout := config.Timeout
@@ -213,8 +237,13 @@ func newSaramaConfig(log *logp.Logger, config *kafkaConfig) (*sarama.Config, err
 	k.Net.KeepAlive = config.KeepAlive
 	k.Producer.Timeout = config.BrokerTimeout
 	k.Producer.CompressionLevel = config.CompressionLevel
+	k.Producer.Idempotent = config.Idempotent
+	// If idempotent is enabled, we need to set `MaxOpenRequests` to 1. See https://github.com/IBM/sarama/blob/3e29cc9573c6da854915f8c0952017eca622eec1/config.go#L210-L212
+	if k.Producer.Idempotent {
+		k.Net.MaxOpenRequests = 1
+	}
 
-	tls, err := tlscommon.LoadTLSConfig(config.TLS)
+	tls, err := tlscommon.LoadTLSConfig(config.TLS, log)
 	if err != nil {
 		return nil, err
 	}
@@ -226,14 +255,9 @@ func newSaramaConfig(log *logp.Logger, config *kafkaConfig) (*sarama.Config, err
 
 	switch {
 	case config.Kerberos.IsEnabled():
-		cfgwarn.Beta("Kerberos authentication for Kafka is beta.")
+		log.Warn(cfgwarn.Beta("Kerberos authentication for Kafka is beta."))
 
-		// Due to a regrettable past decision, the flag controlling Kerberos
-		// FAST authentication was initially added to the output configuration
-		// rather than the shared Kerberos configuration. To avoid a breaking
-		// change, we still check for the old flag, but it is deprecated and
-		// should be removed in a future version.
-		enableFAST := config.Kerberos.EnableFAST || config.EnableFAST
+		enableFAST := config.Kerberos.EnableFAST
 
 		k.Net.SASL.Enable = true
 		k.Net.SASL.Mechanism = sarama.SASLTypeGSSAPI
@@ -305,11 +329,15 @@ func newSaramaConfig(log *logp.Logger, config *kafkaConfig) (*sarama.Config, err
 	k.Version = version
 
 	k.Producer.Partitioner = partitioner
+
 	k.MetricRegistry = adapter.GetGoMetrics(
 		monitoring.Default,
-		"libbeat.outputs.kafka",
-		adapter.Rename("incoming-byte-rate", "bytes_read"),
-		adapter.Rename("outgoing-byte-rate", "bytes_write"),
+		"libbeat.outputs",
+		log,
+		adapter.Rename("incoming-byte-rate", "read.bytes"),
+		adapter.Rename("outgoing-byte-rate", "write.bytes"),
+		adapter.Rename("request-latency-in-ms", "write.latency"),
+		adapter.Rename("requests-in-flight", "kafka.requests-in-flight"),
 		adapter.GoMetricsNilify,
 	)
 
@@ -335,7 +363,7 @@ func makeBackoffFunc(cfg backoffConfig) func(retries, maxRetries int) time.Durat
 		// apply about equaly distributed jitter in second half of the interval, such that the wait
 		// time falls into the interval [dur/2, dur]
 		limit := int64(dur / 2)
-		jitter := rand.Int63n(limit + 1)
+		jitter := rand.Int64N(limit + 1)
 		return time.Duration(limit + jitter)
 	}
 }

@@ -7,6 +7,7 @@ package streaming
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -23,9 +24,11 @@ import (
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	inputcursor "github.com/elastic/beats/v7/filebeat/input/v2/input-cursor"
 	"github.com/elastic/beats/v7/libbeat/beat"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/monitoring"
+	"github.com/elastic/beats/v7/testing/testutils"
 )
 
 //nolint:gosec // These are test tokens and are not used in production code.
@@ -41,25 +44,25 @@ type WebSocketHandler func(*testing.T, *websocket.Conn, []string)
 
 var inputTests = []struct {
 	name          string
-	server        func(*testing.T, WebSocketHandler, map[string]interface{}, []string)
-	proxyServer   func(*testing.T, WebSocketHandler, map[string]interface{}, []string) *httptest.Server
-	oauth2Server  func(*testing.T, http.HandlerFunc, map[string]interface{})
+	server        func(*testing.T, WebSocketHandler, map[string]any, []string)
+	proxyServer   func(*testing.T, WebSocketHandler, map[string]any, []string) *httptest.Server
+	oauth2Server  func(*testing.T, http.HandlerFunc, map[string]any)
 	handler       WebSocketHandler
 	oauth2Handler http.HandlerFunc
-	config        map[string]interface{}
+	config        map[string]any
 	response      []string
 	time          func() time.Time
-	persistCursor map[string]interface{}
-	want          []map[string]interface{}
+	persistCursor map[string]any
+	want          []map[string]any
 	wantErr       error
 }{
 	{
 		name:    "single_event",
 		server:  newWebSocketTestServer(httptest.NewServer),
 		handler: defaultHandler,
-		config: map[string]interface{}{
+		config: map[string]any{
 			"program": `
-					bytes(state.response).decode_json().as(inner_body,{
+					state.response.decode_json().as(inner_body,{
 					"events": [inner_body],
 				})`,
 		},
@@ -89,23 +92,23 @@ var inputTests = []struct {
 				},
 				"id": "ZeYGULpZmL5N0151HN1OyA"
 		   }`},
-		want: []map[string]interface{}{
+		want: []map[string]any{
 			{
-				"pps": map[string]interface{}{
+				"pps": map[string]any{
 					"agent": "example.proofpoint.com",
 					"cid":   "mmeng_uivm071",
 				},
 				"ts":   "2017-08-17T14:54:12.949180-07:00",
 				"data": "2017-08-17T14:54:12.949180-07:00 example sendmail[30641]:v7HLqYbx029423: to=/dev/null, ctladdr=<user1@example.com> (8/0),delay=00:00:00, xdelay=00:00:00, mailer=*file*, tls_verify=NONE, pri=35342,dsn=2.0.0, stat=Sent",
-				"sm": map[string]interface{}{
-					"tls": map[string]interface{}{
+				"sm": map[string]any{
+					"tls": map[string]any{
 						"verify": "NONE",
 					},
 					"stat":   "Sent",
 					"qid":    "v7HLqYbx029423",
 					"dsn":    "2.0.0",
 					"mailer": "*file*",
-					"to": []interface{}{
+					"to": []any{
 						"/dev/null",
 					},
 					"ctladdr": "<user1@example.com> (8/0)",
@@ -121,13 +124,14 @@ var inputTests = []struct {
 		name:    "multiple_events",
 		server:  newWebSocketTestServer(httptest.NewServer),
 		handler: defaultHandler,
-		config: map[string]interface{}{
+		config: map[string]any{
 			"program": `
-					bytes(state.response).decode_json().as(inner_body,{
+					state.response.decode_json().as(inner_body,{
 					"events": [inner_body],
 				})`,
 		},
-		response: []string{`
+		response: []string{
+			`
 			{
 				"pps": {
 					"agent": "example.proofpoint.com",
@@ -177,24 +181,25 @@ var inputTests = []struct {
 					"pri": 35342
 				},
 				"id": "ZeYGULpZmL5N0151HN1OyX"
-	   }`},
-		want: []map[string]interface{}{
+	   }`,
+		},
+		want: []map[string]any{
 			{
-				"pps": map[string]interface{}{
+				"pps": map[string]any{
 					"agent": "example.proofpoint.com",
 					"cid":   "mmeng_uivm071",
 				},
 				"ts":   "2017-08-17T14:54:12.949180-07:00",
 				"data": "2017-08-17T14:54:12.949180-07:00 example sendmail[30641]:v7HLqYbx029423: to=/dev/null, ctladdr=<user1@example.com> (8/0),delay=00:00:00, xdelay=00:00:00, mailer=*file*, tls_verify=NONE, pri=35342,dsn=2.0.0, stat=Sent",
-				"sm": map[string]interface{}{
-					"tls": map[string]interface{}{
+				"sm": map[string]any{
+					"tls": map[string]any{
 						"verify": "NONE",
 					},
 					"stat":   "Sent",
 					"qid":    "v7HLqYbx029423",
 					"dsn":    "2.0.0",
 					"mailer": "*file*",
-					"to": []interface{}{
+					"to": []any{
 						"/dev/null",
 					},
 					"ctladdr": "<user1@example.com> (8/0)",
@@ -205,21 +210,21 @@ var inputTests = []struct {
 				"id": "ZeYGULpZmL5N0151HN1OyA",
 			},
 			{
-				"pps": map[string]interface{}{
+				"pps": map[string]any{
 					"agent": "example.proofpoint.com",
 					"cid":   "mmeng_uivm071",
 				},
 				"ts":   "2017-08-17T14:54:12.949180-07:00",
 				"data": "2017-08-17T14:54:12.949180-07:00 example sendmail[30641]:v7HLqYbx029423: to=/dev/null, ctladdr=<user1@example.com> (8/0),delay=00:00:00, xdelay=00:00:00, mailer=*file*, tls_verify=NONE, pri=35342,dsn=2.0.0, stat=Sent",
-				"sm": map[string]interface{}{
-					"tls": map[string]interface{}{
+				"sm": map[string]any{
+					"tls": map[string]any{
 						"verify": "NONE",
 					},
 					"stat":   "Sent",
 					"qid":    "v7HLqYbx029423",
 					"dsn":    "2.0.0",
 					"mailer": "*file*",
-					"to": []interface{}{
+					"to": []any{
 						"/dev/null",
 					},
 					"ctladdr": "<user1@example.com> (8/0)",
@@ -235,9 +240,9 @@ var inputTests = []struct {
 		name:    "bad_cursor",
 		server:  newWebSocketTestServer(httptest.NewServer),
 		handler: defaultHandler,
-		config: map[string]interface{}{
+		config: map[string]any{
 			"program": `
-					bytes(state.response).decode_json().as(inner_body,{
+					state.response.decode_json().as(inner_body,{
 					"events": [inner_body],
 					"cursor":["What's next?"],
 				})`,
@@ -255,9 +260,9 @@ var inputTests = []struct {
 		name:    "invalid_url_scheme",
 		server:  invalidWebSocketTestServer(httptest.NewServer),
 		handler: defaultHandler,
-		config: map[string]interface{}{
+		config: map[string]any{
 			"program": `
-					bytes(state.response).decode_json().as(inner_body,{
+					state.response.decode_json().as(inner_body,{
 					"events": [inner_body],
 				})`,
 		},
@@ -267,18 +272,19 @@ var inputTests = []struct {
 		name:    "cursor_condition_check",
 		server:  newWebSocketTestServer(httptest.NewServer),
 		handler: defaultHandler,
-		config: map[string]interface{}{
+		config: map[string]any{
 			"program": `
-	              bytes(state.response).decode_json().as(inner_body,{
+	              state.response.decode_json().as(inner_body,{
 					"events": has(state.cursor) && inner_body.ts > state.cursor.last_updated ?  [inner_body] : [],
 	          })`,
-			"state": map[string]interface{}{
+			"state": map[string]any{
 				"cursor": map[string]int{
 					"last_updated": 1502908200,
 				},
 			},
 		},
-		response: []string{`
+		response: []string{
+			`
 	       {
 	          "pps": {
 	              "agent": "example.proofpoint.com",
@@ -294,9 +300,9 @@ var inputTests = []struct {
 	          "ts": 1503081000
 	      }`,
 		},
-		want: []map[string]interface{}{
+		want: []map[string]any{
 			{
-				"pps": map[string]interface{}{
+				"pps": map[string]any{
 					"agent": "example.proofpoint-1.com",
 					"cid":   "mmeng_vxciml",
 				},
@@ -308,16 +314,17 @@ var inputTests = []struct {
 		name:    "auth_basic_token",
 		server:  webSocketTestServerWithAuth(httptest.NewServer),
 		handler: defaultHandler,
-		config: map[string]interface{}{
+		config: map[string]any{
 			"program": `
-					bytes(state.response).decode_json().as(inner_body,{
+					state.response.decode_json().as(inner_body,{
 					"events": [inner_body],
 				})`,
-			"auth": map[string]interface{}{
+			"auth": map[string]any{
 				"basic_token": basicToken,
 			},
 		},
-		response: []string{`
+		response: []string{
+			`
 	       {
 	          "pps": {
 	              "agent": "example.proofpoint.com",
@@ -326,9 +333,9 @@ var inputTests = []struct {
 	          "ts": 1502908200
 	      }`,
 		},
-		want: []map[string]interface{}{
+		want: []map[string]any{
 			{
-				"pps": map[string]interface{}{
+				"pps": map[string]any{
 					"agent": "example.proofpoint.com",
 					"cid":   "mmeng_uivm071",
 				},
@@ -340,16 +347,17 @@ var inputTests = []struct {
 		name:    "auth_bearer_token",
 		server:  webSocketTestServerWithAuth(httptest.NewServer),
 		handler: defaultHandler,
-		config: map[string]interface{}{
+		config: map[string]any{
 			"program": `
-					bytes(state.response).decode_json().as(inner_body,{
+					state.response.decode_json().as(inner_body,{
 					"events": [inner_body],
 				})`,
-			"auth": map[string]interface{}{
+			"auth": map[string]any{
 				"bearer_token": bearerToken,
 			},
 		},
-		response: []string{`
+		response: []string{
+			`
 	       {
 	          "pps": {
 	              "agent": "example.proofpoint.com",
@@ -358,9 +366,9 @@ var inputTests = []struct {
 	          "ts": 1502908200
 	      }`,
 		},
-		want: []map[string]interface{}{
+		want: []map[string]any{
 			{
-				"pps": map[string]interface{}{
+				"pps": map[string]any{
 					"agent": "example.proofpoint.com",
 					"cid":   "mmeng_uivm071",
 				},
@@ -372,19 +380,20 @@ var inputTests = []struct {
 		name:    "auth_custom",
 		server:  webSocketTestServerWithAuth(httptest.NewServer),
 		handler: defaultHandler,
-		config: map[string]interface{}{
+		config: map[string]any{
 			"program": `
-					bytes(state.response).decode_json().as(inner_body,{
+					state.response.decode_json().as(inner_body,{
 					"events": [inner_body],
 				})`,
-			"auth": map[string]interface{}{
-				"custom": map[string]interface{}{
+			"auth": map[string]any{
+				"custom": map[string]any{
 					"header": customHeader,
 					"value":  customValue,
 				},
 			},
 		},
-		response: []string{`
+		response: []string{
+			`
 	       {
 	          "pps": {
 	              "agent": "example.proofpoint.com",
@@ -393,9 +402,9 @@ var inputTests = []struct {
 	          "ts": 1502908200
 	      }`,
 		},
-		want: []map[string]interface{}{
+		want: []map[string]any{
 			{
-				"pps": map[string]interface{}{
+				"pps": map[string]any{
 					"agent": "example.proofpoint.com",
 					"cid":   "mmeng_uivm071",
 				},
@@ -407,18 +416,19 @@ var inputTests = []struct {
 		name:    "test_retry_success",
 		server:  webSocketServerWithRetry(httptest.NewServer),
 		handler: defaultHandler,
-		config: map[string]interface{}{
+		config: map[string]any{
 			"program": `
-					bytes(state.response).decode_json().as(inner_body,{
+					state.response.decode_json().as(inner_body,{
 					"events": [inner_body],
 				})`,
-			"retry": map[string]interface{}{
+			"retry": map[string]any{
 				"max_attempts": 3,
 				"wait_min":     "1s",
 				"wait_max":     "2s",
 			},
 		},
-		response: []string{`
+		response: []string{
+			`
 	       {
 	          "pps": {
 	              "agent": "example.proofpoint.com",
@@ -427,9 +437,9 @@ var inputTests = []struct {
 	          "ts": 1502908200
 	      }`,
 		},
-		want: []map[string]interface{}{
+		want: []map[string]any{
 			{
-				"pps": map[string]interface{}{
+				"pps": map[string]any{
 					"agent": "example.proofpoint.com",
 					"cid":   "mmeng_uivm071",
 				},
@@ -441,12 +451,12 @@ var inputTests = []struct {
 		name:    "test_retry_failure",
 		server:  webSocketServerWithRetry(httptest.NewServer),
 		handler: defaultHandler,
-		config: map[string]interface{}{
+		config: map[string]any{
 			"program": `
-					bytes(state.response).decode_json().as(inner_body,{
+					state.response.decode_json().as(inner_body,{
 					"events": [inner_body],
 				})`,
-			"retry": map[string]interface{}{
+			"retry": map[string]any{
 				"max_attempts": 2,
 				"wait_min":     "1s",
 				"wait_max":     "2s",
@@ -458,12 +468,12 @@ var inputTests = []struct {
 		name:    "single_event_tls",
 		server:  webSocketServerWithTLS(httptest.NewUnstartedServer),
 		handler: defaultHandler,
-		config: map[string]interface{}{
+		config: map[string]any{
 			"program": `
-					bytes(state.response).decode_json().as(inner_body,{
+					state.response.decode_json().as(inner_body,{
 					"events": [inner_body],
 				})`,
-			"ssl": map[string]interface{}{
+			"ssl": map[string]any{
 				"enabled":                 true,
 				"certificate_authorities": []string{"testdata/certs/ca.crt"},
 				"certificate":             "testdata/certs/cert.pem",
@@ -496,23 +506,23 @@ var inputTests = []struct {
 				},
 				"id": "ZeYGULpZmL5N0151HN1OyA"
 		   }`},
-		want: []map[string]interface{}{
+		want: []map[string]any{
 			{
-				"pps": map[string]interface{}{
+				"pps": map[string]any{
 					"agent": "example.proofpoint.com",
 					"cid":   "mmeng_uivm071",
 				},
 				"ts":   "2017-08-17T14:54:12.949180-07:00",
 				"data": "2017-08-17T14:54:12.949180-07:00 example sendmail[30641]:v7HLqYbx029423: to=/dev/null, ctladdr=<user1@example.com> (8/0),delay=00:00:00, xdelay=00:00:00, mailer=*file*, tls_verify=NONE, pri=35342,dsn=2.0.0, stat=Sent",
-				"sm": map[string]interface{}{
-					"tls": map[string]interface{}{
+				"sm": map[string]any{
+					"tls": map[string]any{
 						"verify": "NONE",
 					},
 					"stat":   "Sent",
 					"qid":    "v7HLqYbx029423",
 					"dsn":    "2.0.0",
 					"mailer": "*file*",
-					"to": []interface{}{
+					"to": []any{
 						"/dev/null",
 					},
 					"ctladdr": "<user1@example.com> (8/0)",
@@ -528,9 +538,9 @@ var inputTests = []struct {
 		name:        "basic_proxy_forwarding",
 		proxyServer: newWebSocketProxyTestServer,
 		handler:     defaultHandler,
-		config: map[string]interface{}{
+		config: map[string]any{
 			"program": `
-					bytes(state.response).decode_json().as(inner_body,{
+					state.response.decode_json().as(inner_body,{
 					"events": [inner_body],
 				})`,
 		},
@@ -560,23 +570,23 @@ var inputTests = []struct {
 				},
 				"id": "ZeYGULpZmL5N0151HN1OyA"
 			 }`},
-		want: []map[string]interface{}{
+		want: []map[string]any{
 			{
-				"pps": map[string]interface{}{
+				"pps": map[string]any{
 					"agent": "example.proofpoint.com",
 					"cid":   "mmeng_uivm071",
 				},
 				"ts":   "2017-08-17T14:54:12.949180-07:00",
 				"data": "2017-08-17T14:54:12.949180-07:00 example sendmail[30641]:v7HLqYbx029423: to=/dev/null, ctladdr=<user1@example.com> (8/0),delay=00:00:00, xdelay=00:00:00, mailer=*file*, tls_verify=NONE, pri=35342,dsn=2.0.0, stat=Sent",
-				"sm": map[string]interface{}{
-					"tls": map[string]interface{}{
+				"sm": map[string]any{
+					"tls": map[string]any{
 						"verify": "NONE",
 					},
 					"stat":   "Sent",
 					"qid":    "v7HLqYbx029423",
 					"dsn":    "2.0.0",
 					"mailer": "*file*",
-					"to": []interface{}{
+					"to": []any{
 						"/dev/null",
 					},
 					"ctladdr": "<user1@example.com> (8/0)",
@@ -590,7 +600,7 @@ var inputTests = []struct {
 	},
 	{
 		name: "oauth2_blank_auth_style",
-		oauth2Server: func(t *testing.T, h http.HandlerFunc, config map[string]interface{}) {
+		oauth2Server: func(t *testing.T, h http.HandlerFunc, config map[string]any) {
 			s := httptest.NewServer(h)
 			config["auth.token_url"] = s.URL + "/token"
 			config["url"] = "ws://placeholder"
@@ -599,8 +609,8 @@ var inputTests = []struct {
 		oauth2Handler: oauth2TokenHandler,
 		server:        webSocketTestServerWithAuth(httptest.NewServer),
 		handler:       defaultHandler,
-		config: map[string]interface{}{
-			"auth": map[string]interface{}{
+		config: map[string]any{
+			"auth": map[string]any{
 				"client_id":     "a_client_id",
 				"client_secret": "a_client_secret",
 				"scopes": []string{
@@ -612,7 +622,7 @@ var inputTests = []struct {
 				},
 			},
 			"program": `
-					bytes(state.response).decode_json().as(inner_body,{
+					state.response.decode_json().as(inner_body,{
 					"events": [inner_body],
 				})`,
 		},
@@ -642,23 +652,23 @@ var inputTests = []struct {
 				},
 				"id": "ZeYGULpZmL5N0151HN1OyA"
 			 }`},
-		want: []map[string]interface{}{
+		want: []map[string]any{
 			{
-				"pps": map[string]interface{}{
+				"pps": map[string]any{
 					"agent": "example.proofpoint.com",
 					"cid":   "mmeng_uivm071",
 				},
 				"ts":   "2017-08-17T14:54:12.949180-07:00",
 				"data": "2017-08-17T14:54:12.949180-07:00 example sendmail[30641]:v7HLqYbx029423: to=/dev/null, ctladdr=<user1@example.com> (8/0),delay=00:00:00, xdelay=00:00:00, mailer=*file*, tls_verify=NONE, pri=35342,dsn=2.0.0, stat=Sent",
-				"sm": map[string]interface{}{
-					"tls": map[string]interface{}{
+				"sm": map[string]any{
+					"tls": map[string]any{
 						"verify": "NONE",
 					},
 					"stat":   "Sent",
 					"qid":    "v7HLqYbx029423",
 					"dsn":    "2.0.0",
 					"mailer": "*file*",
-					"to": []interface{}{
+					"to": []any{
 						"/dev/null",
 					},
 					"ctladdr": "<user1@example.com> (8/0)",
@@ -672,7 +682,7 @@ var inputTests = []struct {
 	},
 	{
 		name: "oauth2_in_params_auth_style",
-		oauth2Server: func(t *testing.T, h http.HandlerFunc, config map[string]interface{}) {
+		oauth2Server: func(t *testing.T, h http.HandlerFunc, config map[string]any) {
 			s := httptest.NewServer(h)
 			config["auth.token_url"] = s.URL + "/token"
 			config["url"] = "ws://placeholder"
@@ -681,8 +691,8 @@ var inputTests = []struct {
 		oauth2Handler: oauth2TokenHandler,
 		server:        webSocketTestServerWithAuth(httptest.NewServer),
 		handler:       defaultHandler,
-		config: map[string]interface{}{
-			"auth": map[string]interface{}{
+		config: map[string]any{
+			"auth": map[string]any{
 				"auth_style":    "in_params",
 				"client_id":     "a_client_id",
 				"client_secret": "a_client_secret",
@@ -695,7 +705,7 @@ var inputTests = []struct {
 				},
 			},
 			"program": `
-					bytes(state.response).decode_json().as(inner_body,{
+					state.response.decode_json().as(inner_body,{
 					"events": [inner_body],
 				})`,
 		},
@@ -725,23 +735,23 @@ var inputTests = []struct {
 				},
 				"id": "ZeYGULpZmL5N0151HN1OyA"
 			 }`},
-		want: []map[string]interface{}{
+		want: []map[string]any{
 			{
-				"pps": map[string]interface{}{
+				"pps": map[string]any{
 					"agent": "example.proofpoint.com",
 					"cid":   "mmeng_uivm071",
 				},
 				"ts":   "2017-08-17T14:54:12.949180-07:00",
 				"data": "2017-08-17T14:54:12.949180-07:00 example sendmail[30641]:v7HLqYbx029423: to=/dev/null, ctladdr=<user1@example.com> (8/0),delay=00:00:00, xdelay=00:00:00, mailer=*file*, tls_verify=NONE, pri=35342,dsn=2.0.0, stat=Sent",
-				"sm": map[string]interface{}{
-					"tls": map[string]interface{}{
+				"sm": map[string]any{
+					"tls": map[string]any{
 						"verify": "NONE",
 					},
 					"stat":   "Sent",
 					"qid":    "v7HLqYbx029423",
 					"dsn":    "2.0.0",
 					"mailer": "*file*",
-					"to": []interface{}{
+					"to": []any{
 						"/dev/null",
 					},
 					"ctladdr": "<user1@example.com> (8/0)",
@@ -757,17 +767,17 @@ var inputTests = []struct {
 
 var urlEvalTests = []struct {
 	name   string
-	config map[string]interface{}
+	config map[string]any
 	time   func() time.Time
 	want   string
 }{
 	{
 		name: "cursor based url modification",
-		config: map[string]interface{}{
+		config: map[string]any{
 			"url":         "ws://testapi/getresults",
 			"url_program": `has(state.cursor) && has(state.cursor.since) ? state.url+"?since="+ state.cursor.since : state.url`,
-			"state": map[string]interface{}{
-				"cursor": map[string]interface{}{
+			"state": map[string]any{
+				"cursor": map[string]any{
 					"since": "2017-08-17T14:54:12",
 				},
 			},
@@ -776,11 +786,11 @@ var urlEvalTests = []struct {
 	},
 	{
 		name: "cursor based url modification using simplified query",
-		config: map[string]interface{}{
+		config: map[string]any{
 			"url":         "ws://testapi/getresults",
 			"url_program": `state.url + "?since=" + state.?cursor.since.orValue(state.url)`,
-			"state": map[string]interface{}{
-				"cursor": map[string]interface{}{
+			"state": map[string]any{
+				"cursor": map[string]any{
 					"since": "2017-08-17T14:54:12",
 				},
 			},
@@ -789,10 +799,10 @@ var urlEvalTests = []struct {
 	},
 	{
 		name: "url modification with no cursor",
-		config: map[string]interface{}{
+		config: map[string]any{
 			"url":         "ws://testapi/getresults",
 			"url_program": `has(state.cursor) && has(state.cursor.since) ? state.url+"?since="+ state.cursor.since: state.url+"?since="+ state.initial_start_time`,
-			"state": map[string]interface{}{
+			"state": map[string]any{
 				"initial_start_time": "2022-01-01T00:00:00Z",
 			},
 		},
@@ -800,10 +810,10 @@ var urlEvalTests = []struct {
 	},
 	{
 		name: "url modification with no cursor, using simplified query",
-		config: map[string]interface{}{
+		config: map[string]any{
 			"url":         "ws://testapi/getresults",
 			"url_program": `state.url + "?since=" + state.?cursor.since.orValue(state.initial_start_time)`,
-			"state": map[string]interface{}{
+			"state": map[string]any{
 				"initial_start_time": "2022-01-01T00:00:00Z",
 			},
 		},
@@ -812,10 +822,8 @@ var urlEvalTests = []struct {
 }
 
 func TestURLEval(t *testing.T) {
-	logp.TestingSetup()
 	for _, test := range urlEvalTests {
 		t.Run(test.name, func(t *testing.T) {
-
 			cfg := conf.MustNewConfigFrom(test.config)
 
 			conf := config{}
@@ -833,9 +841,9 @@ func TestURLEval(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 
-			var state map[string]interface{}
+			var state map[string]any
 			if conf.State == nil {
-				state = make(map[string]interface{})
+				state = make(map[string]any)
 			} else {
 				state = conf.State
 			}
@@ -844,7 +852,7 @@ func TestURLEval(t *testing.T) {
 			if now == nil {
 				now = time.Now
 			}
-			response, err := getURL(ctx, "websocket", conf.URLProgram, conf.URL.String(), state, conf.Redact, logp.NewLogger("websocket_url_eval_test"), now)
+			response, err := getURL(ctx, "websocket", conf.URLProgram, conf.URL.String(), state, conf.Redact, "", logptest.NewTestingLogger(t, "websocket_url_eval_test"), now)
 			if err != nil && !errors.Is(err, context.Canceled) {
 				t.Errorf("unexpected error from running input: got:%v want:%v", err, nil)
 			}
@@ -855,22 +863,24 @@ func TestURLEval(t *testing.T) {
 }
 
 func TestInput(t *testing.T) {
+	testutils.SkipIfFIPSOnly(t, "websocket setup requires SHA-1.")
 	// tests will ignore context cancelled errors, since they are expected
 	ctxCancelledError := fmt.Errorf("context canceled")
-	logp.TestingSetup()
 	for _, test := range inputTests {
 		t.Run(test.name, func(t *testing.T) {
+			testConfig := cloneConfig(t, test.config)
+
 			if test.oauth2Server != nil {
-				test.oauth2Server(t, test.oauth2Handler, test.config)
+				test.oauth2Server(t, test.oauth2Handler, testConfig)
 			}
 			if test.server != nil {
-				test.server(t, test.handler, test.config, test.response)
+				test.server(t, test.handler, testConfig, test.response)
 			}
 			if test.proxyServer != nil {
-				test.proxyServer(t, test.handler, test.config, test.response)
+				test.proxyServer(t, test.handler, testConfig, test.response)
 			}
 
-			cfg := conf.MustNewConfigFrom(test.config)
+			cfg := conf.MustNewConfigFrom(testConfig)
 
 			conf := config{}
 			conf.Redact = &redact{} // Make sure we pass the redact requirement.
@@ -897,9 +907,10 @@ func TestInput(t *testing.T) {
 			defer cancel()
 
 			v2Ctx := v2.Context{
-				Logger:      logp.NewLogger("websocket_test"),
-				ID:          "test_id:" + test.name,
-				Cancelation: ctx,
+				Logger:          logptest.NewTestingLogger(t, "websocket_test"),
+				ID:              "test_id:" + test.name,
+				Cancelation:     ctx,
+				MetricsRegistry: monitoring.NewRegistry(),
 			}
 			var client publisher
 			client.done = func() {
@@ -916,18 +927,247 @@ func TestInput(t *testing.T) {
 				return
 			}
 
-			if len(client.published) < len(test.want) {
-				t.Errorf("unexpected number of published events: got:%d want at least:%d", len(client.published), len(test.want))
-				test.want = test.want[:len(client.published)]
+			want := test.want
+			if len(client.published) < len(want) {
+				t.Errorf("unexpected number of published events: got:%d want at least:%d", len(client.published), len(want))
+				want = want[:len(client.published)]
 			}
-			client.published = client.published[:len(test.want)]
+			client.published = client.published[:len(want)]
 			for i, got := range client.published {
-				if !reflect.DeepEqual(got.Fields, mapstr.M(test.want[i])) {
-					t.Errorf("unexpected result for event %d: got:- want:+\n%s", i, cmp.Diff(got.Fields, mapstr.M(test.want[i])))
+				if !reflect.DeepEqual(got.Fields, mapstr.M(want[i])) {
+					t.Errorf("unexpected result for event %d: got:- want:+\n%s", i, cmp.Diff(got.Fields, mapstr.M(want[i])))
 				}
 			}
 		})
 	}
+}
+
+// cloneConfig returns a deep copy of m via a JSON round-trip. This prevents
+// server factories from mutating the package-level inputTests table, which
+// would otherwise cause stale URLs and state when tests are run with -count >1.
+func cloneConfig(t *testing.T, m map[string]any) map[string]any {
+	t.Helper()
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatalf("failed to marshal config for deep copy: %v", err)
+	}
+	var clone map[string]any
+	if err := json.Unmarshal(b, &clone); err != nil {
+		t.Fatalf("failed to unmarshal config for deep copy: %v", err)
+	}
+	return clone
+}
+
+// TestURLProgramReconnect verifies that url_program is re-evaluated before
+// each reconnection using the evolved cursor state. The test server records
+// the request URL for each connection and closes the first connection after
+// sending one message to force the error-reconnect path. The CEL program
+// updates the cursor with a timestamp from the message, and url_program
+// appends sinceTime from the cursor when present. The test asserts that:
+//   - the first connection URL has no sinceTime (no cursor yet)
+//   - the second connection URL includes sinceTime from the first message's
+//     timestamp, proving that url_program was re-evaluated with the cursor
+//     that process() returned after handling the first message
+func TestURLProgramReconnect(t *testing.T) {
+	testutils.SkipIfFIPSOnly(t, "websocket uses SHA-1.")
+
+	var (
+		mu        sync.Mutex
+		urls      []string
+		connCount int
+	)
+
+	// The server records the request URL for each connection. It sends one
+	// JSON message per connection and closes the first connection to force
+	// the client through the error-reconnect path in FollowStream.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		urls = append(urls, r.URL.String())
+		connCount++
+		n := connCount
+		mu.Unlock()
+
+		upgrader := websocket.Upgrader{
+			CheckOrigin: func(r *http.Request) bool { return true },
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+
+		msg := fmt.Sprintf(`{"ts":"2024-01-01T%02d:00:00Z","data":"msg-%d"}`, n, n)
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(msg)); err != nil {
+			return
+		}
+
+		if n == 1 {
+			conn.Close()
+		}
+	}))
+	defer server.Close()
+
+	config := map[string]any{
+		"url":         "ws" + server.URL[4:] + "/v1/stream",
+		"url_program": `has(state.?cursor.last_timestamp) ? state.url + "?sinceTime=" + state.cursor.last_timestamp : state.url`,
+		"program": `
+			state.response.decode_json().as(body, {
+				"cursor": {"last_timestamp": body.ts},
+				"events": [body],
+			})`,
+		"retry": map[string]any{
+			"blanket_retries": true,
+			"wait_min":        "10ms",
+			"wait_max":        "50ms",
+		},
+	}
+	cfg := conf.MustNewConfigFrom(config)
+
+	c := defaultConfig()
+	c.Redact = &redact{}
+	err := cfg.Unpack(&c)
+	if err != nil {
+		t.Fatalf("unexpected error unpacking config: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	v2Ctx := v2.Context{
+		Logger:          logptest.NewTestingLogger(t, "websocket_test"),
+		ID:              "test_id:url_program_reconnect",
+		Cancelation:     ctx,
+		MetricsRegistry: monitoring.NewRegistry(),
+	}
+	var client publisher
+	client.done = func() {
+		if len(client.published) >= 2 {
+			cancel()
+		}
+	}
+
+	src := &source{c}
+	err = input{}.run(v2Ctx, src, nil, &client)
+	if err != nil && err != context.Canceled { //nolint:errorlint // ctx.Err() is never wrapped.
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	if len(urls) < 2 {
+		t.Fatalf("expected at least 2 connections, got %d", len(urls))
+	}
+
+	assert.Equal(t, "/v1/stream", urls[0])
+	assert.Contains(t, urls[1], "sinceTime=2024-01-01T01:00:00Z")
+}
+
+// TestURLProgramReconnectZeroEvents verifies that a zero-events message does
+// not regress the cursor to the startup snapshot. The scenario:
+//
+//  1. Input starts with an initial persisted cursor (last_timestamp=00:00:00Z).
+//  2. First message advances the cursor to 01:00:00Z.
+//  3. Second message produces zero events (empty data field).
+//  4. Connection drops, triggering a reconnect.
+//  5. The reconnect URL must contain sinceTime=01:00:00Z (advanced), not
+//     sinceTime=00:00:00Z (initial).
+func TestURLProgramReconnectZeroEvents(t *testing.T) {
+	testutils.SkipIfFIPSOnly(t, "websocket uses SHA-1.")
+
+	var (
+		mu        sync.Mutex
+		urls      []string
+		connCount int
+	)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		urls = append(urls, r.URL.String())
+		connCount++
+		n := connCount
+		mu.Unlock()
+
+		upgrader := websocket.Upgrader{
+			CheckOrigin: func(r *http.Request) bool { return true },
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+
+		if n == 1 {
+			// First connection: send a message that advances the cursor,
+			// then one that produces zero events, then close.
+			conn.WriteMessage(websocket.TextMessage, []byte(`{"ts":"2024-01-01T01:00:00Z","data":"msg-1"}`))
+			conn.WriteMessage(websocket.TextMessage, []byte(`{"ts":"","data":""}`))
+			time.Sleep(50 * time.Millisecond)
+			conn.Close()
+			return
+		}
+		// Second connection: send a message so the test can complete.
+		conn.WriteMessage(websocket.TextMessage, []byte(`{"ts":"2024-01-01T02:00:00Z","data":"msg-2"}`))
+	}))
+	defer server.Close()
+
+	config := map[string]any{
+		"url":         "ws" + server.URL[4:] + "/v1/stream",
+		"url_program": `has(state.?cursor.last_timestamp) ? state.url + "?sinceTime=" + state.cursor.last_timestamp : state.url`,
+		"program": `
+			state.response.decode_json().as(body,
+				body.data != "" ?
+					{"cursor": {"last_timestamp": body.ts}, "events": [body]}
+				:
+					{"events": []}
+			)`,
+		"retry": map[string]any{
+			"blanket_retries": true,
+			"wait_min":        "10ms",
+			"wait_max":        "50ms",
+		},
+	}
+	cfg := conf.MustNewConfigFrom(config)
+
+	c := defaultConfig()
+	c.Redact = &redact{}
+	err := cfg.Unpack(&c)
+	if err != nil {
+		t.Fatalf("unexpected error unpacking config: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	v2Ctx := v2.Context{
+		Logger:          logptest.NewTestingLogger(t, "websocket_test"),
+		ID:              "test_id:url_program_reconnect_zero_events",
+		Cancelation:     ctx,
+		MetricsRegistry: monitoring.NewRegistry(),
+	}
+	var client publisher
+	client.done = func() {
+		if len(client.published) >= 2 {
+			cancel()
+		}
+	}
+
+	initialCursor := map[string]any{"last_timestamp": "2024-01-01T00:00:00Z"}
+	src := &source{c}
+	err = input{}.run(v2Ctx, src, initialCursor, &client)
+	if err != nil && err != context.Canceled { //nolint:errorlint // ctx.Err() is never wrapped.
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	if len(urls) < 2 {
+		t.Fatalf("expected at least 2 connections, got %d", len(urls))
+	}
+
+	assert.Contains(t, urls[0], "sinceTime=2024-01-01T00:00:00Z",
+		"first connection should use the initial persisted cursor")
+	assert.Contains(t, urls[1], "sinceTime=2024-01-01T01:00:00Z",
+		"second connection should use the advanced cursor, not the initial one")
 }
 
 var _ inputcursor.Publisher = (*publisher)(nil)
@@ -936,14 +1176,14 @@ type publisher struct {
 	done      func()
 	mu        sync.Mutex
 	published []beat.Event
-	cursors   []map[string]interface{}
+	cursors   []map[string]any
 }
 
-func (p *publisher) Publish(e beat.Event, cursor interface{}) error {
+func (p *publisher) Publish(e beat.Event, cursor any) error {
 	p.mu.Lock()
 	p.published = append(p.published, e)
 	if cursor != nil {
-		c, ok := cursor.(map[string]interface{})
+		c, ok := cursor.(map[string]any)
 		if !ok {
 			return fmt.Errorf("invalid cursor type for testing: %T", cursor)
 		}
@@ -954,8 +1194,8 @@ func (p *publisher) Publish(e beat.Event, cursor interface{}) error {
 	return nil
 }
 
-func newWebSocketTestServer(serve func(http.Handler) *httptest.Server) func(*testing.T, WebSocketHandler, map[string]interface{}, []string) {
-	return func(t *testing.T, handler WebSocketHandler, config map[string]interface{}, response []string) {
+func newWebSocketTestServer(serve func(http.Handler) *httptest.Server) func(*testing.T, WebSocketHandler, map[string]any, []string) {
+	return func(t *testing.T, handler WebSocketHandler, config map[string]any, response []string) {
 		server := serve(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			upgrader := websocket.Upgrader{
 				CheckOrigin: func(r *http.Request) bool {
@@ -980,8 +1220,8 @@ func newWebSocketTestServer(serve func(http.Handler) *httptest.Server) func(*tes
 }
 
 // invalidWebSocketTestServer returns a function that creates a WebSocket server with an invalid URL scheme.
-func invalidWebSocketTestServer(serve func(http.Handler) *httptest.Server) func(*testing.T, WebSocketHandler, map[string]interface{}, []string) {
-	return func(t *testing.T, handler WebSocketHandler, config map[string]interface{}, response []string) {
+func invalidWebSocketTestServer(serve func(http.Handler) *httptest.Server) func(*testing.T, WebSocketHandler, map[string]any, []string) {
+	return func(t *testing.T, handler WebSocketHandler, config map[string]any, response []string) {
 		server := serve(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			upgrader := websocket.Upgrader{
 				CheckOrigin: func(r *http.Request) bool {
@@ -1003,8 +1243,8 @@ func invalidWebSocketTestServer(serve func(http.Handler) *httptest.Server) func(
 }
 
 // webSocketTestServerWithAuth returns a function that creates a WebSocket server with authentication. This does not however simulate a TLS connection.
-func webSocketTestServerWithAuth(serve func(http.Handler) *httptest.Server) func(*testing.T, WebSocketHandler, map[string]interface{}, []string) {
-	return func(t *testing.T, handler WebSocketHandler, config map[string]interface{}, response []string) {
+func webSocketTestServerWithAuth(serve func(http.Handler) *httptest.Server) func(*testing.T, WebSocketHandler, map[string]any, []string) {
+	return func(t *testing.T, handler WebSocketHandler, config map[string]any, response []string) {
 		server := serve(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			upgrader := websocket.Upgrader{
 				CheckOrigin: func(r *http.Request) bool {
@@ -1048,9 +1288,9 @@ func webSocketTestServerWithAuth(serve func(http.Handler) *httptest.Server) func
 }
 
 // webSocketServerWithRetry returns a function that creates a WebSocket server that rejects the first two connection attempts and accepts the third.
-func webSocketServerWithRetry(serve func(http.Handler) *httptest.Server) func(*testing.T, WebSocketHandler, map[string]interface{}, []string) {
-	var attempt int
-	return func(t *testing.T, handler WebSocketHandler, config map[string]interface{}, response []string) {
+func webSocketServerWithRetry(serve func(http.Handler) *httptest.Server) func(*testing.T, WebSocketHandler, map[string]any, []string) {
+	return func(t *testing.T, handler WebSocketHandler, config map[string]any, response []string) {
+		var attempt int
 		server := serve(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			attempt++
 			if attempt <= 2 {
@@ -1081,8 +1321,8 @@ func webSocketServerWithRetry(serve func(http.Handler) *httptest.Server) func(*t
 }
 
 // webSocketServerWithTLS simulates a WebSocket server with TLS based authentication.
-func webSocketServerWithTLS(serve func(http.Handler) *httptest.Server) func(*testing.T, WebSocketHandler, map[string]interface{}, []string) {
-	return func(t *testing.T, handler WebSocketHandler, config map[string]interface{}, response []string) {
+func webSocketServerWithTLS(serve func(http.Handler) *httptest.Server) func(*testing.T, WebSocketHandler, map[string]any, []string) {
+	return func(t *testing.T, handler WebSocketHandler, config map[string]any, response []string) {
 		server := serve(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			upgrader := websocket.Upgrader{
 				CheckOrigin: func(r *http.Request) bool {
@@ -1193,11 +1433,14 @@ func webSocketProxyHandler(targetURL string) http.HandlerFunc {
 }
 
 // newWebSocketProxyTestServer creates a proxy server forwarding WebSocket traffic.
-func newWebSocketProxyTestServer(t *testing.T, handler WebSocketHandler, config map[string]interface{}, response []string) *httptest.Server {
+func newWebSocketProxyTestServer(t *testing.T, handler WebSocketHandler, config map[string]any, response []string) *httptest.Server {
 	backendServer := webSocketTestServer(t, handler, response)
+	t.Cleanup(backendServer.Close)
 	config["url"] = "ws" + backendServer.URL[4:]
 	config["proxy_url"] = "ws" + backendServer.URL[4:]
-	return httptest.NewServer(webSocketProxyHandler(config["url"].(string)))
+	proxy := httptest.NewServer(webSocketProxyHandler(config["url"].(string)))
+	t.Cleanup(proxy.Close)
+	return proxy
 }
 
 //nolint:errcheck // no point checking errors in test server.

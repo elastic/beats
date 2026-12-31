@@ -18,15 +18,15 @@
 package token
 
 import (
-	"io/ioutil"
 	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/elastic/elastic-agent-autodiscover/bus"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/autodiscover/bus"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestMain(m *testing.M) {
@@ -47,7 +47,7 @@ func TestTokenAppender(t *testing.T) {
 		{
 			event: bus.Event{},
 			result: mapstr.M{
-				"headers": map[string]interface{}{
+				"headers": map[string]any{
 					"Authorization": "Bearer foo bar",
 				},
 			},
@@ -61,8 +61,8 @@ token_path: "test"
 			event: bus.Event{},
 			result: mapstr.M{
 				"module": "prometheus",
-				"hosts":  []interface{}{"1.2.3.4:8080"},
-				"headers": map[string]interface{}{
+				"hosts":  []any{"1.2.3.4:8080"},
+				"headers": map[string]any{
 					"Authorization": "Bearer foo bar",
 				},
 			},
@@ -90,16 +90,16 @@ token_path: "test"
 		test.event["config"] = []*conf.C{eConfig}
 		writeFile("test", "foo bar")
 
-		appender, err := NewTokenAppender(config)
+		appender, err := NewTokenAppender(config, logptest.NewTestingLogger(t, ""))
 		assert.NoError(t, err)
 		assert.NotNil(t, appender)
 
 		appender.Append(test.event)
 		cfgs, _ := test.event["config"].([]*conf.C)
-		assert.Equal(t, len(cfgs), 1)
+		assert.Len(t, cfgs, 1)
 
 		out := mapstr.M{}
-		cfgs[0].Unpack(&out)
+		cfgs[0].Unpack(&out) //nolint:errcheck // test assertion follows
 
 		assert.Equal(t, out, test.result)
 		deleteFile("test")
@@ -107,7 +107,7 @@ token_path: "test"
 }
 
 func writeFile(name, message string) {
-	ioutil.WriteFile(name, []byte(message), os.ModePerm)
+	os.WriteFile(name, []byte(message), os.ModePerm) //nolint:errcheck // test helper
 }
 
 func deleteFile(name string) {

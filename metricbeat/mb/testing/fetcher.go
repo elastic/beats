@@ -22,7 +22,7 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/metricbeat/mb"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 // Fetcher is an interface implemented by all fetchers for testing purpouses
@@ -37,7 +37,7 @@ type Fetcher interface {
 }
 
 // NewFetcher returns a test fetcher from a Metricset configuration
-func NewFetcher(t testing.TB, config interface{}) Fetcher {
+func NewFetcher(t testing.TB, config any) Fetcher {
 	metricSet := NewMetricSet(t, config)
 	switch metricSet := metricSet.(type) {
 	case mb.ReportingMetricSetV2:

@@ -14,8 +14,8 @@ import (
 
 	"golang.org/x/oauth2"
 
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/transport/httpcommon"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
 )
 
 const (
@@ -39,7 +39,7 @@ type config struct {
 	// program. If it has a cursor field, that field will
 	// be overwritten by any stored cursor, but will be
 	// available if no stored cursor exists.
-	State map[string]interface{} `config:"state"`
+	State map[string]any `config:"state"`
 	// Auth is the authentication config for connection.
 	Auth authConfig `config:"auth"`
 	// URL is the websocket url to connect to.
@@ -50,10 +50,24 @@ type config struct {
 	Retry *retry `config:"retry"`
 	// Transport is the common the transport config.
 	Transport httpcommon.HTTPTransportSettings `config:",inline"`
+	// KeepAlive is the configuration for keep-alive settings.
+	KeepAlive keepAliveConfig `config:"keep_alive"`
 	// CrowdstrikeAppID is the value used to set the
 	// appId request parameter in the FalconHose stream
 	// discovery request.
 	CrowdstrikeAppID string `config:"crowdstrike_app_id"`
+	// ResourceOrigins is an optional allowlist of additional
+	// origins (scheme+host) that may appear in the discover
+	// response's dataFeedURL or refreshActiveSessionURL fields.
+	// By default, resource URLs must share the same registrable
+	// domain as the configured URL. Entries here extend the set
+	// of accepted origins.
+	ResourceOrigins []string `config:"resource_origins"`
+	// UserAgent overrides the default User-Agent header sent on
+	// all outbound CrowdStrike HTTP requests (discover, firehose,
+	// session refresh, and OAuth2 token fetch). When empty, the
+	// Elastic Agent's built-in user agent string is used.
+	UserAgent string `config:"user_agent"`
 }
 
 type redact struct {
@@ -73,6 +87,20 @@ type retry struct {
 	InfiniteRetries bool          `config:"infinite_retries"`
 }
 
+// keepAliveConfig is the configuration for keep-alive settings.
+type keepAliveConfig struct {
+	// Enable indicates whether keep-alive is enabled.
+	Enable bool `config:"enable"`
+	// Interval is the interval between keep-alive messages.
+	// by default, this is set to 30 seconds.
+	Interval time.Duration `config:"interval"`
+	// WriteControlDeadline is the deadline for write control messages.
+	// by default, this is set to 10 seconds.
+	WriteControlDeadline time.Duration `config:"write_control_deadline"`
+	// readControlDeadline is the deadline for read control messages.
+	// this is internally set to 3x the value of the writeControlDeadline to account for network latency/jitter.
+	readControlDeadline time.Duration
+}
 type authConfig struct {
 	// Custom auth config to use for authentication.
 	CustomAuth *customAuthConfig `config:"custom"`
@@ -138,10 +166,6 @@ func (c config) Validate() error {
 		return fmt.Errorf("unknown stream type: %s", c.Type)
 	}
 
-	if c.Redact == nil {
-		logp.L().Named("input.websocket").Warn("missing recommended 'redact' configuration: " +
-			"see documentation for details: https://www.elastic.co/guide/en/beats/filebeat/current/filebeat-input-websocket.html#_redact")
-	}
 	_, err := regexpsFromConfig(c)
 	if err != nil {
 		return fmt.Errorf("failed to check regular expressions: %w", err)
@@ -152,7 +176,7 @@ func (c config) Validate() error {
 		patterns = map[string]*regexp.Regexp{".": nil}
 	}
 	if c.Program != "" {
-		_, _, err = newProgram(context.Background(), c.Program, root, patterns, logp.L().Named("input.websocket"))
+		_, _, err = newProgram(context.Background(), c.Program, root, patterns, "", logp.NewNopLogger())
 		if err != nil {
 			return fmt.Errorf("failed to check program: %w", err)
 		}
@@ -174,6 +198,15 @@ func (c config) Validate() error {
 	if c.Auth.OAuth2.isEnabled() {
 		if c.Auth.OAuth2.AuthStyle != authStyleInHeader && c.Auth.OAuth2.AuthStyle != authStyleInParams && c.Auth.OAuth2.AuthStyle != "" {
 			return fmt.Errorf("unsupported auth style: %s", c.Auth.OAuth2.AuthStyle)
+		}
+	}
+	for i, raw := range c.ResourceOrigins {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return fmt.Errorf("invalid resource_origins[%d]: %w", i, err)
+		}
+		if u.Scheme == "" || u.Host == "" {
+			return fmt.Errorf("resource_origins[%d] must have a scheme and host: %q", i, raw)
 		}
 	}
 	return nil
@@ -214,6 +247,10 @@ func defaultConfig() config {
 			MaxAttempts: 5,
 			WaitMin:     1 * time.Second,
 			WaitMax:     30 * time.Second,
+		},
+		KeepAlive: keepAliveConfig{
+			Interval:             30 * time.Second,
+			WriteControlDeadline: 10 * time.Second,
 		},
 	}
 }

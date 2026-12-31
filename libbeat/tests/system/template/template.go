@@ -24,7 +24,8 @@ import (
 	"github.com/elastic/beats/v7/libbeat/asset"
 	"github.com/elastic/beats/v7/libbeat/template"
 	"github.com/elastic/beats/v7/libbeat/version"
-	libversion "github.com/elastic/elastic-agent-libs/version"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	libversion "github.com/elastic/beats/v7/pkg/version"
 )
 
 // MaxDefaultFieldLength is the limit on the number of default_field values
@@ -48,7 +49,7 @@ func testTemplateDefaultFieldLength(beatName string, elasticLicensed bool) func(
 		}
 
 		// Generate a template based on the embedded fields.yml data.
-		tmpl, err := template.New(false, version.GetDefaultVersion(), beatName, elasticLicensed, *esVersion, template.TemplateConfig{}, false)
+		tmpl, err := template.New(false, version.GetDefaultVersion(), beatName, elasticLicensed, *esVersion, template.TemplateConfig{}, false, logptest.NewTestingLogger(t, ""))
 		if err != nil {
 			t.Fatal(err)
 		}

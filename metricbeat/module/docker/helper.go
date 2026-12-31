@@ -18,10 +18,10 @@
 package docker
 
 import (
-	"github.com/docker/docker/api/types"
+	"github.com/moby/moby/api/types/container"
 
-	helpers "github.com/elastic/elastic-agent-autodiscover/docker"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	helpers "github.com/elastic/beats/v7/pkg/autodiscover/docker"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 // Container is a struct representation of a container
@@ -54,7 +54,7 @@ func (c *Container) ToMapStr() mapstr.M {
 // NewContainer converts Docker API container to an internal structure, it applies
 // dedot to container labels if dedot is true, or stores them in a nested way if it's
 // false
-func NewContainer(container *types.Container, dedot bool) *Container {
+func NewContainer(container *container.Summary, dedot bool) *Container {
 	return &Container{
 		ID:     container.ID,
 		Name:   helpers.ExtractContainerName(container.Names),

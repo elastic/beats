@@ -31,7 +31,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 
 	p "github.com/elastic/beats/v7/metricbeat/helper/prometheus"
 	"github.com/elastic/beats/v7/metricbeat/mb"
@@ -50,8 +50,8 @@ func TestGetPromEventsFromMetricFamily(t *testing.T) {
 	}{
 		{
 			Family: &p.MetricFamily{
-				Name: proto.String("http_request_duration_microseconds"),
-				Help: proto.String("foo"),
+				Name: new("http_request_duration_microseconds"),
+				Help: new("foo"),
 				Type: model.MetricTypeCounter,
 				Metric: []*p.OpenMetric{
 					{
@@ -80,8 +80,8 @@ func TestGetPromEventsFromMetricFamily(t *testing.T) {
 		},
 		{
 			Family: &p.MetricFamily{
-				Name: proto.String("http_request_duration_microseconds"),
-				Help: proto.String("foo"),
+				Name: new("http_request_duration_microseconds"),
+				Help: new("foo"),
 				Type: model.MetricTypeGauge,
 				Metric: []*p.OpenMetric{
 					{
@@ -104,17 +104,17 @@ func TestGetPromEventsFromMetricFamily(t *testing.T) {
 		},
 		{
 			Family: &p.MetricFamily{
-				Name: proto.String("http_request_duration_microseconds"),
-				Help: proto.String("foo"),
+				Name: new("http_request_duration_microseconds"),
+				Help: new("foo"),
 				Type: model.MetricTypeSummary,
 				Metric: []*p.OpenMetric{
 					{
 						Summary: &p.Summary{
-							SampleCount: proto.Uint64(10),
+							SampleCount: proto.Float64(10),
 							SampleSum:   proto.Float64(10),
 							Quantile: []*p.Quantile{
 								{
-									Quantile: proto.Float64(0.99),
+									Quantile: new(0.99),
 									Value:    proto.Float64(10),
 								},
 							},
@@ -146,18 +146,18 @@ func TestGetPromEventsFromMetricFamily(t *testing.T) {
 		},
 		{
 			Family: &p.MetricFamily{
-				Name: proto.String("http_request_duration_microseconds"),
-				Help: proto.String("foo"),
+				Name: new("http_request_duration_microseconds"),
+				Help: new("foo"),
 				Type: model.MetricTypeHistogram,
 				Metric: []*p.OpenMetric{
 					{
 						Histogram: &p.Histogram{
-							SampleCount: proto.Uint64(10),
+							SampleCount: proto.Float64(10),
 							SampleSum:   proto.Float64(10),
 							Bucket: []*p.Bucket{
 								{
-									UpperBound:      proto.Float64(0.99),
-									CumulativeCount: proto.Uint64(10),
+									UpperBound:      new(0.99),
+									CumulativeCount: proto.Float64(10),
 								},
 							},
 						},
@@ -186,8 +186,8 @@ func TestGetPromEventsFromMetricFamily(t *testing.T) {
 		},
 		{
 			Family: &p.MetricFamily{
-				Name: proto.String("http_request_duration_microseconds"),
-				Help: proto.String("foo"),
+				Name: new("http_request_duration_microseconds"),
+				Help: new("foo"),
 				Type: model.MetricTypeUnknown,
 				Metric: []*p.OpenMetric{
 					{
@@ -226,8 +226,8 @@ func TestGetPromEventsFromMetricFamily(t *testing.T) {
 func TestSkipMetricFamily(t *testing.T) {
 	testFamilies := []*p.MetricFamily{
 		{
-			Name: proto.String("http_request_duration_microseconds_a_a_in"),
-			Help: proto.String("foo"),
+			Name: new("http_request_duration_microseconds_a_a_in"),
+			Help: new("foo"),
 			Type: model.MetricTypeCounter,
 			Metric: []*p.OpenMetric{
 				{
@@ -244,8 +244,8 @@ func TestSkipMetricFamily(t *testing.T) {
 			},
 		},
 		{
-			Name: proto.String("http_request_duration_microseconds_a_b_in"),
-			Help: proto.String("foo"),
+			Name: new("http_request_duration_microseconds_a_b_in"),
+			Help: new("foo"),
 			Type: model.MetricTypeCounter,
 			Metric: []*p.OpenMetric{
 				{
@@ -262,8 +262,8 @@ func TestSkipMetricFamily(t *testing.T) {
 			},
 		},
 		{
-			Name: proto.String("http_request_duration_microseconds_b_in"),
-			Help: proto.String("foo"),
+			Name: new("http_request_duration_microseconds_b_in"),
+			Help: new("foo"),
 			Type: model.MetricTypeGauge,
 			Metric: []*p.OpenMetric{
 				{
@@ -274,17 +274,17 @@ func TestSkipMetricFamily(t *testing.T) {
 			},
 		},
 		{
-			Name: proto.String("http_request_duration_microseconds_c_in"),
-			Help: proto.String("foo"),
+			Name: new("http_request_duration_microseconds_c_in"),
+			Help: new("foo"),
 			Type: model.MetricTypeSummary,
 			Metric: []*p.OpenMetric{
 				{
 					Summary: &p.Summary{
-						SampleCount: proto.Uint64(10),
+						SampleCount: proto.Float64(10),
 						SampleSum:   proto.Float64(10),
 						Quantile: []*p.Quantile{
 							{
-								Quantile: proto.Float64(0.99),
+								Quantile: new(0.99),
 								Value:    proto.Float64(10),
 							},
 						},
@@ -293,18 +293,18 @@ func TestSkipMetricFamily(t *testing.T) {
 			},
 		},
 		{
-			Name: proto.String("http_request_duration_microseconds_d_in"),
-			Help: proto.String("foo"),
+			Name: new("http_request_duration_microseconds_d_in"),
+			Help: new("foo"),
 			Type: model.MetricTypeHistogram,
 			Metric: []*p.OpenMetric{
 				{
 					Histogram: &p.Histogram{
-						SampleCount: proto.Uint64(10),
+						SampleCount: proto.Float64(10),
 						SampleSum:   proto.Float64(10),
 						Bucket: []*p.Bucket{
 							{
-								UpperBound:      proto.Float64(0.99),
-								CumulativeCount: proto.Uint64(10),
+								UpperBound:      new(0.99),
+								CumulativeCount: proto.Float64(10),
 							},
 						},
 					},
@@ -312,8 +312,8 @@ func TestSkipMetricFamily(t *testing.T) {
 			},
 		},
 		{
-			Name: proto.String("http_request_duration_microseconds_e_in"),
-			Help: proto.String("foo"),
+			Name: new("http_request_duration_microseconds_e_in"),
+			Help: new("foo"),
 			Type: model.MetricTypeUnknown,
 			Metric: []*p.OpenMetric{
 				{
@@ -332,7 +332,7 @@ func TestSkipMetricFamily(t *testing.T) {
 	}
 
 	ms := &MetricSet{
-		BaseMetricSet: mb.BaseMetricSet{},
+		BaseMetricSet: mb.BaseMetricSet{}, //nolint:exhaustruct // test only needs filter fields, not a fully initialized metricset
 	}
 
 	// test with no filters
@@ -400,7 +400,7 @@ func TestFetchEventForCountingMetrics(t *testing.T) {
 
 	host := strings.TrimPrefix(server.URL, "http://")
 
-	config := map[string]interface{}{
+	config := map[string]any{
 		"module":        "prometheus",
 		"metricsets":    []string{"collector"},
 		"hosts":         []string{server.URL},
@@ -408,7 +408,7 @@ func TestFetchEventForCountingMetrics(t *testing.T) {
 		"metrics_count": true,
 	}
 
-	expectedEvents := 11
+	expectedEvents := 12
 
 	testCases := []struct {
 		name                string
@@ -416,6 +416,7 @@ func TestFetchEventForCountingMetrics(t *testing.T) {
 		expectedMetricCount int
 	}{
 		{"Prod API Inf", mapstr.M{"environment": "prod", "instance": host, "job": "prometheus", "le": "+Inf", "service": "api"}, 1},
+		{"Prod API 0.1", mapstr.M{"environment": "prod", "instance": host, "job": "prometheus", "le": "0.1", "service": "api"}, 1},
 		{"Prod API 0.5", mapstr.M{"environment": "prod", "instance": host, "job": "prometheus", "le": "0.5", "service": "api"}, 1},
 		{"Prod API 1", mapstr.M{"environment": "prod", "instance": host, "job": "prometheus", "le": "1", "service": "api"}, 1},
 		{"Prod API Quantile 0.5", mapstr.M{"environment": "prod", "instance": host, "job": "prometheus", "quantile": "0.5", "service": "api"}, 1},
@@ -458,26 +459,6 @@ func validateEvent(t *testing.T, event mb.Event, expectedLabels mapstr.M, expect
 	assert.Equal(t, expectedMetricsCount, metricsCount, "Metrics count does not match expected")
 }
 
-// NOTE(shmsr): If "test_histogram_bucket{environment="prod",service="api",le="0.1"} 0"
-// is added to:
-// # HELP test_histogram A test histogram metric
-// # TYPE test_histogram histogram
-// Then a bug occurs for arm64 i.e., uint64(math.NaN()) evaluates to 0 whereas in amd64 it evaluates to 9223372036854775808.
-// So in data.go:
-//
-//	for _, bucket := range histogram.GetBucket() {
-//		if bucket.GetCumulativeCount() == uint64(math.NaN()) || bucket.GetCumulativeCount() == uint64(math.Inf(0)) {
-//
-// and some other similar areas have this issue.
-// So, currently "test_histogram_bucket{environment="prod",service="api",le="0.1"} 0" being ignored when I run my tests
-// darwin/arm64 but works fine on linux/amd64.
-//
-// Related: https://github.com/elastic/beats/issues/34235
-// Also see: https://github.com/golang/go/issues/67756#issuecomment-2142850931
-//
-// TODO(shmsr): We have to handle this properly.
-//
-// For now, I am skipping the test case so that tests passes on both darwin/arm64 and linux/amd64.
 func initServer(endpoint string) *httptest.Server {
 	data := []byte(`# HELP test_gauge A test gauge metric
 # TYPE test_gauge gauge
@@ -495,6 +476,7 @@ test_counter{environment="staging",service="db"} 98
 
 # HELP test_histogram A test histogram metric
 # TYPE test_histogram histogram
+test_histogram_bucket{environment="prod",service="api",le="0.1"} 0
 test_histogram_bucket{environment="prod",service="api",le="0.5"} 1
 test_histogram_bucket{environment="prod",service="api",le="1.0"} 2
 test_histogram_bucket{environment="prod",service="api",le="+Inf"} 3

@@ -11,17 +11,18 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/elastic/beats/v7/heartbeat/monitors/plugin"
 	"github.com/elastic/beats/v7/heartbeat/monitors/stdfields"
 	"github.com/elastic/beats/v7/heartbeat/monitors/wrappers/monitorstate"
 
-	"github.com/gofrs/uuid/v5"
 	"github.com/stretchr/testify/require"
 
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 
 	hbconfig "github.com/elastic/beats/v7/heartbeat/config"
 	"github.com/elastic/beats/v7/heartbeat/monitors"
@@ -103,10 +104,7 @@ func (s Scenario) Run(t *testing.T, twist *Twist, callback func(t *testing.T, mt
 	t.Run(runS.Name, func(t *testing.T) {
 		t.Parallel()
 
-		numberRuns := runS.NumberOfRuns
-		if numberRuns < 1 {
-			numberRuns = 1 // default to one run
-		}
+		numberRuns := max(runS.NumberOfRuns, 1) // default to one run
 
 		loaderDB := newLoaderDB()
 
@@ -115,7 +113,7 @@ func (s Scenario) Run(t *testing.T, twist *Twist, callback func(t *testing.T, mt
 		var err error
 		var sf stdfields.StdMonitorFields
 		var conf mapstr.M
-		for i := 0; i < numberRuns; i++ {
+		for range numberRuns {
 			var mtr *MonitorTestRun
 			mtr, err = runMonitorOnce(t, cfgMap, meta, runS.RunFrom, loaderDB.StateLoader())
 
@@ -241,9 +239,9 @@ func runMonitorOnce(t *testing.T, monitorConfig mapstr.M, meta ScenarioRunMeta, 
 	}
 
 	// make a pipeline
-	pipe := &monitors.MockPipeline{}
+	pipe := &mockPipeline{}
 	// pass it to the factory
-	f, sched, closeFactory := setupFactoryAndSched(location, stateLoader)
+	f, sched, closeFactory := setupFactoryAndSched(t, location, stateLoader)
 	conf, err := config.NewConfigFrom(monitorConfig)
 	require.NoError(t, err)
 	err = conf.Unpack(&mtr.StdFields)
@@ -270,9 +268,9 @@ func runMonitorOnce(t *testing.T, monitorConfig mapstr.M, meta ScenarioRunMeta, 
 	return mtr, err
 }
 
-func setupFactoryAndSched(location *hbconfig.LocationWithID, stateLoader monitorstate.StateLoader) (factory *monitors.RunnerFactory, sched *scheduler.Scheduler, close func()) {
-	id, _ := uuid.NewV4()
-	eid, _ := uuid.NewV4()
+func setupFactoryAndSched(t *testing.T, location *hbconfig.LocationWithID, stateLoader monitorstate.StateLoader) (factory *monitors.RunnerFactory, sched *scheduler.Scheduler, close func()) {
+	id := uuid.NewV4()
+	eid := uuid.NewV4()
 	info := beat.Info{
 		Beat:            "heartbeat",
 		IndexPrefix:     "heartbeat",
@@ -284,8 +282,8 @@ func setupFactoryAndSched(location *hbconfig.LocationWithID, stateLoader monitor
 		EphemeralID:     eid,
 		FirstStart:      time.Now(),
 		StartTime:       time.Now(),
+		Logger:          logptest.NewTestingLogger(t, ""),
 	}
-	info.Monitoring.DefaultUsername = "test"
 
 	sched = scheduler.Create(
 		1,
@@ -293,6 +291,7 @@ func setupFactoryAndSched(location *hbconfig.LocationWithID, stateLoader monitor
 		time.Local,
 		nil,
 		true,
+		logptest.NewTestingLogger(t, ""),
 	)
 
 	return monitors.NewFactory(monitors.FactoryParams{

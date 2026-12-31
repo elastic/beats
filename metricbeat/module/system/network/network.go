@@ -20,14 +20,17 @@
 package network
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
 
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	"github.com/elastic/beats/v7/metricbeat/mb/parse"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/resolve"
 
 	"github.com/shirou/gopsutil/v4/net"
 )
@@ -44,6 +47,7 @@ func init() {
 // MetricSet for fetching system network IO metrics.
 type MetricSet struct {
 	mb.BaseMetricSet
+	sys                  resolve.Resolver
 	interfaces           map[string]struct{}
 	prevInterfaceCounter map[string]networkCounter
 	currentGaugeCounter  map[string]networkCounter
@@ -59,6 +63,11 @@ type networkCounter struct {
 
 // New is a mb.MetricSetFactory that returns a new MetricSet.
 func New(base mb.BaseMetricSet) (mb.MetricSet, error) {
+	sys, ok := base.Module().(resolve.Resolver)
+	if !ok {
+		return nil, errors.New("base.Module is not resolve.Resolver")
+	}
+
 	// Unpack additional configuration options.
 	config := struct {
 		Interfaces []string `config:"interfaces"`
@@ -74,11 +83,12 @@ func New(base mb.BaseMetricSet) (mb.MetricSet, error) {
 		for _, ifc := range config.Interfaces {
 			interfaceSet[strings.ToLower(ifc)] = struct{}{}
 		}
-		debugf("network io stats will be included for %v", interfaceSet)
+		base.Logger().Named("system-network").Debugf("network io stats will be included for %v", interfaceSet)
 	}
 
 	return &MetricSet{
 		BaseMetricSet:        base,
+		sys:                  sys,
 		interfaces:           interfaceSet,
 		prevInterfaceCounter: map[string]networkCounter{},
 		currentGaugeCounter:  map[string]networkCounter{},
@@ -87,7 +97,7 @@ func New(base mb.BaseMetricSet) (mb.MetricSet, error) {
 
 // Fetch fetches network IO metrics from the OS.
 func (m *MetricSet) Fetch(r mb.ReporterV2) error {
-	stats, err := net.IOCounters(true)
+	stats, err := net.IOCountersWithContext(resolve.Context(context.Background(), m.sys), true)
 	if err != nil {
 		return fmt.Errorf("network io counters: %w", err)
 	}
@@ -119,10 +129,10 @@ func (m *MetricSet) Fetch(r mb.ReporterV2) error {
 		}
 		// create current set of gauges
 		currentDiff := networkCounter{
-			NetworkInBytes:    createGaugeWithRollover(counters.BytesRecv, prevCounters.NetworkInBytes),
-			NetworkInPackets:  createGaugeWithRollover(counters.PacketsRecv, prevCounters.NetworkInPackets),
-			NetworkOutBytes:   createGaugeWithRollover(counters.BytesSent, prevCounters.NetworkOutBytes),
-			NetworkOutPackets: createGaugeWithRollover(counters.PacketsSent, prevCounters.NetworkOutPackets),
+			NetworkInBytes:    createGaugeWithRollover(counters.BytesRecv, prevCounters.NetworkInBytes, m.Logger()),
+			NetworkInPackets:  createGaugeWithRollover(counters.PacketsRecv, prevCounters.NetworkInPackets, m.Logger()),
+			NetworkOutBytes:   createGaugeWithRollover(counters.BytesSent, prevCounters.NetworkOutBytes, m.Logger()),
+			NetworkOutPackets: createGaugeWithRollover(counters.PacketsSent, prevCounters.NetworkOutPackets, m.Logger()),
 		}
 
 		m.currentGaugeCounter[counters.Name] = currentDiff
@@ -183,7 +193,7 @@ func (m *MetricSet) Fetch(r mb.ReporterV2) error {
 // On windows: This uses GetIfEntry: https://learn.microsoft.com/en-us/windows/win32/api/netioapi/ns-netioapi-mib_if_row2 which uses ulong64.
 // On Darwin we just call netstat.
 // I'm assuming rollover behavior is similar.
-func createGaugeWithRollover(current uint64, prev uint64) uint64 {
+func createGaugeWithRollover(current uint64, prev uint64, logger *logp.Logger) uint64 {
 	// base case: no rollover
 	if current >= prev {
 		return current - prev
@@ -192,12 +202,12 @@ func createGaugeWithRollover(current uint64, prev uint64) uint64 {
 	// case: rollover
 	// case: we rolled over at 64 bits
 	if prev > math.MaxUint32 {
-		debugf("Warning: Rollover 64 bit gauge detected. Current value: %d, previous: %d", current, prev)
+		logger.Named("system-network").Debugf("Warning: Rollover 64 bit gauge detected. Current value: %d, previous: %d", current, prev)
 		remaining := math.MaxUint64 - prev
 		return current + remaining + 1 // the +1 counts the actual "rollover" increment.
 	}
 	// case: we rolled over at 32 bits
-	debugf("Warning: Rollover 32 bit gauge detected. Current value: %d, previous: %d", current, prev)
+	logger.Named("system-network").Debugf("Warning: Rollover 32 bit gauge detected. Current value: %d, previous: %d", current, prev)
 	remaining := math.MaxUint32 - prev
 	return current + remaining + 1
 

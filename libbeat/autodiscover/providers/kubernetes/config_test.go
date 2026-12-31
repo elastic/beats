@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//go:build linux || darwin || windows
+
 package kubernetes
 
 import (
@@ -22,9 +24,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/elastic/elastic-agent-autodiscover/bus"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/autodiscover/bus"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/paths"
 	"github.com/elastic/go-ucfg"
 
 	"github.com/elastic/beats/v7/libbeat/autodiscover"
@@ -123,7 +127,7 @@ func TestConfigLeaseFields(t *testing.T) {
 type mockBuilder struct {
 }
 
-func newMockBuilder(_ *conf.C) (autodiscover.Builder, error) {
+func newMockBuilder(_ *conf.C, logger *logp.Logger, _ *paths.Path) (autodiscover.Builder, error) {
 	return &mockBuilder{}, nil
 }
 

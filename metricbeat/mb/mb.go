@@ -29,10 +29,10 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/metricbeat/helper/dialer"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/monitoring"
+	"github.com/elastic/beats/v7/pkg/paths"
 )
 
 const (
@@ -65,7 +65,7 @@ const (
 type Module interface {
 	Name() string                                           // Name returns the name of the Module.
 	Config() ModuleConfig                                   // Config returns the ModuleConfig used to create the Module.
-	UnpackConfig(to interface{}) error                      // UnpackConfig unpacks the raw module config to the given object.
+	UnpackConfig(to any) error                              // UnpackConfig unpacks the raw module config to the given object.
 	UpdateStatus(status status.Status, msg string)          // UpdateStatus updates the status of the module. Reflected on elastic-agent.
 	SetStatusReporter(statusReporter status.StatusReporter) // SetStatusReporter updates the status reporter for the given module.
 }
@@ -80,6 +80,9 @@ type BaseModule struct {
 	config         ModuleConfig
 	rawConfig      *conf.C
 	statusReporter status.StatusReporter
+	userAgent      string
+	Logger         *logp.Logger
+	Paths          *paths.Path
 }
 
 func (m *BaseModule) String() string {
@@ -95,7 +98,7 @@ func (m *BaseModule) Name() string { return m.name }
 func (m *BaseModule) Config() ModuleConfig { return m.config }
 
 // UnpackConfig unpacks the raw module config to the given object.
-func (m *BaseModule) UnpackConfig(to interface{}) error {
+func (m *BaseModule) UnpackConfig(to any) error {
 	return m.rawConfig.Unpack(to)
 }
 
@@ -109,6 +112,11 @@ func (m *BaseModule) UpdateStatus(status status.Status, msg string) {
 // SetStatusReporter sets the status repoter of the module.
 func (m *BaseModule) SetStatusReporter(statusReporter status.StatusReporter) {
 	m.statusReporter = statusReporter
+}
+
+// UserAgent returns the beat user agent string for HTTP clients created by this module.
+func (m *BaseModule) UserAgent() string {
+	return m.userAgent
 }
 
 // WithConfig re-configures the module with the given raw configuration and returns a
@@ -136,6 +144,8 @@ func (m *BaseModule) WithConfig(config conf.C) (*BaseModule, error) {
 	newBM := &BaseModule{
 		name:      m.name,
 		rawConfig: &config,
+		userAgent: m.userAgent,
+		Logger:    m.Logger,
 	}
 
 	if err := config.Unpack(&newBM.config); err != nil {
@@ -166,50 +176,6 @@ type MetricSet interface {
 // cleanup any resources it has open at shutdown.
 type Closer interface {
 	Close() error
-}
-
-// Reporter is used by a MetricSet to report events, errors, or errors with
-// metadata. The methods return false if and only if publishing failed because
-// the MetricSet is being closed.
-//
-// Deprecated: Use ReporterV2.
-type Reporter interface {
-	Event(event mapstr.M) bool               // Event reports a single successful event.
-	ErrorWith(err error, meta mapstr.M) bool // ErrorWith reports a single error event with the additional metadata.
-	Error(err error) bool                    // Error reports a single error event.
-}
-
-// ReportingMetricSet is a MetricSet that reports events or errors through the
-// Reporter interface. Fetch is called periodically to collect events.
-//
-// Deprecated: Use ReportingMetricSetV2.
-type ReportingMetricSet interface {
-	MetricSet
-	Fetch(r Reporter)
-}
-
-// PushReporter is used by a MetricSet to report events, errors, or errors with
-// metadata. It provides a done channel used to signal that reporter should
-// stop.
-//
-// Deprecated: Use PushReporterV2.
-type PushReporter interface {
-	Reporter
-
-	// Done returns a channel that's closed when work done on behalf of this
-	// reporter should be canceled.
-	Done() <-chan struct{}
-}
-
-// PushMetricSet is a MetricSet that pushes events (rather than pulling them
-// periodically via a Fetch callback). Run is invoked to start the event
-// subscription and it should block until the MetricSet is ready to stop or
-// the PushReporter's done channel is closed.
-//
-// Deprecated: Use PushMetricSetV2.
-type PushMetricSet interface {
-	MetricSet
-	Run(r PushReporter)
 }
 
 // V2 Interfaces
@@ -308,6 +274,7 @@ type BaseMetricSet struct {
 	registration MetricSetRegistration
 	metrics      *monitoring.Registry
 	logger       *logp.Logger
+	paths        *paths.Path
 }
 
 func (b *BaseMetricSet) String() string {
@@ -370,6 +337,12 @@ func (b *BaseMetricSet) Registration() MetricSetRegistration {
 	return b.registration
 }
 
+// GetPath returns the paths associated with this MetricSet.
+// Paths must be set during construction via NewModule.
+func (b *BaseMetricSet) GetPath() *paths.Path {
+	return b.paths
+}
+
 // Configuration types
 
 // ModuleConfig is the base configuration data for all Modules.
@@ -402,7 +375,7 @@ func (c ModuleConfig) GoString() string { return c.String() }
 // QueryParams is a convenient map[string]interface{} wrapper to implement the String interface which returns the
 // values in common query params format (key=value&key2=value2) which is the way that the url package expects this
 // params (without the initial '?')
-type QueryParams map[string]interface{}
+type QueryParams map[string]any
 
 // String returns the values in common query params format (key=value&key2=value2) which is the way that the url
 // package expects this params (without the initial '?')
@@ -410,12 +383,12 @@ func (q QueryParams) String() (s string) {
 	u := url.Values{}
 
 	for k, v := range q {
-		if values, ok := v.([]interface{}); ok {
+		if values, ok := v.([]any); ok {
 			for _, innerValue := range values {
 				u.Add(k, fmt.Sprintf("%v", innerValue))
 			}
 		} else {
-			//nil values in YAML shouldn't be stringified anyhow
+			// nil values in YAML shouldn't be stringified anyhow
 			if v == nil {
 				u.Add(k, "")
 			} else {

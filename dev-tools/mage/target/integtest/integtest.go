@@ -31,17 +31,17 @@ func init() {
 }
 
 var (
-	goTestDeps, pythonTestDeps []interface{}
+	goTestDeps, pythonTestDeps []any
 	whitelistedEnvVars         []string
 )
 
 // RegisterGoTestDeps registers dependencies of the GoIntegTest target.
-func RegisterGoTestDeps(deps ...interface{}) {
+func RegisterGoTestDeps(deps ...any) {
 	goTestDeps = append(goTestDeps, deps...)
 }
 
 // RegisterPythonTestDeps registers dependencies of the PythonIntegTest target.
-func RegisterPythonTestDeps(deps ...interface{}) {
+func RegisterPythonTestDeps(deps ...any) {
 	pythonTestDeps = append(pythonTestDeps, deps...)
 }
 
@@ -70,7 +70,7 @@ func GoIntegTest(ctx context.Context) error {
 		return err
 	}
 	return runner.Test("goIntegTest", func() error {
-		return devtools.GoTest(ctx, devtools.DefaultGoTestIntegrationArgs())
+		return devtools.GoTest(ctx, devtools.DefaultGoTestIntegrationArgs(ctx))
 	})
 }
 

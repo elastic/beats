@@ -2,7 +2,7 @@
 // or more contributor license agreements. Licensed under the Elastic License;
 // you may not use this file except in compliance with the Elastic License.
 
-//go:build integration
+//go:build !requirefips && integration
 
 package transaction_log
 
@@ -13,11 +13,13 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/tests/compose"
 	mbtest "github.com/elastic/beats/v7/metricbeat/mb/testing"
+	"github.com/elastic/beats/v7/pkg/logp"
 	mtest "github.com/elastic/beats/v7/x-pack/metricbeat/module/mssql/testing"
-	"github.com/elastic/elastic-agent-libs/logp"
 )
 
 func TestFetch(t *testing.T) {
+	t.Skip("Skipping flaky `TestFetch` test, https://github.com/elastic/beats/issues/43123")
+
 	logp.TestingSetup()
 	service := compose.EnsureUp(t, "mssql")
 

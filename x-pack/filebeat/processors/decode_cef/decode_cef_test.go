@@ -16,7 +16,8 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 var updateGolden = flag.Bool("update", false, "update golden test files")
@@ -189,7 +190,8 @@ func TestProcessorRun(t *testing.T) {
 		},
 	}
 
-	dec, err := newDecodeCEF(defaultConfig())
+	logger := logp.NewNopLogger()
+	dec, err := newDecodeCEF(defaultConfig(), logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +200,7 @@ func TestProcessorRun(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dec := dec
 			if tc.config != nil {
-				dec, err = newDecodeCEF(tc.config())
+				dec, err = newDecodeCEF(tc.config(), logger)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -279,7 +281,7 @@ func readCEFSamples(t testing.TB, source string) []mapstr.M {
 
 	conf := defaultConfig()
 	conf.Field = "event.original"
-	dec, err := newDecodeCEF(conf)
+	dec, err := newDecodeCEF(conf, logp.NewNopLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +365,7 @@ func normalize(t testing.TB, m mapstr.M) mapstr.M {
 
 // assertEqual asserts that the two objects are deeply equal. If not it will
 // error the test and output a diff of the two objects' JSON representation.
-func assertEqual(t testing.TB, expected, actual interface{}) bool {
+func assertEqual(t testing.TB, expected, actual any) bool {
 	t.Helper()
 
 	if reflect.DeepEqual(expected, actual) {
@@ -379,7 +381,7 @@ func assertEqual(t testing.TB, expected, actual interface{}) bool {
 }
 
 func BenchmarkProcessorRun(b *testing.B) {
-	dec, err := newDecodeCEF(defaultConfig())
+	dec, err := newDecodeCEF(defaultConfig(), logp.NewNopLogger())
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -388,7 +390,7 @@ func BenchmarkProcessorRun(b *testing.B) {
 	b.Run("short_msg", func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
 			_, err := dec.Run(&beat.Event{
-				Fields: map[string]interface{}{
+				Fields: map[string]any{
 					"message": msg,
 				},
 			})
@@ -402,7 +404,7 @@ func BenchmarkProcessorRun(b *testing.B) {
 	b.Run("long_msg", func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
 			_, err := dec.Run(&beat.Event{
-				Fields: map[string]interface{}{
+				Fields: map[string]any{
 					"message": longMsg,
 				},
 			})

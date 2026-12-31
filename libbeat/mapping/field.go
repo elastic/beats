@@ -20,11 +20,10 @@ package mapping
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
-	"github.com/joeshaw/multierror"
-
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/go-ucfg/yaml"
 )
 
@@ -110,7 +109,7 @@ type VersionizedString struct {
 	Value      string `config:"value"`
 }
 
-type DynamicType struct{ Value interface{} }
+type DynamicType struct{ Value any }
 
 func (d *DynamicType) Unpack(s string) error {
 	switch s {
@@ -128,10 +127,10 @@ func (d *DynamicType) Unpack(s string) error {
 
 type Analyzer struct {
 	Name       string
-	Definition interface{}
+	Definition any
 }
 
-func (a *Analyzer) Unpack(v interface{}) error {
+func (a *Analyzer) Unpack(v any) error {
 	var m mapstr.M
 	switch v := v.(type) {
 	case string:
@@ -139,7 +138,7 @@ func (a *Analyzer) Unpack(v interface{}) error {
 		return nil
 	case mapstr.M:
 		m = v
-	case map[string]interface{}:
+	case map[string]any:
 		m = mapstr.M(v)
 	default:
 		return fmt.Errorf("'%v' is invalid analyzer setting", v)
@@ -223,22 +222,13 @@ func validateAllowedValue(fieldName string, propertyName string, propertyValue s
 	if len(allowedPropertyValues) == 0 {
 		return fmt.Errorf("no %s expected for field '%s', found: %s", propertyName, fieldName, propertyValue)
 	}
-	if !stringsContains(allowedPropertyValues, propertyValue) {
+	if !slices.Contains(allowedPropertyValues, propertyValue) {
 		return fmt.Errorf(
 			"unexpected %s '%s' for field '%s', expected one of: %s",
 			propertyName, propertyValue, fieldName, strings.Join(allowedPropertyValues, ", "),
 		)
 	}
 	return nil
-}
-
-func stringsContains(haystack []string, needle string) bool {
-	for _, v := range haystack {
-		if v == needle {
-			return true
-		}
-	}
-	return false
 }
 
 func LoadFieldsYaml(path string) (Fields, error) {
@@ -442,14 +432,14 @@ func ConcatFields(a, b Fields) (Fields, error) {
 }
 
 func (f Fields) conflicts(fields Fields) error {
-	var errs multierror.Errors
+	var errs []error
 	for _, key := range fields.GetKeys() {
 		keys := strings.Split(key, ".")
 		if err := f.canConcat(key, keys); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	return errs.Err()
+	return errors.Join(errs...)
 }
 
 // canConcat checks if the given string can be concatenated to the existing fields f

@@ -2,6 +2,8 @@
 // or more contributor license agreements. Licensed under the Elastic License;
 // you may not use this file except in compliance with the Elastic License.
 
+//go:build !requirefips
+
 package azure
 
 import (
@@ -12,7 +14,7 @@ import (
 	"unicode"
 
 	"github.com/elastic/beats/v7/metricbeat/mb"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 const (
@@ -29,7 +31,7 @@ const (
 // resource type, etc.).
 type KeyValuePoint struct {
 	Key           string
-	Value         interface{}
+	Value         any
 	Namespace     string
 	ResourceId    string
 	ResourceSubId string
@@ -222,80 +224,6 @@ func mapToKeyValuePoints(metrics []Metric) []KeyValuePoint {
 	return points
 }
 
-// mapToEvents maps the metric values to events and reports them to Elasticsearch.
-func mapToEvents(metrics []Metric, client *Client, reporter mb.ReporterV2) error {
-	// Map the metric values into a list of key/value points.
-	//
-	// This makes it easier to group the metrics by timestamp
-	// and dimensions.
-	points := mapToKeyValuePoints(metrics)
-
-	// Group the points by timestamp and other fields we consider
-	// as dimensions for the whole event.
-	//
-	// Metrics have their own dimensions, and this is fine at the
-	// metric level.
-	//
-	// We identified a set of field we consider as dimensions
-	// at the event level. The event level dimensions define
-	// the time series when TSDB is enabled.
-	groupedPoints := make(map[string][]KeyValuePoint)
-	for _, point := range points {
-		groupingKey := fmt.Sprintf(
-			"%s,%s,%s,%s,%s,%s",
-			point.Timestamp,
-			point.Namespace,
-			point.ResourceId,
-			point.ResourceSubId,
-			point.Dimensions,
-			point.TimeGrain,
-		)
-
-		groupedPoints[groupingKey] = append(groupedPoints[groupingKey], point)
-	}
-
-	// Create an event for each group of points and send
-	// it to Elasticsearch.
-	for _, _points := range groupedPoints {
-		if len(_points) == 0 {
-			// This should never happen, but I don't feel like
-			// writing points[0] without checking the length first.
-			continue
-		}
-
-		// We assume that all points have the same timestamp and
-		// dimensions because they were grouped by the same key.
-		//
-		// We use the reference point to get the resource ID and
-		// all other information common to all points.
-		referencePoint := _points[0]
-
-		// Look up the full cloud resource information in the cache.
-		resource := client.LookupResource(referencePoint.ResourceId)
-
-		// Build the event using all the information we have.
-		event, err := buildEventFrom(referencePoint, _points, resource, client.Config.DefaultResourceType)
-		if err != nil {
-			return err
-		}
-
-		//
-		// Enrich the event with cloud metadata.
-		//
-		if client.Config.AddCloudMetadata {
-			vm := client.GetVMForMetadata(&resource, referencePoint)
-			addCloudVMMetadata(&event, vm, resource.Subscription)
-		}
-
-		//
-		// Report the event to Elasticsearch.
-		//
-		reporter.Event(event)
-	}
-
-	return nil
-}
-
 // buildEventFrom build an event from a group of points.
 func buildEventFrom(referencePoint KeyValuePoint, points []KeyValuePoint, resource Resource, defaultResourceType string) (mb.Event, error) {
 	event := mb.Event{
@@ -394,16 +322,16 @@ func managePropertyName(metric string) string {
 func ReplaceUpperCase(src string) string {
 	replaceUpperCaseRegexp := regexp.MustCompile(replaceUpperCaseRegex)
 	return replaceUpperCaseRegexp.ReplaceAllStringFunc(src, func(str string) string {
-		var newStr string
+		var newStr strings.Builder
 		for _, r := range str {
 			// split into fields based on class of unicode character
 			if unicode.IsUpper(r) {
-				newStr += "_" + strings.ToLower(string(r))
+				newStr.WriteString("_" + strings.ToLower(string(r)))
 			} else {
-				newStr += string(r)
+				newStr.WriteString(string(r))
 			}
 		}
-		return newStr
+		return newStr.String()
 	})
 }
 

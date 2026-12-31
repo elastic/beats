@@ -30,10 +30,10 @@ import (
 	"github.com/elastic/beats/v7/libbeat/esleg/eslegclient"
 	"github.com/elastic/beats/v7/libbeat/monitoring/inputmon"
 	"github.com/elastic/beats/v7/libbeat/outputs/elasticsearch"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/paths"
 	"github.com/elastic/beats/v7/winlogbeat/module"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/paths"
 
 	"github.com/elastic/beats/v7/winlogbeat/checkpoint"
 	"github.com/elastic/beats/v7/winlogbeat/config"
@@ -63,10 +63,10 @@ func New(b *beat.Beat, _ *conf.C) (beat.Beater, error) {
 		return nil, fmt.Errorf("error reading configuration file: %w", err)
 	}
 
-	log := logp.NewLogger("winlogbeat")
+	log := b.Info.Logger
 
 	// resolve registry file path
-	config.RegistryFile = paths.Resolve(paths.Data, config.RegistryFile)
+	config.RegistryFile = b.Info.Paths.Resolve(paths.Data, config.RegistryFile)
 	log.Infof("State will be read from and persisted to %s",
 		config.RegistryFile)
 
@@ -92,7 +92,7 @@ func (eb *Winlogbeat) init(b *beat.Beat) error {
 		// configuration.
 		eb.eventLogs = make([]*eventLogger, 0, len(config.EventLogs))
 		for _, config := range config.EventLogs {
-			eventLog, err := eventlog.New(config)
+			eventLog, err := eventlog.New(config, b.Info.Logger)
 			if err != nil {
 				return fmt.Errorf("failed to create new event log: %w", err)
 			}
@@ -110,7 +110,7 @@ func (eb *Winlogbeat) init(b *beat.Beat) error {
 		overwritePipelines := config.OverwritePipelines
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		esClient, err := eslegclient.NewConnectedClient(ctx, esConfig, "Winlogbeat")
+		esClient, err := eslegclient.NewConnectedClient(ctx, esConfig, b.Info)
 		if err != nil {
 			return err
 		}
@@ -141,17 +141,19 @@ func (eb *Winlogbeat) Run(b *beat.Beat) error {
 		return err
 	}
 
-	if b.Config.Output.Name() == "elasticsearch" {
-		callback := func(esClient *eslegclient.Connection) error {
-			_, err := module.UploadPipelines(b.Info, esClient, eb.config.OverwritePipelines)
-			return err
+	if beat.SetupPipelinesEnabled(b.BeatConfig) {
+		if b.Config.Output.Name() == "elasticsearch" {
+			callback := func(esClient *eslegclient.Connection, _ *logp.Logger) error {
+				_, err := module.UploadPipelines(b.Info, esClient, eb.config.OverwritePipelines)
+				return err
+			}
+			_, err := elasticsearch.RegisterConnectCallback(callback)
+			if err != nil {
+				return err
+			}
+		} else {
+			eb.log.Warn(pipelinesWarning)
 		}
-		_, err := elasticsearch.RegisterConnectCallback(callback)
-		if err != nil {
-			return err
-		}
-	} else {
-		eb.log.Warn(pipelinesWarning)
 	}
 
 	acker := newEventACKer(eb.checkpoint)
@@ -160,7 +162,7 @@ func (eb *Winlogbeat) Run(b *beat.Beat) error {
 	// Initialize metrics.
 	initMetrics("total")
 	if b.API != nil {
-		err := inputmon.AttachHandler(b.API.Router())
+		err := inputmon.AttachHandler(b.API.Router(), b.Monitoring.InputsRegistry())
 		if err != nil {
 			return fmt.Errorf("failed attach inputs api to monitoring endpoint server: %w", err)
 		}
@@ -169,9 +171,9 @@ func (eb *Winlogbeat) Run(b *beat.Beat) error {
 	if b.Manager != nil {
 		b.Manager.RegisterDiagnosticHook("input_metrics", "Metrics from active inputs.",
 			"input_metrics.json", "application/json", func() []byte {
-				data, err := inputmon.MetricSnapshotJSON()
+				data, err := inputmon.MetricSnapshotJSON(b.Monitoring.InputsRegistry())
 				if err != nil {
-					logp.L().Warnw("Failed to collect input metric snapshot for Agent diagnostics.", "error", err)
+					eb.log.Warnw("Failed to collect input metric snapshot for Agent diagnostics.", "error", err)
 					return []byte(err.Error())
 				}
 				return data

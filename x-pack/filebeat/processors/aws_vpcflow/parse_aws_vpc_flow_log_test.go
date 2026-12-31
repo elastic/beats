@@ -15,9 +15,11 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gopkg.in/yaml.v2"
+	"go.yaml.in/yaml/v2"
 
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 )
@@ -38,7 +40,7 @@ func TestProcessorRun(t *testing.T) {
 		}
 		c.Mode = ecsAndOriginalMode
 
-		p, err := newParseAWSVPCFlowLog(c)
+		p, err := newParseAWSVPCFlowLog(c, logptest.NewTestingLogger(t, ""))
 		require.NoError(t, err)
 
 		assert.Contains(t, p.String(), procName+"=")
@@ -46,7 +48,7 @@ func TestProcessorRun(t *testing.T) {
 
 		evt := beat.Event{
 			Timestamp: time.Now().UTC(),
-			Fields: map[string]interface{}{
+			Fields: map[string]any{
 				"message": formatV5Sample,
 			},
 		}
@@ -155,7 +157,6 @@ func TestGoldenFile(t *testing.T) {
 	}
 
 	for _, tc := range testCases {
-		tc := tc
 
 		t.Run(tc.Name, func(t *testing.T) {
 			c := defaultConfig()
@@ -164,7 +165,7 @@ func TestGoldenFile(t *testing.T) {
 				c.Mode = *tc.Mode
 			}
 
-			p, err := newParseAWSVPCFlowLog(c)
+			p, err := newParseAWSVPCFlowLog(c, logp.NewNopLogger())
 			require.NoError(t, err)
 
 			observed := make([]mapstr.M, 0, len(tc.Samples))
@@ -264,18 +265,17 @@ func BenchmarkProcessorRun(b *testing.B) {
 	}
 
 	for _, benchmark := range benchmarks {
-		benchmark := benchmark
 		b.Run(benchmark.name, func(b *testing.B) {
 			c := defaultConfig()
 			c.Format = []string{benchmark.format}
 			c.Mode = benchmark.mode
 
-			p, err := newParseAWSVPCFlowLog(c)
+			p, err := newParseAWSVPCFlowLog(c, logp.NewNopLogger())
 			require.NoError(b, err)
 
 			evt := beat.Event{
 				Timestamp: time.Now().UTC(),
-				Fields: map[string]interface{}{
+				Fields: map[string]any{
 					"message": benchmark.message,
 				},
 			}

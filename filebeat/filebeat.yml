@@ -55,11 +55,11 @@ filebeat.inputs:
   #  review: 1
 
 # journald is an input for collecting logs from Journald
-- type: journald
+#- type: journald
 
   # Unique ID among all inputs, if the ID changes, all entries
   # will be re-ingested
-  id: my-journald-id
+  #id: my-journald-id
 
   # The position to start reading from the journal, valid options are:
   #  - head: Starts reading at the beginning of the journal.
@@ -132,7 +132,7 @@ setup.kibana:
 
   # Kibana Host
   # Scheme and port can be left out and will be set to the default (http and 5601)
-  # In case you specify and additional path, the scheme is required: http://localhost:5601/path
+  # In case you specify an additional path, the scheme is required: http://localhost:5601/path
   # IPv6 addresses should always be defined as: https://[2001:db8::1]:5601
   #host: "localhost:5601"
 

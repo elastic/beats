@@ -18,12 +18,12 @@
 package file_integrity
 
 import (
-	"crypto/sha1"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,14 +33,23 @@ import (
 	"github.com/elastic/beats/v7/auditbeat/ab"
 	"github.com/elastic/beats/v7/auditbeat/core"
 	"github.com/elastic/beats/v7/auditbeat/datastore"
-	abtest "github.com/elastic/beats/v7/auditbeat/testing"
+	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	mbtest "github.com/elastic/beats/v7/metricbeat/mb/testing"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/paths"
 )
 
-func TestData(t *testing.T) {
-	defer abtest.SetupDataDir(t)()
+// testPaths returns a *paths.Path whose Data directory is dataDir.
+func testPaths(dataDir string) *paths.Path {
+	p := paths.New()
+	p.Data = dataDir
+	return p
+}
 
+func TestData(t *testing.T) {
 	dir := t.TempDir()
 
 	go func() {
@@ -69,9 +78,7 @@ func TestActions(t *testing.T) {
 	// Can be removed after https://github.com/elastic/ingest-dev/issues/3076 is solved
 	skipOnBuildkiteDarwinArm(t)
 
-	defer abtest.SetupDataDir(t)()
-
-	bucket, err := datastore.OpenBucket(bucketName)
+	bucket, err := datastore.OpenBucket(bucketName, paths.New(), logptest.NewTestingLogger(t, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,12 +115,18 @@ func TestActions(t *testing.T) {
 	}
 
 	// Insert fake file event into db to simulate when a file has changed
-	digest := sha1.New().Sum([]byte("different string"))
 	updatedFileEvent := &Event{
 		Timestamp: time.Now().UTC(),
 		Path:      updatedFilepath,
 		Action:    Created,
-		Hashes:    map[HashType]Digest{SHA1: digest},
+		Hashes:    map[HashType]Digest{},
+	}
+	for _, h := range defaultHashes {
+		fn, ok := hashTypes[h]
+		require.Truef(t, ok, "missing hash type %s", h)
+
+		digest := fn().Sum([]byte("different string"))
+		updatedFileEvent.Hashes[h] = digest
 	}
 	if err = store(bucket, updatedFileEvent); err != nil {
 		t.Fatal(err)
@@ -139,7 +152,7 @@ func TestActions(t *testing.T) {
 			// depending on whether the scanner or the platform-dependent
 			// filesystem event listener reported it. The subset of actions we test
 			// for here should be consistent across all cases though.
-			switch path.(string) {
+			switch path.(string) { //nolint:errcheck // err already checked above
 			case newDir:
 				assert.Contains(t, actions, "initial_scan")
 			case dir:
@@ -166,9 +179,7 @@ func TestExcludedFiles(t *testing.T) {
 	// Can be removed after https://github.com/elastic/ingest-dev/issues/3076 is solved
 	skipOnBuildkiteDarwinArm(t)
 
-	defer abtest.SetupDataDir(t)()
-
-	bucket, err := datastore.OpenBucket(bucketName)
+	bucket, err := datastore.OpenBucket(bucketName, paths.New(), logptest.NewTestingLogger(t, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +215,7 @@ func TestExcludedFiles(t *testing.T) {
 		event := e.MetricSetFields
 		path, err := event.GetValue("file.path")
 		if assert.NoError(t, err) {
-			_, ok := wanted[path.(string)]
+			_, ok := wanted[path.(string)] //nolint:errcheck // err already checked above
 			assert.True(t, ok)
 		}
 	}
@@ -218,9 +229,7 @@ func TestIncludedExcludedFiles(t *testing.T) {
 	// Can be removed after https://github.com/elastic/ingest-dev/issues/3076 is solved
 	skipOnBuildkiteDarwinArm(t)
 
-	defer abtest.SetupDataDir(t)()
-
-	bucket, err := datastore.OpenBucket(bucketName)
+	bucket, err := datastore.OpenBucket(bucketName, paths.New(), logptest.NewTestingLogger(t, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +273,7 @@ func TestIncludedExcludedFiles(t *testing.T) {
 		event := e.MetricSetFields
 		path, err := event.GetValue("file.path")
 		if assert.NoError(t, err, "Failed to read file.path field") {
-			got[path.(string)] = true
+			got[path.(string)] = true //nolint:errcheck // err already checked above
 		}
 	}
 	assert.Equal(t, wanted, got)
@@ -282,8 +291,6 @@ func TestErrorReporting(t *testing.T) {
 		// in UNIX/Linux OS.
 		t.Skip("This test can't be run as root")
 	}
-	defer abtest.SetupDataDir(t)()
-
 	dir := t.TempDir()
 
 	path := filepath.Join(dir, "unreadable.txt")
@@ -321,7 +328,7 @@ func TestErrorReporting(t *testing.T) {
 	close(done)
 	<-ready
 
-	getField := func(ev *mb.Event, field string) interface{} {
+	getField := func(ev *mb.Event, field string) any {
 		v, _ := ev.MetricSetFields.GetValue(field)
 		return v
 	}
@@ -334,7 +341,6 @@ func TestErrorReporting(t *testing.T) {
 
 	var event *mb.Event
 	for idx, ev := range events {
-		ev := ev
 		t.Log("event[", idx, "] = ", ev)
 		if match(&ev) {
 			event = &ev
@@ -359,7 +365,7 @@ func TestErrorReporting(t *testing.T) {
 	switch v := errors.(type) {
 	case string:
 		errList = []string{v}
-	case []interface{}:
+	case []any:
 		for _, val := range v {
 			str, ok := val.(string)
 			if !ok {
@@ -389,6 +395,7 @@ func TestErrorReporting(t *testing.T) {
 type testReporter struct {
 	events []mb.Event
 	errors []error
+	done   chan struct{}
 }
 
 func (t *testReporter) Event(event mb.Event) bool {
@@ -402,7 +409,7 @@ func (t *testReporter) Error(err error) bool {
 }
 
 func (t *testReporter) Done() <-chan struct{} {
-	return nil
+	return t.done
 }
 
 func (t *testReporter) Clear() {
@@ -410,7 +417,7 @@ func (t *testReporter) Clear() {
 	t.errors = nil
 }
 
-func checkExpectedEvent(t *testing.T, ms *MetricSet, title string, input *Event, expected map[string]interface{}) {
+func checkExpectedEvent(t *testing.T, ms *MetricSet, title string, input *Event, expected map[string]any) {
 	t.Helper()
 
 	var reporter testReporter
@@ -448,7 +455,7 @@ func checkExpectedEvent(t *testing.T, ms *MetricSet, title string, input *Event,
 type expectedEvent struct {
 	title    string
 	input    Event
-	expected map[string]interface{}
+	expected map[string]any
 }
 
 func (e expectedEvent) validate(t *testing.T, ms *MetricSet) {
@@ -458,26 +465,18 @@ func (e expectedEvent) validate(t *testing.T, ms *MetricSet) {
 type expectedEvents []expectedEvent
 
 func (e expectedEvents) validate(t *testing.T) {
-	store, err := os.CreateTemp("", "bucket")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	defer os.Remove(store.Name())
-
-	ds := datastore.New(store.Name(), 0o644)
-	bucket, err := ds.OpenBucket(bucketName)
+	bucket, err := datastore.OpenBucket(bucketName, testPaths(t.TempDir()), logptest.NewTestingLogger(t, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer bucket.Close()
 	config := getConfig("somepath")
-	config["hash_types"] = []string{"sha1"}
+	config["hash_types"] = []string{"sha256"}
 	ms, ok := mbtest.NewPushMetricSetV2WithRegistry(t, config, ab.Registry).(*MetricSet)
 	if !assert.True(t, ok) {
 		t.Fatal("can't create metricset")
 	}
-	ms.bucket = bucket.(datastore.BoltBucket)
+	ms.bucket = bucket.(datastore.BoltBucket) //nolint:errcheck // type is guaranteed by OpenBucket
 	for _, ev := range e {
 		ev.validate(t, ms)
 	}
@@ -500,13 +499,13 @@ func TestEventFailedHash(t *testing.T) {
 					Action: Created,
 					Source: SourceFSNotify,
 					Hashes: map[HashType]Digest{
-						SHA1: []byte("11111111111111111111"),
+						SHA256: []byte("11111111111111111111"),
 					},
 				},
-				expected: map[string]interface{}{
-					"event.action":   []string{"created"},
-					"event.type":     []string{"creation"},
-					"file.hash.sha1": Digest("11111111111111111111"),
+				expected: map[string]any{
+					"event.action":     []string{"created"},
+					"event.type":       []string{"creation"},
+					"file.hash.sha256": Digest("11111111111111111111"),
 				},
 			},
 			expectedEvent{
@@ -522,13 +521,13 @@ func TestEventFailedHash(t *testing.T) {
 					Source: SourceFSNotify,
 					Action: Updated,
 					Hashes: map[HashType]Digest{
-						SHA1: []byte("22222222222222222222"),
+						SHA256: []byte("22222222222222222222"),
 					},
 				},
-				expected: map[string]interface{}{
-					"event.action":   []string{"updated"},
-					"event.type":     []string{"change"},
-					"file.hash.sha1": Digest("22222222222222222222"),
+				expected: map[string]any{
+					"event.action":     []string{"updated"},
+					"event.type":       []string{"change"},
+					"file.hash.sha256": Digest("22222222222222222222"),
 				},
 			},
 			expectedEvent{
@@ -545,10 +544,10 @@ func TestEventFailedHash(t *testing.T) {
 					Action:     Updated,
 					hashFailed: true,
 				},
-				expected: map[string]interface{}{
-					"event.action":   []string{"updated"},
-					"event.type":     []string{"change"},
-					"file.hash.sha1": nil,
+				expected: map[string]any{
+					"event.action":     []string{"updated"},
+					"event.type":       []string{"change"},
+					"file.hash.sha256": nil,
 				},
 			},
 			expectedEvent{
@@ -564,13 +563,13 @@ func TestEventFailedHash(t *testing.T) {
 					Source: SourceFSNotify,
 					Action: Updated,
 					Hashes: map[HashType]Digest{
-						SHA1: []byte("33333333333333333333"),
+						SHA256: []byte("33333333333333333333"),
 					},
 				},
-				expected: map[string]interface{}{
-					"event.action":   []string{"updated"},
-					"event.type":     []string{"change"},
-					"file.hash.sha1": Digest("33333333333333333333"),
+				expected: map[string]any{
+					"event.action":     []string{"updated"},
+					"event.type":       []string{"change"},
+					"file.hash.sha256": Digest("33333333333333333333"),
 				},
 			},
 			expectedEvent{
@@ -586,13 +585,13 @@ func TestEventFailedHash(t *testing.T) {
 					Source: SourceFSNotify,
 					Action: Updated,
 					Hashes: map[HashType]Digest{
-						SHA1: []byte("33333333333333333333"),
+						SHA256: []byte("33333333333333333333"),
 					},
 				},
-				expected: map[string]interface{}{
-					"event.action":   []string{"attributes_modified"},
-					"event.type":     []string{"change"},
-					"file.hash.sha1": Digest("33333333333333333333"),
+				expected: map[string]any{
+					"event.action":     []string{"attributes_modified"},
+					"event.type":       []string{"change"},
+					"file.hash.sha256": Digest("33333333333333333333"),
 				},
 			},
 		}.validate(t)
@@ -613,10 +612,10 @@ func TestEventFailedHash(t *testing.T) {
 					Source:     SourceFSNotify,
 					hashFailed: true,
 				},
-				expected: map[string]interface{}{
-					"event.action":   []string{"created"},
-					"event.type":     []string{"creation"},
-					"file.hash.sha1": nil,
+				expected: map[string]any{
+					"event.action":     []string{"created"},
+					"event.type":       []string{"creation"},
+					"file.hash.sha256": nil,
 				},
 			},
 			expectedEvent{
@@ -632,13 +631,13 @@ func TestEventFailedHash(t *testing.T) {
 					Source: SourceFSNotify,
 					Action: Updated,
 					Hashes: map[HashType]Digest{
-						SHA1: []byte("22222222222222222222"),
+						SHA256: []byte("22222222222222222222"),
 					},
 				},
-				expected: map[string]interface{}{
-					"event.action":   []string{"updated", "attributes_modified"},
-					"event.type":     []string{"change"},
-					"file.hash.sha1": Digest("22222222222222222222"),
+				expected: map[string]any{
+					"event.action":     []string{"updated", "attributes_modified"},
+					"event.type":       []string{"change"},
+					"file.hash.sha256": Digest("22222222222222222222"),
 				},
 			},
 		}.validate(t)
@@ -658,13 +657,13 @@ func TestEventFailedHash(t *testing.T) {
 					Action: Created,
 					Source: SourceFSNotify,
 					Hashes: map[HashType]Digest{
-						SHA1: []byte("22222222222222222222"),
+						SHA256: []byte("22222222222222222222"),
 					},
 				},
-				expected: map[string]interface{}{
-					"event.action":   []string{"created"},
-					"event.type":     []string{"creation"},
-					"file.hash.sha1": Digest("22222222222222222222"),
+				expected: map[string]any{
+					"event.action":     []string{"created"},
+					"event.type":       []string{"creation"},
+					"file.hash.sha256": Digest("22222222222222222222"),
 				},
 			},
 			expectedEvent{
@@ -677,10 +676,10 @@ func TestEventFailedHash(t *testing.T) {
 					Action:    Deleted,
 					Hashes:    nil,
 				},
-				expected: map[string]interface{}{
-					"event.action":   []string{"deleted"},
-					"event.type":     []string{"deletion"},
-					"file.hash.sha1": nil,
+				expected: map[string]any{
+					"event.action":     []string{"deleted"},
+					"event.type":       []string{"deletion"},
+					"file.hash.sha256": nil,
 				},
 			},
 		}.validate(t)
@@ -700,13 +699,13 @@ func TestEventFailedHash(t *testing.T) {
 					Action: Created,
 					Source: SourceFSNotify,
 					Hashes: map[HashType]Digest{
-						SHA1: []byte("22222222222222222222"),
+						SHA256: []byte("22222222222222222222"),
 					},
 				},
-				expected: map[string]interface{}{
-					"event.action":   []string{"created"},
-					"event.type":     []string{"creation"},
-					"file.hash.sha1": Digest("22222222222222222222"),
+				expected: map[string]any{
+					"event.action":     []string{"created"},
+					"event.type":       []string{"creation"},
+					"file.hash.sha256": Digest("22222222222222222222"),
 				},
 			},
 			expectedEvent{
@@ -720,10 +719,10 @@ func TestEventFailedHash(t *testing.T) {
 					Action: Moved,
 					Hashes: nil,
 				},
-				expected: map[string]interface{}{
-					"event.action":   []string{"moved"},
-					"event.type":     []string{"change"},
-					"file.hash.sha1": nil,
+				expected: map[string]any{
+					"event.action":     []string{"moved"},
+					"event.type":       []string{"change"},
+					"file.hash.sha256": nil,
 				},
 			},
 		}.validate(t)
@@ -731,26 +730,18 @@ func TestEventFailedHash(t *testing.T) {
 }
 
 func TestEventDelete(t *testing.T) {
-	store, err := os.CreateTemp("", "bucket")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	defer os.Remove(store.Name())
-
-	ds := datastore.New(store.Name(), 0o644)
-	bucket, err := ds.OpenBucket(bucketName)
+	bucket, err := datastore.OpenBucket(bucketName, testPaths(t.TempDir()), logptest.NewTestingLogger(t, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer bucket.Close()
 	config := getConfig("somepath")
-	config["hash_types"] = []string{"sha1"}
+	config["hash_types"] = []string{"sha256"}
 	ms, ok := mbtest.NewPushMetricSetV2WithRegistry(t, config, ab.Registry).(*MetricSet)
 	if !assert.True(t, ok) {
 		t.Fatal("can't create metricset")
 	}
-	ms.bucket = bucket.(datastore.BoltBucket)
+	ms.bucket = bucket.(datastore.BoltBucket) //nolint:errcheck // type is guaranteed by OpenBucket
 
 	baseTime := time.Now()
 	sha := Digest("22222222222222222222")
@@ -769,13 +760,13 @@ func TestEventDelete(t *testing.T) {
 					Action: Created,
 					Source: SourceFSNotify,
 					Hashes: map[HashType]Digest{
-						SHA1: sha,
+						SHA256: sha,
 					},
 				},
-				expected: map[string]interface{}{
-					"event.action":   []string{"created"},
-					"event.type":     []string{"creation"},
-					"file.hash.sha1": sha,
+				expected: map[string]any{
+					"event.action":     []string{"created"},
+					"event.type":       []string{"creation"},
+					"file.hash.sha256": sha,
 				},
 			},
 			expectedEvent{
@@ -786,7 +777,7 @@ func TestEventDelete(t *testing.T) {
 					Source:    SourceFSNotify,
 					Action:    Deleted,
 				},
-				expected: map[string]interface{}{
+				expected: map[string]any{
 					"event.action": []string{"deleted"},
 					"event.type":   []string{"deletion"},
 				},
@@ -804,13 +795,13 @@ func TestEventDelete(t *testing.T) {
 					Action: Created,
 					Source: SourceFSNotify,
 					Hashes: map[HashType]Digest{
-						SHA1: sha,
+						SHA256: sha,
 					},
 				},
-				expected: map[string]interface{}{
-					"event.action":   []string{"created"},
-					"event.type":     []string{"creation"},
-					"file.hash.sha1": sha,
+				expected: map[string]any{
+					"event.action":     []string{"created"},
+					"event.type":       []string{"creation"},
+					"file.hash.sha256": sha,
 				},
 			},
 		}.validate(t)
@@ -834,13 +825,13 @@ func TestEventDelete(t *testing.T) {
 					Action: Created,
 					Source: SourceFSNotify,
 					Hashes: map[HashType]Digest{
-						SHA1: sha,
+						SHA256: sha,
 					},
 				},
-				expected: map[string]interface{}{
-					"event.action":   []string{"created"},
-					"event.type":     []string{"creation"},
-					"file.hash.sha1": sha,
+				expected: map[string]any{
+					"event.action":     []string{"created"},
+					"event.type":       []string{"creation"},
+					"file.hash.sha256": sha,
 				},
 			},
 			expectedEvent{
@@ -856,13 +847,13 @@ func TestEventDelete(t *testing.T) {
 					Source: SourceFSNotify,
 					Action: Deleted,
 					Hashes: map[HashType]Digest{
-						SHA1: shaNext,
+						SHA256: shaNext,
 					},
 				},
-				expected: map[string]interface{}{
-					"event.action":   []string{"updated"},
-					"event.type":     []string{"change"},
-					"file.hash.sha1": shaNext,
+				expected: map[string]any{
+					"event.action":     []string{"updated"},
+					"event.type":       []string{"change"},
+					"file.hash.sha256": shaNext,
 				},
 			},
 			expectedEvent{
@@ -878,7 +869,7 @@ func TestEventDelete(t *testing.T) {
 					Action: Created,
 					Source: SourceFSNotify,
 					Hashes: map[HashType]Digest{
-						SHA1: shaNext,
+						SHA256: shaNext,
 					},
 				},
 				expected: nil, // Already observed during handling of previous event.
@@ -901,13 +892,13 @@ func TestEventDelete(t *testing.T) {
 					Action: Created,
 					Source: SourceFSNotify,
 					Hashes: map[HashType]Digest{
-						SHA1: sha,
+						SHA256: sha,
 					},
 				},
-				expected: map[string]interface{}{
-					"event.action":   []string{"created"},
-					"event.type":     []string{"creation"},
-					"file.hash.sha1": sha,
+				expected: map[string]any{
+					"event.action":     []string{"created"},
+					"event.type":       []string{"creation"},
+					"file.hash.sha256": sha,
 				},
 			},
 			expectedEvent{
@@ -923,7 +914,7 @@ func TestEventDelete(t *testing.T) {
 					Source: SourceFSNotify,
 					Action: Deleted,
 					Hashes: map[HashType]Digest{
-						SHA1: sha,
+						SHA256: sha,
 					},
 				},
 				// No event because it has the same contents as before.
@@ -942,7 +933,7 @@ func TestEventDelete(t *testing.T) {
 					Action: Created,
 					Source: SourceFSNotify,
 					Hashes: map[HashType]Digest{
-						SHA1: sha,
+						SHA256: sha,
 					},
 				},
 				// No event because it has the same contents as before.
@@ -952,8 +943,175 @@ func TestEventDelete(t *testing.T) {
 	})
 }
 
-func getConfig(path ...string) map[string]interface{} {
-	return map[string]interface{}{
+type stubProducer struct {
+	events       int
+	releaseClose <-chan struct{}
+	waitingClose chan struct{}
+	stopped      atomic.Bool
+}
+
+func (p *stubProducer) Start(done <-chan struct{}) (<-chan Event, error) {
+	ch := make(chan Event, 1)
+	go func() {
+		defer func() {
+			if p.waitingClose != nil {
+				close(p.waitingClose)
+			}
+			if p.releaseClose != nil {
+				<-p.releaseClose
+			}
+			p.stopped.Store(true)
+			close(ch)
+		}()
+		for i := range p.events {
+			ch <- Event{Path: filepath.Join("/stub", string(rune('a'+i)))}
+		}
+		<-done
+		ch <- Event{Path: "/stub/post-done"}
+	}()
+	return ch, nil
+}
+
+func TestRunDrainsProducersOnShutdown(t *testing.T) {
+	dir := t.TempDir()
+	for i := range 5 {
+		p := filepath.Join(dir, string(rune('a'+i)))
+		require.NoError(
+			t,
+			os.WriteFile(p, []byte("payload"), 0o600),
+			"failed to create test file",
+		)
+	}
+
+	cfg := getConfig(dir)
+	cfg["scan_at_start"] = true
+	rawCfg, err := conf.NewConfigFrom(cfg)
+	require.NoError(t, err, "creating config must succeed")
+
+	_, metricsets, err := mb.NewModule(
+		rawCfg,
+		ab.Registry,
+		beat.Info{
+			Paths:     testPaths(t.TempDir()),
+			UserAgent: "test",
+			Logger:    logp.NewNopLogger(),
+		},
+	)
+	require.NoError(t, err, "creating module must succeed")
+	require.Len(t, metricsets, 1, "expected a single metricset")
+
+	ms, ok := metricsets[0].(*MetricSet)
+	require.True(t, ok, "expected *MetricSet instance")
+	defer func() {
+		assert.NoError(t, ms.Close(), "closing metricset must succeed")
+	}()
+
+	// Seed a stale entry that no scan will reach. It is older than
+	// scanStart, so a purge triggered by the cancelled scan would delete it.
+	// The bucket is reference counted, so keeping this handle open also
+	// keeps the DB available after ms.Close().
+	seedBucket, err := datastore.OpenBucket(
+		bucketName,
+		ms.GetPath(),
+		logptest.NewTestingLogger(t, ""),
+	)
+	require.NoError(t, err, "opening seed bucket must succeed")
+	defer func() {
+		assert.NoError(t, seedBucket.Close(), "closing seed bucket must succeed")
+	}()
+	stalePath := filepath.Join(dir, "stale-not-scanned")
+	require.NoError(
+		t,
+		store(seedBucket, &Event{
+			Timestamp: time.Now().Add(-time.Hour).UTC(),
+			Path:      stalePath,
+			Action:    Created,
+		}),
+		"seeding stale entry must succeed",
+	)
+
+	releaseReader := make(chan struct{})
+	waitingReader := make(chan struct{})
+	reader := &stubProducer{
+		events:       3,
+		releaseClose: releaseReader,
+		waitingClose: waitingReader,
+	}
+	ms.reader = reader
+
+	reporter := &testReporter{done: make(chan struct{})}
+	close(reporter.done)
+
+	var readerStoppedOnReturn atomic.Bool
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		ms.Run(reporter)
+		readerStoppedOnReturn.Store(reader.stopped.Load())
+	}()
+
+	select {
+	case <-waitingReader:
+	case <-runDone:
+		close(releaseReader)
+		t.Fatal("MetricSet.Run returned before reader producer closed its channel")
+	case <-time.After(5 * time.Second):
+		close(releaseReader)
+		t.Fatal("timed out waiting for reader producer events to be drained")
+	}
+
+	select {
+	case <-runDone:
+		close(releaseReader)
+		t.Fatal("MetricSet.Run returned while reader channel was still open")
+	default:
+	}
+
+	close(releaseReader)
+
+	select {
+	case <-runDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("MetricSet.Run did not return after producers closed their channels")
+	}
+
+	assert.True(
+		t,
+		readerStoppedOnReturn.Load(),
+		"reader producer must finish before MetricSet.Run returns",
+	)
+	assert.Nil(
+		t,
+		ms.eventChan,
+		"eventChan must be drained until closed before MetricSet.Run returns",
+	)
+	assert.Nil(
+		t,
+		ms.scanChan,
+		"scanChan must be drained until closed before MetricSet.Run returns",
+	)
+	assert.Empty(
+		t,
+		reporter.events,
+		"no events must be reported once reporter.Done() is closed",
+	)
+	assert.Empty(
+		t,
+		reporter.errors,
+		"no errors must be reported once reporter.Done() is closed",
+	)
+
+	stale, err := load(seedBucket, stalePath)
+	require.NoError(t, err, "loading stale entry must succeed")
+	assert.NotNil(
+		t,
+		stale,
+		"cancelled scan must not purge entries older than scanStart",
+	)
+}
+
+func getConfig(path ...string) map[string]any {
+	return map[string]any{
 		"module":        "file_integrity",
 		"paths":         path,
 		"exclude_files": []string{`(?i)\.sw[nop]$`, `[/\\]\.git([/\\]|$)`},

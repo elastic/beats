@@ -21,20 +21,19 @@ package eventlog
 
 import (
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
-	"github.com/joeshaw/multierror"
-
-	conf "github.com/elastic/elastic-agent-libs/config"
+	conf "github.com/elastic/beats/v7/pkg/config"
 )
 
 type validator interface {
 	Validate() error
 }
 
-func readConfig(c *conf.C, config interface{}) error {
+func readConfig(c *conf.C, config any) error {
 	if err := c.Unpack(config); err != nil {
 		return fmt.Errorf("failed unpacking config. %w", err)
 	}
@@ -48,16 +47,24 @@ func readConfig(c *conf.C, config interface{}) error {
 	return nil
 }
 
+func defaultConfig() config {
+	return config{
+		BatchReadSize: 512,
+	}
+}
+
 type config struct {
-	Name          string             `config:"name"`            // Name of the event log or channel or file.
-	ID            string             `config:"id"`              // Identifier for the event log.
-	XMLQuery      string             `config:"xml_query"`       // Custom query XML. Must not be used with the keys from eventlog.query.
-	BatchReadSize int                `config:"batch_read_size"` // Maximum number of events that Read will return.
-	IncludeXML    bool               `config:"include_xml"`
-	Forwarded     *bool              `config:"forwarded"`
-	SimpleQuery   query              `config:",inline"`
-	NoMoreEvents  NoMoreEventsAction `config:"no_more_events"` // Action to take when no more events are available - wait or stop.
-	EventLanguage uint32             `config:"language"`
+	Name                 string             `config:"name"`            // Name of the event log or channel or file.
+	ID                   string             `config:"id"`              // Identifier for the event log.
+	XMLQuery             string             `config:"xml_query"`       // Custom query XML. Must not be used with the keys from eventlog.query.
+	BatchReadSize        int                `config:"batch_read_size"` // Maximum number of events that Read will return.
+	IncludeXML           bool               `config:"include_xml"`
+	Forwarded            *bool              `config:"forwarded"`
+	SimpleQuery          query              `config:",inline"`
+	NoMoreEvents         NoMoreEventsAction `config:"no_more_events"` // Action to take when no more events are available - wait or stop.
+	EventLanguage        uint32             `config:"language"`
+	IgnoreMissingChannel *bool              `config:"ignore_missing_channel"` // Ignore missing channels and continue reading.
+	StartPosition        StartPosition      `config:"start_position"`         // Where to start reading when no bookmark exists - beginning or end.
 }
 
 // query contains parameters used to customize the event log data that is
@@ -100,10 +107,48 @@ func (a *NoMoreEventsAction) Unpack(v string) error {
 // String returns the name of the action.
 func (a NoMoreEventsAction) String() string { return noMoreEventsActionNames[a] }
 
+// StartPosition defines where the reader starts in a channel when no
+// bookmark exists for it. It has no effect once a bookmark has been saved,
+// and no effect when reading from an .evtx file.
+type StartPosition uint8
+
+const (
+	// StartAtBeginning starts from the oldest record in the channel.
+	StartAtBeginning StartPosition = iota
+	// StartAtEnd skips existing records and only reads events written after
+	// the subscription is created.
+	StartAtEnd
+)
+
+var startPositionNames = [...]string{
+	StartAtBeginning: "beginning",
+	StartAtEnd:       "end",
+}
+
+// Unpack sets the start position based on the string value.
+func (p *StartPosition) Unpack(v string) error {
+	v = strings.ToLower(v)
+	for i, name := range startPositionNames {
+		if v == name {
+			*p = StartPosition(i)
+			return nil
+		}
+	}
+	return fmt.Errorf("invalid start_position: %v (valid values are 'beginning' and 'end')", v)
+}
+
+// String returns the name of the start position.
+func (p StartPosition) String() string {
+	if int(p) >= len(startPositionNames) {
+		return fmt.Sprintf("StartPosition(%d)", p)
+	}
+	return startPositionNames[p]
+}
+
 // Validate validates the winEventLogConfig data and returns an error describing
 // any problems or nil.
 func (c *config) Validate() error {
-	var errs multierror.Errors
+	var errs []error
 
 	if c.XMLQuery != "" {
 		if c.ID == "" {
@@ -131,5 +176,5 @@ func (c *config) Validate() error {
 		errs = append(errs, fmt.Errorf("event log is missing a 'name'"))
 	}
 
-	return errs.Err()
+	return errors.Join(errs...)
 }

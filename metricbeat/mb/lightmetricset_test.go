@@ -23,8 +23,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/paths"
 )
 
 func TestLightMetricSetRegistration(t *testing.T) {
@@ -128,13 +130,14 @@ func baseModule(t *testing.T, r *Register, module, metricSet string) BaseMetricS
 	c.Query = QueryParams{"default": "foo"}
 	raw, err := conf.NewConfigFrom(c)
 	require.NoError(t, err)
-	baseModule, err := newBaseModuleFromConfig(raw)
+	baseModule, err := newBaseModuleFromConfig(raw, logptest.NewTestingLogger(t, ""), paths.New())
 	require.NoError(t, err)
 
-	bm := BaseMetricSet{
+	bm := BaseMetricSet{ //nolint:exhaustruct // test only sets fields relevant to light module registration
 		name:         "bar",
 		module:       &baseModule,
 		registration: origRegistration,
+		paths:        baseModule.Paths,
 	}
 	return bm
 }

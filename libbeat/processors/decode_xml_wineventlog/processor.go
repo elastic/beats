@@ -27,11 +27,11 @@ import (
 	"github.com/elastic/beats/v7/libbeat/common/jsontransform"
 	"github.com/elastic/beats/v7/libbeat/processors"
 	"github.com/elastic/beats/v7/libbeat/processors/checks"
-	jsprocessor "github.com/elastic/beats/v7/libbeat/processors/script/javascript/module/processor"
+	jsprocessor "github.com/elastic/beats/v7/libbeat/processors/script/javascript/module/processor/registry"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/winlogbeat/sys/winevent"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
 )
 
 var (
@@ -68,23 +68,23 @@ type decoder interface {
 }
 
 // New constructs a new decode_xml processor.
-func New(c *conf.C) (beat.Processor, error) {
+func New(c *conf.C, log *logp.Logger) (beat.Processor, error) {
 	config := defaultConfig()
 
 	if err := c.Unpack(&config); err != nil {
 		return nil, fmt.Errorf("fail to unpack the "+procName+" processor configuration: %s", err)
 	}
 
-	return newProcessor(config)
+	return newProcessor(config, log)
 }
 
-func newProcessor(config config) (beat.Processor, error) {
-	cfgwarn.Experimental("The " + procName + " processor is experimental.")
+func newProcessor(config config, log *logp.Logger) (beat.Processor, error) {
+	log.Warn(cfgwarn.Experimental("The " + procName + " processor is experimental."))
 
 	return &processor{
 		config:  config,
-		decoder: newDecoder(config.Language),
-		log:     logp.NewLogger(logName),
+		decoder: newDecoder(config.Language, log),
+		log:     log.Named(logName),
 	}, nil
 }
 
@@ -156,7 +156,7 @@ func fields(evt winevent.Event) (mapstr.M, mapstr.M) {
 	return win, ecs
 }
 
-func getValue(m mapstr.M, key string) interface{} {
+func getValue(m mapstr.M, key string) any {
 	v, _ := m.GetValue(key)
 	return v
 }

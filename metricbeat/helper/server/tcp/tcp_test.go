@@ -20,37 +20,40 @@
 package tcp
 
 import (
-	"fmt"
 	"net"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 
 	"github.com/elastic/beats/v7/metricbeat/helper/server"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
-func GetTestTcpServer(host string, port int) (server.Server, error) {
-	addr, err := net.ResolveTCPAddr("tcp", fmt.Sprintf("%s:%d", host, port))
-
+func GetTestTcpServer(host string) (*TcpServer, error) {
+	// Listen on port 0 so the OS assigns a free ephemeral port.
+	addr, err := net.ResolveTCPAddr("tcp", net.JoinHostPort(host, "0"))
 	if err != nil {
 		return nil, err
 	}
 
-	logp.Info("Started listening for TCP on: %s:%d", host, port)
+	logger, err := logp.NewDevelopmentLogger("")
+	if err != nil {
+		return nil, err
+	}
 	return &TcpServer{
 		tcpAddr:           addr,
 		receiveBufferSize: 1024,
 		done:              make(chan struct{}),
 		eventQueue:        make(chan server.Event),
 		delimiter:         '\n',
+		logger:            logger,
 	}, nil
 }
 
 func TestTcpServer(t *testing.T) {
 	host := "127.0.0.1"
-	port := 2003
-	svc, err := GetTestTcpServer(host, port)
+	svc, err := GetTestTcpServer(host)
 	if err != nil {
 		t.Error(err)
 		t.FailNow()
@@ -63,6 +66,9 @@ func TestTcpServer(t *testing.T) {
 	}
 
 	defer svc.Stop()
+
+	// Start() binds the listener, so the OS-assigned port is now known.
+	port := svc.listener.Addr().(*net.TCPAddr).Port
 	writeToServer(t, "test1\n", host, port)
 	msg := <-svc.GetEvents()
 
@@ -75,7 +81,7 @@ func TestTcpServer(t *testing.T) {
 }
 
 func writeToServer(t *testing.T, message, host string, port int) {
-	servAddr := fmt.Sprintf("%s:%d", host, port)
+	servAddr := net.JoinHostPort(host, strconv.Itoa(int(port)))
 	tcpAddr, err := net.ResolveTCPAddr("tcp", servAddr)
 	if err != nil {
 		t.Error(err)

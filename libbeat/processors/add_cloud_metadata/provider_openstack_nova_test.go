@@ -25,9 +25,10 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func openstackNovaMetadataHandler() http.HandlerFunc {
@@ -59,7 +60,7 @@ func TestRetrieveOpenstackNovaMetadata(t *testing.T) {
 	server := httptest.NewServer(openstackNovaMetadataHandler())
 	defer server.Close()
 
-	config, err := conf.NewConfigFrom(map[string]interface{}{
+	config, err := conf.NewConfigFrom(map[string]any{
 		"host": server.Listener.Addr().String(),
 	})
 
@@ -76,7 +77,7 @@ func TestRetrieveOpenstackNovaMetadataWithHTTPS(t *testing.T) {
 	server := httptest.NewTLSServer(openstackNovaMetadataHandler())
 	defer server.Close()
 
-	config, err := conf.NewConfigFrom(map[string]interface{}{
+	config, err := conf.NewConfigFrom(map[string]any{
 		"host":                  server.Listener.Addr().String(),
 		"ssl.verification_mode": "none",
 	})
@@ -89,7 +90,7 @@ func TestRetrieveOpenstackNovaMetadataWithHTTPS(t *testing.T) {
 }
 
 func assertOpenstackNova(t *testing.T, config *conf.C) {
-	p, err := New(config)
+	p, err := New(config, logptest.NewTestingLogger(t, ""))
 	if err != nil {
 		t.Fatal(err)
 	}

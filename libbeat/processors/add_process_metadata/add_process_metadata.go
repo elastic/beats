@@ -28,12 +28,12 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common"
 	"github.com/elastic/beats/v7/libbeat/processors"
-	jsprocessor "github.com/elastic/beats/v7/libbeat/processors/script/javascript/module/processor"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-system-metrics/metric/system/cgroup"
-	"github.com/elastic/elastic-agent-system-metrics/metric/system/resolve"
+	jsprocessor "github.com/elastic/beats/v7/libbeat/processors/script/javascript/module/processor/registry"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/cgroup"
+	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/resolve"
 	"github.com/elastic/go-sysinfo"
 )
 
@@ -56,7 +56,11 @@ var (
 
 	// cgroups resolver, turned to a stub function to make testing easier.
 	initCgroupPaths processors.InitCgroupHandler = func(rootfsMountpoint resolve.Resolver, ignoreRootCgroups bool) (processors.CGReader, error) {
-		return cgroup.NewReader(rootfsMountpoint, ignoreRootCgroups)
+		return cgroup.NewReaderOptions(cgroup.ReaderOptions{
+			RootfsMountpoint:  rootfsMountpoint,
+			IgnoreRootCgroups: ignoreRootCgroups,
+			Logger:            logp.NewNopLogger(),
+		})
 	}
 
 	instanceID atomic.Uint32
@@ -98,41 +102,41 @@ func init() {
 }
 
 // New constructs a new add_process_metadata processor.
-func New(cfg *conf.C) (beat.Processor, error) {
+func New(cfg *conf.C, log *logp.Logger) (beat.Processor, error) {
 	config := defaultConfig()
 	if err := cfg.Unpack(&config); err != nil {
 		return nil, fmt.Errorf("fail to unpack the %v configuration: %w", processorName, err)
 	}
 
-	return newProcessMetadataProcessorWithProvider(config, &procCache, false)
+	return newProcessMetadataProcessorWithProvider(config, &procCache, false, log)
 }
 
 // NewWithCache construct a new add_process_metadata processor with cache for container IDs.
 // Resulting processor implements `Close()` to release the cache resources.
-func NewWithCache(cfg *conf.C) (beat.Processor, error) {
+func NewWithCache(cfg *conf.C, log *logp.Logger) (beat.Processor, error) {
 	config := defaultConfig()
 	if err := cfg.Unpack(&config); err != nil {
 		return nil, fmt.Errorf("fail to unpack the %v configuration: %w", processorName, err)
 	}
 
-	return newProcessMetadataProcessorWithProvider(config, &procCache, true)
+	return newProcessMetadataProcessorWithProvider(config, &procCache, true, log)
 }
 
-func NewWithConfig(opts ...ConfigOption) (beat.Processor, error) {
+func NewWithConfig(logger *logp.Logger, opts ...ConfigOption) (beat.Processor, error) {
 	cfg := defaultConfig()
 
 	for _, o := range opts {
 		o(&cfg)
 	}
 
-	return newProcessMetadataProcessorWithProvider(cfg, &procCache, true)
+	return newProcessMetadataProcessorWithProvider(cfg, &procCache, true, logger)
 }
 
-func newProcessMetadataProcessorWithProvider(config config, provider processMetadataProvider, withCache bool) (proc beat.Processor, err error) {
+func newProcessMetadataProcessorWithProvider(config config, provider processMetadataProvider, withCache bool, logger *logp.Logger) (proc beat.Processor, err error) {
 	// Logging (each processor instance has a unique ID).
 	var (
 		id  = int(instanceID.Add(1))
-		log = logp.NewLogger(processorName).With("instance_id", id)
+		log = logger.Named(processorName).With("instance_id", id)
 	)
 
 	// If neither option is configured, then add a default. A default cgroup_regex
@@ -180,9 +184,9 @@ func newProcessMetadataProcessorWithProvider(config config, provider processMeta
 
 			p.cgroupsCache = common.NewCacheWithRemovalListener(config.CgroupCacheExpireTime, 100, evictionListener)
 			p.cgroupsCache.StartJanitor(config.CgroupCacheExpireTime)
-			p.cidProvider = newCidProvider(config.CgroupPrefixes, config.CgroupRegex, reader, p.cgroupsCache)
+			p.cidProvider = newCidProvider(config.CgroupPrefixes, config.CgroupRegex, reader, p.cgroupsCache, logger)
 		} else {
-			p.cidProvider = newCidProvider(config.CgroupPrefixes, config.CgroupRegex, reader, nil)
+			p.cidProvider = newCidProvider(config.CgroupPrefixes, config.CgroupRegex, reader, nil, logger)
 		}
 	}
 
@@ -228,7 +232,7 @@ func (p *addProcessMetadata) Run(event *beat.Event) (*beat.Event, error) {
 	return event, ErrNoMatch
 }
 
-func pidToInt(value interface{}) (pid int, err error) {
+func pidToInt(value any) (pid int, err error) {
 	switch v := value.(type) {
 	case string:
 		pid, err = strconv.Atoi(v)
@@ -244,7 +248,7 @@ func pidToInt(value interface{}) (pid int, err error) {
 		}
 	case uint, uintptr, uint8, uint16, uint32, uint64:
 		pidu64 := reflect.ValueOf(v).Uint()
-		if pid = int(pidu64); pid < 0 || uint64(pid) != pidu64 {
+		if pid = int(pidu64); pid < 0 || uint64(pid) != pidu64 { //nolint:gosec // the conversion is range checked on this very line
 			return 0, fmt.Errorf("integer out of range: %d", pidu64)
 		}
 	default:
@@ -332,8 +336,8 @@ type addProcessMetadataCloser struct {
 }
 
 func (p *addProcessMetadataCloser) Close() error {
-	if p.addProcessMetadata.cgroupsCache != nil {
-		p.addProcessMetadata.cgroupsCache.StopJanitor()
+	if p.cgroupsCache != nil {
+		p.cgroupsCache.StopJanitor()
 	}
 	return nil
 }

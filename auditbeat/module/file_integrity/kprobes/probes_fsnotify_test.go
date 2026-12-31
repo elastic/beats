@@ -20,10 +20,50 @@
 package kprobes
 
 import (
+	"fmt"
 	"testing"
 
+	"github.com/cilium/ebpf/btf"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func Test_fsNotifyDataTypeBTF(t *testing.T) {
+	// fetch the data types ourselves for comparison
+	dentry := ""
+	inode := ""
+	path := ""
+	rawSpec, err := btf.LoadKernelSpec()
+	require.NoError(t, err)
+
+	var knownBtf *btf.Enum
+	err = rawSpec.TypeByName("fsnotify_data_type", &knownBtf)
+	require.NoError(t, err)
+	for _, enumType := range knownBtf.Values {
+		switch enumType.Name {
+		case "FSNOTIFY_EVENT_PATH":
+			path = fmt.Sprintf("dt==%d", enumType.Value)
+		case "FSNOTIFY_EVENT_INODE":
+			inode = fmt.Sprintf("dt==%d", enumType.Value)
+		case "FSNOTIFY_EVENT_DENTRY":
+			dentry = fmt.Sprintf("dt==%d", enumType.Value)
+		}
+	}
+
+	// now the actual test
+	rawBtf, err := loadAllSpecs()
+	require.NoError(t, err)
+
+	fsNotify := fsNotifySymbol{}
+
+	err = fsNotify.setKprobeFiltersFromBTF(rawBtf[0])
+	require.NoError(t, err)
+
+	require.Contains(t, fsNotify.dentryProbeFilter, dentry, "could not verify dentry filter")
+	require.Contains(t, fsNotify.inodeProbeFilter, inode, "could not verify inode filter")
+	require.Contains(t, fsNotify.pathProbeFilter, path, "could not verify path filter")
+
+}
 
 func Test_fsNotifySymbol_buildProbes(t *testing.T) {
 	specs, err := loadEmbeddedSpecs()
@@ -32,11 +72,9 @@ func Test_fsNotifySymbol_buildProbes(t *testing.T) {
 
 	s := &fsNotifySymbol{
 		symbolName: "fsnotify",
-		lastOnErr:  nil,
 	}
 
 	for _, spec := range specs {
-
 		if !spec.ContainsSymbol("fsnotify") {
 			t.FailNow()
 		}
@@ -86,16 +124,47 @@ func Test_fsNotifySymbol_load(t *testing.T) {
 }
 
 func Test_fsNotifySymbol_onErr(t *testing.T) {
-	s := &fsNotifySymbol{
-		symbolName: "fsnotify",
-		lastOnErr:  nil,
+	// wrap mimics verify(), which never returns the bare sentinel.
+	wrap := func(err error) error {
+		return fmt.Errorf("events could not be verified: %w", err)
 	}
 
-	require.True(t, s.onErr(ErrVerifyOverlappingEvents))
+	tests := []struct {
+		name   string
+		errs   []error
+		repeat []bool
+	}{
+		{
+			name:   "each sentinel retried once",
+			errs:   []error{ErrVerifyOverlappingEvents, ErrVerifyMissingEvents, ErrVerifyMissingEvents, ErrVerifyUnexpectedEvent},
+			repeat: []bool{true, true, false, false},
+		},
+		{
+			name:   "wrapped repeated error is not retried again",
+			errs:   []error{wrap(ErrVerifyMissingEvents), wrap(ErrVerifyMissingEvents)},
+			repeat: []bool{true, false},
+		},
+		{
+			name:   "wrapped alternating errors are bounded",
+			errs:   []error{wrap(ErrVerifyMissingEvents), wrap(ErrVerifyOverlappingEvents), wrap(ErrVerifyMissingEvents), wrap(ErrVerifyOverlappingEvents)},
+			repeat: []bool{true, true, false, false},
+		},
+		{
+			name:   "unrelated error is not retried",
+			errs:   []error{wrap(ErrAckTimeout)},
+			repeat: []bool{false},
+		},
+	}
 
-	require.True(t, s.onErr(ErrVerifyMissingEvents))
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &fsNotifySymbol{
+				symbolName: "fsnotify",
+			}
 
-	require.False(t, s.onErr(ErrVerifyMissingEvents))
-
-	require.False(t, s.onErr(ErrVerifyUnexpectedEvent))
+			for i, err := range tc.errs {
+				assert.Equal(t, tc.repeat[i], s.onErr(err), "unexpected retry decision for call %d with error %q", i, err)
+			}
+		})
+	}
 }

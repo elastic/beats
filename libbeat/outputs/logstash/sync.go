@@ -21,11 +21,10 @@ import (
 	"context"
 	"time"
 
-	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/outputs"
 	"github.com/elastic/beats/v7/libbeat/publisher"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/transport"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/transport"
 	v2 "github.com/elastic/go-lumber/client/v2"
 )
 
@@ -40,12 +39,12 @@ type syncClient struct {
 }
 
 func newSyncClient(
-	beat beat.Info,
+	log *logp.Logger,
+	beatVersion string,
 	conn *transport.Client,
 	observer outputs.Observer,
 	config *Config,
 ) (*syncClient, error) {
-	log := logp.NewLogger("logstash")
 	c := &syncClient{
 		log:      log,
 		Client:   conn,
@@ -61,7 +60,7 @@ func newSyncClient(
 	}
 
 	var err error
-	enc := makeLogstashEventEncoder(log, beat, config.EscapeHTML, config.Index)
+	enc := makeLogstashEventEncoder(log, beatVersion, config.EscapeHTML, config.Index)
 	c.client, err = v2.NewSyncClientWithConn(conn,
 		v2.JSONEncoder(enc),
 		v2.Timeout(config.Timeout),
@@ -76,7 +75,7 @@ func newSyncClient(
 
 func (c *syncClient) Connect(ctx context.Context) error {
 	c.log.Debug("connect")
-	err := c.Client.ConnectContext(ctx)
+	err := c.ConnectContext(ctx)
 	if err != nil {
 		return err
 	}
@@ -195,7 +194,7 @@ func (c *syncClient) publishWindowed(events []publisher.Event) (int, error) {
 }
 
 func (c *syncClient) sendEvents(events []publisher.Event) (int, error) {
-	window := make([]interface{}, len(events))
+	window := make([]any, len(events))
 	for i := range events {
 		window[i] = &events[i].Content
 	}

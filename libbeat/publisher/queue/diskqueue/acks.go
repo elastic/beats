@@ -21,7 +21,7 @@ import (
 	"os"
 	"sync"
 
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 // queuePosition represents the position of a data frame within the queue: the
@@ -120,7 +120,7 @@ func newDiskQueueACKs(
 ) *diskQueueACKs {
 	return &diskQueueACKs{
 		logger:            logger,
-		nextFrameID:       0,
+		nextFrameID:       frameID(position.frameIndex),
 		nextPosition:      position,
 		frameSize:         make(map[frameID]uint64),
 		segmentBoundaries: make(map[frameID]*queueSegment),

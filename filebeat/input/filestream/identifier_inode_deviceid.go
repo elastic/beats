@@ -21,14 +21,14 @@ package filestream
 
 import (
 	"fmt"
-	"io/ioutil"
+
 	"os"
 	"path/filepath"
 	"time"
 
 	loginp "github.com/elastic/beats/v7/filebeat/input/filestream/internal/input-logfile"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 type inodeMarkerIdentifier struct {
@@ -40,7 +40,7 @@ type inodeMarkerIdentifier struct {
 	markerTxt                 string
 }
 
-func newINodeMarkerIdentifier(cfg *conf.C) (fileIdentifier, error) {
+func newINodeMarkerIdentifier(cfg *conf.C, log *logp.Logger) (fileIdentifier, error) {
 	var config struct {
 		MarkerPath string `config:"path" validate:"required"`
 	}
@@ -53,12 +53,12 @@ func newINodeMarkerIdentifier(cfg *conf.C) (fileIdentifier, error) {
 	if err != nil {
 		return nil, fmt.Errorf("error while opening marker file at %s: %w", config.MarkerPath, err)
 	}
-	markerContent, err := ioutil.ReadFile(config.MarkerPath)
+	markerContent, err := os.ReadFile(config.MarkerPath)
 	if err != nil {
 		return nil, fmt.Errorf("error while reading marker file at %s: %w", config.MarkerPath, err)
 	}
 	return &inodeMarkerIdentifier{
-		log:                       logp.NewLogger("inode_marker_identifier_" + filepath.Base(config.MarkerPath)),
+		log:                       log.Named("inode_marker_identifier_" + filepath.Base(config.MarkerPath)),
 		name:                      inodeMarkerName,
 		markerPath:                config.MarkerPath,
 		markerFileLastModifitaion: fi.ModTime(),
@@ -80,7 +80,7 @@ func (i *inodeMarkerIdentifier) markerContents() string {
 		return ""
 	}
 	if i.markerFileLastModifitaion.Before(fi.ModTime()) {
-		contents, err := ioutil.ReadFile(i.markerPath)
+		contents, err := os.ReadFile(i.markerPath)
 		if err != nil {
 			i.log.Errorf("Error while reading contents of marker file: %v", err)
 			return ""
@@ -99,7 +99,7 @@ func (i *inodeMarkerIdentifier) GetSource(e loginp.FSEvent) fileSource {
 		oldPath:             e.OldPath,
 		truncated:           e.Op == loginp.OpTruncate,
 		archived:            e.Op == loginp.OpArchived,
-		fileID:              i.name + identitySep + osstate.InodeString() + "-" + i.markerContents(),
+		fileID:              formatIdentity(i.name, osstate.InodeString()+"-"+i.markerContents()),
 		identifierGenerator: i.name,
 	}
 }

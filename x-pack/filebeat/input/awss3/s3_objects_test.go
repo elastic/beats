@@ -7,15 +7,20 @@ package awss3
 import (
 	"bytes"
 	"context"
-	"errors"
+	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	awssdk "github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/ratelimit"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
@@ -23,8 +28,10 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 func newS3Object(t testing.TB, filename, contentType string) (s3EventV2, *s3.GetObjectOutput) {
@@ -56,8 +63,6 @@ func newS3GetObjectResponse(filename string, data []byte, contentType string) *s
 }
 
 func TestS3ObjectProcessor(t *testing.T) {
-	logp.TestingSetup()
-
 	t.Run("download text/plain file", func(t *testing.T) {
 		testProcessS3Object(t, "testdata/log.txt", "text/plain", 2)
 	})
@@ -68,10 +73,10 @@ func TestS3ObjectProcessor(t *testing.T) {
 
 		// Unfortunately the config structs for the parser package are not
 		// exported to use config parsing.
-		cfg := conf.MustNewConfigFrom(map[string]interface{}{
-			"parsers": []map[string]interface{}{
+		cfg := conf.MustNewConfigFrom(map[string]any{
+			"parsers": []map[string]any{
 				{
-					"multiline": map[string]interface{}{
+					"multiline": map[string]any{
 						"pattern": "^<Event",
 						"negate":  true,
 						"match":   "after",
@@ -90,6 +95,31 @@ func TestS3ObjectProcessor(t *testing.T) {
 
 	t.Run("application/x-ndjson content-type", func(t *testing.T) {
 		testProcessS3Object(t, "testdata/log.ndjson", "application/x-ndjson", 2)
+	})
+
+	t.Run("ndjson parser without message_key is not dropped in readFile", func(t *testing.T) {
+		// Regression test: an ndjson parser without a message_key moves the
+		// decoded data into the event fields and clears the content. When the
+		// object's content-type routes it through readFile (i.e. it is not
+		// application/json or application/x-ndjson), the events must still be
+		// published from their fields rather than silently dropped.
+		sel := fileSelectorConfig{ReaderConfig: readerConfig{}}
+		sel.ReaderConfig.InitDefaults()
+
+		cfg := conf.MustNewConfigFrom(map[string]any{
+			"parsers": []map[string]any{
+				{"ndjson": map[string]any{}},
+			},
+		})
+		require.NoError(t, cfg.Unpack(&sel.ReaderConfig.Parsers))
+
+		events := testProcessS3Object(t, "testdata/log.ndjson", "text/plain", 2, sel)
+		require.Len(t, events, 2)
+
+		// The decoded JSON must be present on the published events' fields.
+		got, err := events[0].GetValue("message")
+		require.NoError(t, err)
+		assert.Equal(t, "error making http request", got)
 	})
 
 	t.Run("configured content-type", func(t *testing.T) {
@@ -155,10 +185,37 @@ func TestS3ObjectProcessor(t *testing.T) {
 			GetObject(gomock.Any(), gomock.Eq("us-east-1"), gomock.Eq(s3Event.S3.Bucket.Name), gomock.Eq(s3Event.S3.Object.Key)).
 			Return(nil, errFakeConnectivityFailure)
 
-		s3ObjProc := newS3ObjectProcessorFactory(nil, mockS3API, nil, backupConfig{})
-		err := s3ObjProc.Create(ctx, s3Event).ProcessS3Object(logp.NewLogger(inputName), func(_ beat.Event) {})
+		s3ObjProc := newS3ObjectProcessorFactory(nil, mockS3API, nil, backupConfig{}, logp.NewNopLogger())
+		err := s3ObjProc.Create(ctx, s3Event).ProcessS3Object(logptest.NewTestingLogger(t, inputName), func(_ beat.Event) {})
 		require.Error(t, err)
-		assert.True(t, errors.Is(err, errS3DownloadFailed), "expected errS3DownloadFailed")
+		assert.ErrorIs(t, err, errS3DownloadFailed, "expected errS3DownloadFailed")
+	})
+
+	t.Run("s3 object streaming error results in errS3DownloadFailed error", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+		defer cancel()
+
+		ctrl, ctx := gomock.WithContext(ctx, t)
+		defer ctrl.Finish()
+		mockS3API := NewMockS3API(ctrl)
+		s3Event, getObjOut := newS3Object(t, "testdata/log.json", contentTypeJSON)
+
+		// Override Body reader to yield ErrUnexpectedEOF error
+		getObjOut.Body = &erroredReaderCloser{
+			original: getObjOut.Body,
+			err:      io.ErrUnexpectedEOF,
+		}
+
+		mockS3API.EXPECT().
+			GetObject(gomock.Any(), gomock.Eq("us-east-1"), gomock.Eq(s3Event.S3.Bucket.Name), gomock.Eq(s3Event.S3.Object.Key)).
+			Return(getObjOut, nil)
+
+		s3ObjProc := newS3ObjectProcessorFactory(nil, mockS3API, nil, backupConfig{}, logp.NewNopLogger())
+
+		err := s3ObjProc.Create(ctx, s3Event).
+			ProcessS3Object(logptest.NewTestingLogger(t, inputName), func(_ beat.Event) {})
+
+		assert.ErrorIs(t, err, errS3DownloadFailed, "expected errS3DownloadFailed")
 	})
 
 	t.Run("no error empty result in download", func(t *testing.T) {
@@ -175,8 +232,8 @@ func TestS3ObjectProcessor(t *testing.T) {
 			GetObject(gomock.Any(), gomock.Eq("us-east-1"), gomock.Eq(s3Event.S3.Bucket.Name), gomock.Eq(s3Event.S3.Object.Key)).
 			Return(nil, nil)
 
-		s3ObjProc := newS3ObjectProcessorFactory(nil, mockS3API, nil, backupConfig{})
-		err := s3ObjProc.Create(ctx, s3Event).ProcessS3Object(logp.NewLogger(inputName), func(_ beat.Event) {})
+		s3ObjProc := newS3ObjectProcessorFactory(nil, mockS3API, nil, backupConfig{}, logp.NewNopLogger())
+		err := s3ObjProc.Create(ctx, s3Event).ProcessS3Object(logptest.NewTestingLogger(t, inputName), func(_ beat.Event) {})
 		require.Error(t, err)
 	})
 
@@ -196,11 +253,11 @@ func TestS3ObjectProcessor(t *testing.T) {
 		)
 
 		var events []beat.Event
-		s3ObjProc := newS3ObjectProcessorFactory(nil, mockS3API, nil, backupConfig{})
-		err := s3ObjProc.Create(ctx, s3Event).ProcessS3Object(logp.NewLogger(inputName), func(event beat.Event) {
+		s3ObjProc := newS3ObjectProcessorFactory(nil, mockS3API, nil, backupConfig{}, logp.NewNopLogger())
+		err := s3ObjProc.Create(ctx, s3Event).ProcessS3Object(logptest.NewTestingLogger(t, inputName), func(event beat.Event) {
 			events = append(events, event)
 		})
-		assert.Equal(t, 2, len(events))
+		assert.Len(t, events, 2)
 		require.NoError(t, err)
 	})
 
@@ -223,7 +280,7 @@ func TestS3ObjectProcessor(t *testing.T) {
 				Return(nil, nil),
 		)
 
-		s3ObjProc := newS3ObjectProcessorFactory(nil, mockS3API, nil, backupCfg)
+		s3ObjProc := newS3ObjectProcessorFactory(nil, mockS3API, nil, backupCfg, logp.NewNopLogger())
 		err := s3ObjProc.Create(ctx, s3Event).FinalizeS3Object()
 		require.NoError(t, err)
 	})
@@ -251,7 +308,7 @@ func TestS3ObjectProcessor(t *testing.T) {
 				Return(nil, nil),
 		)
 
-		s3ObjProc := newS3ObjectProcessorFactory(nil, mockS3API, nil, backupCfg)
+		s3ObjProc := newS3ObjectProcessorFactory(nil, mockS3API, nil, backupCfg, logp.NewNopLogger())
 		err := s3ObjProc.Create(ctx, s3Event).FinalizeS3Object()
 		require.NoError(t, err)
 	})
@@ -276,7 +333,7 @@ func TestS3ObjectProcessor(t *testing.T) {
 				Return(nil, nil),
 		)
 
-		s3ObjProc := newS3ObjectProcessorFactory(nil, mockS3API, nil, backupCfg)
+		s3ObjProc := newS3ObjectProcessorFactory(nil, mockS3API, nil, backupCfg, logp.NewNopLogger())
 		err := s3ObjProc.Create(ctx, s3Event).FinalizeS3Object()
 		require.NoError(t, err)
 	})
@@ -290,8 +347,75 @@ func TestS3ObjectProcessor(t *testing.T) {
 	})
 }
 
+// TestDownloadErrorNeedsBackoff runs GetObject through an S3 client configured
+// like the input's against a server that always fails, so the errors are
+// wrapped exactly as the AWS SDK wraps them.
+func TestDownloadErrorNeedsBackoff(t *testing.T) {
+	tests := []struct {
+		name              string
+		status            int
+		code              string
+		exhaustRetryQuota bool
+		wantBackoff       bool
+	}{
+		{name: "throttled on every attempt", status: http.StatusServiceUnavailable, code: "SlowDown", wantBackoff: true},
+		{name: "server error on every attempt", status: http.StatusInternalServerError, code: "InternalError", wantBackoff: true},
+		{name: "throttled with retry quota exhausted", status: http.StatusServiceUnavailable, code: "SlowDown", exhaustRetryQuota: true, wantBackoff: true},
+		{name: "access denied", status: http.StatusForbidden, code: "AccessDenied", wantBackoff: false},
+		{name: "archived object", status: http.StatusForbidden, code: "InvalidObjectState", wantBackoff: false},
+		{name: "deleted object", status: http.StatusNotFound, code: "NoSuchKey", wantBackoff: false},
+	}
+	// AWS_NEW_RETRIES_2026 opts in to the SDK's upcoming retry behaviour; cover
+	// both modes so the wrapping can't change unnoticed when it becomes the default.
+	for _, newRetries := range []string{"false", "true"} {
+		t.Run("AWS_NEW_RETRIES_2026="+newRetries, func(t *testing.T) {
+			t.Setenv("AWS_NEW_RETRIES_2026", newRetries)
+
+			for _, tc := range tests {
+				t.Run(tc.name, func(t *testing.T) {
+					srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						w.Header().Set("Content-Type", "application/xml")
+						w.WriteHeader(tc.status)
+						fmt.Fprintf(w, "<Error><Code>%s</Code><Message>test</Message></Error>", tc.code)
+					}))
+					defer srv.Close()
+
+					awsCfg := awssdk.Config{
+						Region:      "us-east-1",
+						Credentials: awssdk.AnonymousCredentials{},
+						HTTPClient:  srv.Client(),
+					}
+					client := s3.NewFromConfig(awsCfg, config{}.s3ConfigModifier, func(o *s3.Options) {
+						o.BaseEndpoint = awssdk.String(srv.URL)
+						o.UsePathStyle = true
+						if tc.exhaustRetryQuota {
+							o.Retryer = retry.NewStandard(func(so *retry.StandardOptions) {
+								so.RateLimiter = ratelimit.NewTokenRateLimit(0)
+							})
+						}
+						// Keep the retries but not their delays.
+						o.Retryer = retry.AddWithMaxBackoffDelay(o.Retryer, time.Millisecond)
+					})
+
+					_, err := newAWSs3API(client, logptest.NewTestingLogger(t, inputName)).GetObject(t.Context(), "", "bucket", "key")
+					require.Error(t, err, "GetObject should fail")
+
+					assert.Equalf(t, tc.wantBackoff, downloadErrorNeedsBackoff(err), "downloadErrorNeedsBackoff(%v)", err)
+				})
+			}
+		})
+	}
+
+	t.Run("truncated body", func(t *testing.T) {
+		_, err := io.ReadAll(s3DownloadFailedWrappedReader{r: iotest.ErrReader(io.ErrUnexpectedEOF)})
+		require.Error(t, err, "reading the body should fail")
+
+		assert.Truef(t, downloadErrorNeedsBackoff(err), "downloadErrorNeedsBackoff(%v)", err)
+	})
+}
+
 func TestProcessObjectMetricCollection(t *testing.T) {
-	logger := logp.NewLogger("testing-s3-processor-metrics")
+	logger := logptest.NewTestingLogger(t, "testing-s3-processor-metrics")
 
 	tests := []struct {
 		name        string
@@ -337,8 +461,8 @@ func TestProcessObjectMetricCollection(t *testing.T) {
 			)
 
 			// metric recorder with zero workers
-			metricRecorder := newInputMetrics(test.name, nil, 0)
-			objFactory := newS3ObjectProcessorFactory(metricRecorder, mockS3API, nil, backupConfig{})
+			metricRecorder := newInputMetrics(monitoring.NewRegistry(), 0, logp.NewNopLogger())
+			objFactory := newS3ObjectProcessorFactory(metricRecorder, mockS3API, nil, backupConfig{}, logp.NewNopLogger())
 			objHandler := objFactory.Create(ctx, s3Event)
 
 			// when
@@ -351,10 +475,11 @@ func TestProcessObjectMetricCollection(t *testing.T) {
 			require.Equal(t, uint64(0), metricRecorder.s3ObjectsInflight.Get())
 
 			values := metricRecorder.s3ObjectSizeInBytes.Values()
-			require.Equal(t, 1, len(values))
+			require.Len(t, values, 1)
 
 			// since we processed a single object, total and current process size is same
 			require.Equal(t, test.objectSize, values[0])
+			//nolint:gosec // comparing only positive values
 			require.Equal(t, uint64(test.objectSize), metricRecorder.s3BytesProcessedTotal.Get())
 		})
 	}
@@ -386,14 +511,14 @@ func _testProcessS3Object(t testing.TB, file, contentType string, numEvents int,
 			Return(s3Resp, nil),
 	)
 
-	s3ObjProc := newS3ObjectProcessorFactory(nil, mockS3API, selectors, backupConfig{})
+	s3ObjProc := newS3ObjectProcessorFactory(nil, mockS3API, selectors, backupConfig{}, logp.NewNopLogger())
 	err := s3ObjProc.Create(ctx, s3Event).ProcessS3Object(
-		logp.NewLogger(inputName),
+		logptest.NewTestingLogger(t, inputName),
 		func(event beat.Event) { events = append(events, event) })
 
 	if !expectErr {
 		require.NoError(t, err)
-		assert.Equal(t, numEvents, len(events))
+		assert.Len(t, events, numEvents)
 	} else {
 		require.Error(t, err)
 	}
@@ -417,11 +542,11 @@ func TestNewMockS3Pager(t *testing.T) {
 	defer ctrl.Finish()
 	mockS3Pager := newMockS3Pager(ctrl, 1, fakeObjects)
 	mockS3API := NewMockS3API(ctrl)
-	mockS3API.EXPECT().ListObjectsPaginator(gomock.Any(), "").Return(mockS3Pager)
+	mockS3API.EXPECT().ListObjectsPaginator(gomock.Any(), gomock.Eq(""), gomock.Any()).Return(mockS3Pager)
 
 	// Test the mock.
 	var keys []string
-	pager := mockS3API.ListObjectsPaginator("nombre", "")
+	pager := mockS3API.ListObjectsPaginator("nombre", "", "")
 	for pager.HasMorePages() {
 		listObjectsV2Output, err := pager.NextPage(ctx)
 		if err != nil {
@@ -461,14 +586,31 @@ func newMockS3Pager(ctrl *gomock.Controller, pageSize int, s3Objects []types.Obj
 	})
 	mockS3Pager.EXPECT().NextPage(gomock.Any()).AnyTimes().DoAndReturn(func(_ context.Context, optFns ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
 		startIdx := currentPage * pageSize
-		endIdx := currentPage + 1*pageSize
-		if endIdx > len(s3Objects) {
-			endIdx = len(s3Objects)
-		}
+		endIdx := min(currentPage+1*pageSize, len(s3Objects))
 		return &s3.ListObjectsV2Output{
 			Contents: s3Objects[startIdx:endIdx],
 		}, nil
 	})
 
 	return mockS3Pager
+}
+
+// erroredReaderCloser helps to yield custom Read errors.
+// When err set, it is return for any Read operation.
+type erroredReaderCloser struct {
+	original io.ReadCloser
+	err      error
+}
+
+func (e *erroredReaderCloser) Read(p []byte) (n int, err error) {
+	if e.err != nil {
+		return 0, e.err
+	}
+
+	return e.original.Read(p)
+}
+
+func (e *erroredReaderCloser) Close() error {
+	// no-op
+	return nil
 }

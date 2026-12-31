@@ -8,8 +8,11 @@ package browser
 import (
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/x-pack/heartbeat/monitors/browser/source"
 )
 
@@ -53,4 +56,33 @@ func TestConfig_Validate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHashConfig(t *testing.T) {
+	cfg := conf.MustNewConfigFrom(mapstr.M{
+		"name": "My Name",
+		"id":   "myId",
+		"source": mapstr.M{
+			"inline": mapstr.M{
+				"script": "script",
+			},
+		},
+		"params": mapstr.M{},
+	})
+	original, err := HashConfig(cfg)
+	assert.NoError(t, err, "failed to hash job config")
+	cfg = conf.MustNewConfigFrom(mapstr.M{
+		"name": "My Name",
+		"id":   "myId",
+		"source": mapstr.M{
+			"inline": mapstr.M{
+				"script": "script",
+			},
+		},
+		"params": mapstr.M{"key": "value"},
+	})
+	modified, err := HashConfig(cfg)
+	assert.NoError(t, err, "failed to hash job config")
+
+	require.Equal(t, original, modified, "unmatching confg hash")
 }

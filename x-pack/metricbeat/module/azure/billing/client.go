@@ -2,6 +2,8 @@
 // or more contributor license agreements. Licensed under the Elastic License;
 // you may not use this file except in compliance with the Elastic License.
 
+//go:build !requirefips
+
 package billing
 
 import (
@@ -12,8 +14,8 @@ import (
 
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/costmanagement/armcostmanagement"
 
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/x-pack/metricbeat/module/azure"
-	"github.com/elastic/elastic-agent-libs/logp"
 )
 
 // Client represents the azure client which will make use of the azure sdk go metrics related clients
@@ -25,20 +27,24 @@ type Client struct {
 
 // Usage contains the usage details and forecast values.
 type Usage struct {
+	// Scope is the Azure scope the data was queried for: "subscriptions/{id}",
+	// "/providers/Microsoft.Billing/departments/{id}", or
+	// "/providers/Microsoft.Billing/billingAccounts/{id}".
+	Scope        string
 	UsageDetails []armconsumption.UsageDetailClassification
 	Forecasts    armcostmanagement.QueryResult
 }
 
 // NewClient builds a new client for the azure billing service
-func NewClient(config azure.Config) (*Client, error) {
-	usageService, err := NewService(config)
+func NewClient(config azure.Config, logger *logp.Logger) (*Client, error) {
+	usageService, err := NewService(config, logger)
 	if err != nil {
 		return nil, err
 	}
 	client := &Client{
 		BillingService: usageService,
 		Config:         config,
-		Log:            logp.NewLogger("azure billing client"),
+		Log:            logger.Named("azure billing client"),
 	}
 	return client, nil
 }
@@ -57,6 +63,7 @@ func (client *Client) GetMetrics(timeOpts TimeIntervalOptions) (Usage, error) {
 	} else if client.Config.BillingScopeAccountId != "" {
 		scope = fmt.Sprintf("/providers/Microsoft.Billing/billingAccounts/%s", client.Config.BillingScopeAccountId)
 	}
+	usage.Scope = scope
 
 	//
 	// Fetch the usage details
@@ -69,7 +76,7 @@ func (client *Client) GetMetrics(timeOpts TimeIntervalOptions) (Usage, error) {
 		Infow("Getting usage details for scope")
 
 	filter := fmt.Sprintf(
-		"properties/usageStart eq '%s' and properties/usageEnd eq '%s'",
+		"properties/usageStart ge '%s' and properties/usageEnd le '%s'",
 		timeOpts.usageStart.Format(time.RFC3339Nano),
 		timeOpts.usageEnd.Format(time.RFC3339Nano),
 	)

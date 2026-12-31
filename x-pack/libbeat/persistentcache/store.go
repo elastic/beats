@@ -12,7 +12,7 @@ import (
 
 	badger "github.com/dgraph-io/badger/v4"
 
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 // Store is a store for a persistent cache. It can be shared between consumers.
@@ -133,6 +133,6 @@ type badgerLogger struct {
 }
 
 // Warningf logs a message at the warning level.
-func (l badgerLogger) Warningf(format string, args ...interface{}) {
+func (l badgerLogger) Warningf(format string, args ...any) {
 	l.Warnf(format, args...)
 }

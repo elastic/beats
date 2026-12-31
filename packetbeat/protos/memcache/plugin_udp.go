@@ -25,7 +25,7 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/common"
 	"github.com/elastic/beats/v7/libbeat/common/streambuf"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 
 	"github.com/elastic/beats/v7/packetbeat/protos"
 	"github.com/elastic/beats/v7/packetbeat/protos/applayer"
@@ -82,25 +82,27 @@ type udpMessage struct {
 	datagrams    [][]byte
 }
 
+const maxUDPMemcacheFragments = 1024
+
 func (mc *memcache) ParseUDP(pkt *protos.Packet) {
 	buffer := streambuf.NewFixed(pkt.Payload)
 	header, err := parseUDPHeader(buffer)
 	if err != nil {
-		debug("parsing memcache udp header failed")
+		mc.debugf("parsing memcache udp header failed")
 		return
 	}
 
-	debug("new udp datagram requestId=%v, seqNumber=%v, numDatagrams=%v",
+	mc.debugf("new udp datagram requestId=%v, seqNumber=%v, numDatagrams=%v",
 		header.requestID, header.seqNumber, header.numDatagrams)
 
 	// find connection object based on ips and ports (forward->reverse connection)
 	connection, dir := mc.getUDPConnection(&pkt.Tuple)
-	debug("udp connection: %p", connection)
+	mc.debugf("udp connection: %p", connection)
 
 	// get udp transaction combining forward/reverse direction 'streams'
 	// for current requestId
 	trans := connection.udpTransactionForID(header.requestID)
-	debug("udp transaction (id=%v): %p", header.requestID, trans)
+	mc.debugf("udp transaction (id=%v): %p", header.requestID, trans)
 
 	// Clean old transaction. We do the cleaning after potentially adding a new
 	// transaction to the connection object, so connection object will not be
@@ -114,8 +116,13 @@ func (mc *memcache) ParseUDP(pkt *protos.Packet) {
 
 	// get UDP transaction stream combining datagram packets in transaction
 	udpMsg := trans.udpMessageForDir(&header, dir)
+	if udpMsg == nil {
+		mc.debugf("dropping memcache(UDP) transaction with invalid fragment metadata")
+		connection.killTransaction(trans)
+		return
+	}
 	if udpMsg.numDatagrams != header.numDatagrams {
-		logp.Warn("number of datagram mismatches in stream")
+		mc.debugf("number of datagram mismatches in stream")
 		connection.killTransaction(trans)
 		return
 	}
@@ -125,9 +132,9 @@ func (mc *memcache) ParseUDP(pkt *protos.Packet) {
 	done := false
 	if payload != nil {
 		// parse memcached message
-		msg, err := parseUDP(&mc.config, pkt.Ts, payload)
+		msg, err := parseUDP(&mc.config, pkt.Ts, payload, mc.logger)
 		if err != nil {
-			logp.Warn("failed to parse memcached(UDP) message: %s", err)
+			mc.debugf("failed to parse memcached(UDP) message: %s", err)
 			connection.killTransaction(trans)
 			return
 		}
@@ -135,15 +142,17 @@ func (mc *memcache) ParseUDP(pkt *protos.Packet) {
 		// apply memcached to transaction
 		done, err = mc.onUDPMessage(trans, &pkt.Tuple, dir, msg)
 		if err != nil {
-			logp.Warn("error processing memcache message: %s", err)
+			mc.debugf("error processing memcache message: %s", err)
 			connection.killTransaction(trans)
 			done = true
 		}
 	}
 	if !done {
 		trans.timer = time.AfterFunc(mc.udpConfig.transTimeout, func() {
-			debug("transaction timeout -> forward")
-			mc.onUDPTrans(trans)
+			mc.debugf("transaction timeout -> forward")
+			if err := mc.onUDPTrans(trans); err != nil {
+				mc.debugf("error processing timeout memcache transaction: %s", err)
+			}
 			mc.udpExpTrans.push(trans)
 		})
 	}
@@ -172,7 +181,7 @@ func (mc *memcache) onUDPMessage(
 	dir applayer.NetDirection,
 	msg *message,
 ) (bool, error) {
-	debug("received memcached(udp) message")
+	mc.debugf("received memcached(udp) message")
 
 	if msg.IsRequest {
 		msg.Direction = applayer.NetOriginalDirection
@@ -206,8 +215,8 @@ func (mc *memcache) onUDPMessage(
 }
 
 func (mc *memcache) onUDPTrans(udp *udpTransaction) error {
-	debug("received memcache(udp) transaction")
-	trans := newTransaction(udp.request, udp.response)
+	mc.debugf("received memcache(udp) transaction")
+	trans := newTransaction(udp.request, udp.response, mc.logger)
 	return mc.finishTransaction(trans)
 }
 
@@ -225,7 +234,7 @@ func (c *udpConnection) udpTransactionForID(requestID uint16) *udpTransaction {
 	if trans != nil && trans.timer != nil {
 		stopped := trans.timer.Stop()
 		if !stopped {
-			logp.Warn("timer stopped while processing transaction -> create new transaction")
+			c.memcache.logger.Warnf("timer stopped while processing transaction -> create new transaction")
 			trans = nil
 		}
 	}
@@ -283,18 +292,22 @@ func (t *udpTransaction) udpMessageForDir(
 	udpMsg := t.messages[dir]
 	if udpMsg == nil {
 		udpMsg = newUDPMessage(header)
+		if udpMsg == nil {
+			return nil
+		}
 		t.messages[dir] = udpMsg
 	}
 	return udpMsg
 }
 
 func newUDPMessage(header *mcUDPHeader) *udpMessage {
-	udpMsg := &udpMessage{
-		numDatagrams: header.numDatagrams,
-		count:        0,
+	count := header.numDatagrams
+	if count == 0 || count > maxUDPMemcacheFragments {
+		return nil
 	}
-	if header.numDatagrams > 1 {
-		udpMsg.datagrams = make([][]byte, header.numDatagrams)
+	udpMsg := &udpMessage{numDatagrams: count}
+	if count > 1 {
+		udpMsg.datagrams = make([][]byte, count)
 	}
 	return udpMsg
 }
@@ -313,10 +326,14 @@ func (msg *udpMessage) addDatagram(
 	}
 
 	if msg.count < msg.numDatagrams {
-		if msg.datagrams[header.seqNumber] != nil {
+		idx := int(header.seqNumber)
+		if idx >= len(msg.datagrams) {
 			return nil
 		}
-		msg.datagrams[header.seqNumber] = data
+		if msg.datagrams[idx] != nil {
+			return nil
+		}
+		msg.datagrams[idx] = data
 		msg.count++
 	}
 
@@ -326,7 +343,9 @@ func (msg *udpMessage) addDatagram(
 
 	buffer := streambuf.New(nil)
 	for _, payload := range msg.datagrams {
-		buffer.Append(payload)
+		if err := buffer.Append(payload); err != nil {
+			return nil
+		}
 	}
 	msg.isComplete = true
 	msg.datagrams = nil
@@ -339,7 +358,9 @@ func parseUDPHeader(buf *streambuf.Buffer) (mcUDPHeader, error) {
 	h.requestID, _ = buf.ReadNetUint16()
 	h.seqNumber, _ = buf.ReadNetUint16()
 	h.numDatagrams, _ = buf.ReadNetUint16()
-	buf.Advance(2) // ignore reserved
+	if err := buf.Advance(2); err != nil { // ignore reserved
+		return h, err
+	}
 	return h, buf.Err()
 }
 
@@ -347,8 +368,9 @@ func parseUDP(
 	config *parserConfig,
 	ts time.Time,
 	buf *streambuf.Buffer,
+	logger *logp.Logger,
 ) (*message, error) {
-	parser := newParser(config)
+	parser := newParser(config, logger)
 	msg, err := parser.parse(buf, ts)
 	if err != nil && msg == nil {
 		err = errUDPIncompleteMessage

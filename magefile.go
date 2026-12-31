@@ -16,27 +16,27 @@
 // under the License.
 
 //go:build mage
-// +build mage
 
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/magefile/mage/mg"
-	"go.uber.org/multierr"
+	"github.com/magefile/mage/sh"
 
 	devtools "github.com/elastic/beats/v7/dev-tools/mage"
-
-	//mage:import
-	"github.com/elastic/elastic-agent-libs/dev-tools/mage"
-
 	"github.com/elastic/beats/v7/dev-tools/mage/gotool"
+	"github.com/elastic/beats/v7/dev-tools/mage/release"
 )
 
 var (
+	otelDistroBuildDir = "otel/distributions/beats-otel-collector/_build"
+
 	// BeatsWithDashboards is a list of Beats to collect dashboards from.
 	BeatsWithDashboards = []string{
 		"heartbeat",
@@ -46,14 +46,61 @@ var (
 		"x-pack/filebeat",
 		"x-pack/metricbeat",
 	}
+
+	// Beats are all beats projects, including libbeat
+	Beats = []string{
+		"auditbeat",
+		"filebeat",
+		"heartbeat",
+		"libbeat",
+		"metricbeat",
+		"packetbeat",
+		"winlogbeat",
+	}
+
+	// XPack are all x-pack beats projects, including libbeat
+	XPack = []string{
+		"auditbeat",
+		"dockerlogbeat",
+		"filebeat",
+		"heartbeat",
+		"libbeat",
+		"metricbeat",
+		"osquerybeat",
+		"packetbeat",
+		"winlogbeat",
+	}
 )
 
 // Aliases are shortcuts to long target names.
 // nolint: deadcode // it's used by `mage`.
 var Aliases = map[string]interface{}{
-	"llc":  mage.Linter.LastChange,
-	"lint": mage.Linter.All,
+	"llc":  Linter.LastChange,
+	"lint": Linter.All,
 }
+
+// Linter contains targets related to linting the Go code. It delegates to
+// devtools.Linter; the namespace is redeclared here because mage only exposes
+// targets declared in (or //mage:import-ed into) the magefile package.
+type Linter mg.Namespace
+
+// All runs the linter against the entire codebase.
+func (Linter) All() error { return devtools.Linter{}.All() }
+
+// LastChange runs the linter against all files changed since the fork point from `main`.
+func (Linter) LastChange() error { return devtools.Linter{}.LastChange() }
+
+// Install installs golangci-lint to `./build` if it is not there yet.
+func (Linter) Install() error { return devtools.Linter{}.Install() }
+
+// ForceInstall installs golangci-lint regardless of whether it exists or not.
+func (Linter) ForceInstall() error { return devtools.Linter{}.ForceInstall() }
+
+// CheckConfig makes sure that the `.golangci.yml` does not have uncommitted changes.
+func (Linter) CheckConfig() error { return devtools.Linter{}.CheckConfig() }
+
+// Version prints the version of the linter in use.
+func (Linter) Version() error { return devtools.Linter{}.Version() }
 
 // PackageBeatDashboards packages the dashboards from all Beats into a zip
 // file. The dashboards must be generated first.
@@ -109,7 +156,7 @@ func AddLicenseHeaders() error {
 
 	licenser := gotool.Licenser
 
-	return multierr.Combine(
+	return errors.Join(
 		licenser(
 			licenser.License("ASL2"),
 			licenser.Exclude("x-pack"),
@@ -118,6 +165,7 @@ func AddLicenseHeaders() error {
 		),
 		licenser(
 			licenser.License("Elastic"),
+			licenser.Exclude(otelDistroBuildDir),
 			licenser.Path("x-pack"),
 		),
 	)
@@ -132,7 +180,7 @@ func CheckLicenseHeaders() error {
 
 	licenser := gotool.Licenser
 
-	return multierr.Combine(
+	return errors.Join(
 		licenser(
 			licenser.Check(),
 			licenser.License("ASL2"),
@@ -143,6 +191,7 @@ func CheckLicenseHeaders() error {
 		licenser(
 			licenser.Check(),
 			licenser.License("Elastic"),
+			licenser.Exclude(otelDistroBuildDir),
 			licenser.Path("x-pack"),
 		),
 	)
@@ -151,4 +200,168 @@ func CheckLicenseHeaders() error {
 // DumpVariables writes the template variables and values to stdout.
 func DumpVariables() error {
 	return devtools.DumpVariables()
+}
+
+// UnitTest runs unit tests for all OSS and x-pack beats projects
+// (Go and Python).
+func UnitTest() error {
+	fmt.Println(">> running UnitTest for all beats")
+
+	wd, err := os.Getwd()
+	if err != nil {
+		return fmt.Errorf("could not ger current working directory: %v", err)
+	}
+	defer func() {
+		err = os.Chdir(wd)
+		if err != nil {
+			err = fmt.Errorf("could not restore work directory: %w", err)
+		}
+	}()
+
+	var beats []string
+	for _, d := range Beats {
+		beats = append(beats, filepath.Join(wd, d))
+	}
+	for _, d := range XPack {
+		beats = append(beats, filepath.Join(wd, "x-pack", d))
+	}
+
+	return runOnEveryBeat(beats, "unitTest")
+}
+
+// IntegTest runs integration tests for all OSS and x-pack beats projects (it
+// uses Docker to run the tests).
+func IntegTest() error {
+	fmt.Println(">> running IntegTest for all beats")
+
+	wd, err := os.Getwd()
+	if err != nil {
+		return fmt.Errorf("could not ger current working directory: %v", err)
+	}
+	defer func() {
+		err = os.Chdir(wd)
+		if err != nil {
+			err = fmt.Errorf("could not restore work directory: %w", err)
+		}
+	}()
+
+	var beats []string
+
+	for _, d := range Beats {
+		if d == "winlogbeat" {
+			fmt.Println(">> skipping winlogbeat")
+			continue
+		}
+		beats = append(beats, filepath.Join(wd, d))
+	}
+
+	xpackSkip := []string{"packetbeat", "winlogbeat"}
+	for _, d := range XPack {
+		if slices.Contains(xpackSkip, d) {
+			fmt.Printf(">> skipping x-pack/%s\n", d)
+			continue
+		}
+		beats = append(beats, filepath.Join(wd, "x-pack", d))
+	}
+
+	return runOnEveryBeat(beats, "integTest")
+}
+
+func runOnEveryBeat(beatDirs []string, mageTarget string) error {
+	failedBeats := map[string]error{}
+
+	fmt.Println("")
+	for _, p := range beatDirs {
+		fmt.Println(">> entering", p)
+		err := os.Chdir(p)
+		if err != nil {
+			return fmt.Errorf("could not change to %q: %v", p, err)
+		}
+
+		err = sh.RunV("mage", mageTarget)
+		if err != nil {
+			failedBeats[p] = err
+		}
+		fmt.Println("")
+	}
+
+	if len(failedBeats) > 0 {
+		fmt.Print("\n\n")
+		fmt.Println(">> some tests failed:\n")
+		var errs error
+
+		for p, err := range failedBeats {
+			fmt.Printf("%s failed: %v\n", p, err)
+			errs = errors.Join(errs, err)
+		}
+
+		fmt.Println("")
+		return errs
+	}
+
+	return nil
+}
+
+// Release is the namespace for release automation tasks.
+type Release mg.Namespace
+
+func loadReleaseConfig() (*release.ReleaseConfig, error) {
+	settings, err := devtools.LoadReleaseSettings()
+	if err != nil {
+		return nil, err
+	}
+	if err := settings.RequireRelease(); err != nil {
+		return nil, err
+	}
+	return settings, nil
+}
+
+// UpdateVersion updates the version in libbeat/version/version.go
+func (Release) UpdateVersion(version string) error {
+	return release.UpdateVersion(version)
+}
+
+// UpdateDocs updates version references in documentation and K8s manifests
+func (Release) UpdateDocs(version string) error {
+	return release.UpdateDocs(version)
+}
+
+// UpdateTestEnv updates docker-compose.yml files to the latest published Stack release.
+func (Release) UpdateTestEnv(latest string) error {
+	return release.UpdateTestEnv(latest)
+}
+
+// UpdateMergify updates .mergify.yml backport configuration
+func (Release) UpdateMergify(version string) error {
+	return release.UpdateMergify(version)
+}
+
+// RunMajorMinor executes the feature-freeze workflow: creates the release branch
+// and 3 grouped PRs (main backport+version, ff-release, main docs+env).
+// Next-patch bumps are owned by RunPatch, not this workflow.
+func (Release) RunMajorMinor() error {
+	cfg, err := loadReleaseConfig()
+	if err != nil {
+		return err
+	}
+	return release.RunMajorMinorRelease(cfg)
+}
+
+// RunPatch executes the post-release patch bump: version + test-env to NEXT_RELEASE.
+func (Release) RunPatch() error {
+	cfg, err := loadReleaseConfig()
+	if err != nil {
+		return err
+	}
+	return release.RunPatchRelease(cfg)
+}
+
+// EnsureIssueTracker creates or updates the Beats release checklist issue for
+// NEXT_RELEASE, linking related Beats PRs labeled "release".
+func (Release) EnsureIssueTracker() error {
+	cfg, err := loadReleaseConfig()
+	if err != nil {
+		return err
+	}
+	return release.EnsureReleaseIssueTracker(cfg, nil)
 }

@@ -15,22 +15,26 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//go:build linux || darwin || windows
+
 package kubernetes
 
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	v1 "k8s.io/api/coordination/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
 
 const namespace = "default"
@@ -48,13 +52,8 @@ func createLease() *v1.Lease {
 }
 
 // applyLease applies the lease
-func applyLease(client kubernetes.Interface, lease *v1.Lease, firstTime bool) error {
-	var err error
-	if firstTime {
-		_, err = client.CoordinationV1().Leases(namespace).Create(context.Background(), lease, metav1.CreateOptions{})
-		return err
-	}
-	_, err = client.CoordinationV1().Leases(namespace).Update(context.Background(), lease, metav1.UpdateOptions{})
+func applyLease(client kubernetes.Interface, lease *v1.Lease) error {
+	_, err := client.CoordinationV1().Leases(namespace).Create(context.Background(), lease, metav1.CreateOptions{})
 	return err
 }
 
@@ -62,12 +61,11 @@ func applyLease(client kubernetes.Interface, lease *v1.Lease, firstTime bool) er
 func TestLeaseConfigurableFields(t *testing.T) {
 	client := k8sfake.NewSimpleClientset()
 
-	uuid, err := uuid.NewV4()
-	require.NoError(t, err)
+	uuid := uuid.NewV4()
 
 	startLeadingFunc := func(uuid string, eventID string) {}
 	stopLeadingFunc := func(uuid string, eventID string) {}
-	logger := logp.NewLogger("kubernetes-test")
+	logger := logptest.NewTestingLogger(t, "kubernetes-test")
 
 	// the number of leader election managers corresponds to the number of nodes in a cluster with metricbeat
 	var leaseDuration time.Duration
@@ -85,13 +83,65 @@ func TestLeaseConfigurableFields(t *testing.T) {
 	le, err := NewLeaderElectionManager(uuid, &cfg, client, startLeadingFunc, stopLeadingFunc, logger)
 	require.NoError(t, err)
 
-	leaseDuration = le.(*leaderElectionManager).leaderElection.LeaseDuration
-	retryPeriod = le.(*leaderElectionManager).leaderElection.RetryPeriod
-	renewDeadline = le.(*leaderElectionManager).leaderElection.RenewDeadline
+	lem, _ := le.(*leaderElectionManager)
+	leaseDuration = lem.leaderElection.LeaseDuration
+	retryPeriod = lem.leaderElection.RetryPeriod
+	renewDeadline = lem.leaderElection.RenewDeadline
 
 	require.Equalf(t, cfg.LeaseDuration, leaseDuration, "lease duration should be the same as the one provided in the configuration.")
 	require.Equalf(t, cfg.RetryPeriod, retryPeriod, "retry period should be the same as the one provided in the configuration.")
 	require.Equalf(t, cfg.RenewDeadline, renewDeadline, "renew deadline should be the same as the one provided in the configuration.")
+}
+
+// TestLeaderElectionManagerStopWaitsForElector checks that Stop returns only after the
+// elector is done, so that the lease is released instead of being left behind to expire.
+func TestLeaderElectionManagerStopWaitsForElector(t *testing.T) {
+	client := k8sfake.NewSimpleClientset()
+	require.NoError(t, applyLease(client, createLease()), "the lease should be created")
+
+	id := uuid.NewV4()
+
+	leading := make(chan struct{}, 1)
+	var stoppedLeading atomic.Bool
+
+	startLeadingFunc := func(uuid string, eventID string) {
+		select {
+		case leading <- struct{}{}:
+		default:
+		}
+	}
+	stopLeadingFunc := func(uuid string, eventID string) {
+		// A Stop that does not wait returns while this callback is still sleeping.
+		time.Sleep(100 * time.Millisecond)
+		stoppedLeading.Store(true)
+	}
+
+	cfg := Config{
+		Node:          "node-0",
+		LeaderLease:   leaseName,
+		LeaseDuration: 15 * time.Second,
+		RenewDeadline: 10 * time.Second,
+		RetryPeriod:   2 * time.Second,
+	}
+
+	le, err := NewLeaderElectionManager(id, &cfg, client, startLeadingFunc, stopLeadingFunc, logptest.NewTestingLogger(t, "kubernetes-test"))
+	require.NoError(t, err, "the leader election manager should be created")
+
+	le.Start()
+	select {
+	case <-leading:
+	case <-time.After(30 * time.Second):
+		t.Fatal("timed out waiting for the manager to become leader")
+	}
+
+	le.Stop()
+
+	assert.True(t, stoppedLeading.Load(), "Stop should wait for the stop leading callback to finish")
+
+	lease, err := client.CoordinationV1().Leases(namespace).Get(context.Background(), leaseName, metav1.GetOptions{})
+	require.NoError(t, err, "the lease should be readable")
+	require.NotNil(t, lease.Spec.HolderIdentity, "the lease should have a holder identity")
+	assert.Empty(t, *lease.Spec.HolderIdentity, "Stop should wait for the lease to be released")
 }
 
 // TestNewLeaderElectionManager will test the leader elector.
@@ -104,22 +154,21 @@ func TestNewLeaderElectionManager(t *testing.T) {
 
 	lease := createLease()
 	// create the lease that leader election will be using
-	err := applyLease(client, lease, true)
+	err := applyLease(client, lease)
 	require.NoError(t, err)
 
-	uuid, err := uuid.NewV4()
-	require.NoError(t, err)
+	uuid := uuid.NewV4()
 
 	waitForNewLeader := make(chan string)
-	waitForLosingLeader := make(chan string)
+	var loosingLeader atomic.Pointer[string]
 
 	startLeadingFunc := func(uuid string, eventID string) {
 		waitForNewLeader <- eventID
 	}
 	stopLeadingFunc := func(uuid string, eventID string) {
-		waitForLosingLeader <- eventID
+		loosingLeader.Store(&eventID)
 	}
-	logger := logp.NewLogger("kubernetes-test")
+	logger := logptest.NewTestingLogger(t, "kubernetes-test")
 
 	cfg := Config{
 		LeaderLease:   leaseName,
@@ -134,22 +183,24 @@ func TestNewLeaderElectionManager(t *testing.T) {
 	nodeNames := make([]string, numberNodes)
 	var leaseDuration time.Duration
 	var retryPeriod time.Duration
-	for i := 0; i < numberNodes; i++ {
+	for i := range numberNodes {
 		nodeName := "node-" + fmt.Sprint(i)
 		nodeNames[i] = nodeName
 		cfg.Node = nodeName
 
 		le, err := NewLeaderElectionManager(uuid, &cfg, client, startLeadingFunc, stopLeadingFunc, logger)
 		require.NoError(t, err)
-
-		leaseDuration = le.(*leaderElectionManager).leaderElection.LeaseDuration
-		retryPeriod = le.(*leaderElectionManager).leaderElection.RetryPeriod
+		lem, _ := le.(*leaderElectionManager)
+		leaseDuration = lem.leaderElection.LeaseDuration
+		retryPeriod = lem.leaderElection.RetryPeriod
 
 		les[i] = &le
 	}
 
 	for _, le := range les {
 		(*le).Start()
+		// Start leader election managers with some delay so the first always becomes the first leader
+		time.Sleep(500 * time.Millisecond)
 	}
 
 	// It is possible that startLeading is triggered more than one time before stopLeading is called.
@@ -169,14 +220,13 @@ func TestNewLeaderElectionManager(t *testing.T) {
 		if exists {
 			t.Fatalf("The new leader produced the same event id as the previous one.")
 		}
-		expectedLoosingEventIds[eventId] = true
 
-		// wait for loosing leader
-		loosingEventId := <-waitForLosingLeader
-		_, exists = expectedLoosingEventIds[loosingEventId]
+		_, exists = expectedLoosingEventIds[*loosingLeader.Load()]
 		if !exists {
 			t.Fatalf("The loosing leader used an unexpected event id %s.", eventId)
 		}
+
+		expectedLoosingEventIds[eventId] = true
 	}
 
 	go func() {
@@ -199,38 +249,27 @@ func TestNewLeaderElectionManager(t *testing.T) {
 		}
 	}()
 
-	renewals := 5
 	// cause lease renewals
-	for i := 0; i < renewals; i++ {
-		// Force the lease to be applied again, so a new leader is elected.
-		newHolder := "does-not-matter-" + fmt.Sprint(i)
-		lease.Spec.HolderIdentity = &newHolder
-		err = applyLease(client, lease, false)
-		require.NoError(t, err)
-
-		// wait some time to ensure lease renewal
-		<-time.After((retryPeriod + leaseDuration) * 2)
+	for _, le := range les {
+		// stop leader
+		(*le).Stop()
+		time.Sleep((retryPeriod + leaseDuration) * 2)
+		// start leader again
+		// during this time, the leader will have changed
+		(*le).Start()
 	}
+
 	endedRequests <- 1
 
 	<-finished
 
 	// Wait for some to ensure we are not having lease fail renewal, and there is no new leader.
-	<-time.After((retryPeriod + leaseDuration) * 2)
+	time.Sleep((retryPeriod + leaseDuration) * 2)
 
 	// waitForNewLeader channel should be empty, because we removed it just before ending the for cycle.
-	require.Equalf(t, 0, len(waitForNewLeader), "waitForNewLeader channel should be empty.")
-
-	// waitForLosingLeader channel should be empty, because the last leader did not lose the lease lock yet.
-	require.Equalf(t, 0, len(waitForLosingLeader), "waitForLosingLeader channel should be empty.")
+	require.Emptyf(t, waitForNewLeader, "waitForNewLeader channel should be empty.")
 
 	for _, le := range les {
 		(*le).Stop()
-	}
-
-	// When the context gets cancelled, stopLeading is always called.
-	// Let's check that the leaders electors are correctly stopping.
-	for i := 0; i < numberNodes; i++ {
-		<-waitForLosingLeader
 	}
 }

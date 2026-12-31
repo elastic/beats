@@ -21,13 +21,14 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/mitchellh/hashstructure"
+	"github.com/gohugoio/hashstructure"
 
 	"github.com/elastic/beats/v7/filebeat/input"
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/cfgfile"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/paths"
 )
 
 type crawler struct {
@@ -41,6 +42,7 @@ type crawler struct {
 	inputReloader   *cfgfile.Reloader
 	once            bool
 	beatDone        chan struct{}
+	beatPaths       *paths.Path
 }
 
 func newCrawler(
@@ -48,15 +50,18 @@ func newCrawler(
 	inputConfigs []*conf.C,
 	beatDone chan struct{},
 	once bool,
+	logger *logp.Logger,
+	beatPaths *paths.Path,
 ) (*crawler, error) {
 	return &crawler{
-		log:            logp.NewLogger("crawler"),
+		log:            logger.Named("crawler"),
 		inputs:         map[uint64]cfgfile.Runner{},
 		inputsFactory:  inputFactory,
 		modulesFactory: module,
 		inputConfigs:   inputConfigs,
 		once:           once,
 		beatDone:       beatDone,
+		beatPaths:      beatPaths,
 	}, nil
 }
 
@@ -70,6 +75,14 @@ func (c *crawler) Start(
 
 	log.Infof("Loading Inputs: %d", len(c.inputConfigs))
 
+	enabledConfigs := make([]*conf.C, 0, len(c.inputConfigs))
+	for _, inputConfig := range c.inputConfigs {
+		if inputConfig.Enabled() {
+			enabledConfigs = append(enabledConfigs, inputConfig)
+		}
+	}
+	cfgfile.SetRunnerConfigs(c.inputsFactory, c, enabledConfigs)
+
 	// Prospect the globs/paths given on the command line and launch harvesters
 	for _, inputConfig := range c.inputConfigs {
 		err := c.startInput(pipeline, inputConfig)
@@ -79,14 +92,14 @@ func (c *crawler) Start(
 	}
 
 	if configInputs.Enabled() {
-		c.inputReloader = cfgfile.NewReloader(log.Named("input.reloader"), pipeline, configInputs)
+		c.inputReloader = cfgfile.NewReloader(log.Named("input.reloader"), pipeline, configInputs, c.beatPaths)
 		if err := c.inputReloader.Check(c.inputsFactory); err != nil {
 			return fmt.Errorf("creating input reloader failed: %w", err)
 		}
 	}
 
 	if configModules.Enabled() {
-		c.modulesReloader = cfgfile.NewReloader(log.Named("module.reloader"), pipeline, configModules)
+		c.modulesReloader = cfgfile.NewReloader(log.Named("module.reloader"), pipeline, configModules, c.beatPaths)
 		if err := c.modulesReloader.Check(c.modulesFactory); err != nil {
 			return fmt.Errorf("creating module reloader failed: %w", err)
 		}
@@ -112,17 +125,12 @@ func (c *crawler) startInput(
 	pipeline beat.PipelineConnector,
 	config *conf.C,
 ) error {
-	// TODO: Either use debug or remove it after https://github.com/elastic/beats/pull/30534
-	// is fixed.
-	c.log.Infof("starting input, keys present on the config: %v",
-		config.FlattenedKeys())
-
 	if !config.Enabled() {
 		c.log.Infof("input disabled, skipping it")
 		return nil
 	}
 
-	var h map[string]interface{}
+	var h map[string]any
 	err := config.Unpack(&h)
 	if err != nil {
 		return fmt.Errorf("could not unpack config: %w", err)
@@ -152,20 +160,17 @@ func (c *crawler) startInput(
 }
 
 func (c *crawler) Stop() {
-	logp.Info("Stopping Crawler")
+	c.log.Info("Stopping Crawler")
 
 	asyncWaitStop := func(stop func()) {
-		c.wg.Add(1)
-		go func() {
-			defer c.wg.Done()
+		c.wg.Go(func() {
 			stop()
-		}()
+		})
 	}
 
-	logp.Info("Stopping %d inputs", len(c.inputs))
+	c.log.Infof("Stopping %d inputs", len(c.inputs))
 	// Stop inputs in parallel
 	for id, p := range c.inputs {
-		id, p := id, p
 		asyncWaitStop(func() {
 			c.log.Infof("Stopping input: %d", id)
 			p.Stop()
@@ -182,7 +187,7 @@ func (c *crawler) Stop() {
 
 	c.WaitForCompletion()
 
-	logp.Info("Crawler stopped")
+	c.log.Info("Crawler stopped")
 }
 
 func (c *crawler) WaitForCompletion() {

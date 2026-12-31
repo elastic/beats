@@ -1,0 +1,387 @@
+// Copyright Elasticsearch B.V. and/or licensed to Elasticsearch B.V. under one
+// or more contributor license agreements. Licensed under the Elastic License;
+// you may not use this file except in compliance with the Elastic License.
+
+//go:build integration
+
+package integration
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"testing"
+	"text/template"
+	"time"
+	"uuid"
+
+	"github.com/google/go-cmp/cmp"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/elastic/beats/v7/libbeat/tests/integration"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/testing/estools"
+	"github.com/elastic/beats/v7/x-pack/otel/oteltestcol"
+)
+
+func TestMetricbeatOTelE2E(t *testing.T) {
+	integration.EnsureESIsRunning(t)
+
+	host := integration.GetESURL(t, "http")
+	user := host.User.Username()
+	password, _ := host.User.Password()
+
+	// create a random uuid and make sure it doesn't contain dashes/
+	namespace := strings.ReplaceAll(uuid.NewV4().String(), "-", "")
+	mbIndex := "logs-integration-mb-" + namespace
+	mbReceiverIndex := "logs-integration-mbreceiver-" + namespace
+
+	otelConfig := struct {
+		Index    string
+		ESURL    string
+		Username string
+		Password string
+	}{
+		Index:    mbReceiverIndex,
+		ESURL:    fmt.Sprintf("%s://%s", host.Scheme, host.Host),
+		Username: user,
+		Password: password,
+	}
+
+	cfg := `receivers:
+  metricbeatreceiver:
+    metricbeat:
+      modules:
+       - module: system
+         enabled: true
+         period: 1s
+         processes:
+          - '.*'
+         metricsets:
+          - cpu
+    processors:
+      - add_host_metadata: ~
+      - add_cloud_metadata: ~
+      - add_docker_metadata: ~
+      - add_kubernetes_metadata: ~
+    logging:
+      level: info
+      selectors:
+        - '*'
+    queue.mem.flush.timeout: 0s
+    setup.template.enabled: false
+    http.enabled: true
+    http.host: localhost
+    http.port: 0
+    management.otel.enabled: true
+exporters:
+  debug:
+    use_internal_logger: false
+    verbosity: detailed
+  elasticsearch/log:
+    endpoints:
+      - {{.ESURL}}
+    compression: none
+    user: {{.Username}}
+    password: {{.Password}}
+    logs_index: {{.Index}}
+    sending_queue:
+      enabled: true
+      batch:
+        flush_timeout: 1s
+service:
+  pipelines:
+    logs:
+      receivers:
+        - metricbeatreceiver
+      exporters:
+        - elasticsearch/log
+        - debug
+`
+	var configBuffer bytes.Buffer
+	require.NoError(t,
+		template.Must(template.New("config").Parse(cfg)).Execute(&configBuffer, otelConfig))
+	configContents := configBuffer.Bytes()
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("Config contents:\n%s", configContents)
+		}
+	})
+
+	oteltestcol.New(t, configBuffer.String())
+
+	beatsCfgFile := `
+metricbeat:
+   modules:
+   - module: system
+     enabled: true
+     period: 1s
+     processes:
+      - '.*'
+     metricsets:
+      - cpu
+output:
+  elasticsearch:
+    hosts:
+      - {{.ESURL}}
+    username: {{.Username}}
+    password: {{.Password}}
+    index: {{.Index}}
+queue.mem.flush.timeout: 0s
+setup.template.enabled: false
+processors:
+    - add_host_metadata: ~
+    - add_cloud_metadata: ~
+    - add_docker_metadata: ~
+    - add_kubernetes_metadata: ~
+http.enabled: true
+http.host: localhost
+http.port: 0
+`
+
+	es := integration.GetESClient(t, "http")
+	t.Cleanup(func() {
+		_, err := es.Indices.DeleteDataStream([]string{
+			mbIndex,
+			mbReceiverIndex,
+		})
+		require.NoError(t, err, "failed to delete indices")
+	})
+
+	var mbConfigBuffer bytes.Buffer
+	require.NoError(t, template.Must(template.New("config").Parse(beatsCfgFile)).Execute(&mbConfigBuffer,
+		struct {
+			Index    string
+			ESURL    string
+			Username string
+			Password string
+		}{
+			Index:    mbIndex,
+			ESURL:    fmt.Sprintf("%s://%s", host.Scheme, host.Host),
+			Username: user,
+			Password: password,
+		}))
+
+	metricbeat := integration.NewBeat(t, "metricbeat", "../../metricbeat.test")
+	metricbeat.WriteConfigFile(mbConfigBuffer.String())
+	metricbeat.Start()
+	defer metricbeat.Stop()
+
+	metricbeatMonitoringPort := metricbeat.MonitoringPort(30 * time.Second)
+
+	// Make sure find the logs
+	var metricbeatDocs estools.Documents
+	var otelDocs estools.Documents
+	var err error
+
+	require.EventuallyWithTf(t,
+		func(ct *assert.CollectT) {
+			findCtx, findCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer findCancel()
+
+			otelDocs, err = estools.GetAllLogsForIndexWithContext(findCtx, es, ".ds-"+mbReceiverIndex+"*")
+			assert.NoError(ct, err)
+
+			metricbeatDocs, err = estools.GetAllLogsForIndexWithContext(findCtx, es, ".ds-"+mbIndex+"*")
+			assert.NoError(ct, err)
+
+			assert.GreaterOrEqual(ct, otelDocs.Hits.Total.Value, 1, "expected at least 1 log for otel receiver, got %d", otelDocs.Hits.Total.Value)
+			assert.GreaterOrEqual(ct, metricbeatDocs.Hits.Total.Value, 1, "expected at least 1 log for metricbeat, got %d", metricbeatDocs.Hits.Total.Value)
+		},
+		1*time.Minute, 1*time.Second, "expected at least 1 log for metricbeat and otel receiver")
+
+	var metricbeatDoc, otelDoc mapstr.M
+	otelDoc = otelDocs.Hits.Hits[0].Source
+	metricbeatDoc = metricbeatDocs.Hits.Hits[0].Source
+	assert.Equal(t, "metricbeat", otelDoc.Flatten()["agent.type"], "expected agent.type field to be 'metricbeat' in otel docs")
+	assert.Equal(t, "metricbeat", metricbeatDoc.Flatten()["agent.type"], "expected agent.type field to be 'metricbeat' in metricbeat docs")
+	assertMapstrKeysEqual(t, otelDoc, metricbeatDoc, nil, "expected documents keys to be equal")
+	assertMonitoring(t, metricbeatMonitoringPort)
+}
+
+func assertMonitoring(t *testing.T, port int) {
+	address := fmt.Sprintf("http://localhost:%d", port)
+	r, err := http.Get(address) //nolint:noctx,bodyclose,gosec // fine for tests
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, r.StatusCode, "incorrect status code")
+
+	r, err = http.Get(address + "/stats") //nolint:noctx,bodyclose // fine for tests
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, r.StatusCode, "incorrect status code")
+
+	r, err = http.Get(address + "/not-exist") //nolint:noctx,bodyclose // fine for tests
+	require.NoError(t, err)
+	require.Equal(t, http.StatusNotFound, r.StatusCode, "incorrect status code")
+}
+
+func TestMetricbeatOTelMultipleReceiversE2E(t *testing.T) {
+	integration.EnsureESIsRunning(t)
+
+	host := integration.GetESURL(t, "http")
+	user := host.User.Username()
+	password, _ := host.User.Password()
+
+	type receiverConfig struct {
+		InputFile string
+		PathHome  string
+	}
+
+	es := integration.GetESClient(t, "http")
+	namespace := strings.ReplaceAll(uuid.NewV4().String(), "-", "")
+	index := "logs-integration-" + namespace
+	t.Cleanup(func() {
+		_, err := es.Indices.DeleteDataStream([]string{
+			index,
+		})
+		require.NoError(t, err, "failed to delete indices")
+	})
+
+	tmpDir := t.TempDir()
+	otelConfig := struct {
+		Index     string
+		ESURL     string
+		Username  string
+		Password  string
+		Receivers []receiverConfig
+	}{
+		Index:    index,
+		ESURL:    fmt.Sprintf("%s://%s", host.Scheme, host.Host),
+		Username: user,
+		Password: password,
+		Receivers: []receiverConfig{
+			{
+				PathHome: filepath.Join(tmpDir, "r1"),
+			},
+			{
+				PathHome: filepath.Join(tmpDir, "r2"),
+			},
+		},
+	}
+
+	cfg := `receivers:
+{{range $i, $receiver := .Receivers}}
+  metricbeatreceiver/{{$i}}:
+    metricbeat:
+      modules:
+       - module: system
+         enabled: true
+         period: 1s
+         processes:
+          - '.*'
+         metricsets:
+          - cpu
+    processors:
+      - add_fields:
+          target: ''
+          fields:
+            receiverid: "{{$i}}"
+    logging:
+      level: info
+      selectors:
+        - '*'
+    queue.mem.flush.timeout: 0s
+    path.home: {{$receiver.PathHome}}
+    management.otel.enabled: true
+    http.enabled: true
+    http.host: localhost
+    http.port: 0
+{{end}}
+exporters:
+  debug:
+    use_internal_logger: false
+    verbosity: detailed
+  elasticsearch/log:
+    endpoints:
+      - {{.ESURL}}
+    compression: none
+    user: {{.Username}}
+    password: {{.Password}}
+    logs_index: {{.Index}}
+    sending_queue:
+      enabled: true
+      batch:
+        flush_timeout: 1s
+service:
+  pipelines:
+    logs:
+      receivers:
+{{range $i, $receiver := .Receivers}}
+        - metricbeatreceiver/{{$i}}
+{{end}}
+      exporters:
+        - debug
+        - elasticsearch/log
+`
+	var configBuffer bytes.Buffer
+	require.NoError(t,
+		template.Must(template.New("config").Parse(cfg)).Execute(&configBuffer, otelConfig))
+	configContents := configBuffer.Bytes()
+
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("Config contents:\n%s", configContents)
+		}
+	})
+
+	collector := oteltestcol.New(t, string(configContents))
+
+	var r0Docs, r1Docs estools.Documents
+	var err error
+
+	require.EventuallyWithTf(t,
+		func(ct *assert.CollectT) {
+			findCtx, findCancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer findCancel()
+
+			r0Docs, err = estools.PerformQueryForRawQuery(findCtx, map[string]any{
+				"query": map[string]any{
+					"match": map[string]any{
+						"receiverid": "0",
+					},
+				},
+			}, ".ds-"+otelConfig.Index+"*", es)
+			assert.NoError(ct, err, "failed to query for receiver 0 logs")
+
+			r1Docs, err = estools.PerformQueryForRawQuery(findCtx, map[string]any{
+				"query": map[string]any{
+					"match": map[string]any{
+						"receiverid": "1",
+					},
+				},
+			}, ".ds-"+otelConfig.Index+"*", es)
+			assert.NoError(ct, err, "failed to query for receiver 1 logs")
+
+			assert.GreaterOrEqualf(ct, r0Docs.Hits.Total.Value, 1, "expected at least 1 log for receiver 0, got %d", r0Docs.Hits.Total.Value)
+			assert.GreaterOrEqualf(ct, r1Docs.Hits.Total.Value, 1, "expected at least 1 log for receiver 1, got %d", r1Docs.Hits.Total.Value)
+		},
+		1*time.Minute, 100*time.Millisecond, "expected at least 1 log for each receiver")
+	assertMapstrKeysEqual(t, r0Docs.Hits.Hits[0].Source, r1Docs.Hits.Hits[0].Source, nil, "expected documents keys to be equal")
+	for _, port := range collector.MonitoringPorts(t, len(otelConfig.Receivers)) {
+		assertMonitoring(t, port)
+	}
+}
+
+func assertMapstrKeysEqual(t *testing.T, m1, m2 mapstr.M, ignoredFields []string, msg string) {
+	t.Helper()
+	// Delete all ignored fields.
+	for _, f := range ignoredFields {
+		_ = m1.Delete(f)
+		_ = m2.Delete(f)
+	}
+
+	flatM1 := m1.Flatten()
+	flatM2 := m2.Flatten()
+
+	for k := range flatM1 {
+		flatM1[k] = ""
+	}
+	for k := range flatM2 {
+		flatM2[k] = ""
+	}
+
+	require.Empty(t, cmp.Diff(flatM1, flatM2), msg)
+}

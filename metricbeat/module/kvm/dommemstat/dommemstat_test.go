@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//go:build !requirefips
+
 package dommemstat
 
 import (
@@ -59,21 +61,21 @@ func TestFetchEventContents(t *testing.T) {
 
 	statName, err := e.MetricSetFields.GetValue("stat.name")
 	if err == nil {
-		assert.EqualValues(t, statName.(string), "actualballoon")
+		assert.Equal(t, "actualballoon", statName.(string))
 	} else {
 		t.Errorf("error while getting value from event: %v", err)
 	}
 
 	statValue, err := e.MetricSetFields.GetValue("stat.value")
 	if err == nil {
-		assert.EqualValues(t, statValue, uint64(1048576))
+		assert.EqualValues(t, uint64(1048576), statValue)
 	} else {
 		t.Errorf("error while getting value from event: %v", err)
 	}
 }
 
-func getConfig(conn net.Conn) map[string]interface{} {
-	return map[string]interface{}{
+func getConfig(conn net.Conn) map[string]any {
+	return map[string]any{
 		"module":     "kvm",
 		"metricsets": []string{"dommemstat"},
 		"hosts":      []string{"test://" + conn.RemoteAddr().String() + ":123"},

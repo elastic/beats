@@ -25,7 +25,7 @@ import (
 	"net/http"
 
 	"github.com/elastic/beats/v7/libbeat/esleg/eslegclient"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 const licenseURL = "/_license"
@@ -42,7 +42,7 @@ type esclient interface {
 		path string,
 		pipeline string,
 		params map[string]string,
-		body interface{},
+		body any,
 	) (int, []byte, error)
 }
 
@@ -54,8 +54,8 @@ type ElasticFetcher struct {
 }
 
 // NewElasticFetcher creates a new Elastic Fetcher
-func NewElasticFetcher(client esclient) *ElasticFetcher {
-	return &ElasticFetcher{client: client, log: logp.NewLogger("elasticfetcher")}
+func NewElasticFetcher(client esclient, logger *logp.Logger) *ElasticFetcher {
+	return &ElasticFetcher{client: client, log: logger.Named("elasticfetcher")}
 }
 
 // Fetch retrieves the license information from an Elasticsearch Client, it will call the `_license`
@@ -113,7 +113,7 @@ func (mux *esClientMux) Request(
 	method, path string,
 	pipeline string,
 	params map[string]string,
-	body interface{},
+	body any,
 ) (int, []byte, error) {
 	c := mux.clients[mux.idx]
 

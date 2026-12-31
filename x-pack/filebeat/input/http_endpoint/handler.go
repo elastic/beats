@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"reflect"
 	"sort"
@@ -21,10 +22,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/google/cel-go/cel"
-	"github.com/google/cel-go/checker/decls"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
+	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/checker/decls"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -32,9 +33,10 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common"
 	"github.com/elastic/beats/v7/libbeat/common/jsontransform"
+	"github.com/elastic/beats/v7/libbeat/management/status"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/internal/httplog"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
 	"github.com/elastic/mito/lib"
 )
 
@@ -55,20 +57,30 @@ type handler struct {
 	validator   apiValidator
 	txBaseID    string        // Random value to make transaction IDs unique.
 	txIDCounter atomic.Uint64 // Transaction ID counter that is incremented for each request.
+	status      status.StatusReporter
 
-	// inFlight is the sum of message body length
-	// that have been received but not yet ACKed
-	// or timed out or otherwise handled.
-	//
-	// Requests that do not request a timeout do
-	// not contribute to this value.
+	// inFlight is the sum of message body bytes that have been received
+	// but not yet fully processed (ACKed, timed out, or otherwise handled).
+	// This counter is updated atomically as bytes are read from request bodies.
 	inFlight atomic.Int64
-	// maxInFlight is the maximum value of inFligh
-	// that will be allowed for any messages received
-	// by the handler. If non-zero, inFlight may
-	// not exceed this value.
+
+	// maxInFlight is the hard limit for in-flight bytes. If exceeded during
+	// a read operation, the current request is cancelled with an error.
 	maxInFlight int64
-	retryAfter  int
+
+	// highWaterInFlight is the soft limit. When inFlight reaches this value,
+	// new requests are rejected with 503 Service Unavailable.
+	highWaterInFlight int64
+
+	// lowWaterInFlight is the resume threshold. When inFlight drops below
+	// this value after being in rejecting mode, new requests are accepted again.
+	lowWaterInFlight int64
+
+	// accepting tracks the hysteresis state. When true, new requests are accepted.
+	// When false (rejecting mode), new requests are rejected with 503.
+	accepting atomic.Bool
+
+	retryAfter int
 
 	reqLogger    *zap.Logger
 	host, scheme string
@@ -84,15 +96,30 @@ type handler struct {
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	txID := h.nextTxID()
-	h.log.Debugw("request", "url", r.URL, "tx_id", txID)
-	status, err := h.validator.validateRequest(r)
+	h.log.Debugw("request", "url", r.URL, "method", r.Method, "tx_id", txID)
+	code, err := h.validator.validateRequest(r)
+	if errors.Is(err, errMaxInFlightExceeded) {
+		h.sendMaxInFlightResponse(w)
+		h.metrics.apiErrors.Add(1)
+		return
+	}
 	if err != nil {
-		h.sendAPIErrorResponse(txID, w, r, h.log, status, err)
+		h.status.UpdateStatus(status.Degraded, "request did not validate: "+err.Error())
+		h.sendAPIErrorResponse(txID, w, r, h.log, code, err)
+		return
+	}
+
+	if r.Method == http.MethodOptions {
+		for k, v := range h.validator.optionsHeaders {
+			w.Header()[textproto.CanonicalMIMEHeaderKey(k)] = v
+		}
+		w.WriteHeader(h.validator.optionsStatus)
 		return
 	}
 
 	wait, err := getTimeoutWait(r.URL, h.log)
 	if err != nil {
+		h.status.UpdateStatus(status.Degraded, "invalid wait_for_completion_timeout request: "+err.Error())
 		h.sendAPIErrorResponse(txID, w, r, h.log, http.StatusBadRequest, err)
 		return
 	}
@@ -100,38 +127,40 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		acked   chan struct{}
 		timeout *time.Timer
 	)
-	if h.maxInFlight != 0 {
-		// Consider non-ACKing messages as well. These do not add
-		// to the sum of in-flight bytes, but we can still assess
-		// whether a message would take us over the limit.
-		inFlight := h.inFlight.Load() + r.ContentLength
-		if inFlight > h.maxInFlight {
-			w.Header().Set(headerContentEncoding, "application/json")
+
+	// Hysteresis-based admission control: check if we should accept new requests.
+	if h.highWaterInFlight != 0 {
+		current := h.inFlight.Load()
+		accepting := h.accepting.Load()
+
+		// Transition from rejecting to accepting when at or below low water mark.
+		if !accepting && current <= h.lowWaterInFlight {
+			accepting = true
+		}
+		// Transition from accepting to rejecting when at or above high water mark.
+		if accepting && current >= h.highWaterInFlight {
+			accepting = false
+		}
+		h.accepting.Store(accepting)
+
+		if !accepting {
+			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Retry-After", strconv.Itoa(h.retryAfter))
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, err := fmt.Fprintf(w,
-				`{"warn":"max in flight message memory exceeded","max_in_flight":%d,"in_flight":%d}`,
-				h.maxInFlight, inFlight,
+				`{"warn":"in flight bytes above high water mark","high_water":%d,"in_flight":%d}`,
+				h.highWaterInFlight, current,
 			)
 			if err != nil {
 				h.log.Errorw("failed to write 503", "error", err)
 			}
+			h.status.UpdateStatus(status.Degraded, "in flight bytes above high water mark")
 			return
 		}
 	}
 	if wait != 0 {
 		acked = make(chan struct{})
 		timeout = time.NewTimer(wait)
-		h.inFlight.Add(r.ContentLength)
-		defer func() {
-			// Any return will be a message handling completion and the
-			// the removal of the allocation from the queue assuming that
-			// the client has requested a timeout. Either we have an early
-			// error condition or timeout and the message is dropped, we
-			// have ACKed all the events in the request, or the input has
-			// been cancelled.
-			h.inFlight.Add(-r.ContentLength)
-		}()
 	}
 	start := time.Now()
 	acker := newBatchACKTracker(func() {
@@ -143,13 +172,39 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 	h.metrics.batchesReceived.Add(1)
 	h.metrics.contentLength.Update(r.ContentLength)
-	body, status, err := getBodyReader(r)
+	body, code, err := getBodyReader(r)
 	if err != nil {
-		h.sendAPIErrorResponse(txID, w, r, h.log, status, err)
+		h.status.UpdateStatus(status.Degraded, "unable to get body reader: "+err.Error())
+		h.sendAPIErrorResponse(txID, w, r, h.log, code, err)
 		h.metrics.apiErrors.Add(1)
 		return
 	}
+
+	// An empty body must be detected here, before the reader is wrapped
+	// below; the in-flight counter, body size limit and request tracer
+	// wrappers all defeat the http.NoBody identity comparison that
+	// httpReadJSON makes.
+	if body == http.NoBody {
+		h.sendAPIErrorResponse(txID, w, r, h.log, http.StatusNotAcceptable, errBodyEmpty)
+		h.status.UpdateStatus(status.Degraded, "unable to read message JSON: "+errBodyEmpty.Error())
+		h.metrics.apiErrors.Add(1)
+		return
+	}
+
+	// If we are tracking in flight bytes, wrap body with countReader for
+	// just-in-time byte counting. The countReader tracks bytes as they are read.
+	// On return Close releases the bytes. In the error case this is immediate,
+	// and in the success case after any ACK wait completes.
+	var countedBody *countReader
+	if h.maxInFlight > 0 {
+		countedBody = newCountReader(body, &h.inFlight, h.maxInFlight)
+		body = countedBody
+	}
 	defer body.Close()
+
+	if h.validator.maxBodySize >= 0 {
+		body = io.NopCloser(io.LimitReader(body, h.validator.maxBodySize))
+	}
 
 	if h.reqLogger != nil {
 		// If we are logging, keep a copy of the body for the logger.
@@ -158,56 +213,71 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// r.Body is not otherwise referenced by the non-logging logic
 		// after the call to getBodyReader above.
 		var buf bytes.Buffer
-		body = io.NopCloser(io.TeeReader(body, &buf))
+		body = readCloserWithTee(body, &buf)
 		r.Body = io.NopCloser(&buf)
 	}
 
-	objs, status, err := httpReadJSON(body, h.program)
+	objs, code, err := httpReadJSON(body, h.program)
 	if err != nil {
-		h.sendAPIErrorResponse(txID, w, r, h.log, status, err)
+		if errors.Is(err, errMaxInFlightExceeded) {
+			h.sendMaxInFlightResponse(w)
+			h.metrics.apiErrors.Add(1)
+			return
+		}
+		h.sendAPIErrorResponse(txID, w, r, h.log, code, err)
+		h.status.UpdateStatus(status.Degraded, "unable to read message JSON: "+err.Error())
 		h.metrics.apiErrors.Add(1)
 		return
 	}
 
-	var headers map[string]interface{}
+	var headers map[string]any
 	if len(h.includeHeaders) != 0 {
 		headers = getIncludedHeaders(r, h.includeHeaders)
 	}
 
-	var (
-		respCode int
-		respBody string
-	)
+	// The configured response is sent for any well-formed request, including
+	// one that holds no events; it is only replaced by a CRC validator's
+	// response when the request is a CRC challenge.
+	respCode, respBody := h.responseCode, h.responseBody
 
 	h.metrics.batchSize.Update(int64(len(objs)))
 	for _, obj := range objs {
-		var err error
 		if h.crc != nil {
-			respCode, respBody, err = h.crc.validate(obj)
+			// Keep the validator's results out of respCode and respBody until
+			// we know the object is a CRC challenge; validate returns zero
+			// values for objects that are not.
+			code, body, err := h.crc.validate(obj)
 			if err == nil {
-				// CRC request processed
+				// CRC request processed.
+				respCode, respBody = code, body
 				break
-			} else if !errors.Is(err, errNotCRC) {
+			}
+			if !errors.Is(err, errNotCRC) {
 				h.metrics.apiErrors.Add(1)
+				h.status.UpdateStatus(status.Degraded, "request did not validate with CRC: "+err.Error())
 				h.sendAPIErrorResponse(txID, w, r, h.log, http.StatusBadRequest, err)
 				return
 			}
 		}
 
 		acker.Add()
-		if err = h.publishEvent(obj, headers, acker); err != nil {
+		if err := h.publishEvent(obj, headers, acker); err != nil {
 			h.metrics.apiErrors.Add(1)
+			h.status.UpdateStatus(status.Degraded, "failed to publish event: "+err.Error())
 			h.sendAPIErrorResponse(txID, w, r, h.log, http.StatusInternalServerError, err)
 			return
 		}
 		h.metrics.eventsPublished.Add(1)
-		respCode, respBody = h.responseCode, h.responseBody
 	}
 
 	acker.Ready()
+	h.status.UpdateStatus(status.Running, "")
 	if acked == nil {
+		// Non-ACK request: bytes will be released by defer body.Close()
 		h.sendResponse(w, respCode, respBody)
 	} else {
+		// ACK request: bytes will be released by defer body.Close()
+		// when the function returns after the select completes.
 		select {
 		case <-acked:
 			h.log.Debugw("request acked", "tx_id", txID)
@@ -217,6 +287,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.sendResponse(w, respCode, respBody)
 		case <-timeout.C:
 			h.log.Debugw("request timed out", "tx_id", txID)
+			h.status.UpdateStatus(status.Degraded, "request timeout exceeded")
 			h.sendAPIErrorResponse(txID, w, r, h.log, http.StatusGatewayTimeout, errTookTooLong)
 		case <-h.ctx.Done():
 			h.log.Debugw("request context cancelled", "tx_id", txID)
@@ -228,6 +299,22 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	h.metrics.batchProcessingTime.Update(time.Since(start).Nanoseconds())
 	h.metrics.batchesPublished.Add(1)
+}
+
+// sendMaxInFlightResponse sends the 503 response for a request that exceeded
+// the max_in_flight_bytes limit while its body was being read.
+func (h *handler) sendMaxInFlightResponse(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Retry-After", strconv.Itoa(h.retryAfter*2))
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_, err := fmt.Fprintf(w,
+		`{"error":"max in flight bytes exceeded during read","max_in_flight":%d,"in_flight":%d}`,
+		h.maxInFlight, h.inFlight.Load(),
+	)
+	if err != nil {
+		h.log.Errorw("failed to write 503", "error", err)
+	}
+	h.status.UpdateStatus(status.Degraded, "max in flight bytes exceeded during read")
 }
 
 var errTookTooLong = errors.New("could not publish event within timeout")
@@ -287,13 +374,31 @@ func (h *handler) sendAPIErrorResponse(txID string, w http.ResponseWriter, r *ht
 	}
 	enc := json.NewEncoder(mw)
 	enc.SetEscapeHTML(false)
-	err := enc.Encode(map[string]interface{}{"message": apiError.Error()})
+	err := enc.Encode(map[string]any{"message": apiError.Error()})
 	if err != nil {
 		log.Debugw("Failed to write HTTP response.", "error", err, "client.address", r.RemoteAddr)
 	}
 	if h.reqLogger != nil {
+		// The request may have been rejected before its body was read, so
+		// do not let the logger read all of what the client sends. One byte
+		// more than is logged is read so that truncation is still reported.
+		r.Body = limitBody(r.Body, maxLogBodyLen+1)
 		h.logRequest(txID, r, status, buf.Bytes())
 	}
+}
+
+// maxLogBodyLen is the largest request body logged by the request tracer.
+const maxLogBodyLen = 10 * (1 << 10)
+
+// limitBody returns b limited to reading n bytes, with Close closing b.
+func limitBody(b io.ReadCloser, n int64) io.ReadCloser {
+	if b == nil || b == http.NoBody {
+		return b
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{io.LimitReader(b, n), b}
 }
 
 func (h *handler) logRequest(txID string, r *http.Request, status int, respBody []byte) {
@@ -323,15 +428,26 @@ func (h *handler) logRequest(txID string, r *http.Request, status int, respBody 
 		)
 	}
 	h.log.Debugw("new request trace transaction", "id", txID)
-	// Limit request logging body size to 10kiB.
-	const maxBodyLen = 10 * (1 << 10)
-	httplog.LogRequest(h.reqLogger.With(zap.String("transaction.id", txID)), r, maxBodyLen, extra...)
+	httplog.LogRequest(h.reqLogger.With(zap.String("transaction.id", txID)), r, h.sensitiveHeaders(), maxLogBodyLen, extra...)
 	if scheme != "" {
 		r.URL.Scheme = scheme
 	}
 	if host != "" {
 		r.URL.Host = host
 	}
+}
+
+// sensitiveHeaders returns the names of the request headers that carry
+// credentials: Authorization, and the headers that the secret and HMAC
+// validators read.
+func (h *handler) sensitiveHeaders() []string {
+	names := []string{"Authorization"}
+	for _, n := range []string{h.validator.secretHeader, h.validator.hmacHeader} {
+		if n != "" {
+			names = append(names, n)
+		}
+	}
+	return names
 }
 
 func (h *handler) nextTxID() string {
@@ -398,7 +514,7 @@ func decodeJSON(body io.Reader, prg *program) (objs []mapstr.M, err error) {
 			return nil, fmt.Errorf("malformed JSON object at stream position %d: %w", decoder.InputOffset(), err)
 		}
 
-		var obj interface{}
+		var obj any
 		if err = newJSONDecoder(bytes.NewReader(raw)).Decode(&obj); err != nil {
 			return nil, fmt.Errorf("malformed JSON object at stream position %d: %w", decoder.InputOffset(), err)
 		}
@@ -408,7 +524,7 @@ func decodeJSON(body io.Reader, prg *program) (objs []mapstr.M, err error) {
 			if err != nil {
 				return nil, err
 			}
-			if _, ok := obj.([]interface{}); ok {
+			if _, ok := obj.([]any); ok {
 				// Re-marshal to ensure the raw bytes agree with the constructed object.
 				// This is only necessary when the program constructs an array return.
 				raw, err = json.Marshal(obj)
@@ -419,9 +535,9 @@ func decodeJSON(body io.Reader, prg *program) (objs []mapstr.M, err error) {
 		}
 
 		switch v := obj.(type) {
-		case map[string]interface{}:
+		case map[string]any:
 			objs = append(objs, v)
-		case []interface{}:
+		case []any:
 			nobjs, err := decodeJSONArray(bytes.NewReader(raw))
 			if err != nil {
 				return nil, fmt.Errorf("recursive error %d: %w", decoder.InputOffset(), err)
@@ -530,14 +646,14 @@ func (a *numberAdapter) NativeToValue(value any) ref.Val {
 	return a.fallback.NativeToValue(value)
 }
 
-func (p *program) eval(obj interface{}) (interface{}, error) {
-	out, _, err := p.prg.Eval(map[string]interface{}{"obj": obj})
+func (p *program) eval(obj any) (any, error) {
+	out, _, err := p.prg.Eval(map[string]any{"obj": obj})
 	if err != nil {
 		err = lib.DecoratedError{AST: p.ast, Err: err}
 		return nil, fmt.Errorf("failed eval: %w", err)
 	}
 
-	v, err := out.ConvertToNative(reflect.TypeOf((*structpb.Value)(nil)))
+	v, err := out.ConvertToNative(reflect.TypeFor[*structpb.Value]())
 	if err != nil {
 		return nil, fmt.Errorf("failed proto conversion: %w", err)
 	}
@@ -572,12 +688,12 @@ func decodeJSONArray(raw *bytes.Reader) (objs []mapstr.M, err error) {
 			return nil, fmt.Errorf("malformed JSON object at stream position %d: %w", dec.InputOffset(), err)
 		}
 
-		var obj interface{}
+		var obj any
 		if err := newJSONDecoder(bytes.NewReader(raw)).Decode(&obj); err != nil {
 			return nil, fmt.Errorf("malformed JSON object at stream position %d: %w", dec.InputOffset(), err)
 		}
 
-		m, ok := obj.(map[string]interface{})
+		m, ok := obj.(map[string]any)
 		if ok {
 			objs = append(objs, m)
 		}
@@ -615,5 +731,25 @@ func getBodyReader(r *http.Request) (body io.ReadCloser, status int, err error) 
 		return r.Body, 0, nil
 	default:
 		return nil, http.StatusUnsupportedMediaType, fmt.Errorf("unsupported Content-Encoding type %q", enc)
+	}
+}
+
+// teeReadCloser wraps an io.ReadCloser with a TeeReader while preserving
+// the original Close behavior.
+type teeReadCloser struct {
+	io.Reader
+	closer io.Closer
+}
+
+func (t *teeReadCloser) Close() error {
+	return t.closer.Close()
+}
+
+// readCloserWithTee wraps an io.ReadCloser with a TeeReader that writes to w,
+// while preserving the Close behavior of the original reader.
+func readCloserWithTee(rc io.ReadCloser, w io.Writer) io.ReadCloser {
+	return &teeReadCloser{
+		Reader: io.TeeReader(rc, w),
+		closer: rc,
 	}
 }

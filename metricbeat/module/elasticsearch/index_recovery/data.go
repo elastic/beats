@@ -19,17 +19,16 @@ package index_recovery
 
 import (
 	"encoding/json"
+	"errors"
 
 	"fmt"
-
-	"github.com/joeshaw/multierror"
 
 	s "github.com/elastic/beats/v7/libbeat/common/schema"
 	c "github.com/elastic/beats/v7/libbeat/common/schema/mapstriface"
 	"github.com/elastic/beats/v7/metricbeat/helper/elastic"
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	"github.com/elastic/beats/v7/metricbeat/module/elasticsearch"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 var (
@@ -90,14 +89,14 @@ var (
 
 func eventsMapping(r mb.ReporterV2, info elasticsearch.Info, content []byte, isXpack bool) error {
 
-	var data map[string]map[string][]map[string]interface{}
+	var data map[string]map[string][]map[string]any
 
 	err := json.Unmarshal(content, &data)
 	if err != nil {
 		return fmt.Errorf("failure parsing Elasticsearch Recovery API response: %w", err)
 	}
 
-	var errs multierror.Errors
+	var errs []error
 	for indexName, d := range data {
 		shards, ok := d["shards"]
 		if !ok {
@@ -133,5 +132,5 @@ func eventsMapping(r mb.ReporterV2, info elasticsearch.Info, content []byte, isX
 			r.Event(event)
 		}
 	}
-	return errs.Err()
+	return errors.Join(errs...)
 }

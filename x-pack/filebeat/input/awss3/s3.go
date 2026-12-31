@@ -7,7 +7,6 @@ package awss3
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"strings"
 
 	awssdk "github.com/aws/aws-sdk-go-v2/aws"
@@ -18,17 +17,35 @@ import (
 
 func (in *s3PollerInput) createS3API(ctx context.Context) (*awsS3API, error) {
 	s3Client := s3.NewFromConfig(in.awsConfig, in.config.s3ConfigModifier)
-	regionName, err := getRegionForBucket(ctx, s3Client, in.config.getBucketName())
-	if err != nil {
-		return nil, fmt.Errorf("failed to get AWS region for bucket: %w", err)
+
+	var regionName string
+	var err error
+
+	// For non-AWS buckets: use the user-configured region, falling back to
+	// the region already in the AWS config, which InitializeAWSConfig takes
+	// from the environment or profile, or else default_region. One of
+	// region and default_region is required by config.Validate.
+	if in.config.NonAWSBucketName != "" {
+		regionName = in.config.RegionName
+		if regionName == "" {
+			regionName = in.awsConfig.Region
+		}
+	} else {
+		// For AWS buckets: call getRegionForBucket for AWS buckets to determine the correct region
+		// even if the region is already configured in in.config.RegionName, it will be ignored
+		regionName, err = getRegionForBucket(ctx, s3Client, in.config.getBucketName())
+		if err != nil {
+			return nil, fmt.Errorf("failed to get AWS region for bucket: %w", err)
+		}
 	}
-	// Can this really happen?
+
+	// If detected region differs from awsConfig region, update it
 	if regionName != in.awsConfig.Region {
 		in.awsConfig.Region = regionName
 		s3Client = s3.NewFromConfig(in.awsConfig, in.config.s3ConfigModifier)
 	}
 
-	return newAWSs3API(s3Client), nil
+	return newAWSs3API(s3Client, in.log), nil
 }
 
 func createPipelineClient(pipeline beat.Pipeline, acks *awsACKHandler) (beat.Client, error) {
@@ -37,7 +54,7 @@ func createPipelineClient(pipeline beat.Pipeline, acks *awsACKHandler) (beat.Cli
 		Processing: beat.ProcessingConfig{
 			// This input only produces events with basic types so normalization
 			// is not required.
-			EventNormalization: boolPtr(false),
+			EventNormalization: new(false),
 		},
 	})
 }
@@ -81,50 +98,4 @@ func getBucketNameFromARN(bucketARN string) string {
 	bucketMetadata := strings.Split(bucketARN, ":")
 	bucketName := bucketMetadata[len(bucketMetadata)-1]
 	return bucketName
-}
-
-func getProviderFromDomain(endpoint string, ProviderOverride string) string {
-	if ProviderOverride != "" {
-		return ProviderOverride
-	}
-	if endpoint == "" {
-		return "aws"
-	}
-	// List of popular S3 SaaS providers
-	providers := map[string]string{
-		"amazonaws.com":          "aws",
-		"c2s.sgov.gov":           "aws",
-		"c2s.ic.gov":             "aws",
-		"amazonaws.com.cn":       "aws",
-		"backblazeb2.com":        "backblaze",
-		"cloudflarestorage.com":  "cloudflare",
-		"wasabisys.com":          "wasabi",
-		"digitaloceanspaces.com": "digitalocean",
-		"dream.io":               "dreamhost",
-		"scw.cloud":              "scaleway",
-		"googleapis.com":         "gcp",
-		"cloud.it":               "arubacloud",
-		"linodeobjects.com":      "linode",
-		"vultrobjects.com":       "vultr",
-		"appdomain.cloud":        "ibm",
-		"aliyuncs.com":           "alibaba",
-		"oraclecloud.com":        "oracle",
-		"exo.io":                 "exoscale",
-		"upcloudobjects.com":     "upcloud",
-		"ilandcloud.com":         "iland",
-		"zadarazios.com":         "zadara",
-	}
-
-	parsedEndpoint, _ := url.Parse(endpoint)
-	for key, provider := range providers {
-		// support endpoint with and without scheme (http(s)://abc.xyz, abc.xyz)
-		constraint := parsedEndpoint.Hostname()
-		if len(parsedEndpoint.Scheme) == 0 {
-			constraint = parsedEndpoint.Path
-		}
-		if strings.HasSuffix(constraint, key) {
-			return provider
-		}
-	}
-	return "unknown"
 }

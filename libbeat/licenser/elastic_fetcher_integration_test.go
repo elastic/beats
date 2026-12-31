@@ -28,7 +28,8 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/common/cli"
 	"github.com/elastic/beats/v7/libbeat/esleg/eslegclient"
-	"github.com/elastic/elastic-agent-libs/transport/httpcommon"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
 )
 
 const (
@@ -47,7 +48,7 @@ func getTestClient(t *testing.T) *eslegclient.Connection {
 		Password:         "testing",
 		CompressionLevel: 3,
 		Transport:        transport,
-	})
+	}, logptest.NewTestingLogger(t, ""))
 	if err != nil {
 		t.Fatalf("cannot get new ES connection: %s", err)
 	}
@@ -63,7 +64,7 @@ func getTestClient(t *testing.T) *eslegclient.Connection {
 
 // Sanity check for schema change on the HTTP response from a live Elasticsearch instance.
 func TestElasticsearch(t *testing.T) {
-	f := NewElasticFetcher(getTestClient(t))
+	f := NewElasticFetcher(getTestClient(t), logptest.NewTestingLogger(t, ""))
 	license, err := f.Fetch()
 	if !assert.NoError(t, err) {
 		return

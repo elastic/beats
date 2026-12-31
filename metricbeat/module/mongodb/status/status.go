@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//go:build !requirefips
+
 package status
 
 import (
@@ -28,7 +30,7 @@ import (
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	"github.com/elastic/beats/v7/metricbeat/module/mongodb"
 
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func init() {
@@ -61,7 +63,7 @@ func New(base mb.BaseMetricSet) (mb.MetricSet, error) {
 // It returns the event which is then forward to the output. In case of an error, a
 // descriptive error must be returned.
 func (m *MetricSet) Fetch(r mb.ReporterV2) error {
-	client, err := mongodb.NewClient(m.Metricset.Config, m.HostData().URI, m.Module().Config().Timeout, readpref.PrimaryMode)
+	client, err := mongodb.NewClient(m.Metricset.Config, m.HostData().URI, m.Module().Config().Timeout, readpref.PrimaryMode, m.Logger())
 	if err != nil {
 		return fmt.Errorf("could not create mongodb client: %w", err)
 	}
@@ -78,7 +80,7 @@ func (m *MetricSet) Fetch(r mb.ReporterV2) error {
 		return fmt.Errorf("failed to retrieve 'serverStatus': %w", err)
 	}
 
-	result := map[string]interface{}{}
+	result := map[string]any{}
 	if err = res.Decode(&result); err != nil {
 		return fmt.Errorf("could not decode 'serverStatus' response: %w", err)
 	}

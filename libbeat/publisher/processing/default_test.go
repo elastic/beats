@@ -21,18 +21,20 @@ import (
 	"encoding/json"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/ecs"
 	"github.com/elastic/beats/v7/libbeat/processors"
-	"github.com/elastic/beats/v7/libbeat/processors/actions"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/libbeat/processors/actions/addfields"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/paths"
 
 	_ "github.com/elastic/beats/v7/libbeat/processors/add_cloud_metadata"
 	_ "github.com/elastic/beats/v7/libbeat/processors/add_docker_metadata"
@@ -51,20 +53,23 @@ func TestGenerateProcessorList(t *testing.T) {
 	plugins, err := processors.NewPluginConfigFromList(inputCfg)
 	require.NoError(t, err)
 
-	processors, err := processors.New(plugins)
+	processors, err := processors.New(plugins, logptest.NewTestingLogger(t, ""))
 	require.NoError(t, err)
 	// make sure the processor init got the config formatted in a way it expected
-	require.Equal(t, 4, len(processors.List))
+	require.Len(t, processors.List, 4)
+
+	require.NoError(t, processors.Close())
 }
 
 func TestProcessorsConfigs(t *testing.T) {
 	defaultInfo := beat.Info{
 		Beat:        "test",
-		EphemeralID: uuid.Must(uuid.FromString("123e4567-e89b-12d3-a456-426655440000")),
+		EphemeralID: uuid.MustParse("123e4567-e89b-12d3-a456-426655440000"),
 		Hostname:    "test.host.name",
-		ID:          uuid.Must(uuid.FromString("123e4567-e89b-12d3-a456-426655440001")),
+		ID:          uuid.MustParse("123e4567-e89b-12d3-a456-426655440001"),
 		Name:        "test.host.name",
 		Version:     "0.1",
+		Paths:       tmpPaths(t),
 	}
 
 	ecsFields := mapstr.M{"version": ecs.Version}
@@ -189,7 +194,7 @@ func TestProcessorsConfigs(t *testing.T) {
 			local: beat.ProcessingConfig{
 				Processor: func() beat.ProcessorList {
 					g := newGroup("test", logp.L())
-					g.add(actions.NewAddFields(mapstr.M{"custom": "value"}, true, true))
+					g.add(addfields.NewAddFields(mapstr.M{"custom": "value"}, true, true))
 					return g
 				}(),
 			},
@@ -266,7 +271,6 @@ func TestProcessorsConfigs(t *testing.T) {
 	}
 
 	for name, test := range cases {
-		test := test
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
@@ -322,12 +326,13 @@ func TestEventNormalizationOverride(t *testing.T) {
 	}
 
 	for _, tc := range testCases {
-		builder, err := newBuilder(beat.Info{}, logp.NewLogger(""), nil, mapstr.EventMetadata{}, nil, tc.skipNormalize, false)
+		builder, err := newBuilder(beat.Info{Paths: tmpPaths(t)}, logp.NewNopLogger(), nil, mapstr.EventMetadata{}, nil, tc.skipNormalize, false)
 		require.NoError(t, err)
 
 		processor, err := builder.Create(beat.ProcessingConfig{EventNormalization: tc.normalizeOverride}, false)
 		require.NoError(t, err)
-		group := processor.(*group)
+		group, ok := processor.(*group)
+		require.True(t, ok)
 
 		if tc.hasGeneralizeProcessor {
 			if assert.NotEmpty(t, group.list) {
@@ -342,15 +347,16 @@ func TestEventNormalizationOverride(t *testing.T) {
 func TestNormalization(t *testing.T) {
 	cases := map[string]struct {
 		normalize bool
+		inPlace   bool
 		in        mapstr.M
 		mod       mapstr.M
 		want      mapstr.M
 	}{
 		"no sharing if normalized": {
 			normalize: true,
-			in:        mapstr.M{"a": "b"},
-			mod:       mapstr.M{"change": "x"},
-			want:      mapstr.M{"a": "b"},
+			in:        mapstr.M{"a": "b", "nested": mapstr.M{"n": "1"}},
+			mod:       mapstr.M{"change": "x", "nested": mapstr.M{"deep": "y"}},
+			want:      mapstr.M{"a": "b", "nested": mapstr.M{"n": "1"}},
 		},
 		"data sharing if not normalized": {
 			normalize: false,
@@ -358,17 +364,23 @@ func TestNormalization(t *testing.T) {
 			mod:       mapstr.M{"change": "x"},
 			want:      mapstr.M{"a": "b", "change": "x"},
 		},
+		"data sharing if normalized in place": {
+			normalize: true,
+			inPlace:   true,
+			in:        mapstr.M{"a": "b", "drop": nil, "nested": mapstr.M{"n": "1", "drop": nil}},
+			mod:       mapstr.M{"change": "x", "nested": mapstr.M{"deep": "y"}},
+			want:      mapstr.M{"a": "b", "change": "x", "nested": mapstr.M{"n": "1", "deep": "y"}},
+		},
 	}
 
 	for name, test := range cases {
-		test := test
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			s, err := MakeDefaultSupport(test.normalize, nil)(beat.Info{}, logp.L(), config.NewConfig())
+			s, err := MakeDefaultSupport(test.normalize, nil)(beat.Info{Paths: tmpPaths(t)}, logp.L(), config.NewConfig())
 			require.NoError(t, err)
 
-			prog, err := s.Create(beat.ProcessingConfig{}, false)
+			prog, err := s.Create(beat.ProcessingConfig{NormalizeInPlace: test.inPlace}, false)
 			require.NoError(t, err)
 
 			fields := test.in.Clone()
@@ -386,7 +398,7 @@ func TestNormalization(t *testing.T) {
 }
 
 func BenchmarkNormalization(b *testing.B) {
-	s, err := MakeDefaultSupport(true, nil)(beat.Info{}, logp.L(), config.NewConfig())
+	s, err := MakeDefaultSupport(true, nil)(beat.Info{Paths: tmpPaths(b)}, logp.L(), config.NewConfig())
 	require.NoError(b, err)
 
 	prog, err := s.Create(beat.ProcessingConfig{}, false)
@@ -400,7 +412,7 @@ func BenchmarkNormalization(b *testing.B) {
 }
 
 func TestAlwaysDrop(t *testing.T) {
-	s, err := MakeDefaultSupport(true, nil)(beat.Info{}, logp.L(), config.NewConfig())
+	s, err := MakeDefaultSupport(true, nil)(beat.Info{Paths: tmpPaths(t)}, logp.L(), config.NewConfig())
 	require.NoError(t, err)
 
 	prog, err := s.Create(beat.ProcessingConfig{}, true)
@@ -415,7 +427,7 @@ func TestAlwaysDrop(t *testing.T) {
 }
 
 func TestDynamicFields(t *testing.T) {
-	factory, err := MakeDefaultSupport(true, nil)(beat.Info{}, logp.L(), config.NewConfig())
+	factory, err := MakeDefaultSupport(true, nil)(beat.Info{Paths: tmpPaths(t)}, logp.L(), config.NewConfig())
 	require.NoError(t, err)
 
 	dynFields := mapstr.NewPointer(mapstr.M{})
@@ -438,12 +450,13 @@ func TestDynamicFields(t *testing.T) {
 }
 
 func TestProcessingClose(t *testing.T) {
-	factory, err := MakeDefaultSupport(true, nil)(beat.Info{}, logp.L(), config.NewConfig())
+	factory, err := MakeDefaultSupport(true, nil)(beat.Info{Paths: tmpPaths(t)}, logp.L(), config.NewConfig())
 	require.NoError(t, err)
 
 	// Inject a processor in the builder that we can check if has been closed.
 	factoryProcessor := &processorWithClose{}
-	b := factory.(*builder)
+	b, ok := factory.(*builder)
+	require.True(t, ok)
 	if b.processors == nil {
 		b.processors = newGroup("global", logp.L())
 	}
@@ -481,7 +494,7 @@ func TestProcessingClose(t *testing.T) {
 }
 
 func TestProcessingDiagnostics(t *testing.T) {
-	factory, err := MakeDefaultSupport(true, nil)(beat.Info{}, logp.L(), config.NewConfig())
+	factory, err := MakeDefaultSupport(true, nil)(beat.Info{Paths: tmpPaths(t)}, logp.L(), config.NewConfig())
 	require.NoError(t, err)
 
 	p := factory.Processors()
@@ -514,4 +527,14 @@ func (p *processorWithClose) Close() error {
 
 func (p *processorWithClose) String() string {
 	return "processorWithClose"
+}
+
+func tmpPaths(t testing.TB) *paths.Path {
+	dir := t.TempDir()
+	return &paths.Path{
+		Home:   dir,
+		Config: dir,
+		Data:   dir,
+		Logs:   dir,
+	}
 }

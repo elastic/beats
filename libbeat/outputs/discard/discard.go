@@ -23,8 +23,8 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/outputs"
 	"github.com/elastic/beats/v7/libbeat/publisher"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 func init() {
@@ -44,7 +44,7 @@ func makeDiscard(
 	cfg *config.C,
 ) (outputs.Group, error) {
 	out := &discardOutput{
-		log:      logp.NewLogger("discard"),
+		log:      beat.Logger.Named("discard"),
 		beat:     beat,
 		observer: observer,
 	}
@@ -56,7 +56,7 @@ func makeDiscard(
 	// disable bulk support in publisher pipeline
 	_ = cfg.SetInt("bulk_max_size", -1, -1)
 	out.log.Infof("Initialized discard output")
-	return outputs.Success(doConfig.Queue, -1, 0, nil, out)
+	return outputs.Success(doConfig.Queue, -1, 0, nil, beat.Logger, beat.Paths, out)
 }
 
 // Implement Outputer

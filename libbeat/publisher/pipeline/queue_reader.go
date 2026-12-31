@@ -18,9 +18,9 @@
 package pipeline
 
 import (
-	"github.com/elastic/elastic-agent-libs/logp"
-
+	"github.com/elastic/beats/v7/libbeat/publisher"
 	"github.com/elastic/beats/v7/libbeat/publisher/queue"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 // queueReader is a standalone stateless helper goroutine to dispatch
@@ -31,7 +31,7 @@ type queueReader struct {
 }
 
 type queueReaderRequest struct {
-	queue      queue.Queue
+	queue      queue.Queue[publisher.Event]
 	retryer    retryer
 	batchSize  int
 	timeToLive int
@@ -47,11 +47,10 @@ func makeQueueReader() queueReader {
 
 func (qr *queueReader) run(logger *logp.Logger) {
 	logger.Debug("pipeline event consumer queue reader: start")
+	defer logger.Debug("pipeline event consumer queue reader: stop")
 	for {
 		req, ok := <-qr.req
 		if !ok {
-			// The request channel is closed, we're shutting down
-			logger.Debug("pipeline event consumer queue reader: stop")
 			return
 		}
 		queueBatch, _ := req.queue.Get(req.batchSize)
@@ -64,8 +63,14 @@ func (qr *queueReader) run(logger *logp.Logger) {
 		case <-qr.req:
 			// If the request channel unblocks before we've sent our response,
 			// it means we're shutting down and the pending request can be
-			// discarded.
-			logger.Debug("pipeline event consumer queue reader: stop")
+			// discarded. Release the batch so the queue reclaims its
+			// backing storage (slabqueue slot indices, memqueue ackLoop
+			// position) without firing producer ACK callbacks — Drop()
+			// would falsely signal successful delivery for an
+			// abandoned batch.
+			if batch != nil {
+				batch.Release()
+			}
 			return
 		}
 	}

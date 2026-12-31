@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"io/ioutil"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,8 +19,8 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 type ProjectSource struct {
@@ -55,7 +54,7 @@ func (p *ProjectSource) Fetch() error {
 		return err
 	}
 
-	tf, err := ioutil.TempFile(os.TempDir(), "elastic-synthetics-zip-")
+	tf, err := os.CreateTemp(os.TempDir(), "elastic-synthetics-zip-")
 	if err != nil {
 		return fmt.Errorf("could not create tmpfile for project monitor source: %w", err)
 	}
@@ -67,7 +66,7 @@ func (p *ProjectSource) Fetch() error {
 		return err
 	}
 
-	p.TargetDirectory, err = ioutil.TempDir(os.TempDir(), "elastic-synthetics-unzip-")
+	p.TargetDirectory, err = os.MkdirTemp(os.TempDir(), "elastic-synthetics-unzip-")
 	if err != nil {
 		return fmt.Errorf("could not make temp dir for unzipping project source: %w", err)
 	}
@@ -104,6 +103,25 @@ type PackageJSON struct {
 	Name         string   `json:"name"`
 	Private      bool     `json:"private"`
 	Dependencies mapstr.M `json:"dependencies"`
+	AllowScripts mapstr.M `json:"allowScripts,omitempty"`
+}
+
+func newProjectPackageJSON(symlinkPath string) PackageJSON {
+	return PackageJSON{
+		Name:    "project-journey",
+		Private: true,
+		Dependencies: mapstr.M{
+			"@elastic/synthetics": symlinkPath,
+		},
+		// npm 11.16+ warns and npm 12 blocks unlisted install/prepare scripts.
+		AllowScripts: mapstr.M{
+			"@elastic/synthetics": true,
+			symlinkPath:           true,
+			"esbuild":             true,
+			"playwright-chromium": true,
+			"sharp":               true,
+		},
+	}
 }
 
 // setupProjectDir sets ups the required package.json file and
@@ -121,18 +139,12 @@ func setupProjectDir(workdir string) error {
 
 	globalPath := strings.Replace(fname, "bin/elastic-synthetics", "lib/node_modules/@elastic/synthetics", 1)
 	symlinkPath := fmt.Sprintf("file:%s", globalPath)
-	pkgJson := PackageJSON{
-		Name:    "project-journey",
-		Private: true,
-		Dependencies: mapstr.M{
-			"@elastic/synthetics": symlinkPath,
-		},
-	}
+	pkgJson := newProjectPackageJSON(symlinkPath)
 	pkgJsonContent, err := json.MarshalIndent(pkgJson, "", "  ")
 	if err != nil {
 		return err
 	}
-	err = ioutil.WriteFile(filepath.Join(workdir, "package.json"), pkgJsonContent, defaultMod)
+	err = os.WriteFile(filepath.Join(workdir, "package.json"), pkgJsonContent, defaultMod)
 	if err != nil {
 		return err
 	}
@@ -172,4 +184,8 @@ func runSimpleCommand(cmd *exec.Cmd, dir string) error {
 	output, err := cmd.CombinedOutput()
 	logp.L().Infof("Ran %s (%d) got '%s': (%s) as (%d/%d)", cmd, cmd.ProcessState.ExitCode(), string(output), err, syscall.Getuid(), syscall.Geteuid())
 	return err
+}
+
+func (p *ProjectSource) Decode() error {
+	return nil
 }

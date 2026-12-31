@@ -31,7 +31,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 type kProbesReader struct {
@@ -47,6 +47,7 @@ type kProbesReader struct {
 
 func newKProbesReader(config Config, l *logp.Logger, parsers []FileParser) (*kProbesReader, error) {
 	processor, err := add_process_metadata.NewWithConfig(
+		l,
 		add_process_metadata.ConfigOverwriteKeys(true),
 		add_process_metadata.ConfigMatchPIDs([]string{"process.pid"}),
 	)
@@ -68,7 +69,7 @@ func (r kProbesReader) Processor() beat.Processor {
 }
 
 func (r kProbesReader) Start(done <-chan struct{}) (<-chan Event, error) {
-	watcher, err := kprobes.New(r.config.Recursive)
+	watcher, err := kprobes.New(r.config.Recursive, r.log)
 	if err != nil {
 		return nil, err
 	}
@@ -145,12 +146,23 @@ func (r kProbesReader) consumeEvents(done <-chan struct{}) {
 			r.log.Debug("kprobes reader terminated")
 			return
 		}
-		r.eventC <- *ev
+		select {
+		case r.eventC <- *ev:
+		case <-done:
+			r.log.Debug("kprobes reader terminated")
+			return
+		}
 	}
 }
 
 func (r kProbesReader) nextEvent(done <-chan struct{}) *Event {
 	for {
+		select {
+		case <-done:
+			return nil
+		default:
+		}
+
 		select {
 		case <-done:
 			return nil

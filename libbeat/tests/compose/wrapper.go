@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//go:build linux || darwin || windows
+
 package compose
 
 import (
@@ -23,23 +25,23 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/docker/docker/api/types"
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/filters"
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/api/types/container"
+	dockerclient "github.com/moby/moby/client"
 
-	"github.com/elastic/elastic-agent-autodiscover/docker"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/autodiscover/docker"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 const (
@@ -53,19 +55,20 @@ type wrapperDriver struct {
 
 	Environment []string
 
-	client *client.Client
+	client *dockerclient.Client
+	logger *logp.Logger
 }
 
-func newWrapperDriver() (*wrapperDriver, error) {
-	c, err := docker.NewClient(client.DefaultDockerHost, nil, nil)
+func newWrapperDriver(logger *logp.Logger) (*wrapperDriver, error) {
+	c, err := docker.NewClient(dockerclient.DefaultDockerHost, nil, nil, logger)
 	if err != nil {
 		return nil, err
 	}
-	return &wrapperDriver{client: c}, nil
+	return &wrapperDriver{client: c, logger: logger}, nil
 }
 
 type wrapperContainer struct {
-	info types.Container
+	info container.Summary
 }
 
 func (c *wrapperContainer) ServiceName() string {
@@ -106,9 +109,10 @@ func (c *wrapperContainer) Old() bool {
 // running from the hoist network if the docker daemon runs natively.
 func (c *wrapperContainer) privateHost(port int) string {
 	var ip string
+	var shortPort uint16
 	for _, net := range c.info.NetworkSettings.Networks {
-		if len(net.IPAddress) > 0 {
-			ip = net.IPAddress
+		if net.IPAddress.IsValid() {
+			ip = net.IPAddress.String()
 			break
 		}
 	}
@@ -116,8 +120,13 @@ func (c *wrapperContainer) privateHost(port int) string {
 		return ""
 	}
 
+	if port >= 0 && port <= math.MaxUint16 {
+		shortPort = uint16(port)
+	} else {
+		return ""
+	}
 	for _, info := range c.info.Ports {
-		if info.PublicPort != uint16(0) && (port == 0 || info.PrivatePort == uint16(port)) {
+		if info.PublicPort != uint16(0) && (port == 0 || info.PrivatePort == shortPort) {
 			return net.JoinHostPort(ip, strconv.Itoa(int(info.PrivatePort)))
 		}
 	}
@@ -127,8 +136,15 @@ func (c *wrapperContainer) privateHost(port int) string {
 // exposedHost returns the exposed address in the host, can be used when the
 // test is run from the host network. Recommended when using docker machines.
 func (c *wrapperContainer) exposedHost(port int) string {
+	var shortPort uint16
+
+	if port >= 0 && port <= math.MaxUint16 {
+		shortPort = uint16(port)
+	} else {
+		return ""
+	}
 	for _, info := range c.info.Ports {
-		if info.PublicPort != uint16(0) && (port == 0 || info.PrivatePort == uint16(port)) {
+		if info.PublicPort != uint16(0) && (port == 0 || info.PrivatePort == shortPort) {
 			return net.JoinHostPort("localhost", strconv.Itoa(int(info.PublicPort)))
 		}
 	}
@@ -161,14 +177,14 @@ func (d *wrapperDriver) Close() error {
 }
 
 func (d *wrapperDriver) cmd(ctx context.Context, command string, arg ...string) *exec.Cmd {
-	args := make([]string, 0, 4+len(d.Files)+len(arg)) // preallocate as much as possible
-	args = append(args, "--ansi", "never", "--project-name", d.Name)
+	args := make([]string, 0, 5+len(d.Files)+len(arg)) // preallocate as much as possible
+	args = append(args, "compose", "--ansi", "never", "--project-name", d.Name)
 	for _, f := range d.Files {
 		args = append(args, "--file", f)
 	}
 	args = append(args, command)
 	args = append(args, arg...)
-	cmd := exec.CommandContext(ctx, "docker-compose", args...)
+	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if len(d.Environment) > 0 {
@@ -194,13 +210,13 @@ func (d *wrapperDriver) Up(ctx context.Context, opts UpOptions, service string) 
 		args = append(args, service)
 	}
 
-	// Try to pull the image before building it
-	var stderr bytes.Buffer
-	pull := d.cmd(ctx, "pull", "--ignore-pull-failures", service)
+	// Try to pull the image before building it.
+	// Pull failures are not fatal because "up" will build images if needed.
+	pull := d.cmd(ctx, "pull", service)
 	pull.Stdout = nil
-	pull.Stderr = &stderr
+	pull.Stderr = nil
 	if err := pull.Run(); err != nil {
-		return fmt.Errorf("failed to pull images using docker-compose: %s: %w", stderr.String(), err)
+		d.logger.Warnf("pull failed for %s (will build if needed): %v", service, err)
 	}
 
 	err := d.cmd(ctx, "up", args...).Run()
@@ -213,7 +229,7 @@ func (d *wrapperDriver) Up(ctx context.Context, opts UpOptions, service string) 
 	return nil
 }
 
-func writeToContainer(ctx context.Context, cli *client.Client, id, filename, content string) error {
+func writeToContainer(ctx context.Context, cli *dockerclient.Client, id, filename, content string) error {
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
 	now := time.Now()
@@ -236,8 +252,10 @@ func writeToContainer(ctx context.Context, cli *client.Client, id, filename, con
 		return fmt.Errorf("failed to close tar: %w", err)
 	}
 
-	opts := types.CopyToContainerOptions{}
-	err = cli.CopyToContainer(ctx, id, filepath.Dir(filename), bytes.NewReader(buf.Bytes()), opts)
+	_, err = cli.CopyToContainer(ctx, id, dockerclient.CopyToContainerOptions{
+		DestinationPath: filepath.Dir(filename),
+		Content:         bytes.NewReader(buf.Bytes()),
+	})
 	if err != nil {
 		return fmt.Errorf("failed to copy environment to container %s: %w", id, err)
 	}
@@ -329,8 +347,8 @@ func (d *wrapperDriver) Containers(ctx context.Context, projectFilter Filter, fi
 	return ids, nil
 }
 
-func (d *wrapperDriver) containers(ctx context.Context, projectFilter Filter, filter ...string) ([]types.Container, error) {
-	var serviceFilters []filters.Args
+func (d *wrapperDriver) containers(ctx context.Context, projectFilter Filter, filter ...string) ([]container.Summary, error) {
+	var serviceFilters []dockerclient.Filters
 	if len(filter) == 0 {
 		f := makeFilter(d.Name, "", projectFilter)
 		serviceFilters = append(serviceFilters, f)
@@ -346,18 +364,18 @@ func (d *wrapperDriver) containers(ctx context.Context, projectFilter Filter, fi
 		return nil, fmt.Errorf("failed to get container list: %w", err)
 	}
 
-	var containers []types.Container
+	var containers []container.Summary
 	for _, f := range serviceFilters {
-		list, err := d.client.ContainerList(ctx, container.ListOptions{
+		listResult, err := d.client.ContainerList(ctx, dockerclient.ContainerListOptions{
 			All:     true,
 			Filters: f,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("failed to get container list: %w", err)
 		}
-		for _, container := range list {
+		for _, container := range listResult.Items {
 			serviceName, ok := container.Labels[labelComposeService]
-			if !ok || !contains(serviceNames, serviceName) {
+			if !ok || !slices.Contains(serviceNames, serviceName) {
 				// Service is not defined in current docker compose file, ignore it
 				continue
 			}
@@ -372,28 +390,28 @@ func (d *wrapperDriver) containers(ctx context.Context, projectFilter Filter, fi
 // running containers.
 // It kills and removes all containers except the excluded services in 'except'.
 func (d *wrapperDriver) KillOld(ctx context.Context, except []string) error {
-	list, err := d.client.ContainerList(ctx, container.ListOptions{All: true})
+	listResult, err := d.client.ContainerList(ctx, dockerclient.ContainerListOptions{All: true})
 	if err != nil {
 		return fmt.Errorf("listing containers to be killed: %w", err)
 	}
 
-	rmOpts := container.RemoveOptions{
+	rmOpts := dockerclient.ContainerRemoveOptions{
 		RemoveVolumes: true,
 		Force:         true,
 		RemoveLinks:   true,
 	}
 
-	for _, container := range list {
-		container := wrapperContainer{info: container}
+	for _, c := range listResult.Items {
+		container := wrapperContainer{info: c}
 		serviceName, ok := container.info.Labels[labelComposeService]
-		if !ok || contains(except, serviceName) {
+		if !ok || slices.Contains(except, serviceName) {
 			continue
 		}
 
 		if container.Running() && container.Old() {
-			err = d.client.ContainerRemove(ctx, container.info.ID, rmOpts)
+			_, err = d.client.ContainerRemove(ctx, container.info.ID, rmOpts)
 			if err != nil {
-				logp.Err("container remove: %v", err)
+				d.logger.Errorf("container remove: %v", err)
 			}
 		}
 	}
@@ -414,17 +432,17 @@ func (d *wrapperDriver) serviceNames(ctx context.Context) ([]string, error) {
 
 // Inspect a container.
 func (d *wrapperDriver) Inspect(ctx context.Context, serviceName string) (string, error) {
-	list, err := d.client.ContainerList(ctx, container.ListOptions{All: true})
+	listResult, err := d.client.ContainerList(ctx, dockerclient.ContainerListOptions{All: true})
 	if err != nil {
 		return "", fmt.Errorf("listing containers to be inspected: %w", err)
 	}
 
 	var found bool
-	var c types.Container
-	for _, container := range list {
-		aServiceName, ok := container.Labels[labelComposeService]
+	var c container.Summary
+	for _, cont := range listResult.Items {
+		aServiceName, ok := cont.Labels[labelComposeService]
 		if ok && serviceName == aServiceName {
-			c = container
+			c = cont
 			found = true
 			break
 		}
@@ -434,14 +452,14 @@ func (d *wrapperDriver) Inspect(ctx context.Context, serviceName string) (string
 		return "", fmt.Errorf("container not found for service '%s'", serviceName)
 	}
 
-	inspect, err := d.client.ContainerInspect(ctx, c.ID)
+	inspectResult, err := d.client.ContainerInspect(ctx, c.ID, dockerclient.ContainerInspectOptions{})
 	if err != nil {
 		return "", fmt.Errorf("container failed inspection: %w", err)
-	} else if inspect.State == nil {
+	} else if inspectResult.Container.State == nil {
 		return "empty container state", nil
 	}
 
-	state, err := json.Marshal(inspect.State)
+	state, err := json.Marshal(inspectResult.Container.State)
 	if err != nil {
 		return "", fmt.Errorf("container inspection failed: %w", err)
 	}
@@ -449,8 +467,8 @@ func (d *wrapperDriver) Inspect(ctx context.Context, serviceName string) (string
 	return string(state), nil
 }
 
-func makeFilter(project, service string, projectFilter Filter) filters.Args {
-	f := filters.NewArgs()
+func makeFilter(project, service string, projectFilter Filter) dockerclient.Filters {
+	f := make(dockerclient.Filters)
 	f.Add("label", fmt.Sprintf("%s=%s", labelComposeProject, project))
 
 	if service != "" {

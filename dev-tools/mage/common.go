@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -47,19 +48,20 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/blakesmith/ar"
 	"github.com/magefile/mage/mg"
 	"github.com/magefile/mage/sh"
 	"github.com/magefile/mage/target"
 )
 
 // Expand expands the given Go text/template string.
-func Expand(in string, args ...map[string]interface{}) (string, error) {
+func Expand(in string, args ...map[string]any) (string, error) {
 	return expandTemplate("inline", in, FuncMap, EnvMap(args...))
 }
 
 // MustExpand expands the given Go text/template string. It panics if there is
 // an error.
-func MustExpand(in string, args ...map[string]interface{}) string {
+func MustExpand(in string, args ...map[string]any) string {
 	out, err := Expand(in, args...)
 	if err != nil {
 		panic(err)
@@ -69,19 +71,19 @@ func MustExpand(in string, args ...map[string]interface{}) string {
 
 // ExpandFile expands the Go text/template read from src and writes the output
 // to dst.
-func ExpandFile(src, dst string, args ...map[string]interface{}) error {
+func ExpandFile(src, dst string, args ...map[string]any) error {
 	return expandFile(src, dst, EnvMap(args...))
 }
 
 // MustExpandFile expands the Go text/template read from src and writes the
 // output to dst. It panics if there is an error.
-func MustExpandFile(src, dst string, args ...map[string]interface{}) {
+func MustExpandFile(src, dst string, args ...map[string]any) {
 	if err := ExpandFile(src, dst, args...); err != nil {
 		panic(err)
 	}
 }
 
-func expandTemplate(name, tmpl string, funcs template.FuncMap, args ...map[string]interface{}) (string, error) {
+func expandTemplate(name, tmpl string, funcs template.FuncMap, args ...map[string]any) (string, error) {
 	t := template.New(name).Option("missingkey=error")
 	if len(funcs) > 0 {
 		t = t.Funcs(funcs)
@@ -106,7 +108,7 @@ func expandTemplate(name, tmpl string, funcs template.FuncMap, args ...map[strin
 	return buf.String(), nil
 }
 
-func joinMaps(args ...map[string]interface{}) map[string]interface{} {
+func joinMaps(args ...map[string]any) map[string]any {
 	switch len(args) {
 	case 0:
 		return nil
@@ -114,16 +116,14 @@ func joinMaps(args ...map[string]interface{}) map[string]interface{} {
 		return args[0]
 	}
 
-	out := map[string]interface{}{}
+	out := map[string]any{}
 	for _, m := range args {
-		for k, v := range m {
-			out[k] = v
-		}
+		maps.Copy(out, m)
 	}
 	return out
 }
 
-func expandFile(src, dst string, args ...map[string]interface{}) error {
+func expandFile(src, dst string, args ...map[string]any) error {
 	tmplData, err := os.ReadFile(src)
 	if err != nil {
 		return fmt.Errorf("failed reading from template %v: %w", src, err)
@@ -215,12 +215,14 @@ func dockerInfo() (*DockerInfo, error) {
 	return &info, nil
 }
 
-// HaveDockerCompose returns an error if docker-compose is not found on the
-// PATH.
+// HaveDockerCompose returns an error if the docker compose plugin is unavailable.
 func HaveDockerCompose() error {
-	_, err := exec.LookPath("docker-compose")
+	if err := HaveDocker(); err != nil {
+		return err
+	}
+	_, err := sh.Output("docker", "compose", "version")
 	if err != nil {
-		return fmt.Errorf("docker-compose is not available")
+		return fmt.Errorf("docker compose is not available: the docker compose plugin is not installed: %w", err)
 	}
 	return nil
 }
@@ -319,9 +321,65 @@ func Extract(sourceFile, destinationDir string) error {
 		return untar(sourceFile, destinationDir)
 	case ext == ".zip":
 		return unzip(sourceFile, destinationDir)
+	case ext == ".deb" || ext == ".ar":
+		return unarchive(sourceFile, destinationDir)
 	default:
 		return fmt.Errorf("failed to extract %v, unhandled file extension", sourceFile)
 	}
+}
+
+func unarchive(sourceFile string, destinationDir string) error {
+	file, err := os.Open(sourceFile)
+	if err != nil {
+		return fmt.Errorf("opening source archive file %s: %w", sourceFile, err)
+	}
+	defer file.Close()
+
+	if err = os.MkdirAll(destinationDir, 0755); err != nil {
+		return fmt.Errorf("creating destination directory %s: %w", destinationDir, err)
+	}
+
+	archiveReader := ar.NewReader(file)
+	for {
+		arHeader, err := archiveReader.Next()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return fmt.Errorf("reading next header: %w", err)
+		}
+		path, err := sanitizeFilePath(arHeader.Name, destinationDir)
+		if err != nil {
+			return err
+		}
+
+		// create containing folder if it doesn't exist yet
+		targetContainingDir := filepath.Dir(filepath.FromSlash(path))
+		if mkDirErr := os.MkdirAll(targetContainingDir, 0755); mkDirErr != nil {
+			return fmt.Errorf("creating container directory for file %s: %w", arHeader.Name, mkDirErr)
+		}
+
+		writer, err := os.Create(path)
+		if err != nil {
+			return fmt.Errorf("creating output file %s: %w", path, err)
+		}
+
+		if _, err = io.Copy(writer, archiveReader); err != nil {
+			return fmt.Errorf("copying bytes of file %s: %w", path, err)
+		}
+
+		if arHeader.Mode != 0 {
+			if err = os.Chmod(path, os.FileMode(arHeader.Mode)); err != nil { //nolint:gosec // G115 Conversion from int to uint32 is safe here.
+				return fmt.Errorf("changing mode for file %s: %w", path, err)
+			}
+		}
+
+		if err = writer.Close(); err != nil {
+			return fmt.Errorf("closing writer for file %s: %w", path, err)
+		}
+	}
+
+	return nil
 }
 
 func unzip(sourceFile, destinationDir string) error {
@@ -502,15 +560,27 @@ func untar(sourceFile, destinationDir string) error {
 
 		path, err := sanitizeFilePath(header.Name, destinationDir)
 		if err != nil {
+			if header.Name == "./" && header.Typeflag == tar.TypeDir {
+				// When extracting from data.tar.gz coming from a .deb artifact we encounter a ./ directory entry which
+				// will fail the sanitizeFilePath check. Only for this case skip the entry and continue to the next header
+				log.Printf("skipping directory: %s\n", header.Name)
+				continue
+			}
 			return err
 		}
 
 		switch header.Typeflag {
 		case tar.TypeDir:
-			if err = os.MkdirAll(path, os.FileMode(header.Mode)); err != nil {
+			if err = os.MkdirAll(path, os.FileMode(header.Mode)); err != nil { //nolint:gosec // G115 Conversion from int to uint32 is safe here.
 				return err
 			}
 		case tar.TypeReg:
+			// create containing folder if it doesn't exist yet
+			targetContainingDir := filepath.Dir(filepath.FromSlash(path))
+			if mkDirErr := os.MkdirAll(targetContainingDir, 0755); mkDirErr != nil {
+				return fmt.Errorf("creating container directory for file %s: %w", header.Name, mkDirErr)
+			}
+
 			writer, err := os.Create(path)
 			if err != nil {
 				return err
@@ -520,7 +590,7 @@ func untar(sourceFile, destinationDir string) error {
 				return err
 			}
 
-			if err = os.Chmod(path, os.FileMode(header.Mode)); err != nil {
+			if err = os.Chmod(path, os.FileMode(header.Mode)); err != nil { //nolint:gosec // G115 Conversion from int to uint32 is safe here.
 				return err
 			}
 
@@ -591,7 +661,7 @@ func numParallel() int {
 // ParallelCtx runs the given functions in parallel with an upper limit set
 // based on GOMAXPROCS. The provided ctx is passed to the functions (if they
 // accept it as a param).
-func ParallelCtx(ctx context.Context, fns ...interface{}) {
+func ParallelCtx(ctx context.Context, fns ...any) {
 	var fnWrappers []func(context.Context) error
 	for _, f := range fns {
 		fnWrapper := funcTypeWrap(f)
@@ -636,12 +706,12 @@ func ParallelCtx(ctx context.Context, fns ...interface{}) {
 
 // Parallel runs the given functions in parallel with an upper limit set based
 // on GOMAXPROCS.
-func Parallel(fns ...interface{}) {
+func Parallel(fns ...any) {
 	ParallelCtx(context.TODO(), fns...)
 }
 
 // funcTypeWrap wraps a valid FuncType to FuncContextError
-func funcTypeWrap(fn interface{}) func(context.Context) error {
+func funcTypeWrap(fn any) func(context.Context) error {
 	switch f := fn.(type) {
 	case func():
 		return func(context.Context) error {
@@ -678,7 +748,7 @@ func FindFiles(globs ...string) ([]string, error) {
 
 // FindFilesRecursive recursively traverses from the CWD and invokes the given
 // match function on each regular file to determine if the given path should be
-// returned as a match. It ignores files in .git directories.
+// returned as a match. It ignores .git.
 func FindFilesRecursive(match func(path string, info os.FileInfo) bool) ([]string, error) {
 	var matches []string
 	err := filepath.Walk(".", func(path string, info os.FileInfo, err error) error {
@@ -686,9 +756,13 @@ func FindFilesRecursive(match func(path string, info os.FileInfo) bool) ([]strin
 			return err
 		}
 
-		// Don't look for files in git directories
-		if info.Mode().IsDir() && filepath.Base(path) == ".git" {
-			return filepath.SkipDir
+		// Don't look for files in git directories.
+		// In a worktree, .git is a regular file rather than a directory.
+		if filepath.Base(path) == ".git" {
+			if info.Mode().IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 
 		if !info.Mode().IsRegular() {
@@ -840,6 +914,14 @@ func IsUpToDate(dst string, sources ...string) bool {
 	return err == nil && !execute
 }
 
+func DocsDir() (string, error) {
+	repoInfo, err := GetProjectRepoInfo()
+	if err != nil {
+		return "", fmt.Errorf("failed to get project repo info: %w", err)
+	}
+	return filepath.Join(repoInfo.RootDir, "docs"), nil
+}
+
 // OSSBeatDir returns the OSS beat directory. You can pass paths and they will
 // be joined and appended to the OSS beat dir.
 func OSSBeatDir(path ...string) string {
@@ -936,9 +1018,9 @@ func ListMatchingEnvVars(prefixes ...string) []string {
 	for _, v := range os.Environ() {
 		for _, prefix := range prefixes {
 			if strings.HasPrefix(v, prefix) {
-				eqIdx := strings.Index(v, "=")
-				if eqIdx != -1 {
-					vars = append(vars, v[:eqIdx])
+				before, _, ok := strings.Cut(v, "=")
+				if ok {
+					vars = append(vars, before)
 				}
 				break
 			}
@@ -989,8 +1071,8 @@ func ReadGLIBCRequirement(elfFile string) (*SemanticVersion, error) {
 
 	versionSet := map[SemanticVersion]struct{}{}
 	for _, sym := range symbols {
-		if strings.HasPrefix(sym.Version, "GLIBC_") {
-			semver, err := NewSemanticVersion(strings.TrimPrefix(sym.Version, "GLIBC_"))
+		if after, ok := strings.CutPrefix(sym.Version, "GLIBC_"); ok {
+			semver, err := NewSemanticVersion(after)
 			if err != nil {
 				continue
 			}

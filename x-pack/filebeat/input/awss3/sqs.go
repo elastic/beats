@@ -7,6 +7,7 @@ package awss3
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
@@ -15,7 +16,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
 	"github.com/aws/smithy-go"
 
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/libbeat/management/status"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 type messageCountMonitor struct {
@@ -66,9 +68,11 @@ func getRegionFromQueueURL(queueURL string) string {
 func readSQSMessages(
 	ctx context.Context,
 	log *logp.Logger,
+	statusReporter status.StatusReporter,
 	sqs sqsAPI,
 	metrics *inputMetrics,
 	count int,
+	queueURL string,
 ) []types.Message {
 	if count <= 0 {
 		return nil
@@ -76,7 +80,10 @@ func readSQSMessages(
 	msgs, err := sqs.ReceiveMessage(ctx, count)
 	for (err != nil || len(msgs) == 0) && ctx.Err() == nil {
 		if err != nil {
-			log.Warnw("SQS ReceiveMessage returned an error. Will retry after a short delay.", "error", err)
+			reportSQSReceiveError(log, statusReporter, queueURL, err)
+		} else {
+			// no auth error - input is running
+			statusReporter.UpdateStatus(status.Running, "Input is running")
 		}
 		// Wait for the retry delay, but stop early if the context is cancelled.
 		select {
@@ -86,9 +93,23 @@ func readSQSMessages(
 		}
 		msgs, err = sqs.ReceiveMessage(ctx, count)
 	}
+	reportSQSReceived(log, statusReporter, metrics, msgs)
+	return msgs
+}
+
+// reportSQSReceiveError reports a failed ReceiveMessage call: the input is
+// Degraded until a receive succeeds.
+func reportSQSReceiveError(log *logp.Logger, statusReporter status.StatusReporter, queueURL string, err error) {
+	statusReporter.UpdateStatus(status.Degraded, fmt.Sprintf("Retryable SQS fetching error for queue '%s': %s", queueURL, err.Error()))
+	log.Warnw("SQS ReceiveMessage returned an error. Will retry after a short delay.", "error", err)
+}
+
+// reportSQSReceived reports a successful ReceiveMessage call and counts the
+// messages it returned.
+func reportSQSReceived(log *logp.Logger, statusReporter status.StatusReporter, metrics *inputMetrics, msgs []types.Message) {
+	statusReporter.UpdateStatus(status.Running, "Input is running")
 	log.Debugf("Received %v SQS messages.", len(msgs))
 	metrics.sqsMessagesReceivedTotal.Add(uint64(len(msgs)))
-	return msgs
 }
 
 func (mcm messageCountMonitor) run(ctx context.Context) {

@@ -2,6 +2,8 @@
 // or more contributor license agreements. Licensed under the Elastic License;
 // you may not use this file except in compliance with the Elastic License.
 
+// This file was contributed to by generative AI
+
 // Package okta provides a user identity asset provider for Okta.
 package okta
 
@@ -10,13 +12,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
+	"maps"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hashicorp/go-retryablehttp"
@@ -26,15 +28,16 @@ import (
 
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/beat"
+	"github.com/elastic/beats/v7/libbeat/management/status"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/paths"
+	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/internal/kvstore"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider/okta/internal/okta"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/internal/httplog"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/transport/httpcommon"
-	"github.com/elastic/go-concert/ctxtool"
 )
 
 func init() {
@@ -61,12 +64,11 @@ type oktaInput struct {
 	client *http.Client
 	lim    *okta.RateLimiter
 
-	metrics *inputMetrics
-	logger  *logp.Logger
+	logger *logp.Logger
 }
 
 // New creates a new instance of an Okta identity provider.
-func New(logger *logp.Logger) (provider.Provider, error) {
+func New(logger *logp.Logger, path *paths.Path) (provider.Provider, error) {
 	p := oktaInput{
 		cfg: defaultConfig(),
 	}
@@ -74,6 +76,7 @@ func New(logger *logp.Logger) (provider.Provider, error) {
 		Logger:    logger,
 		Type:      FullName,
 		Configure: p.configure,
+		Path:      path,
 	}
 
 	return &p, nil
@@ -97,75 +100,49 @@ func (*oktaInput) Test(v2.TestContext) error { return nil }
 
 // Run will start data collection on this provider.
 func (p *oktaInput) Run(inputCtx v2.Context, store *kvstore.Store, client beat.Client) error {
+	inputCtx.UpdateStatus(status.Starting, "")
 	p.logger = inputCtx.Logger.With("provider", Name, "domain", p.cfg.OktaDomain)
-	p.metrics = newMetrics(inputCtx.ID, nil)
-	defer p.metrics.Close()
+	metrics := provider.NewSyncMetrics(inputCtx.MetricsRegistry, p.logger)
 
 	lastSyncTime, _ := getLastSync(store)
-	syncWaitTime := time.Until(lastSyncTime.Add(p.cfg.SyncInterval))
 	lastUpdateTime, _ := getLastUpdate(store)
-	updateWaitTime := time.Until(lastUpdateTime.Add(p.cfg.UpdateInterval))
-
-	syncTimer := time.NewTimer(syncWaitTime)
-	updateTimer := time.NewTimer(updateWaitTime)
 
 	// Allow a single fetch operation to obtain limits from the API.
 	p.lim = okta.NewRateLimiter(p.cfg.LimitWindow, p.cfg.LimitFixed)
 
 	if p.cfg.Tracer != nil {
-		id := sanitizeFileName(inputCtx.IDWithoutName)
-		p.cfg.Tracer.Filename = strings.ReplaceAll(p.cfg.Tracer.Filename, "*", id)
+		resolved, err := httplog.ResolveTraceFilename(inputCtx.Agent.Paths, Name, inputCtx.IDWithoutName, p.cfg.Tracer.Filename)
+		if err != nil {
+			return err
+		}
+		p.cfg.Tracer.Filename = resolved
 	}
 
 	var err error
-	p.client, err = newClient(ctxtool.FromCanceller(inputCtx.Cancelation), p.cfg, p.logger)
+	p.client, err = newClient(inputCtx.Cancelation, p.cfg, p.logger)
 	if err != nil {
 		return err
 	}
 
-	for {
-		select {
-		case <-inputCtx.Cancelation.Done():
-			if !errors.Is(inputCtx.Cancelation.Err(), context.Canceled) {
-				return inputCtx.Cancelation.Err()
-			}
-			return nil
-		case <-syncTimer.C:
-			start := time.Now()
-			if err := p.runFullSync(inputCtx, store, client); err != nil {
-				p.logger.Errorw("Error running full sync", "error", err)
-				p.metrics.syncError.Inc()
-			}
-			p.metrics.syncTotal.Inc()
-			p.metrics.syncProcessingTime.Update(time.Since(start).Nanoseconds())
-
-			syncTimer.Reset(p.cfg.SyncInterval)
-			p.logger.Debugf("Next sync expected at: %v", time.Now().Add(p.cfg.SyncInterval))
-
-			// Reset the update timer and wait the configured interval. If the
-			// update timer has already fired, then drain the timer's channel
-			// before resetting.
-			if !updateTimer.Stop() {
-				<-updateTimer.C
-			}
-			updateTimer.Reset(p.cfg.UpdateInterval)
-			p.logger.Debugf("Next update expected at: %v", time.Now().Add(p.cfg.UpdateInterval))
-		case <-updateTimer.C:
-			start := time.Now()
-			if err := p.runIncrementalUpdate(inputCtx, store, client); err != nil {
-				p.logger.Errorw("Error running incremental update", "error", err)
-				p.metrics.updateError.Inc()
-			}
-			p.metrics.updateTotal.Inc()
-			p.metrics.updateProcessingTime.Update(time.Since(start).Nanoseconds())
-			updateTimer.Reset(p.cfg.UpdateInterval)
-			p.logger.Debugf("Next update expected at: %v", time.Now().Add(p.cfg.UpdateInterval))
-		}
+	loop := provider.SyncLoop{
+		Logger:         p.logger,
+		Metrics:        metrics,
+		SyncInterval:   p.cfg.SyncInterval,
+		UpdateInterval: p.cfg.UpdateInterval,
+		LastSync:       lastSyncTime,
+		LastUpdate:     lastUpdateTime,
+		FullSync: func() error {
+			return p.runFullSync(inputCtx, store, client)
+		},
+		IncrementalUpdate: func() error {
+			return p.runIncrementalUpdate(inputCtx, store, client)
+		},
 	}
+	return loop.Run(inputCtx)
 }
 
 func newClient(ctx context.Context, cfg conf, log *logp.Logger) (*http.Client, error) {
-	c, err := cfg.Request.Transport.Client(clientOptions(cfg.Request.KeepAlive.settings())...)
+	c, err := cfg.Request.Transport.Client(clientOptions(cfg.Request.KeepAlive.settings(), log)...)
 	if err != nil {
 		return nil, err
 	}
@@ -174,22 +151,157 @@ func newClient(ctx context.Context, cfg conf, log *logp.Logger) (*http.Client, e
 
 	c.CheckRedirect = checkRedirect(cfg.Request, log)
 
+	// API requests are not retried on a 429 response here: the internal
+	// okta package's getDetails waits for the rate limit to reset, as the
+	// X-Rate-Limit-Reset header says, and retries them itself. A failed
+	// enrichment request does not end a sync, so while an enrichment
+	// endpoint keeps failing, retrying for every user would only slow the
+	// sync down; enrichment requests share a budget.
+	enrichBudget := &retryBudget{name: "enrichment", limit: enrichRetryLimit, window: enrichRetryWindow}
+	apiClient := retryingClient(c, cfg.Request.Retry, retryUnlessRateLimited, enrichmentRequests(enrichBudget), log)
+
+	// If OAuth2 is configured, use OAuth2 client
+	if cfg.OAuth2 != nil && cfg.OAuth2.isEnabled() {
+		// Token requests are not paced by the rate limiter, so they are
+		// retried on a 429 response like any other failure. A failed
+		// enrichment request does not end a sync, so while the token
+		// endpoint keeps failing, each one would wait through a full set
+		// of token retries; a shared budget limits that.
+		budget := &retryBudget{name: "token", limit: tokenRetryLimit, window: tokenRetryWindow}
+		tokenClient := retryingClient(c, cfg.Request.Retry, retryablehttp.DefaultRetryPolicy, allRequests(budget), log)
+		oauthClient, err := cfg.OAuth2.fetchOktaOauthClient(ctx, apiClient, tokenClient)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create OAuth2 client: %w", err)
+		}
+		return oauthClient, nil
+	}
+	return apiClient, nil
+}
+
+// retryingClient returns a client that makes requests with c, and retries
+// those that check says to, as configured by retry. If budget, which must
+// not be nil, returns a budget for a request's context, its retries are
+// also limited by that budget. When it gives up, it returns the last response, so the caller can
+// report its status and body.
+func retryingClient(c *http.Client, retry retryConfig, check retryablehttp.CheckRetry, budget func(context.Context) *retryBudget, log *logp.Logger) *http.Client {
+	policy := check
+	check = func(ctx context.Context, resp *http.Response, err error) (bool, error) {
+		ok, checkErr := policy(ctx, resp, err)
+		if b := budget(ctx); ok && b != nil && !b.available(time.Now()) {
+			log.Warnw("not retrying request: retry budget spent", "budget", b.name, "limit", b.limit, "window", b.window)
+			return false, checkErr
+		}
+		return ok, checkErr
+	}
 	client := &retryablehttp.Client{
 		HTTPClient:   c,
 		Logger:       newRetryLog(log),
-		RetryWaitMin: cfg.Request.Retry.getWaitMin(),
-		RetryWaitMax: cfg.Request.Retry.getWaitMax(),
-		RetryMax:     cfg.Request.Retry.getMaxAttempts(),
-		CheckRetry:   retryablehttp.DefaultRetryPolicy,
+		RetryWaitMin: retry.getWaitMin(),
+		RetryWaitMax: retry.getWaitMax(),
+		RetryMax:     retry.getMaxAttempts(),
+		CheckRetry:   check,
 		Backoff:      retryablehttp.DefaultBackoff,
+		// PrepareRetry is only called when a request is about to be
+		// retried, unlike CheckRetry, which is also called after the last
+		// attempt.
+		PrepareRetry: func(req *http.Request) error {
+			if b := budget(req.Context()); b != nil {
+				b.spend(time.Now())
+			}
+			return nil
+		},
+		ErrorHandler: retryablehttp.PassthroughErrorHandler,
 	}
-	return client.StandardClient(), nil
+	return client.StandardClient()
 }
 
-// lumberjackTimestamp is a glob expression matching the time format string used
-// by lumberjack when rolling over logs, "2006-01-02T15-04-05.000".
-// https://github.com/natefinch/lumberjack/blob/4cb27fcfbb0f35cb48c542c5ea80b7c1d18933d0/lumberjack.go#L39
-const lumberjackTimestamp = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]-[0-9][0-9]-[0-9][0-9].[0-9][0-9][0-9]"
+// allRequests returns a budget selector for retryingClient that limits the
+// retries of every request by b.
+func allRequests(b *retryBudget) func(context.Context) *retryBudget {
+	return func(context.Context) *retryBudget { return b }
+}
+
+// enrichmentRequests returns a budget selector for retryingClient that
+// limits the retries of the requests made with an enrichment context by b,
+// and leaves the others unlimited.
+func enrichmentRequests(b *retryBudget) func(context.Context) *retryBudget {
+	return func(ctx context.Context) *retryBudget {
+		if ctx.Value(enrichmentKey{}) != nil {
+			return b
+		}
+		return nil
+	}
+}
+
+// enrichmentContext returns a context for requests that enrich a user, whose
+// retries enrichmentRequests limits.
+func enrichmentContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, enrichmentKey{}, true)
+}
+
+// enrichmentKey marks the context of a request that enriches a user.
+type enrichmentKey struct{}
+
+// retryBudget limits retries to limit within any window. Checking and
+// spending it are separate steps, before and after the wait for a retry, so
+// concurrent retries could overspend it by one each; token requests are not
+// concurrent, because the token source holds a lock while it gets a token,
+// and users are enriched one at a time.
+type retryBudget struct {
+	name   string // Names the requests it limits, for logs.
+	limit  int
+	window time.Duration
+
+	mu    sync.Mutex
+	spent []time.Time // Times of the retries within the last window, oldest first.
+}
+
+// available returns whether a retry at now is within the budget.
+func (b *retryBudget) available(now time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.expire(now)
+	return len(b.spent) < b.limit
+}
+
+// spend records a retry at now.
+func (b *retryBudget) spend(now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.expire(now)
+	b.spent = append(b.spent, now)
+}
+
+// expire drops the retries made before the window ending at now. It must
+// be called with b.mu held.
+func (b *retryBudget) expire(now time.Time) {
+	start := now.Add(-b.window)
+	i := 0
+	for i < len(b.spent) && !b.spent[i].After(start) {
+		i++
+	}
+	b.spent = b.spent[i:]
+}
+
+// Token requests may be retried at most tokenRetryLimit times within any
+// tokenRetryWindow, and enrichment requests enrichRetryLimit times within
+// any enrichRetryWindow.
+const (
+	tokenRetryLimit  = 10
+	tokenRetryWindow = 5 * time.Minute
+
+	enrichRetryLimit  = 20
+	enrichRetryWindow = 5 * time.Minute
+)
+
+// retryUnlessRateLimited is retryablehttp.DefaultRetryPolicy, except that it
+// does not retry a 429 (Too Many Requests) response.
+func retryUnlessRateLimited(ctx context.Context, resp *http.Response, err error) (bool, error) {
+	if err == nil && resp.StatusCode == http.StatusTooManyRequests {
+		return false, nil
+	}
+	return retryablehttp.DefaultRetryPolicy(ctx, resp, err)
+}
 
 // requestTrace decorates cli with an httplog.LoggingRoundTripper if cfg.Tracer
 // is non-nil.
@@ -200,22 +312,7 @@ func requestTrace(ctx context.Context, cli *http.Client, cfg conf, log *logp.Log
 	if !cfg.Tracer.enabled() {
 		// We have a trace log name, but we are not enabled,
 		// so remove all trace logs we own.
-		err := os.Remove(cfg.Tracer.Filename)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			log.Errorw("failed to remove request trace log", "path", cfg.Tracer.Filename, "error", err)
-		}
-		ext := filepath.Ext(cfg.Tracer.Filename)
-		base := strings.TrimSuffix(cfg.Tracer.Filename, ext)
-		paths, err := filepath.Glob(base + "-" + lumberjackTimestamp + ext)
-		if err != nil {
-			log.Errorw("failed to collect request trace log path names", "error", err)
-		}
-		for _, p := range paths {
-			err = os.Remove(p)
-			if err != nil && !errors.Is(err, fs.ErrNotExist) {
-				log.Errorw("failed to remove request trace log", "path", p, "error", err)
-			}
-		}
+		httplog.CleanTraceFiles(cfg.Tracer.Filename, log)
 		return cli
 	}
 
@@ -232,26 +329,22 @@ func requestTrace(ctx context.Context, cli *http.Client, cfg conf, log *logp.Log
 	)
 	traceLogger := zap.New(core)
 
-	const margin = 10e3 // 1OkB ought to be enough room for all the remainder of the trace details.
-	maxSize := cfg.Tracer.MaxSize * 1e6
-	cli.Transport = httplog.NewLoggingRoundTripper(cli.Transport, traceLogger, max(0, maxSize-margin), log)
+	maxBodyLen := cfg.Tracer.MaxSize * 1e6 / 10 // 10% of file max
+	trace := httplog.NewLoggingRoundTripper(cli.Transport, traceLogger, maxBodyLen, []string{"Authorization"}, log)
+	secrets := []string{cfg.OktaToken}
+	if cfg.OAuth2 != nil {
+		secrets = append(secrets, cfg.OAuth2.ClientSecret)
+	}
+	trace.SetSecrets(secrets...)
+	cli.Transport = trace
 	return cli
-}
-
-// sanitizeFileName returns name with ":" and "/" replaced with "_", removing
-// repeated instances. The request.tracer.filename may have ":" when an input
-// has cursor config and the macOS Finder will treat this as path-separator and
-// causes to show up strange filepaths.
-func sanitizeFileName(name string) string {
-	name = strings.ReplaceAll(name, ":", string(filepath.Separator))
-	name = filepath.Clean(name)
-	return strings.ReplaceAll(name, string(filepath.Separator), "_")
 }
 
 // clientOption returns constructed client configuration options, including
 // setting up http+unix and http+npipe transports if requested.
-func clientOptions(keepalive httpcommon.WithKeepaliveSettings) []httpcommon.TransportOption {
+func clientOptions(keepalive httpcommon.WithKeepaliveSettings, logger *logp.Logger) []httpcommon.TransportOption {
 	return []httpcommon.TransportOption{
+		httpcommon.WithLogger(logger),
 		httpcommon.WithAPMHTTPInstrumentation(),
 		keepalive,
 	}
@@ -272,8 +365,15 @@ func checkRedirect(cfg *requestConfig, log *logp.Logger) func(*http.Request, []*
 
 		prev := via[len(via)-1] // previous request to get headers from
 
-		log.Debugf("http client: forwarding headers from previous request: %#v", prev.Header)
+		log.Debugf("http client: forwarding headers from previous request: %v", slices.Sorted(maps.Keys(prev.Header)))
 		req.Header = prev.Header.Clone()
+
+		if req.URL.Host != prev.URL.Host || (prev.URL.Scheme == "https" && req.URL.Scheme == "http") {
+			for _, k := range sensitiveHeaders(cfg.RedirectSensitiveHeaders) {
+				log.Debugf("http client: cross-origin redirect to %s: removing sensitive header %s", req.URL.Host, k)
+				req.Header.Del(k)
+			}
+		}
 
 		for _, k := range cfg.RedirectHeadersBanList {
 			log.Debugf("http client: ban header %v", k)
@@ -284,6 +384,22 @@ func checkRedirect(cfg *requestConfig, log *logp.Logger) func(*http.Request, []*
 	}
 }
 
+// defaultSensitiveHeaders are removed on cross-origin redirects when
+// redirect.sensitive_headers is not configured. The default is applied here
+// rather than in defaultConfig because go-ucfg merges a configured list into
+// a default list element by element, so a configured list could not replace
+// the defaults and an empty list could not disable them.
+var defaultSensitiveHeaders = []string{"Authorization", "Proxy-Authorization", "Cookie"}
+
+// sensitiveHeaders returns the configured headers, or the defaults if the
+// option is unset. An empty, non-nil list disables stripping.
+func sensitiveHeaders(configured []string) []string {
+	if configured == nil {
+		return defaultSensitiveHeaders
+	}
+	return configured
+}
+
 // retryLog is a shim for the retryablehttp.Client.Logger.
 type retryLog struct{ log *logp.Logger }
 
@@ -291,10 +407,10 @@ func newRetryLog(log *logp.Logger) *retryLog {
 	return &retryLog{log: log.Named("retryablehttp").WithOptions(zap.AddCallerSkip(1))}
 }
 
-func (l *retryLog) Error(msg string, kv ...interface{}) { l.log.Errorw(msg, kv...) }
-func (l *retryLog) Info(msg string, kv ...interface{})  { l.log.Infow(msg, kv...) }
-func (l *retryLog) Debug(msg string, kv ...interface{}) { l.log.Debugw(msg, kv...) }
-func (l *retryLog) Warn(msg string, kv ...interface{})  { l.log.Warnw(msg, kv...) }
+func (l *retryLog) Error(msg string, kv ...any) { l.log.Errorw(msg, kv...) }
+func (l *retryLog) Info(msg string, kv ...any)  { l.log.Infow(msg, kv...) }
+func (l *retryLog) Debug(msg string, kv ...any) { l.log.Debugw(msg, kv...) }
+func (l *retryLog) Warn(msg string, kv ...any)  { l.log.Warnw(msg, kv...) }
 
 // runFullSync performs a full synchronization. It will fetch user and group
 // identities from Azure Active Directory, enrich users with group memberships,
@@ -316,32 +432,31 @@ func (p *oktaInput) runFullSync(inputCtx v2.Context, store *kvstore.Store, clien
 		}
 	}()
 
-	ctx := ctxtool.FromCanceller(inputCtx.Cancelation)
-	p.logger.Debugf("Starting fetch...")
-	_, err = p.doFetchUsers(ctx, state, true)
-	if err != nil {
-		return err
-	}
-	_, err = p.doFetchDevices(ctx, state, true)
-	if err != nil {
-		return err
-	}
-
 	wantUsers := p.cfg.wantUsers()
 	wantDevices := p.cfg.wantDevices()
-	if (len(state.users) != 0 && wantUsers) || (len(state.devices) != 0 && wantDevices) {
+	if wantUsers || wantDevices {
+		ctx := inputCtx.Cancelation
+		p.logger.Debugf("Starting fetch...")
+
 		tracker := kvstore.NewTxTracker(ctx)
 
 		start := time.Now()
 		p.publishMarker(start, start, inputCtx.ID, true, client, tracker)
+
 		if wantUsers {
-			for _, u := range state.users {
+			err = p.doFetchUsers(ctx, state, true, func(u *User) {
 				p.publishUser(u, state, inputCtx.ID, client, tracker)
+			})
+			if err != nil {
+				return err
 			}
 		}
 		if wantDevices {
-			for _, d := range state.devices {
+			err = p.doFetchDevices(ctx, state, true, func(d *Device) {
 				p.publishDevice(d, state, inputCtx.ID, client, tracker)
+			})
+			if err != nil {
+				return err
 			}
 		}
 
@@ -349,10 +464,10 @@ func (p *oktaInput) runFullSync(inputCtx v2.Context, store *kvstore.Store, clien
 		p.publishMarker(end, end, inputCtx.ID, false, client, tracker)
 
 		tracker.Wait()
-	}
 
-	if ctx.Err() != nil {
-		return ctx.Err()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 	}
 
 	state.lastSync = time.Now()
@@ -381,28 +496,29 @@ func (p *oktaInput) runIncrementalUpdate(inputCtx v2.Context, store *kvstore.Sto
 		}
 	}()
 
-	ctx := ctxtool.FromCanceller(inputCtx.Cancelation)
-	updatedUsers, err := p.doFetchUsers(ctx, state, false)
-	if err != nil {
-		return err
-	}
-	updatedDevices, err := p.doFetchDevices(ctx, state, false)
-	if err != nil {
-		return err
-	}
+	ctx := inputCtx.Cancelation
+	tracker := kvstore.NewTxTracker(ctx)
 
-	var tracker *kvstore.TxTracker
-	if len(updatedUsers) != 0 || len(updatedDevices) != 0 {
-		tracker = kvstore.NewTxTracker(ctx)
-		for _, u := range updatedUsers {
+	if p.cfg.wantUsers() {
+		p.logger.Debugf("Fetching changed users...")
+		err = p.doFetchUsers(ctx, state, false, func(u *User) {
 			p.publishUser(u, state, inputCtx.ID, client, tracker)
+		})
+		if err != nil {
+			return err
 		}
-		for _, d := range updatedDevices {
+	}
+	if p.cfg.wantDevices() {
+		p.logger.Debugf("Fetching changed devices...")
+		err = p.doFetchDevices(ctx, state, false, func(d *Device) {
 			p.publishDevice(d, state, inputCtx.ID, client, tracker)
+		})
+		if err != nil {
+			return err
 		}
-		tracker.Wait()
 	}
 
+	tracker.Wait()
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -418,10 +534,10 @@ func (p *oktaInput) runIncrementalUpdate(inputCtx v2.Context, store *kvstore.Sto
 // doFetchUsers handles fetching user identities from Okta. If fullSync is true, then
 // any existing deltaLink will be ignored, forcing a full synchronization from Okta.
 // Returns a set of modified users by ID.
-func (p *oktaInput) doFetchUsers(ctx context.Context, state *stateStore, fullSync bool) ([]*User, error) {
+func (p *oktaInput) doFetchUsers(ctx context.Context, state *stateStore, fullSync bool, publish func(u *User)) error {
 	if !p.cfg.wantUsers() {
 		p.logger.Debugf("Skipping user collection from API: dataset=%s", p.cfg.Dataset)
-		return nil, nil
+		return nil
 	}
 
 	var (
@@ -443,33 +559,61 @@ func (p *oktaInput) doFetchUsers(ctx context.Context, state *stateStore, fullSyn
 		// users; a nil query is more efficient, but excludes these users.
 		query = url.Values{"search": []string{"status pr"}}
 	}
+	if p.cfg.BatchSize > 0 {
+		// If limit is not specified, the API default is used in the case
+		// that we are using, this is 200.
+		//
+		// See:
+		//  https://developer.okta.com/docs/api/openapi/okta-management/management/tag/User/#tag/User/operation/listUsers!in=query&path=limit&t=request
+		query.Set("limit", strconv.Itoa(p.cfg.BatchSize))
+	}
 
 	const omit = okta.OmitCredentials | okta.OmitCredentialsLinks | okta.OmitTransitioningToStatus
 
+	// When supervises enrichment is enabled, buffer all users before publishing.
+	// Supervises relationships are derived from the profile.managerId field already
+	// present in the bulk fetch response, so no additional API calls are needed.
+	// Buffering ensures state.users is fully populated before we build the map.
+	wantSupervises := slices.Contains(p.cfg.EnrichWith, "supervises")
+	var supervisesBuffer []*User
+
+	doPublish := publish
+	if wantSupervises {
+		doPublish = func(u *User) {
+			supervisesBuffer = append(supervisesBuffer, u)
+		}
+	}
+
+	// permsCache avoids redundant API calls for permissions: custom role definitions
+	// are org-wide, so if multiple users share the same role, permissions are fetched
+	// once and reused. The cache is scoped to this run so that changes between syncs
+	// are picked up on the next run.
+	permsCache := make(map[string][]okta.Permission)
+
 	var (
-		users       []*User
+		n           int
 		lastUpdated time.Time
 	)
 	for {
-		batch, h, err := okta.GetUserDetails(ctx, p.client, p.cfg.OktaDomain, p.cfg.OktaToken, "", query, omit, p.lim, p.logger)
+		batch, h, err := okta.GetUserDetails(ctx, p.client, p.cfg.OktaDomain, p.getAuthToken(), "", query, omit, p.lim, p.logger)
 		if err != nil {
-			p.logger.Debugf("received %d users from API", len(users))
-			return nil, err
+			p.logger.Debugf("received %d users from API", n)
+			return err
 		}
 		p.logger.Debugf("received batch of %d users from API", len(batch))
 
 		if fullSync {
 			for _, u := range batch {
-				p.addUserMetadata(ctx, u, state)
+				doPublish(p.addUserMetadata(ctx, u, state, permsCache))
 				if u.LastUpdated.After(lastUpdated) {
 					lastUpdated = u.LastUpdated
 				}
 			}
 		} else {
-			users = grow(users, len(batch))
 			for _, u := range batch {
-				su := p.addUserMetadata(ctx, u, state)
-				users = append(users, su)
+				su := p.addUserMetadata(ctx, u, state, permsCache)
+				doPublish(su)
+				n++
 				if u.LastUpdated.After(lastUpdated) {
 					lastUpdated = u.LastUpdated
 				}
@@ -481,10 +625,43 @@ func (p *oktaInput) doFetchUsers(ctx context.Context, state *stateStore, fullSyn
 			if err == io.EOF {
 				break
 			}
-			p.logger.Debugf("received %d users from API", len(users))
-			return users, err
+			p.logger.Debugf("received %d users from API", n)
+			return err
 		}
 		query = next
+	}
+
+	if wantSupervises {
+		// Snapshot current supervises before recomputing so we can detect
+		// managers that changed but are not in this batch (incremental update).
+		oldSupervises := make(map[string][]okta.SupervisedUser, len(state.users))
+		for id, u := range state.users {
+			oldSupervises[id] = u.Supervises
+		}
+
+		bufferedIDs := make(map[string]struct{}, len(supervisesBuffer))
+		for _, u := range supervisesBuffer {
+			bufferedIDs[u.ID] = struct{}{}
+		}
+
+		p.assignSupervises(state)
+
+		for _, u := range supervisesBuffer {
+			publish(u)
+		}
+
+		// On incremental updates, a manager may not be in the current batch
+		// but its Supervises may have changed (e.g. a subordinate changed
+		// managerId). Publish any such manager so the stored document stays
+		// current without waiting for the next full sync.
+		for id, u := range state.users {
+			if _, inBatch := bufferedIDs[id]; inBatch {
+				continue
+			}
+			if !supervisesEqual(oldSupervises[id], u.Supervises) {
+				publish(u)
+			}
+		}
 	}
 
 	// Prepare query for next update. This is any record that was updated
@@ -496,11 +673,21 @@ func (p *oktaInput) doFetchUsers(ctx context.Context, state *stateStore, fullSyn
 	query.Add("search", fmt.Sprintf(`lastUpdated ge "%s" and status pr`, lastUpdated.Format(okta.ISO8601)))
 	state.nextUsers = query.Encode()
 
-	p.logger.Debugf("received %d users from API", len(users))
-	return users, nil
+	p.logger.Debugf("received %d users from API", n)
+	return nil
 }
 
-func (p *oktaInput) addUserMetadata(ctx context.Context, u okta.User, state *stateStore) *User {
+// addUserMetadata stores u in state and adds the metadata that
+// p.cfg.EnrichWith asks for. If a request for some metadata fails, the user
+// keeps the metadata of that kind stored by an earlier sync, so that a
+// transient failure does not remove it, unless Okta reported that it was
+// not found.
+func (p *oktaInput) addUserMetadata(ctx context.Context, u okta.User, state *stateStore, permsCache map[string][]okta.Permission) *User {
+	var prev User
+	existing, known := state.users[u.ID]
+	if known {
+		prev = *existing
+	}
 	su := state.storeUser(u)
 	switch len(p.cfg.EnrichWith) {
 	case 1:
@@ -511,41 +698,142 @@ func (p *oktaInput) addUserMetadata(ctx context.Context, u okta.User, state *sta
 	case 0:
 		return su
 	}
+	ctx = enrichmentContext(ctx)
 	if slices.Contains(p.cfg.EnrichWith, "groups") {
-		groups, _, err := okta.GetUserGroupDetails(ctx, p.client, p.cfg.OktaDomain, p.cfg.OktaToken, u.ID, p.lim, p.logger)
+		groups, _, err := okta.GetUserGroupDetails(ctx, p.client, p.cfg.OktaDomain, p.getAuthToken(), u.ID, p.lim, p.logger)
 		if err != nil {
-			p.logger.Warnf("failed to get user group membership for %s: %v", u.ID, err)
-		} else {
-			su.Groups = groups
+			groups = metadataAfterFailure(p.logger, prev.Groups, known, err, "groups", "user", u.ID)
 		}
+		su.Groups = groups
 	}
 	if slices.Contains(p.cfg.EnrichWith, "factors") {
-		factors, _, err := okta.GetUserFactors(ctx, p.client, p.cfg.OktaDomain, p.cfg.OktaToken, u.ID, p.lim, p.logger)
+		factors, _, err := okta.GetUserFactors(ctx, p.client, p.cfg.OktaDomain, p.getAuthToken(), u.ID, p.lim, p.logger)
 		if err != nil {
-			p.logger.Warnf("failed to get user factors for %s: %v", u.ID, err)
-		} else {
-			su.Factors = factors
+			factors = metadataAfterFailure(p.logger, prev.Factors, known, err, "factors", "user", u.ID)
 		}
+		su.Factors = factors
 	}
-	if slices.Contains(p.cfg.EnrichWith, "roles") {
-		roles, _, err := okta.GetUserRoles(ctx, p.client, p.cfg.OktaDomain, p.cfg.OktaToken, u.ID, p.lim, p.logger)
+	if slices.Contains(p.cfg.EnrichWith, "roles") || slices.Contains(p.cfg.EnrichWith, "perms") {
+		roles, _, err := okta.GetUserRoles(ctx, p.client, p.cfg.OktaDomain, p.getAuthToken(), u.ID, p.lim, p.logger)
 		if err != nil {
-			p.logger.Warnf("failed to get user roles for %s: %v", u.ID, err)
+			su.Roles = metadataAfterFailure(p.logger, prev.Roles, known, err, "roles", "user", u.ID)
 		} else {
+			if slices.Contains(p.cfg.EnrichWith, "perms") {
+				for i, role := range roles {
+					if role.Type != "CUSTOM" {
+						// The permissions API only supports custom roles;
+						// standard built-in roles have no associated permissions endpoint.
+						continue
+					}
+					// Use the role definition ID as cache key. Multiple users can share
+					// the same custom role definition, so we fetch permissions once per
+					// run and reuse them to avoid O(users * custom_roles) API calls.
+					perms, cached := permsCache[role.RoleID]
+					if !cached {
+						perms, _, err = okta.GetRolePermissions(ctx, p.client, p.cfg.OktaDomain, p.getAuthToken(), role.RoleID, p.lim, p.logger)
+						if err != nil {
+							stored, ok := storedPermissions(prev.Roles, role.RoleID)
+							roles[i].Permissions = metadataAfterFailure(p.logger, stored, ok, err, "permissions", "role", role.RoleID)
+							continue
+						}
+						permsCache[role.RoleID] = perms
+					}
+					roles[i].Permissions = perms
+				}
+			}
 			su.Roles = roles
 		}
 	}
+	if slices.Contains(p.cfg.EnrichWith, "devices") {
+		devices, _, err := okta.GetUserDevices(ctx, p.client, p.cfg.OktaDomain, p.getAuthToken(), u.ID, p.lim, p.logger)
+		if err != nil {
+			devices = metadataAfterFailure(p.logger, prev.Devices, known, err, "devices", "user", u.ID)
+		}
+		su.Devices = devices
+	}
 	return su
+}
+
+// metadataAfterFailure logs the failure err of a request for the metadata of the
+// given kind for the entity id, and returns the metadata to use instead:
+// stored, which an earlier sync stored if known is true, or nothing if Okta
+// reported that the metadata was not found.
+func metadataAfterFailure[T any](log *logp.Logger, stored T, known bool, err error, metadata, entity, id string) T {
+	var notFound okta.NotFoundError
+	switch {
+	case errors.As(err, &notFound):
+		log.Warnf("failed to get %s for %s %s, removing any stored: %v", metadata, entity, id, err)
+		var none T
+		return none
+	case known:
+		log.Warnf("failed to get %s for %s %s, keeping stored: %v", metadata, entity, id, err)
+	default:
+		log.Warnf("failed to get %s for %s %s: %v", metadata, entity, id, err)
+	}
+	return stored
+}
+
+// storedPermissions returns the permissions stored for the custom role
+// definition roleID in roles, and whether that role is stored.
+func storedPermissions(roles []okta.Role, roleID string) ([]okta.Permission, bool) {
+	for _, r := range roles {
+		if r.RoleID == roleID {
+			return r.Permissions, true
+		}
+	}
+	return nil, false
+}
+
+// assignSupervises derives the supervises relationship for every user in state
+// by examining the profile.managerId field that Okta includes in the standard
+// user profile. No additional API calls are made: the relationship is computed
+// from the already-fetched user set.
+func (p *oktaInput) assignSupervises(state *stateStore) {
+	managerMap := make(map[string][]okta.SupervisedUser)
+	for _, u := range state.users {
+		managerID, _ := u.Profile["managerId"].(string)
+		if managerID == "" {
+			continue
+		}
+		email, _ := u.Profile["email"].(string)
+		login, _ := u.Profile["login"].(string)
+		managerMap[managerID] = append(managerMap[managerID], okta.SupervisedUser{
+			ID:       u.ID,
+			Email:    email,
+			Username: login,
+		})
+	}
+	for id := range managerMap {
+		slices.SortFunc(managerMap[id], func(a, b okta.SupervisedUser) int {
+			return strings.Compare(a.ID, b.ID)
+		})
+	}
+	for id, u := range state.users {
+		u.Supervises = managerMap[id]
+	}
+}
+
+// supervisesEqual reports whether two SupervisedUser slices are equal by ID.
+func supervisesEqual(a, b []okta.SupervisedUser) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // doFetchDevices handles fetching device and associated user identities from Okta.
 // If fullSync is true, then any existing deltaLink will be ignored, forcing a full
 // synchronization from Okta.
 // Returns a set of modified devices by ID.
-func (p *oktaInput) doFetchDevices(ctx context.Context, state *stateStore, fullSync bool) ([]*Device, error) {
+func (p *oktaInput) doFetchDevices(ctx context.Context, state *stateStore, fullSync bool, publish func(d *Device)) error {
 	if !p.cfg.wantDevices() {
 		p.logger.Debugf("Skipping device collection from API: dataset=%s", p.cfg.Dataset)
-		return nil, nil
+		return nil
 	}
 
 	var (
@@ -570,20 +858,28 @@ func (p *oktaInput) doFetchDevices(ctx context.Context, state *stateStore, fullS
 		// behaviour is the same.
 		deviceQuery = url.Values{"search": []string{"status pr"}}
 	}
+	if p.cfg.BatchSize > 0 {
+		// If limit is not specified, the API default is used in the case
+		// that we are using, this is 200.
+		//
+		// See:
+		//  https://developer.okta.com/docs/api/openapi/okta-management/management/tag/User/#tag/User/operation/listUsers!in=query&path=limit&t=request
+		deviceQuery.Set("limit", strconv.Itoa(p.cfg.BatchSize))
+	}
 	// Start user queries from the same time point. This must not
 	// be mutated since we may perform multiple batched gets over
 	// multiple devices.
 	userQueryInit = cloneURLValues(deviceQuery)
 
 	var (
-		devices     []*Device
+		n           int
 		lastUpdated time.Time
 	)
 	for {
-		batch, h, err := okta.GetDeviceDetails(ctx, p.client, p.cfg.OktaDomain, p.cfg.OktaToken, "", deviceQuery, p.lim, p.logger)
+		batch, h, err := okta.GetDeviceDetails(ctx, p.client, p.cfg.OktaDomain, p.getAuthToken(), "", deviceQuery, p.lim, p.logger)
 		if err != nil {
-			p.logger.Debugf("received %d devices from API", len(devices))
-			return nil, err
+			p.logger.Debugf("received %d devices from API", n)
+			return err
 		}
 		p.logger.Debugf("received batch of %d devices from API", len(batch))
 
@@ -599,10 +895,10 @@ func (p *oktaInput) doFetchDevices(ctx context.Context, state *stateStore, fullS
 
 				const omit = okta.OmitCredentials | okta.OmitCredentialsLinks | okta.OmitTransitioningToStatus
 
-				users, h, err := okta.GetDeviceUsers(ctx, p.client, p.cfg.OktaDomain, p.cfg.OktaToken, d.ID, userQuery, omit, p.lim, p.logger)
+				users, h, err := okta.GetDeviceUsers(ctx, p.client, p.cfg.OktaDomain, p.getAuthToken(), d.ID, userQuery, omit, p.lim, p.logger)
 				if err != nil {
 					p.logger.Debugf("received %d device users from API", len(users))
-					return nil, err
+					return err
 				}
 				p.logger.Debugf("received batch of %d device users from API", len(users))
 
@@ -618,8 +914,8 @@ func (p *oktaInput) doFetchDevices(ctx context.Context, state *stateStore, fullS
 					if err == io.EOF {
 						break
 					}
-					p.logger.Debugf("received %d devices from API", len(devices))
-					return devices, err
+					p.logger.Debugf("received %d devices from API", n)
+					return err
 				}
 				userQuery = next
 			}
@@ -627,15 +923,16 @@ func (p *oktaInput) doFetchDevices(ctx context.Context, state *stateStore, fullS
 
 		if fullSync {
 			for _, d := range batch {
-				state.storeDevice(d)
+				publish(state.storeDevice(d))
 				if d.LastUpdated.After(lastUpdated) {
 					lastUpdated = d.LastUpdated
 				}
 			}
 		} else {
-			devices = grow(devices, len(batch))
 			for _, d := range batch {
-				devices = append(devices, state.storeDevice(d))
+				sd := state.storeDevice(d)
+				publish(sd)
+				n++
 				if d.LastUpdated.After(lastUpdated) {
 					lastUpdated = d.LastUpdated
 				}
@@ -647,8 +944,8 @@ func (p *oktaInput) doFetchDevices(ctx context.Context, state *stateStore, fullS
 			if err == io.EOF {
 				break
 			}
-			p.logger.Debugf("received %d devices from API", len(devices))
-			return devices, err
+			p.logger.Debugf("received %d devices from API", n)
+			return err
 		}
 		deviceQuery = next
 	}
@@ -662,8 +959,8 @@ func (p *oktaInput) doFetchDevices(ctx context.Context, state *stateStore, fullS
 	deviceQuery.Add("search", fmt.Sprintf(`lastUpdated ge "%s" and status pr`, lastUpdated.Format(okta.ISO8601)))
 	state.nextDevices = deviceQuery.Encode()
 
-	p.logger.Debugf("received %d devices from API", len(devices))
-	return devices, nil
+	p.logger.Debugf("received %d devices from API", n)
+	return nil
 }
 
 func cloneURLValues(a url.Values) url.Values {
@@ -676,14 +973,6 @@ func cloneURLValues(a url.Values) url.Values {
 
 type entity interface {
 	*User | *Device | okta.User
-}
-
-func grow[T entity](e []T, n int) []T {
-	if len(e)+n <= cap(e) {
-		return e
-	}
-	new := append(e, make([]T, n)...)
-	return new[:len(e)]
 }
 
 // publishMarker will publish a write marker document using the given beat.Client.
@@ -723,6 +1012,10 @@ func (p *oktaInput) publishUser(u *User, state *stateStore, inputID string, clie
 	_, _ = userDoc.Put("labels.identity_source", inputID)
 	_, _ = userDoc.Put("user.id", u.ID)
 	_, _ = userDoc.Put("groups", u.Groups)
+	_, _ = userDoc.Put("roles", u.Roles)
+	_, _ = userDoc.Put("factors", u.Factors)
+	_, _ = userDoc.Put("devices", u.Devices)
+	_, _ = userDoc.Put("supervises", u.Supervises)
 
 	switch u.State {
 	case Deleted:
@@ -772,4 +1065,15 @@ func (p *oktaInput) publishDevice(d *Device, state *stateStore, inputID string, 
 	p.logger.Debugf("Publishing device %q", d.ID)
 
 	client.Publish(event)
+}
+
+// getAuthToken returns the appropriate authentication token for API calls.
+// For OAuth2 authentication, it returns an empty string since the OAuth2 client
+// handles authentication automatically. For API token authentication, it returns
+// the configured token.
+func (p *oktaInput) getAuthToken() string {
+	if p.cfg.OAuth2 != nil && p.cfg.OAuth2.isEnabled() {
+		return ""
+	}
+	return p.cfg.OktaToken
 }

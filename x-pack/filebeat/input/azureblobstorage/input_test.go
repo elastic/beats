@@ -6,6 +6,8 @@ package azureblobstorage
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,9 +25,11 @@ import (
 	cursor "github.com/elastic/beats/v7/filebeat/input/v2/input-cursor"
 	"github.com/elastic/beats/v7/libbeat/beat"
 	beattest "github.com/elastic/beats/v7/libbeat/publisher/testing"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/azureblobstorage/mock"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
 )
 
 const (
@@ -36,25 +40,26 @@ const (
 	beatsNdJSONContainer        = "beatsndjsoncontainer"
 	beatsGzJSONContainer        = "beatsgzjsoncontainer"
 	beatsJSONWithArrayContainer = "beatsjsonwitharraycontainer"
+	beatsCSVContainer           = "beatscsvcontainer"
 )
 
 func Test_StorageClient(t *testing.T) {
 	tests := []struct {
 		name          string
-		baseConfig    map[string]interface{}
+		baseConfig    map[string]any
 		mockHandler   func() http.Handler
 		expected      map[string]bool
 		expectedError error
 	}{
 		{
 			name: "SingleContainerWithPoll_NoErr",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"account_name":                        "beatsblobnew",
 				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
 				"max_workers":                         2,
 				"poll":                                true,
 				"poll_interval":                       "10s",
-				"containers": []map[string]interface{}{
+				"containers": []map[string]any{
 					{
 						"name": beatsContainer,
 					},
@@ -69,13 +74,13 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "SingleContainerWithoutPoll_NoErr",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"account_name":                        "beatsblobnew",
 				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
 				"max_workers":                         2,
 				"poll":                                false,
 				"poll_interval":                       "10s",
-				"containers": []map[string]interface{}{
+				"containers": []map[string]any{
 					{
 						"name": beatsContainer,
 					},
@@ -90,13 +95,13 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "TwoContainersWithPoll_NoErr",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"account_name":                        "beatsblobnew",
 				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
 				"max_workers":                         2,
 				"poll":                                true,
 				"poll_interval":                       "10s",
-				"containers": []map[string]interface{}{
+				"containers": []map[string]any{
 					{
 						"name": beatsContainer,
 					},
@@ -116,13 +121,13 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "TwoContainersWithoutPoll_NoErr",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"account_name":                        "beatsblobnew",
 				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
 				"max_workers":                         2,
 				"poll":                                false,
 				"poll_interval":                       "10s",
-				"containers": []map[string]interface{}{
+				"containers": []map[string]any{
 					{
 						"name": beatsContainer,
 					},
@@ -142,13 +147,13 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "SingleContainerPoll_InvalidContainerErr",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"account_name":                        "beatsblobnew",
 				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
 				"max_workers":                         2,
 				"poll":                                true,
 				"poll_interval":                       "10s",
-				"containers": []map[string]interface{}{
+				"containers": []map[string]any{
 					{
 						"name": "azuretest",
 					},
@@ -160,13 +165,13 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "SingleContainerWithoutPoll_InvalidBucketErr",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"account_name":                        "beatsblobnew",
 				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
 				"max_workers":                         2,
 				"poll":                                false,
 				"poll_interval":                       "10s",
-				"containers": []map[string]interface{}{
+				"containers": []map[string]any{
 					{
 						"name": "azuretest",
 					},
@@ -178,13 +183,13 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "TwoContainersWithPoll_InvalidBucketErr",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"account_name":                        "beatsblobnew",
 				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
 				"max_workers":                         2,
 				"poll":                                true,
 				"poll_interval":                       "10s",
-				"containers": []map[string]interface{}{
+				"containers": []map[string]any{
 					{
 						"name": "azurenew",
 					},
@@ -199,13 +204,13 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "SingleBucketWithPoll_InvalidConfigValue",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"account_name":                        "beatsblobnew",
 				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
 				"max_workers":                         5100,
 				"poll":                                true,
 				"poll_interval":                       "10s",
-				"containers": []map[string]interface{}{
+				"containers": []map[string]any{
 					{
 						"name": beatsContainer,
 					},
@@ -217,13 +222,13 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "TwoBucketWithPoll_InvalidConfigValue",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"account_name":                        "beatsblobnew",
 				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
 				"max_workers":                         5100,
 				"poll":                                true,
 				"poll_interval":                       "10s",
-				"containers": []map[string]interface{}{
+				"containers": []map[string]any{
 					{
 						"name": beatsContainer,
 					},
@@ -238,13 +243,13 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "ReadJSON",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"account_name":                        "beatsblobnew",
 				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
 				"max_workers":                         2,
 				"poll":                                true,
 				"poll_interval":                       "10s",
-				"containers": []map[string]interface{}{
+				"containers": []map[string]any{
 					{
 						"name": beatsJSONContainer,
 					},
@@ -259,13 +264,13 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "ReadOctetStreamJSON",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"account_name":                        "beatsblobnew",
 				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
 				"max_workers":                         2,
 				"poll":                                true,
 				"poll_interval":                       "10s",
-				"containers": []map[string]interface{}{
+				"containers": []map[string]any{
 					{
 						"name": beatsMultilineJSONContainer,
 					},
@@ -279,13 +284,13 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "ReadNdJSON",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"account_name":                        "beatsblobnew",
 				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
 				"max_workers":                         2,
 				"poll":                                true,
 				"poll_interval":                       "10s",
-				"containers": []map[string]interface{}{
+				"containers": []map[string]any{
 					{
 						"name": beatsNdJSONContainer,
 					},
@@ -299,13 +304,13 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "ReadMultilineGzJSON",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"account_name":                        "beatsblobnew",
 				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
 				"max_workers":                         2,
 				"poll":                                true,
 				"poll_interval":                       "10s",
-				"containers": []map[string]interface{}{
+				"containers": []map[string]any{
 					{
 						"name": beatsGzJSONContainer,
 					},
@@ -319,13 +324,13 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "ReadJSONWithRootAsArray",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"account_name":                        "beatsblobnew",
 				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
 				"max_workers":                         1,
 				"poll":                                true,
 				"poll_interval":                       "10s",
-				"containers": []map[string]interface{}{
+				"containers": []map[string]any{
 					{
 						"name": beatsJSONWithArrayContainer,
 					},
@@ -341,14 +346,14 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "FilterByTimeStampEpoch",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"account_name":                        "beatsblobnew",
 				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
 				"timestamp_epoch":                     1663157564,
 				"max_workers":                         2,
 				"poll":                                false,
 				"poll_interval":                       "10s",
-				"containers": []map[string]interface{}{
+				"containers": []map[string]any{
 					{
 						"name": beatsContainer,
 					},
@@ -362,18 +367,18 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "FilterByFileSelectorRegexSingle",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"account_name":                        "beatsblobnew",
 				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
 				"max_workers":                         2,
 				"poll":                                false,
 				"poll_interval":                       "10s",
-				"file_selectors": []map[string]interface{}{
+				"file_selectors": []map[string]any{
 					{
 						"regex": "docs/",
 					},
 				},
-				"containers": []map[string]interface{}{
+				"containers": []map[string]any{
 					{
 						"name": beatsContainer,
 					},
@@ -386,13 +391,13 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "FilterByFileSelectorRegexMulti",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"account_name":                        "beatsblobnew",
 				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
 				"max_workers":                         2,
 				"poll":                                false,
 				"poll_interval":                       "10s",
-				"file_selectors": []map[string]interface{}{
+				"file_selectors": []map[string]any{
 					{
 						"regex": "docs/",
 					},
@@ -400,7 +405,7 @@ func Test_StorageClient(t *testing.T) {
 						"regex": "data",
 					},
 				},
-				"containers": []map[string]interface{}{
+				"containers": []map[string]any{
 					{
 						"name": beatsContainer,
 					},
@@ -414,19 +419,19 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "ExpandEventListFromField",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"account_name":                        "beatsblobnew",
 				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
 				"max_workers":                         2,
 				"poll":                                true,
 				"poll_interval":                       "10s",
 				"expand_event_list_from_field":        "Events",
-				"file_selectors": []map[string]interface{}{
+				"file_selectors": []map[string]any{
 					{
 						"regex": "events-array",
 					},
 				},
-				"containers": []map[string]interface{}{
+				"containers": []map[string]any{
 					{
 						"name": beatsJSONContainer,
 					},
@@ -440,16 +445,16 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "MultiContainerWithMultiFileSelectors",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"account_name":                        "beatsblobnew",
 				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
 				"max_workers":                         2,
 				"poll":                                true,
 				"poll_interval":                       "10s",
-				"containers": []map[string]interface{}{
+				"containers": []map[string]any{
 					{
 						"name": beatsContainer,
-						"file_selectors": []map[string]interface{}{
+						"file_selectors": []map[string]any{
 							{
 								"regex": "docs/",
 							},
@@ -457,7 +462,7 @@ func Test_StorageClient(t *testing.T) {
 					},
 					{
 						"name": beatsContainer2,
-						"file_selectors": []map[string]interface{}{
+						"file_selectors": []map[string]any{
 							{
 								"regex": "data_3",
 							},
@@ -469,6 +474,241 @@ func Test_StorageClient(t *testing.T) {
 			expected: map[string]bool{
 				mock.Beatscontainer_blob_docs_ata_json: true,
 				mock.Beatscontainer_2_blob_data3_json:  true,
+			},
+		},
+		{
+			name: "CustomContentTypeUnsupported",
+			baseConfig: map[string]any{
+				"account_name":                        "beatsblobnew",
+				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
+				"max_workers":                         2,
+				"poll":                                true,
+				"poll_interval":                       "10s",
+				"containers": []map[string]any{
+					{
+						"name":                  beatsGzJSONContainer,
+						"content_type":          "application/xyz-plain",
+						"override_content_type": true,
+					},
+				},
+			},
+			mockHandler: mock.AzureStorageFileServer,
+			expected: map[string]bool{
+				"job with jobId beatsgzjsoncontainer-multiline.json.gz-worker-0 encountered an error: content-type application/xyz-plain not supported": true,
+			},
+		},
+		{
+			name: "CustomContentTypeSupported",
+			baseConfig: map[string]any{
+				"account_name":                        "beatsblobnew",
+				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
+				"max_workers":                         2,
+				"poll":                                true,
+				"poll_interval":                       "10s",
+				"containers": []map[string]any{
+					{
+						"name":         beatsGzJSONContainer,
+						"content_type": "application/x-gzip",
+					},
+				},
+			},
+			mockHandler: mock.AzureFileServerNoContentType,
+			expected: map[string]bool{
+				mock.BeatsFilesContainer_multiline_json_gz[0]: true,
+				mock.BeatsFilesContainer_multiline_json_gz[1]: true,
+			},
+		},
+		{
+			// The invalid content-type specified is ignored since a
+			// content-type already exists and we are not overriding it.
+			// So we expect a successful run.
+			name: "CustomContentTypeIgnored",
+			baseConfig: map[string]any{
+				"account_name":                        "beatsblobnew",
+				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
+				"max_workers":                         2,
+				"poll":                                true,
+				"poll_interval":                       "10s",
+				"containers": []map[string]any{
+					{
+						"name":         beatsNdJSONContainer,
+						"content_type": "application/xyz-plain",
+					},
+				},
+			},
+			mockHandler: mock.AzureStorageFileServer,
+			expected: map[string]bool{
+				mock.BeatsFilesContainer_log_ndjson[0]: true,
+				mock.BeatsFilesContainer_log_ndjson[1]: true,
+			},
+		},
+		{
+			// This checks if the root level content-type specifications are respected.
+			name: "CustomContentTypeAtRootLevel",
+			baseConfig: map[string]any{
+				"account_name":                        "beatsblobnew",
+				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
+				"max_workers":                         2,
+				"poll":                                true,
+				"poll_interval":                       "10s",
+				"content_type":                        "application/x-gzip",
+				"containers": []map[string]any{
+					{
+						"name": beatsGzJSONContainer,
+					},
+				},
+			},
+			mockHandler: mock.AzureFileServerNoContentType,
+			expected: map[string]bool{
+				mock.BeatsFilesContainer_multiline_json_gz[0]: true,
+				mock.BeatsFilesContainer_multiline_json_gz[1]: true,
+			},
+		},
+		{
+			name: "ReadCSVContainerLevel",
+			baseConfig: map[string]any{
+				"account_name":                        "beatsblobnew",
+				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
+				"max_workers":                         1,
+				"poll":                                true,
+				"poll_interval":                       "10s",
+				"containers": []map[string]any{
+					{
+						"name":                       beatsCSVContainer,
+						"decoding.codec.csv.enabled": true,
+						"decoding.codec.csv.comma":   " ",
+					},
+				},
+			},
+			mockHandler: mock.AzureStorageFileServer,
+			expected: map[string]bool{
+				mock.BeatsFilesContainer_csv[0]: true,
+				mock.BeatsFilesContainer_csv[1]: true,
+			},
+		},
+		{
+			name: "ReadCSVRootLevel",
+			baseConfig: map[string]any{
+				"account_name":                        "beatsblobnew",
+				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
+				"max_workers":                         1,
+				"poll":                                true,
+				"poll_interval":                       "10s",
+				"decoding.codec.csv.enabled":          true,
+				"decoding.codec.csv.comma":            " ",
+				"containers": []map[string]any{
+					{
+						"name": beatsCSVContainer,
+					},
+				},
+			},
+			mockHandler: mock.AzureStorageFileServer,
+			expected: map[string]bool{
+				mock.BeatsFilesContainer_csv[0]: true,
+				mock.BeatsFilesContainer_csv[1]: true,
+			},
+		},
+		{
+			name: "BatchSizeGlobal",
+			baseConfig: map[string]any{
+				"account_name":                        "beatsblobnew",
+				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
+				"batch_size":                          3,
+				"max_workers":                         2,
+				"poll":                                true,
+				"poll_interval":                       "10s",
+				"containers": []map[string]any{
+					{
+						"name": beatsContainer,
+					},
+				},
+			},
+			mockHandler: mock.AzureStorageServer,
+			expected: map[string]bool{
+				mock.Beatscontainer_blob_ata_json:      true,
+				mock.Beatscontainer_blob_data3_json:    true,
+				mock.Beatscontainer_blob_docs_ata_json: true,
+			},
+		},
+		{
+			name: "BatchContainberLevel",
+			baseConfig: map[string]any{
+				"account_name":                        "beatsblobnew",
+				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
+				"max_workers":                         2,
+				"poll":                                true,
+				"poll_interval":                       "10s",
+				"containers": []map[string]any{
+					{
+						"name":       beatsContainer,
+						"batch_size": 3,
+					},
+				},
+			},
+			mockHandler: mock.AzureStorageServer,
+			expected: map[string]bool{
+				mock.Beatscontainer_blob_ata_json:      true,
+				mock.Beatscontainer_blob_data3_json:    true,
+				mock.Beatscontainer_blob_docs_ata_json: true,
+			},
+		},
+		{
+			name: "FilterByPathPrefix_NotFoundErr",
+			baseConfig: map[string]any{
+				"account_name":                        "beatsblobnew",
+				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
+				"max_workers":                         1,
+				"poll":                                true,
+				"poll_interval":                       "10s",
+				"path_prefix":                         "docs/",
+				"containers": []map[string]any{
+					{
+						"name": beatsContainer2,
+					},
+				},
+			},
+			mockHandler:   mock.AzureStorageServer,
+			expected:      map[string]bool{},
+			expectedError: mock.NotFoundErr,
+		},
+		{
+			name: "FilterByPathPrefix_RootLevel",
+			baseConfig: map[string]any{
+				"account_name":                        "beatsblobnew",
+				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
+				"max_workers":                         1,
+				"poll":                                true,
+				"poll_interval":                       "10s",
+				"path_prefix":                         "docs/",
+				"containers": []map[string]any{
+					{
+						"name": beatsContainer,
+					},
+				},
+			},
+			mockHandler: mock.AzureStorageServer,
+			expected: map[string]bool{
+				mock.Beatscontainer_blob_docs_ata_json: true,
+			},
+		},
+		{
+			name: "FilterByPathPrefix_ContainerLevel",
+			baseConfig: map[string]any{
+				"account_name":                        "beatsblobnew",
+				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
+				"max_workers":                         1,
+				"poll":                                true,
+				"poll_interval":                       "10s",
+				"containers": []map[string]any{
+					{
+						"name":        beatsContainer,
+						"path_prefix": "docs/",
+					},
+				},
+			},
+			mockHandler: mock.AzureStorageServer,
+			expected: map[string]bool{
+				mock.Beatscontainer_blob_docs_ata_json: true,
 			},
 		},
 	}
@@ -484,7 +724,7 @@ func Test_StorageClient(t *testing.T) {
 				assert.EqualError(t, err, tt.expectedError.Error())
 				return
 			}
-			input := newStatelessInput(conf, serv.URL+"/")
+			input := newStatelessInput(conf, serv.URL+"/", logp.NewNopLogger())
 
 			assert.Equal(t, "azure-blob-storage-stateless", input.Name())
 			assert.NoError(t, input.Test(v2.TestContext{}))
@@ -492,7 +732,7 @@ func Test_StorageClient(t *testing.T) {
 			chanClient := beattest.NewChanClient(len(tt.expected))
 			t.Cleanup(func() { _ = chanClient.Close() })
 
-			ctx, cancel := newV2Context()
+			ctx, cancel := newV2Context(t)
 			t.Cleanup(cancel)
 			ctx.ID += tt.name
 
@@ -536,11 +776,10 @@ func Test_StorageClient(t *testing.T) {
 					cancel()
 					return
 				case got := <-chanClient.Channel:
-					var val interface{}
+					var val any
 					var err error
 					val, err = got.Fields.GetValue("message")
 					assert.NoError(t, err)
-
 					assert.True(t, tt.expected[strings.ReplaceAll(val.(string), "\r\n", "\n")])
 					assert.Equal(t, tt.expectedError, err)
 					receivedCount += 1
@@ -554,20 +793,20 @@ func Test_StorageClient(t *testing.T) {
 	}
 }
 
-func Test_Concurrency(t *testing.T) {
+func TestConcurrency(t *testing.T) {
 	for _, workers := range []int{100, 1000, 2000} {
 		t.Run(fmt.Sprintf("TestConcurrency_%d_Workers", workers), func(t *testing.T) {
 			const expectedLen = mock.TotalRandomDataSets
 			serv := httptest.NewServer(mock.AzureConcurrencyServer())
 			t.Cleanup(serv.Close)
 
-			cfg := conf.MustNewConfigFrom(map[string]interface{}{
+			cfg := conf.MustNewConfigFrom(map[string]any{
 				"account_name":                        "beatsblobnew",
 				"auth.shared_credentials.account_key": "7pfLm1betGiRyyABEM/RFrLYlafLZHbLtGhB52LkWVeBxE7la9mIvk6YYAbQKYE/f0GdhiaOZeV8+AStsAdr/Q==",
 				"max_workers":                         workers,
 				"poll":                                true,
 				"poll_interval":                       "10s",
-				"containers": []map[string]interface{}{
+				"containers": []map[string]any{
 					{
 						"name": mock.ConcurrencyContainer,
 					},
@@ -595,9 +834,10 @@ func Test_Concurrency(t *testing.T) {
 					MaxWorkers:    *container.MaxWorkers,
 					Poll:          *container.Poll,
 					PollInterval:  *container.PollInterval,
+					Retry:         input.config.Retry,
 				}
 			}
-			v2Ctx, cancel := newV2Context()
+			v2Ctx, cancel := newV2Context(t)
 			t.Cleanup(cancel)
 			v2Ctx.ID += t.Name()
 			client := publisher{
@@ -633,14 +873,14 @@ type publisher struct {
 	stop    func([]beat.Event)
 	events  []beat.Event
 	mu      sync.Mutex
-	cursors []map[string]interface{}
+	cursors []map[string]any
 }
 
-func (p *publisher) Publish(e beat.Event, cursor interface{}) error {
+func (p *publisher) Publish(e beat.Event, cursor any) error {
 	p.mu.Lock()
 	p.events = append(p.events, e)
 	if cursor != nil {
-		var c map[string]interface{}
+		var c map[string]any
 		chkpt, ok := cursor.(*Checkpoint)
 		if !ok {
 			return fmt.Errorf("invalid cursor type for testing: %T", cursor)
@@ -661,11 +901,24 @@ func (p *publisher) Publish(e beat.Event, cursor interface{}) error {
 	return nil
 }
 
-func newV2Context() (v2.Context, func()) {
+func newV2Context(t *testing.T) (v2.Context, func()) {
 	ctx, cancel := context.WithCancel(context.Background())
+	id, err := generateRandomID(8)
+	if err != nil {
+		t.Fatalf("failed to generate random id: %v", err)
+	}
 	return v2.Context{
-		Logger:      logp.NewLogger("azure-blob-storage_test"),
-		ID:          "test_id:",
-		Cancelation: ctx,
+		Logger:          logptest.NewTestingLogger(t, "abs_test"),
+		ID:              "abs_test-" + id,
+		Cancelation:     ctx,
+		MetricsRegistry: monitoring.NewRegistry(),
 	}, cancel
+}
+
+func generateRandomID(length int) (string, error) {
+	bytes := make([]byte, length)
+	if _, err := rand.Read(bytes); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(bytes), nil
 }

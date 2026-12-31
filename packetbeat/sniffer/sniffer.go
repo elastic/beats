@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"runtime"
 	"strings"
@@ -34,8 +35,9 @@ import (
 	"github.com/google/gopacket/pcapgo"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 
+	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/packetbeat/config"
 	"github.com/elastic/beats/v7/packetbeat/decoder"
 )
@@ -44,7 +46,9 @@ import (
 // to a Worker.
 type Sniffer struct {
 	sniffers []sniffer
-	cancel   func()
+	closers  []func()
+	ctx      context.Context
+	cancel   context.CancelFunc
 	log      *logp.Logger
 }
 
@@ -71,6 +75,8 @@ type sniffer struct {
 	decoders Decoders
 
 	log *logp.Logger
+
+	reporter status.StatusReporter
 }
 
 type snifferHandle interface {
@@ -90,10 +96,22 @@ const (
 // only, but no device is opened yet. Accessing and configuring the actual device
 // is done by the Run method. The id parameter is used to specify the metric
 // collection ID for AF_PACKET sniffers on Linux.
-func New(id string, testMode bool, _ string, decoders map[string]Decoders, interfaces []config.InterfaceConfig) (*Sniffer, error) {
+func New(
+	id string,
+	testMode bool,
+	_ string,
+	decoders map[string]Decoders,
+	interfaces []config.InterfaceConfig,
+	reporter status.StatusReporter,
+	logger *logp.Logger,
+	closers ...func()) (*Sniffer, error) {
+	ctx, cancel := context.WithCancel(context.Background())
 	s := &Sniffer{
 		sniffers: make([]sniffer, len(interfaces)),
-		log:      logp.NewLogger("sniffer"),
+		closers:  closers,
+		ctx:      ctx,
+		cancel:   cancel,
+		log:      logger.Named("sniffer"),
 	}
 
 	for i, iface := range interfaces {
@@ -109,6 +127,7 @@ func New(id string, testMode bool, _ string, decoders map[string]Decoders, inter
 			idx:           i,
 			decoders:      dec,
 			log:           s.log,
+			reporter:      reporter,
 		}
 		child.state.Store(snifferInactive)
 
@@ -130,7 +149,7 @@ func New(id string, testMode bool, _ string, decoders map[string]Decoders, inter
 			iface.Device = ""
 		} else {
 			// try to resolve device name (ignore error if testMode is enabled)
-			if name, err := resolveDeviceName(iface.Device); err != nil {
+			if name, err := resolveDeviceName(iface.Device, s.log); err != nil {
 				if !testMode {
 					return nil, err
 				}
@@ -157,7 +176,7 @@ func New(id string, testMode bool, _ string, decoders map[string]Decoders, inter
 			}
 		}
 
-		err := validateConfig(iface.BpfFilter, &iface) //nolint:gosec // Bad linter! validateConfig completes before the next iteration.
+		err := validateConfig(iface.BpfFilter, &iface)
 		if err != nil {
 			cfg, _ := json.Marshal(iface)
 			return nil, fmt.Errorf("validate: %w: %s", err, cfg)
@@ -204,9 +223,7 @@ func validateAfPacketConfig(cfg *config.InterfaceConfig) error {
 // Run opens the sniffing device and processes packets being read from that device.
 // Worker instances are instantiated as needed.
 func (s *Sniffer) Run() error {
-	ctx, cancel := context.WithCancel(context.Background())
-	s.cancel = cancel
-	g, ctx := errgroup.WithContext(ctx)
+	g, ctx := errgroup.WithContext(s.ctx)
 	for i := range s.sniffers {
 		c := &s.sniffers[i]
 		g.Go(func() error {
@@ -225,7 +242,11 @@ func (s *Sniffer) Run() error {
 			return c.sniffDynamic(ctx, defaultRoute, refresh)
 		})
 	}
-	return g.Wait()
+	err := g.Wait()
+	for _, closer := range s.closers {
+		closer()
+	}
+	return err
 }
 
 // pollDefaultRoute repeatedly polls the default route's device at intervals
@@ -273,7 +294,7 @@ func (s *sniffer) pollDefaultRoute(ctx context.Context, device chan<- string, re
 // if it has a change from the old default route interface. If device resolution
 // fails, the default route interface is left unchanged.
 func (s *sniffer) poll(old string, device chan<- string) (current string) {
-	current, err := resolveDeviceName(s.config.Device)
+	current, err := resolveDeviceName(s.config.Device, s.log)
 	if err != nil {
 		s.log.Warnf("sniffer failed to poll default route device: %v", err)
 		return old
@@ -310,12 +331,19 @@ func (s *sniffer) sniffStatic(ctx context.Context, device string) error {
 // the same link type.
 func (s *sniffer) sniffDynamic(ctx context.Context, defaultRoute <-chan string, refresh chan<- struct{}) error {
 	var (
-		last layers.LinkType
-		dec  *decoder.Decoder
+		last    layers.LinkType
+		dec     *decoder.Decoder
+		cleanup func()
 	)
+	defer func() {
+		if cleanup != nil {
+			cleanup()
+		}
+	}()
+
 	for device := range defaultRoute {
 		var err error
-		last, dec, err = s.sniffOneDynamic(ctx, device, last, dec, refresh)
+		last, dec, cleanup, err = s.sniffOneDynamic(ctx, device, last, dec, cleanup, refresh)
 		if err != nil {
 			return err
 		}
@@ -327,28 +355,35 @@ func (s *sniffer) sniffDynamic(ctx context.Context, defaultRoute <-chan string, 
 // If the link type associated with the device differs from the last link
 // type or dec is nil, a new decoder is returned. The link type associated
 // with the device is returned.
-func (s *sniffer) sniffOneDynamic(ctx context.Context, device string, last layers.LinkType, dec *decoder.Decoder, refresh chan<- struct{}) (layers.LinkType, *decoder.Decoder, error) {
+func (s *sniffer) sniffOneDynamic(ctx context.Context, device string, last layers.LinkType, dec *decoder.Decoder, cleanup func(), refresh chan<- struct{}) (layers.LinkType, *decoder.Decoder, func(), error) {
 	handle, err := s.open(device)
 	if err != nil {
-		return last, dec, fmt.Errorf("failed to start sniffer: %w", err)
+		return last, dec, cleanup, fmt.Errorf("failed to start sniffer: %w", err)
 	}
 	defer handle.Close()
 
-	linkType := handle.LinkType()
-	if dec == nil || linkType != last {
-		s.log.Infof("changing link type: %d -> %d", last, linkType)
-		var cleanup func()
-		dec, cleanup, err = s.decoders(linkType, device, s.idx)
-		if err != nil {
-			return linkType, dec, err
-		}
-		if cleanup != nil {
-			defer cleanup()
-		}
+	linkType, dec, cleanup, err := s.ensureDecoder(handle.LinkType(), device, last, dec, cleanup)
+	if err != nil {
+		return linkType, dec, cleanup, err
 	}
 
 	err = s.sniffHandle(ctx, handle, dec, refresh)
-	return linkType, dec, err
+	return linkType, dec, cleanup, err
+}
+
+func (s *sniffer) ensureDecoder(linkType layers.LinkType, device string, last layers.LinkType, dec *decoder.Decoder, cleanup func()) (layers.LinkType, *decoder.Decoder, func(), error) {
+	if dec == nil || linkType != last {
+		s.log.Infof("changing link type: %d -> %d", last, linkType)
+		newDec, newCleanup, err := s.decoders(linkType, device, s.idx)
+		if err != nil {
+			return linkType, dec, cleanup, err
+		}
+		if cleanup != nil {
+			cleanup()
+		}
+		return linkType, newDec, newCleanup, nil
+	}
+	return linkType, dec, cleanup, nil
 }
 
 // sniff performs the sniffing work and writing dump files if requested.
@@ -383,6 +418,7 @@ func (s *sniffer) sniffHandle(ctx context.Context, handle snifferHandle, dec *de
 		packets  int
 		timeouts int
 	)
+	s.UpdateStatus(status.Running, fmt.Sprintf("running sniffer for handle %s", s.id))
 	for s.state.Load() == snifferActive {
 		select {
 		case <-ctx.Done():
@@ -397,7 +433,8 @@ func (s *sniffer) sniffHandle(ctx context.Context, handle snifferHandle, dec *de
 
 		if s.config.OneAtATime {
 			fmt.Fprintln(os.Stdout, "Press enter to read packet")
-			fmt.Scanln()
+			// we just use this to block the for loop, don't care about input or error
+			_, _ = fmt.Scanln()
 		}
 
 		data, ci, err := handle.ReadPacketData()
@@ -465,16 +502,23 @@ func (s *sniffer) sniffHandle(ctx context.Context, handle snifferHandle, dec *de
 
 func (s *sniffer) open(device string) (snifferHandle, error) {
 	if s.config.File != "" {
-		return newFileHandler(s.config.File, s.config.TopSpeed, s.config.Loop)
+		return newFileHandler(s.config.File, s.config.TopSpeed, s.config.Loop, s.log)
 	}
 
 	switch s.config.Type {
 	case "pcap":
 		return openPcap(device, s.filter, &s.config)
 	case "af_packet":
-		return openAFPacket(fmt.Sprintf("%s_%d", s.id, s.idx), device, s.filter, &s.config)
+		return openAFPacket(fmt.Sprintf("%s_%d", s.id, s.idx), device, s.filter, &s.config, s.log)
 	default:
 		return nil, fmt.Errorf("unknown sniffer type for %s: %q", device, s.config.Type)
+	}
+}
+
+// UpdateStatus wraps the status reporter we get from central management
+func (s *sniffer) UpdateStatus(status status.Status, message string) {
+	if s.reporter != nil {
+		s.reporter.UpdateStatus(status, message)
 	}
 }
 
@@ -486,13 +530,14 @@ func (s *Sniffer) Stop() {
 		s.log.Debugf("sending closing to %s", c.config.Device)
 		c.state.Store(snifferClosing)
 	}
-	if s.cancel != nil {
-		s.log.Debug("cancelling sniffers")
-		s.cancel()
-	}
+	s.log.Debug("cancelling sniffers")
+	s.cancel()
 }
 
 func openPcap(device, filter string, cfg *config.InterfaceConfig) (snifferHandle, error) {
+	if cfg.Snaplen > math.MaxInt32 || cfg.Snaplen < math.MinInt32 {
+		return nil, fmt.Errorf("snaplen %d is larger than max int32, would overflow", cfg.Snaplen)
+	}
 	snaplen := int32(cfg.Snaplen)
 	timeout := 500 * time.Millisecond
 	h, err := pcap.OpenLive(device, snaplen, true, timeout)
@@ -509,7 +554,7 @@ func openPcap(device, filter string, cfg *config.InterfaceConfig) (snifferHandle
 	return h, nil
 }
 
-func openAFPacket(id, device, filter string, cfg *config.InterfaceConfig) (snifferHandle, error) {
+func openAFPacket(id, device, filter string, cfg *config.InterfaceConfig, logger *logp.Logger) (snifferHandle, error) {
 	szFrame, szBlock, numBlocks, err := afpacketComputeSize(cfg.BufferSizeMb, cfg.Snaplen, os.Getpagesize())
 	if err != nil {
 		return nil, err
@@ -526,7 +571,7 @@ func openAFPacket(id, device, filter string, cfg *config.InterfaceConfig) (sniff
 		MetricsInterval: cfg.MetricsInterval,
 		FanoutGroupID:   cfg.FanoutGroup,
 		Promiscuous:     cfg.EnableAutoPromiscMode,
-	})
+	}, logger)
 	if err != nil {
 		return nil, err
 	}

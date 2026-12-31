@@ -25,7 +25,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 var testMessage = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-Security-Auditing' Guid='{54849625-5478-4994-a5ba-3e3b0328c30d}'/>" +
@@ -126,11 +127,10 @@ func TestProcessor(t *testing.T) {
 	}
 
 	for _, test := range testCases {
-		test := test
 		t.Run(test.description, func(t *testing.T) {
 			t.Parallel()
 
-			f, err := newProcessor(test.config)
+			f, err := newProcessor(test.config, logptest.NewTestingLogger(t, ""))
 			require.NoError(t, err)
 
 			event := &beat.Event{
@@ -155,7 +155,7 @@ func TestProcessor(t *testing.T) {
 		config.Field = "@metadata.message"
 		config.Target = "@metadata.target"
 
-		f, err := newProcessor(config)
+		f, err := newProcessor(config, logptest.NewTestingLogger(t, ""))
 		require.NoError(t, err)
 
 		event := &beat.Event{

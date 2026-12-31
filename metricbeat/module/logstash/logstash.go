@@ -25,8 +25,7 @@ import (
 	"github.com/elastic/beats/v7/metricbeat/helper"
 	"github.com/elastic/beats/v7/metricbeat/helper/elastic"
 	"github.com/elastic/beats/v7/metricbeat/mb"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/version"
+	"github.com/elastic/beats/v7/pkg/version"
 )
 
 func init() {
@@ -38,7 +37,7 @@ func init() {
 
 // NewModule creates a new module
 func NewModule(base mb.BaseModule) (mb.Module, error) {
-	return elastic.NewModule(&base, []string{"node", "node_stats"}, []string{}, logp.NewLogger(ModuleName))
+	return elastic.NewModule(&base, []string{"node", "node_stats"}, []string{}, base.Logger.Named(ModuleName))
 }
 
 // ModuleName is the name of this module.
@@ -56,8 +55,8 @@ type MetricSet struct {
 }
 
 type Graph struct {
-	Vertices []map[string]interface{} `json:"vertices"`
-	Edges    []map[string]interface{} `json:"edges"`
+	Vertices []map[string]any `json:"vertices"`
+	Edges    []map[string]any `json:"edges"`
 }
 
 type GraphContainer struct {
@@ -152,7 +151,7 @@ func (m *MetricSet) CheckPipelineGraphAPIsAvailable() error {
 // GetVertexClusterUUID returns the correct cluster UUID value for the given Elasticsearch
 // vertex from a Logstash pipeline. If the vertex has no cluster UUID associated with it,
 // the given override cluster UUID is returned.
-func GetVertexClusterUUID(vertex map[string]interface{}, overrideClusterUUID string) string {
+func GetVertexClusterUUID(vertex map[string]any, overrideClusterUUID string) string {
 	c, ok := vertex["cluster_uuid"]
 	if !ok {
 		return overrideClusterUUID

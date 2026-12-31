@@ -29,7 +29,8 @@ import (
 	"github.com/elastic/beats/v7/x-pack/libbeat/management/tests"
 	"github.com/elastic/beats/v7/x-pack/metricbeat/cmd"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 func TestProcessStatusReporter(t *testing.T) {
@@ -73,7 +74,7 @@ func TestProcessStatusReporter(t *testing.T) {
 					Version: "1.17.0",
 				},
 			},
-			Source: tests.RequireNewStruct(map[string]interface{}{
+			Source: tests.RequireNewStruct(map[string]any{
 				"type":            "file",
 				"enabled":         true,
 				"path":            outPath,
@@ -103,7 +104,7 @@ func TestProcessStatusReporter(t *testing.T) {
 		},
 	}
 	require.NoError(t, server.Start(), "could not start V2 mock server")
-	defer server.Stop()
+	t.Cleanup(server.Stop)
 
 	// start the client
 	client := client.NewV2(fmt.Sprintf(":%d", server.Port), token, client.VersionInfo{
@@ -113,12 +114,12 @@ func TestProcessStatusReporter(t *testing.T) {
 		},
 	}, client.WithGRPCDialOptions(grpc.WithTransportCredentials(insecure.NewCredentials())))
 
-	lbmanagement.SetManagerFactory(func(cfg *conf.C, registry *reload.Registry) (lbmanagement.Manager, error) {
+	lbmanagement.SetManagerFactory(func(cfg *conf.C, registry *reload.Registry, logger *logp.Logger) (lbmanagement.Manager, error) {
 		c := management.DefaultConfig()
 		if err := cfg.Unpack(&c); err != nil {
 			return nil, err
 		}
-		return management.NewV2AgentManagerWithClient(c, registry, client, management.WithStopOnEmptyUnits)
+		return management.NewV2AgentManagerWithClient(c, registry, client, logp.NewNopLogger(), management.WithStopOnEmptyUnits)
 	})
 
 	go func() {
@@ -166,7 +167,7 @@ func TestProcessStatusReporter(t *testing.T) {
 			}
 			// always ensure that output is healthy
 			outputState := extractState(observed.GetUnits(), unitOutID)
-			require.Equal(t, outputState, proto.State_HEALTHY)
+			require.Equal(t, proto.State_HEALTHY, outputState)
 
 			timer.Reset(timeout)
 			id++
@@ -202,8 +203,8 @@ func getInputStream(id string, pid int, stateIdx int) proto.UnitExpected {
 					Dataset: "system.process",
 					Type:    "metrics",
 				},
-				Source: tests.RequireNewStruct(map[string]interface{}{
-					"metricsets":  []interface{}{"process"},
+				Source: tests.RequireNewStruct(map[string]any{
+					"metricsets":  []any{"process"},
 					"process.pid": pid,
 				}),
 			}},

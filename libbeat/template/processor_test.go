@@ -25,8 +25,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/libbeat/mapping"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/version"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/version"
 )
 
 func TestProcessor(t *testing.T) {
@@ -573,8 +573,8 @@ func TestPropertiesCombine(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	assert.Equal(t, v1, mapstr.M{"type": "text", "norms": false})
-	assert.Equal(t, v2, mapstr.M{"type": "text", "norms": false})
+	assert.Equal(t, mapstr.M{"type": "text", "norms": false}, v1)
+	assert.Equal(t, mapstr.M{"type": "text", "norms": false}, v2)
 }
 
 func TestProcessNoName(t *testing.T) {

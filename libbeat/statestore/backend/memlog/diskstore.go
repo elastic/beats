@@ -29,8 +29,9 @@ import (
 	"strconv"
 
 	"github.com/elastic/beats/v7/libbeat/common/cleanup"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	agentfile "github.com/elastic/beats/v7/pkg/file"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 // diskstore manages the on-disk state of the memlog store.
@@ -195,7 +196,7 @@ func (s *diskstore) tryOpenLog() error {
 			return err
 		}
 
-		s.logFileSize = uint64(info.Size())
+		s.logFileSize = uint64(info.Size()) //nolint:gosec // G115: info.Size() is non-negative for a regular file
 	}
 
 	ok = true
@@ -217,7 +218,7 @@ func (s *diskstore) Close() error {
 		// always sync log file on ordinary shutdown.
 		err := s.logBuf.Flush()
 		if err == nil {
-			err = syncFile(s.logFile)
+			err = s.logFile.Sync()
 		}
 		s.logFile.Close()
 		s.logFile = nil
@@ -380,7 +381,7 @@ func (s *diskstore) checkpointTmpFile(tempfile string, states map[string]entry) 
 		return "", err
 	}
 
-	if err = syncFile(f); err != nil {
+	if err = f.Sync(); err != nil {
 		return "", err
 	}
 
@@ -438,7 +439,7 @@ func updateActiveMarker(log *logp.Logger, homePath, checkpointFilePath string) e
 		log.Errorf("Failed to remove old temporary active.dat.tmp file: %v", err)
 		return err
 	}
-	if err := os.WriteFile(tmpLink, []byte(checkpointFilePath), 0600); err != nil {
+	if err := os.WriteFile(tmpLink, []byte(checkpointFilePath), 0o600); err != nil {
 		log.Errorf("Failed to write temporary pointer file: %v", err)
 		return err
 	}
@@ -535,7 +536,7 @@ func readDataFile(path string, fn func(string, mapstr.M)) error {
 	}
 	defer f.Close()
 
-	var states []map[string]interface{}
+	var states []map[string]any
 	dec := json.NewDecoder(f)
 	if err := dec.Decode(&states); err != nil {
 		return fmt.Errorf("%w: %w", ErrCorruptStore, err)
@@ -640,34 +641,37 @@ func checkMeta(meta storeMeta) error {
 
 func writeMetaFile(home string, mode os.FileMode) error {
 	path := filepath.Join(home, metaFileName)
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_TRUNC, mode)
+	f, err := os.CreateTemp(home, metaFileName+".tmp-*")
 	if err != nil {
-		return err
+		return fmt.Errorf("error creating tmp meta file: %w", err)
 	}
+	tmpName := f.Name()
+	defer func() {
+		_ = f.Close()
+		_ = os.Remove(tmpName)
+	}()
 
-	ok := false
-	defer cleanup.IfNot(&ok, func() {
-		f.Close()
-	})
+	if err = f.Chmod(mode); err != nil {
+		return fmt.Errorf("error setting tmp meta file permissions: %w", err)
+	}
 
 	enc := newJSONEncoder(f)
-	err = enc.Encode(storeMeta{
-		Version: storeVersion,
-	})
-	if err != nil {
-		return err
+	if err = enc.Encode(storeMeta{Version: storeVersion}); err != nil {
+		return fmt.Errorf("error encoding meta file: %w", err)
 	}
 
-	if err := syncFile(f); err != nil {
-		return err
+	if err = f.Sync(); err != nil {
+		return fmt.Errorf("error syncing meta file: %w", err)
 	}
 
-	ok = true
-	if err := f.Close(); err != nil {
-		return err
+	if err = f.Close(); err != nil {
+		return fmt.Errorf("error closing tmp meta file: %w", err)
 	}
 
-	trySyncPath(home)
+	if err = agentfile.SafeFileRotate(path, tmpName); err != nil {
+		return fmt.Errorf("error rotating meta file into place: %w", err)
+	}
+
 	return nil
 }
 
@@ -695,5 +699,5 @@ func readMetaFile(home string) (storeMeta, error) {
 //   - a < b (mod 2^63)
 //   - b > a after an integer rollover that is still within the distance of <2^63-1
 func isTxIDLessEqual(a, b uint64) bool {
-	return int64(a-b) <= 0
+	return a == b || a-b >= 1<<63
 }

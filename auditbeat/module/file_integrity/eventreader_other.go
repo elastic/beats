@@ -15,12 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//go:build freebsd || openbsd || netbsd || windows
+//go:build freebsd || openbsd || netbsd
 
 package file_integrity
 
 import (
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 func NewEventReader(c Config, logger *logp.Logger) (EventProducer, error) {

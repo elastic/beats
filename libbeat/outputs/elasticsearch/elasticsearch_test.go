@@ -24,14 +24,16 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/esleg/eslegclient"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestConnectCallbacksManagement(t *testing.T) {
-	f0 := func(client *eslegclient.Connection) error { return nil }
-	f1 := func(client *eslegclient.Connection) error { return nil }
-	f2 := func(client *eslegclient.Connection) error { return nil }
+	f0 := func(client *eslegclient.Connection, _ *logp.Logger) error { return nil }
+	f1 := func(client *eslegclient.Connection, _ *logp.Logger) error { return nil }
+	f2 := func(client *eslegclient.Connection, _ *logp.Logger) error { return nil }
 
 	_, err := RegisterConnectCallback(f0)
 	if err != nil {
@@ -54,9 +56,9 @@ func TestConnectCallbacksManagement(t *testing.T) {
 }
 
 func TestGlobalConnectCallbacksManagement(t *testing.T) {
-	f0 := func(client *eslegclient.Connection) error { return nil }
-	f1 := func(client *eslegclient.Connection) error { return nil }
-	f2 := func(client *eslegclient.Connection) error { return nil }
+	f0 := func(client *eslegclient.Connection, _ *logp.Logger) error { return nil }
+	f1 := func(client *eslegclient.Connection, _ *logp.Logger) error { return nil }
+	f2 := func(client *eslegclient.Connection, _ *logp.Logger) error { return nil }
 
 	_, err := RegisterGlobalCallback(f0)
 	if err != nil {
@@ -80,17 +82,17 @@ func TestGlobalConnectCallbacksManagement(t *testing.T) {
 
 func TestPipelineSelection(t *testing.T) {
 	cases := map[string]struct {
-		cfg   map[string]interface{}
+		cfg   map[string]any
 		event beat.Event
 		want  string
 	}{
 		"no pipline configured": {},
 		"pipeline configured": {
-			cfg:  map[string]interface{}{"pipeline": "test"},
+			cfg:  map[string]any{"pipeline": "test"},
 			want: "test",
 		},
 		"pipeline must be lowercase": {
-			cfg:  map[string]interface{}{"pipeline": "Test"},
+			cfg:  map[string]any{"pipeline": "Test"},
 			want: "test",
 		},
 		"pipeline via event meta": {
@@ -102,14 +104,14 @@ func TestPipelineSelection(t *testing.T) {
 			want:  "test",
 		},
 		"pipelines setting": {
-			cfg: map[string]interface{}{
-				"pipelines": []map[string]interface{}{{"pipeline": "test"}},
+			cfg: map[string]any{
+				"pipelines": []map[string]any{{"pipeline": "test"}},
 			},
 			want: "test",
 		},
 		"pipelines setting must be lowercase": {
-			cfg: map[string]interface{}{
-				"pipelines": []map[string]interface{}{{"pipeline": "Test"}},
+			cfg: map[string]any{
+				"pipelines": []map[string]any{{"pipeline": "Test"}},
 			},
 			want: "test",
 		},
@@ -119,7 +121,7 @@ func TestPipelineSelection(t *testing.T) {
 		// de-alias loop variable
 		test := _test
 		t.Run(name, func(t *testing.T) {
-			selector, err := buildPipelineSelector(config.MustNewConfigFrom(test.cfg))
+			selector, err := buildPipelineSelector(config.MustNewConfigFrom(test.cfg), logptest.NewTestingLogger(t, ""))
 			require.NoError(t, err)
 
 			if err != nil {

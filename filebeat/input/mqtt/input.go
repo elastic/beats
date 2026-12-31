@@ -18,6 +18,7 @@
 package mqtt
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync"
@@ -29,9 +30,9 @@ import (
 	"github.com/elastic/beats/v7/filebeat/input"
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common/backoff"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 const (
@@ -64,8 +65,9 @@ func NewInput(
 	cfg *conf.C,
 	connector channel.Connector,
 	inputContext input.Context,
+	logger *logp.Logger,
 ) (input.Input, error) {
-	return newInput(cfg, connector, inputContext, libmqtt.NewClient, backoff.NewEqualJitterBackoff)
+	return newInput(cfg, connector, inputContext, libmqtt.NewClient, backoff.NewEqualJitterBackoff, logger)
 }
 
 func newInput(
@@ -73,7 +75,8 @@ func newInput(
 	connector channel.Connector,
 	inputContext input.Context,
 	newMqttClient func(options *libmqtt.ClientOptions) libmqtt.Client,
-	newBackoff func(done <-chan struct{}, init, max time.Duration) backoff.Backoff,
+	newBackoff func(init, max time.Duration) backoff.Backoff,
+	logger *logp.Logger,
 ) (input.Input, error) {
 	config := defaultConfig()
 	if err := cfg.Unpack(&config); err != nil {
@@ -85,15 +88,15 @@ func newInput(
 		return nil, err
 	}
 
-	logger := logp.NewLogger("mqtt input").With("hosts", config.Hosts)
-	setupLibraryLogging()
+	logger = logger.Named("mqtt input").With("hosts", config.Hosts)
+	setupLibraryLogging(logger)
 
 	clientDisconnected := new(sync.WaitGroup)
 	inflightMessages := new(sync.WaitGroup)
 	clientSubscriptions := createClientSubscriptions(config)
 	onMessageHandler := createOnMessageHandler(logger, out, inflightMessages)
 	onConnectHandler := createOnConnectHandler(logger, &inputContext, onMessageHandler, clientSubscriptions, newBackoff)
-	clientOptions, err := createClientOptions(config, onConnectHandler)
+	clientOptions, err := createClientOptions(config, onConnectHandler, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +105,7 @@ func newInput(
 		client:             newMqttClient(clientOptions),
 		clientDisconnected: clientDisconnected,
 		inflightMessages:   inflightMessages,
-		logger:             logp.NewLogger("mqtt input").With("hosts", config.Hosts),
+		logger:             logger,
 	}, nil
 }
 
@@ -136,11 +139,13 @@ func createOnConnectHandler(logger *logp.Logger,
 	inputContext *input.Context,
 	onMessageHandler func(client libmqtt.Client, message libmqtt.Message),
 	clientSubscriptions map[string]byte,
-	newBackoff func(done <-chan struct{}, init, max time.Duration) backoff.Backoff) func(client libmqtt.Client) {
+	newBackoff func(init, max time.Duration) backoff.Backoff) func(client libmqtt.Client) {
+
+	ctx := doneChannelContext(inputContext)
+
 	// The function subscribes the client to the specific topics (with retry backoff in case of failure).
 	return func(client libmqtt.Client) {
 		backoff := newBackoff(
-			inputContext.Done,
 			subscribeRetryInterval,
 			8*subscribeRetryInterval)
 
@@ -159,7 +164,7 @@ func createOnConnectHandler(logger *logp.Logger,
 					logger.Warnf("Subscribing to topics failed due to error: %v", token.Error())
 				}
 
-				if !backoff.Wait() {
+				if !backoff.Wait(ctx) {
 					backoff.Reset()
 					success = true
 				}
@@ -170,6 +175,35 @@ func createOnConnectHandler(logger *logp.Logger,
 		}
 	}
 }
+
+// channelCtx implements context.Context by wrapping the v1 input.Context's
+// Done channel, similar to the kafka input's channelCtx.
+type channelCtx struct {
+	ctx *input.Context
+}
+
+func doneChannelContext(ctx *input.Context) context.Context {
+	return channelCtx{ctx}
+}
+
+func (c channelCtx) Deadline() (deadline time.Time, ok bool) {
+	return
+}
+
+func (c channelCtx) Done() <-chan struct{} {
+	return c.ctx.Done
+}
+
+func (c channelCtx) Err() error {
+	select {
+	case <-c.ctx.Done:
+		return context.Canceled
+	default:
+		return nil
+	}
+}
+
+func (c channelCtx) Value(_ any) any { return nil }
 
 // Run method starts the mqtt input and processing.
 // The mqtt client starts in auto-connect mode (with connection retries and resuming topic subscriptions).
@@ -184,11 +218,9 @@ func (mi *mqttInput) Run() {
 func (mi *mqttInput) Stop() {
 	mi.logger.Debug("Stop the input.")
 
-	mi.clientDisconnected.Add(1)
-	go func() {
-		mi.client.Disconnect(uint(disconnectTimeout.Milliseconds()))
-		mi.clientDisconnected.Done()
-	}()
+	mi.clientDisconnected.Go(func() {
+		mi.client.Disconnect(uint(disconnectTimeout.Milliseconds())) //nolint:gosec //can ignore
+	})
 }
 
 // Wait method stops the input and waits until event processing is finished.

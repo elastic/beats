@@ -13,20 +13,23 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/go-ldap/ldap/v3"
 
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/beat"
+	"github.com/elastic/beats/v7/libbeat/management/status"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/paths"
+	"github.com/elastic/beats/v7/pkg/transport/tlscommon"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/internal/kvstore"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider/activedirectory/internal/activedirectory"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/transport/tlscommon"
-	"github.com/elastic/go-concert/ctxtool"
 )
 
 func init() {
@@ -51,20 +54,24 @@ type adInput struct {
 	cfg       conf
 	baseDN    *ldap.DN
 	tlsConfig *tls.Config
+	// keepMember is whether to keep the member attribute of the groups
+	// embedded in users and devices.
+	keepMember bool
 
-	metrics *inputMetrics
-	logger  *logp.Logger
+	logger *logp.Logger
 }
 
 // New creates a new instance of an Active Directory identity provider.
-func New(logger *logp.Logger) (provider.Provider, error) {
+func New(logger *logp.Logger, path *paths.Path) (provider.Provider, error) {
 	p := adInput{
-		cfg: defaultConfig(),
+		cfg:    defaultConfig(),
+		logger: logger,
 	}
 	p.Manager = &kvstore.Manager{
 		Logger:    logger,
 		Type:      FullName,
 		Configure: p.configure,
+		Path:      path,
 	}
 
 	return &p, nil
@@ -84,8 +91,10 @@ func (p *adInput) configure(cfg *config.C) (kvstore.Input, error) {
 	if err != nil {
 		return nil, err
 	}
-	if p.cfg.TLS.IsEnabled() && u.Scheme == "ldaps" {
-		tlsConfig, err := tlscommon.LoadTLSConfig(p.cfg.TLS)
+	// The configuration has been validated, so enabled TLS means an
+	// ldaps:// URL.
+	if p.cfg.TLS.IsEnabled() {
+		tlsConfig, err := tlscommon.LoadTLSConfig(p.cfg.TLS, p.logger)
 		if err != nil {
 			return nil, err
 		}
@@ -103,6 +112,9 @@ func (p *adInput) configure(cfg *config.C) (kvstore.Input, error) {
 		}
 		p.tlsConfig = tlsConfig.BuildModuleClientConfig(host)
 	}
+	p.cfg.UserAttrs = withMandatory(p.cfg.UserAttrs, "distinguishedName", "whenChanged")
+	p.cfg.GrpAttrs = withMandatory(p.cfg.GrpAttrs, "distinguishedName", "whenChanged")
+	p.keepMember = p.cfg.PreserveGroupMemberList || slices.ContainsFunc(p.cfg.GrpAttrs, isMember)
 	return p, nil
 }
 
@@ -115,64 +127,34 @@ func (*adInput) Test(v2.TestContext) error { return nil }
 
 // Run will start data collection on this provider.
 func (p *adInput) Run(inputCtx v2.Context, store *kvstore.Store, client beat.Client) error {
+	inputCtx.UpdateStatus(status.Starting, "")
+
 	p.logger = inputCtx.Logger.With("provider", Name, "domain", p.cfg.URL)
-	p.metrics = newMetrics(inputCtx.ID, nil)
-	defer p.metrics.Close()
+	metrics := provider.NewSyncMetrics(inputCtx.MetricsRegistry, inputCtx.Logger)
 
 	lastSyncTime, _ := getLastSync(store)
-	syncWaitTime := time.Until(lastSyncTime.Add(p.cfg.SyncInterval))
 	lastUpdateTime, _ := getLastUpdate(store)
-	updateWaitTime := time.Until(lastUpdateTime.Add(p.cfg.UpdateInterval))
 
-	syncTimer := time.NewTimer(syncWaitTime)
-	updateTimer := time.NewTimer(updateWaitTime)
-
-	p.cfg.UserAttrs = withMandatory(p.cfg.UserAttrs, "distinguishedName", "whenChanged")
-	p.cfg.GrpAttrs = withMandatory(p.cfg.GrpAttrs, "distinguishedName", "whenChanged")
-
-	var (
-		last time.Time
-		err  error
-	)
-	for {
-		select {
-		case <-inputCtx.Cancelation.Done():
-			if !errors.Is(inputCtx.Cancelation.Err(), context.Canceled) {
-				return inputCtx.Cancelation.Err()
-			}
-			return nil
-		case start := <-syncTimer.C:
-			last, err = p.runFullSync(inputCtx, store, client)
-			if err != nil {
-				p.logger.Errorw("Error running full sync", "error", err)
-				p.metrics.syncError.Inc()
-			}
-			p.metrics.syncTotal.Inc()
-			p.metrics.syncProcessingTime.Update(time.Since(start).Nanoseconds())
-
-			syncTimer.Reset(p.cfg.SyncInterval)
-			p.logger.Debugf("Next sync expected at: %v", time.Now().Add(p.cfg.SyncInterval))
-
-			// Reset the update timer and wait the configured interval. If the
-			// update timer has already fired, then drain the timer's channel
-			// before resetting.
-			if !updateTimer.Stop() {
-				<-updateTimer.C
-			}
-			updateTimer.Reset(p.cfg.UpdateInterval)
-			p.logger.Debugf("Next update expected at: %v", time.Now().Add(p.cfg.UpdateInterval))
-		case start := <-updateTimer.C:
-			last, err = p.runIncrementalUpdate(inputCtx, store, last, client)
-			if err != nil {
-				p.logger.Errorw("Error running incremental update", "error", err)
-				p.metrics.updateError.Inc()
-			}
-			p.metrics.updateTotal.Inc()
-			p.metrics.updateProcessingTime.Update(time.Since(start).Nanoseconds())
-			updateTimer.Reset(p.cfg.UpdateInterval)
-			p.logger.Debugf("Next update expected at: %v", time.Now().Add(p.cfg.UpdateInterval))
-		}
+	var last time.Time
+	loop := provider.SyncLoop{
+		Logger:         p.logger,
+		Metrics:        metrics,
+		SyncInterval:   p.cfg.SyncInterval,
+		UpdateInterval: p.cfg.UpdateInterval,
+		LastSync:       lastSyncTime,
+		LastUpdate:     lastUpdateTime,
+		FullSync: func() error {
+			latest, err := p.runFullSync(inputCtx, store, client)
+			last = latest
+			return err
+		},
+		IncrementalUpdate: func() error {
+			latest, err := p.runIncrementalUpdate(inputCtx, store, last, client)
+			last = latest
+			return err
+		},
 	}
+	return loop.Run(inputCtx)
 }
 
 // withMandatory adds the required attribute names to attr unless attr is empty.
@@ -212,66 +194,53 @@ func (p *adInput) runFullSync(inputCtx v2.Context, store *kvstore.Store, client 
 		}
 	}()
 
-	ctx := ctxtool.FromCanceller(inputCtx.Cancelation)
-	p.logger.Debugf("Starting fetch...")
-	users, err := p.doFetchUsers(ctx, state, true)
-	if err != nil {
-		return time.Time{}, err
-	}
-
-	if len(users) != 0 || state.len() != 0 {
-		// Active Directory does not have a notion of deleted users
-		// beyond absence from the directory, so compare found users
-		// with users already known by the state store and if any
-		// are in the store but not returned in the previous fetch,
-		// mark them as deleted and publish the deletion. We do not
-		// have the time of the deletion, so use now.
-		if state.len() != 0 {
-			found := make(map[string]bool)
-			for _, u := range users {
-				found[u.ID] = true
-			}
-			deleted := make(map[string]*User)
-			now := time.Now()
-			state.forEach(func(u *User) {
-				if u.State == Deleted {
-					// We have already seen that this is deleted
-					// so we do not need to publish again. The
-					// user will be deleted from the store when
-					// the state is closed.
-					return
-				}
-				if found[u.ID] {
-					// We have the user, so we do not need to
-					// mark it as deleted.
-					return
-				}
-				// This modifies the state store's copy since u
-				// is a pointer held by the state store map.
-				u.State = Deleted
-				u.WhenChanged = now
-				deleted[u.ID] = u
-			})
-			for _, u := range deleted {
-				users = append(users, u)
+	wantUsers := p.cfg.wantUsers()
+	wantDevices := p.cfg.wantDevices()
+	wantEmptyGroups := p.cfg.wantEmptyGroups()
+	if wantUsers || wantDevices || wantEmptyGroups {
+		var users, devices, groups []*User
+		ctx := inputCtx.Cancelation
+		p.logger.Debugf("Starting fetch...")
+		if wantUsers {
+			users, err = p.doFetchUsers(ctx, state, true)
+			if err != nil {
+				return time.Time{}, err
 			}
 		}
-		if len(users) != 0 {
-			var tracker *kvstore.TxTracker
-			start := time.Now()
-			p.publishMarker(start, start, inputCtx.ID, true, client, tracker)
-			tracker = kvstore.NewTxTracker(ctx)
-			for _, u := range users {
-				p.publishUser(u, state, inputCtx.ID, client, tracker)
+		if wantDevices {
+			devices, err = p.doFetchDevices(ctx, state, true)
+			if err != nil {
+				return time.Time{}, err
 			}
-			end := time.Now()
-			p.publishMarker(end, end, inputCtx.ID, false, client, tracker)
-			tracker.Wait()
 		}
-	}
+		if wantEmptyGroups {
+			groups, err = p.doFetchEmptyGroups(ctx, state, true)
+			if err != nil {
+				return time.Time{}, err
+			}
+		}
 
-	if ctx.Err() != nil {
-		return time.Time{}, ctx.Err()
+		tracker := kvstore.NewTxTracker(ctx)
+		start := time.Now()
+		p.publishMarker(start, start, inputCtx.ID, true, client, tracker)
+
+		for _, u := range p.unifyState(ctx, state.users, users) {
+			p.publishUser(u, state, inputCtx.ID, client, tracker)
+		}
+		for _, d := range p.unifyState(ctx, state.devices, devices) {
+			p.publishDevice(d, state, inputCtx.ID, client, tracker)
+		}
+		for _, g := range p.unifyState(ctx, state.groups, groups) {
+			p.publishGroup(g, inputCtx.ID, client, tracker)
+		}
+
+		end := time.Now()
+		p.publishMarker(end, end, inputCtx.ID, false, client, tracker)
+		tracker.Wait()
+
+		if ctx.Err() != nil {
+			return time.Time{}, ctx.Err()
+		}
 	}
 
 	// state.whenChanged is modified by the call to doFetchUsers to be
@@ -286,6 +255,52 @@ func (p *adInput) runFullSync(inputCtx v2.Context, store *kvstore.Store, client 
 	}
 
 	return latest, nil
+}
+
+// unifyState merges the state and entries, updating User values that have
+// are in state, but not in entries to mark them as deleted.
+func (p *adInput) unifyState(ctx context.Context, state map[string]*User, entries []*User) []*User {
+	if len(entries) == 0 && len(state) == 0 {
+		return nil
+	}
+
+	// Active Directory does not have a notion of deleted users
+	// beyond absence from the directory, so compare found users
+	// with users already known by the state store and if any
+	// are in the store but not returned in the previous fetch,
+	// mark them as deleted and publish the deletion. We do not
+	// have the time of the deletion, so use now.
+	if len(state) != 0 {
+		found := make(map[string]bool)
+		for _, u := range entries {
+			found[u.ID] = true
+		}
+		deleted := make(map[string]*User)
+		now := time.Now()
+		for _, e := range state {
+			if e.State == Deleted {
+				// We have already seen that this is deleted
+				// so we do not need to publish again. The
+				// user will be deleted from the store when
+				// the state is closed.
+				continue
+			}
+			if found[e.ID] {
+				// We have the user, so we do not need to
+				// mark it as deleted.
+				continue
+			}
+			// This modifies the state store's copy since u
+			// is a pointer held by the state store map.
+			e.State = Deleted
+			e.WhenChanged = now
+			deleted[e.ID] = e
+		}
+		for _, d := range deleted {
+			entries = append(entries, d)
+		}
+	}
+	return entries
 }
 
 // runIncrementalUpdate will run an incremental update. The process is similar
@@ -305,16 +320,37 @@ func (p *adInput) runIncrementalUpdate(inputCtx v2.Context, store *kvstore.Store
 		}
 	}()
 
-	ctx := ctxtool.FromCanceller(inputCtx.Cancelation)
-	updatedUsers, err := p.doFetchUsers(ctx, state, false)
-	if err != nil {
-		return last, err
+	var updatedUsers, updatedDevices, updatedGroups []*User
+	ctx := inputCtx.Cancelation
+	if p.cfg.wantUsers() {
+		updatedUsers, err = p.doFetchUsers(ctx, state, false)
+		if err != nil {
+			return last, err
+		}
+	}
+	if p.cfg.wantDevices() {
+		updatedDevices, err = p.doFetchDevices(ctx, state, false)
+		if err != nil {
+			return last, err
+		}
+	}
+	if p.cfg.wantEmptyGroups() {
+		updatedGroups, err = p.doFetchEmptyGroups(ctx, state, false)
+		if err != nil {
+			return last, err
+		}
 	}
 
-	if len(updatedUsers) != 0 {
+	if len(updatedUsers) != 0 || len(updatedDevices) != 0 || len(updatedGroups) != 0 {
 		tracker := kvstore.NewTxTracker(ctx)
 		for _, u := range updatedUsers {
 			p.publishUser(u, state, inputCtx.ID, client, tracker)
+		}
+		for _, d := range updatedDevices {
+			p.publishDevice(d, state, inputCtx.ID, client, tracker)
+		}
+		for _, g := range updatedGroups {
+			p.publishGroup(g, inputCtx.ID, client, tracker)
 		}
 		tracker.Wait()
 	}
@@ -336,17 +372,21 @@ func (p *adInput) runIncrementalUpdate(inputCtx v2.Context, store *kvstore.Store
 }
 
 // doFetchUsers handles fetching user identities from Active Directory. If
-// fullSync is true, then any existing whenChanged will be ignored, forcing a
-// full synchronization from Active Directory. The whenChanged time of state
-// is modified to be the time stamp of the latest User.WhenChanged value.
-// Returns a set of modified users by ID.
+// fullSync is true, then the users' whenChanged cursor will be ignored,
+// forcing a full synchronization from Active Directory. The cursor and the
+// whenChanged time of state are advanced to the latest User.WhenChanged
+// value. Returns a set of modified users by ID.
 func (p *adInput) doFetchUsers(ctx context.Context, state *stateStore, fullSync bool) ([]*User, error) {
 	var since time.Time
 	if !fullSync {
-		since = state.whenChanged
+		since = state.cursors[kindUser]
 	}
 
-	entries, err := activedirectory.GetDetails(p.cfg.URL, p.cfg.User, p.cfg.Password, p.baseDN, since, p.cfg.UserAttrs, p.cfg.GrpAttrs, p.cfg.PagingSize, nil, p.tlsConfig)
+	query := "(&(objectCategory=person)(objectClass=user))"
+	if p.cfg.UserQuery != "" {
+		query = p.cfg.UserQuery
+	}
+	entries, err := activedirectory.GetDetails(ctx, query, p.cfg.URL, p.cfg.User, p.cfg.Password, p.baseDN, since, p.cfg.UserAttrs, p.cfg.GrpAttrs, p.cfg.PagingSize, nil, p.tlsConfig, "user")
 	p.logger.Debugf("received %d users from API", len(entries))
 	if err != nil {
 		return nil, err
@@ -354,13 +394,127 @@ func (p *adInput) doFetchUsers(ctx context.Context, state *stateStore, fullSync 
 
 	users := make([]*User, 0, len(entries))
 	for _, u := range entries {
-		users = append(users, state.storeUser(u))
-		if u.WhenChanged.After(state.whenChanged) {
-			state.whenChanged = u.WhenChanged
+		if !p.keepMember {
+			dropMember(u.Groups)
 		}
+		users = append(users, state.storeUser(u))
+		state.advance(kindUser, u.WhenChanged)
 	}
 	p.logger.Debugf("processed %d users from API", len(users))
 	return users, nil
+}
+
+// doFetchDevices handles fetching device identities from Active Directory.
+// If fullSync is true, then the devices' whenChanged cursor will be ignored,
+// forcing a full synchronization from Active Directory. The cursor and the
+// whenChanged time of state are advanced to the latest User.WhenChanged
+// value. Returns a set of modified devices by ID.
+func (p *adInput) doFetchDevices(ctx context.Context, state *stateStore, fullSync bool) ([]*User, error) {
+	var since time.Time
+	if !fullSync {
+		since = state.cursors[kindDevice]
+	}
+
+	query := "(&(objectClass=computer)(objectClass=user))"
+	if p.cfg.DeviceQuery != "" {
+		query = p.cfg.DeviceQuery
+	}
+	entries, err := activedirectory.GetDetails(ctx, query, p.cfg.URL, p.cfg.User, p.cfg.Password, p.baseDN, since, p.cfg.UserAttrs, p.cfg.GrpAttrs, p.cfg.PagingSize, nil, p.tlsConfig, "device")
+	p.logger.Debugf("received %d devices from API", len(entries))
+	if err != nil {
+		return nil, err
+	}
+
+	devices := make([]*User, 0, len(entries))
+	for _, d := range entries {
+		if !p.keepMember {
+			dropMember(d.Groups)
+		}
+		devices = append(devices, state.storeDevice(d))
+		state.advance(kindDevice, d.WhenChanged)
+	}
+	p.logger.Debugf("processed %d devices from API", len(devices))
+	return devices, nil
+}
+
+// dropMember removes the member attribute from groups. Groups are embedded
+// in every entity that belongs to them, and member lists the DN of every
+// member, so it can make each entity's document very large.
+func dropMember(groups []any) {
+	for _, g := range groups {
+		g, ok := g.(map[string]any)
+		if !ok {
+			continue
+		}
+		for name := range g {
+			if isMember(name) {
+				delete(g, name)
+			}
+		}
+	}
+}
+
+// isMember reports whether name is the member attribute. Active Directory
+// names it member;range=0-1499, for example, when a group has more members
+// than it returns in one response.
+func isMember(name string) bool {
+	attr, _, _ := strings.Cut(name, ";")
+	return strings.EqualFold(attr, "member")
+}
+
+// doFetchEmptyGroups handles fetching groups with no direct members from
+// Active Directory. If fullSync is true, then the empty groups' whenChanged
+// cursor will be ignored, forcing a full synchronization. The cursor and
+// the whenChanged time of state are advanced to the latest WhenChanged
+// value.
+func (p *adInput) doFetchEmptyGroups(ctx context.Context, state *stateStore, fullSync bool) ([]*User, error) {
+	var since time.Time
+	if !fullSync {
+		since = state.cursors[kindGroup]
+	}
+
+	entries, err := activedirectory.GetEmptyGroups(ctx, p.cfg.URL, p.cfg.User, p.cfg.Password, p.baseDN, since, p.cfg.GrpAttrs, p.cfg.PagingSize, nil, p.tlsConfig)
+	p.logger.Debugf("received %d empty groups from API", len(entries))
+	if err != nil {
+		return nil, err
+	}
+
+	groups := make([]*User, 0, len(entries))
+	for _, g := range entries {
+		groups = append(groups, state.storeGroup(g))
+		state.advance(kindGroup, g.WhenChanged)
+	}
+	p.logger.Debugf("processed %d empty groups from API", len(groups))
+	return groups, nil
+}
+
+// publishGroup will publish an empty-group document using the given beat.Client.
+func (p *adInput) publishGroup(g *User, inputID string, client beat.Client, tracker *kvstore.TxTracker) {
+	doc := mapstr.M{}
+
+	_, _ = doc.Put("activedirectory", g.Entry)
+	_, _ = doc.Put("labels.identity_source", inputID)
+	_, _ = doc.Put("group.id", g.ID)
+
+	switch g.State {
+	case Deleted:
+		_, _ = doc.Put("event.action", "group-deleted")
+	case Discovered:
+		_, _ = doc.Put("event.action", "group-discovered")
+	case Modified:
+		_, _ = doc.Put("event.action", "group-modified")
+	}
+
+	event := beat.Event{
+		Timestamp: time.Now(),
+		Fields:    doc,
+		Private:   tracker,
+	}
+	tracker.Add()
+
+	p.logger.Debugf("Publishing group %q", g.ID)
+
+	client.Publish(event)
 }
 
 // publishMarker will publish a write marker document using the given beat.Client.
@@ -417,6 +571,35 @@ func (p *adInput) publishUser(u *User, state *stateStore, inputID string, client
 	tracker.Add()
 
 	p.logger.Debugf("Publishing user %q", u.ID)
+
+	client.Publish(event)
+}
+
+// publishDevices will publish a device document using the given beat.Client.
+func (p *adInput) publishDevice(u *User, state *stateStore, inputID string, client beat.Client, tracker *kvstore.TxTracker) {
+	userDoc := mapstr.M{}
+
+	_, _ = userDoc.Put("activedirectory", u.Entry)
+	_, _ = userDoc.Put("labels.identity_source", inputID)
+	_, _ = userDoc.Put("device.id", u.ID)
+
+	switch u.State {
+	case Deleted:
+		_, _ = userDoc.Put("event.action", "device-deleted")
+	case Discovered:
+		_, _ = userDoc.Put("event.action", "device-discovered")
+	case Modified:
+		_, _ = userDoc.Put("event.action", "device-modified")
+	}
+
+	event := beat.Event{
+		Timestamp: time.Now(),
+		Fields:    userDoc,
+		Private:   tracker,
+	}
+	tracker.Add()
+
+	p.logger.Debugf("Publishing device %q", u.ID)
 
 	client.Publish(event)
 }

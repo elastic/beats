@@ -20,13 +20,14 @@ package autodiscover
 import (
 	"fmt"
 	"strings"
-
-	"github.com/gofrs/uuid/v5"
+	"uuid"
 
 	"github.com/elastic/beats/v7/libbeat/cfgfile"
-	"github.com/elastic/elastic-agent-autodiscover/bus"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/keystore"
+	"github.com/elastic/beats/v7/pkg/autodiscover/bus"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/keystore"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/paths"
 )
 
 // Provider for autodiscover
@@ -35,7 +36,7 @@ type Provider interface {
 }
 
 // ProviderBuilder creates a new provider based on the given config and returns it
-type ProviderBuilder func(string, bus.Bus, uuid.UUID, *config.C, keystore.Keystore) (Provider, error)
+type ProviderBuilder func(string, bus.Bus, uuid.UUID, *config.C, keystore.Keystore, *logp.Logger, *paths.Path) (Provider, error)
 
 // AddProvider registers a new ProviderBuilder
 func (r *registry) AddProvider(name string, provider ProviderBuilder) error {
@@ -70,7 +71,14 @@ func (r *registry) GetProvider(name string) ProviderBuilder {
 }
 
 // BuildProvider reads provider configuration and instantiate one
-func (r *registry) BuildProvider(beatName string, bus bus.Bus, c *config.C, keystore keystore.Keystore) (Provider, error) {
+func (r *registry) BuildProvider(
+	logger *logp.Logger,
+	beatName string,
+	bus bus.Bus,
+	c *config.C,
+	keystore keystore.Keystore,
+	path *paths.Path,
+) (Provider, error) {
 	var config ProviderConfig
 	err := c.Unpack(&config)
 	if err != nil {
@@ -82,10 +90,7 @@ func (r *registry) BuildProvider(beatName string, bus bus.Bus, c *config.C, keys
 		return nil, fmt.Errorf("unknown autodiscover provider %s", config.Type)
 	}
 
-	uuid, err := uuid.NewV4()
-	if err != nil {
-		return nil, err
-	}
+	uuid := uuid.NewV4()
 
-	return builder(beatName, bus, uuid, c, keystore)
+	return builder(beatName, bus, uuid, c, keystore, logger, path)
 }

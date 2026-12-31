@@ -25,9 +25,10 @@ import (
 	finput "github.com/elastic/beats/v7/filebeat/input"
 	"github.com/elastic/beats/v7/filebeat/input/inputtest"
 	"github.com/elastic/beats/v7/libbeat/beat"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 var (
@@ -88,7 +89,7 @@ func TestSingleInput(t *testing.T) {
 	expected.Msg.Data.Payload = []byte(`{"CountryIso": "IN"}`)
 	expected.Msg.Channel = "channel_name"
 
-	config := map[string]interface{}{
+	config := map[string]any{
 		"channel_name":              "channel_name",
 		"auth.oauth2.client.id":     "client.id",
 		"auth.oauth2.client.secret": "client.secret",
@@ -105,7 +106,8 @@ func TestSingleInput(t *testing.T) {
 
 	cfg := conf.MustNewConfigFrom(config)
 
-	input, err := NewInput(cfg, connector, inputContext)
+	logger := logptest.NewTestingLogger(t, "")
+	input, err := NewInput(cfg, connector, inputContext, logger)
 	require.NoError(t, err)
 	require.NotNil(t, input)
 
@@ -146,7 +148,7 @@ func TestInputStop_Wait(t *testing.T) {
 	expected.Msg.Data.Payload = []byte(`{"CountryIso": "IN"}`)
 	expected.Msg.Channel = "channel_name"
 
-	config := map[string]interface{}{
+	config := map[string]any{
 		"channel_name":              "channel_name",
 		"auth.oauth2.client.id":     "client.id",
 		"auth.oauth2.client.secret": "client.secret",
@@ -163,7 +165,8 @@ func TestInputStop_Wait(t *testing.T) {
 
 	cfg := conf.MustNewConfigFrom(config)
 
-	input, err := NewInput(cfg, connector, inputContext)
+	logger := logptest.NewTestingLogger(t, "")
+	input, err := NewInput(cfg, connector, inputContext, logger)
 	require.NoError(t, err)
 	require.NotNil(t, input)
 
@@ -175,16 +178,14 @@ func TestInputStop_Wait(t *testing.T) {
 	var waitForEventCollection sync.WaitGroup
 	var waitForConnections sync.WaitGroup
 	waitForEventCollection.Add(1)
-	waitForConnections.Add(1)
-	go func() {
+	waitForConnections.Go(func() {
 		require.Equal(t, 1, bay.GetConnectedCount()) // current open channels count should be 1
 		event := <-eventsCh
 		assertEventMatches(t, expected, event) // wait for single event
 		waitForEventCollection.Done()
 		time.Sleep(100 * time.Millisecond)           // let input.Stop() be executed.
 		require.Equal(t, 0, bay.GetConnectedCount()) // current open channels count should be 0
-		waitForConnections.Done()
-	}()
+	})
 
 	waitForEventCollection.Wait()
 	input.Wait()
@@ -266,7 +267,7 @@ func TestMultiInput(t *testing.T) {
 	expected1.Msg.Data.Payload = []byte(`{"CountryIso": "IN"}`)
 	expected1.Msg.Channel = "channel_name"
 
-	config := map[string]interface{}{
+	config := map[string]any{
 		"channel_name":              "channel_name",
 		"auth.oauth2.client.id":     "client.id",
 		"auth.oauth2.client.secret": "client.secret",
@@ -289,7 +290,8 @@ func TestMultiInput(t *testing.T) {
 			_, _ = w.Write([]byte(`[{"ext":{"replay":true,"payload.format":true},"minimumVersion":"1.0","clientId":"client_id","supportedConnectionTypes":["long-polling"],"channel":"/meta/handshake","version":"1.0","successful":true}]`))
 			return
 		case "/meta/connect":
-			if called < uint64(expectedHTTPEventCount) {
+			if called < uint64(expectedHTTPEventCount) { //nolint:gosec //Safe to ignore in tests
+				//nolint:staticcheck //Safe to ignore in tests
 				if called == 0 {
 					atomic.AddUint64(&called, 1)
 					_, _ = w.Write([]byte(`[{"data": {"payload": {"CountryIso": "IN"}, "event": {"replayId":1234}}, "channel": "channel_name"}]`))
@@ -303,6 +305,7 @@ func TestMultiInput(t *testing.T) {
 			_, _ = w.Write([]byte(`{}`))
 			return
 		case "/meta/subscribe":
+			//nolint:staticcheck //Safe to ignore in tests
 			if called == 0 {
 				_, _ = w.Write([]byte(`[{"clientId": "client_id", "channel": "/meta/subscribe", "subscription": "channel_name", "successful":true}]`))
 			} else if called == 1 {
@@ -324,12 +327,13 @@ func TestMultiInput(t *testing.T) {
 
 	var inputContext finput.Context
 
+	logger := logptest.NewTestingLogger(t, "")
 	// initialize inputs
-	input1, err := NewInput(cfg1, connector, inputContext)
+	input1, err := NewInput(cfg1, connector, inputContext, logger)
 	require.NoError(t, err)
 	require.NotNil(t, input1)
 
-	input2, err := NewInput(cfg2, connector, inputContext)
+	input2, err := NewInput(cfg2, connector, inputContext, logger)
 	require.NoError(t, err)
 	require.NotNil(t, input2)
 
@@ -372,7 +376,7 @@ func oauth2Handler(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`[{"ext":{"replay":true,"payload.format":true},"minimumVersion":"1.0","clientId":"client_id","supportedConnectionTypes":["long-polling"],"channel":"/meta/handshake","version":"1.0","successful":true}]`))
 		return
 	case "/meta/connect":
-		if called < uint64(expectedHTTPEventCount) {
+		if called < uint64(expectedHTTPEventCount) { //nolint:gosec //Safe to ignore in tests
 			atomic.AddUint64(&called, 1)
 			_, _ = w.Write([]byte(`[{"data": {"payload": {"CountryIso": "IN"}, "event": {"replayId":1234}}, "channel": "channel_name"}]`))
 			return
@@ -419,7 +423,7 @@ func TestMultiEventForEOFRetryHandlerInput(t *testing.T) {
 	expected.Msg.Data.Payload = []byte(`{"CountryIso": "IN"}`)
 	expected.Msg.Channel = "channel_name"
 
-	config := map[string]interface{}{
+	config := map[string]any{
 		"channel_name":              "channel_name",
 		"auth.oauth2.client.id":     "client.id",
 		"auth.oauth2.client.secret": "client.secret",
@@ -465,7 +469,8 @@ func TestMultiEventForEOFRetryHandlerInput(t *testing.T) {
 
 	cfg := conf.MustNewConfigFrom(config)
 
-	input, err := NewInput(cfg, connector, inputContext)
+	logger := logptest.NewTestingLogger(t, "")
+	input, err := NewInput(cfg, connector, inputContext, logger)
 	require.NoError(t, err)
 	require.NotNil(t, input)
 
@@ -490,7 +495,7 @@ func TestMultiEventForEOFRetryHandlerInput(t *testing.T) {
 	close(eventsCh)
 
 	go func() {
-		for j := 0; j < expectedEventCount; j++ {
+		for range expectedEventCount {
 			event := <-eventsCh
 			assertEventMatches(t, expected, event)
 		}
@@ -536,7 +541,7 @@ func TestNegativeCases(t *testing.T) {
 	expected.Msg.Data.Payload = []byte(`{"CountryIso": "IN"}`)
 	expected.Msg.Channel = "channel_name"
 
-	config := map[string]interface{}{
+	config := map[string]any{
 		"channel_name":              "channel_name",
 		"auth.oauth2.client.id":     "client.id",
 		"auth.oauth2.client.secret": "client.secret",
@@ -568,18 +573,20 @@ func TestNegativeCases(t *testing.T) {
 
 	cfg := conf.MustNewConfigFrom(config)
 
-	input, err := NewInput(cfg, connector, inputContext)
+	logger := logptest.NewTestingLogger(t, "")
+	input, err := NewInput(cfg, connector, inputContext, logger)
 	require.NoError(t, err)
 	require.NotNil(t, input)
 
 	input.Run()
-	go func() {
-		<-eventsCh
-		assert.Error(t, fmt.Errorf("there should be no events"))
-	}()
 
 	// wait for run to return error or event
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-eventsCh:
+		t.Error("expected no events, but received one")
+	case <-time.After(100 * time.Millisecond):
+		// Expected: no events received.
+	}
 
 	input.Stop()
 }

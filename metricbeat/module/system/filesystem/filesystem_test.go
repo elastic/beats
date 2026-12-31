@@ -26,13 +26,11 @@ import (
 
 	mbtest "github.com/elastic/beats/v7/metricbeat/mb/testing"
 	_ "github.com/elastic/beats/v7/metricbeat/module/system"
-	"github.com/elastic/elastic-agent-libs/logp"
-	fs "github.com/elastic/elastic-agent-system-metrics/metric/system/filesystem"
-	"github.com/elastic/elastic-agent-system-metrics/metric/system/resolve"
+	fs "github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/filesystem"
+	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/resolve"
 )
 
 func TestFetch(t *testing.T) {
-	logp.DevelopmentSetup()
 	f := mbtest.NewReportingMetricSetV2Error(t, getConfig())
 	events, errs := mbtest.ReportingFetchV2Error(f)
 
@@ -55,9 +53,9 @@ func TestData(t *testing.T) {
 	}
 }
 
-func getConfig() map[string]interface{} {
+func getConfig() map[string]any {
 	ignoreTypes := append(fs.DefaultIgnoredTypes(resolve.NewTestResolver("")), "fuse.lxcfs", "fuse.gvfsd-fuse", "nsfs", "squashfs")
-	return map[string]interface{}{
+	return map[string]any{
 		"module":                  "system",
 		"metricsets":              []string{"filesystem"},
 		"filesystem.ignore_types": ignoreTypes,

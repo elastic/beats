@@ -22,6 +22,8 @@ import (
 	//mage:import
 	"github.com/elastic/beats/v7/dev-tools/mage/target/common"
 	//mage:import
+	_ "github.com/elastic/beats/v7/dev-tools/mage/target/integtest/docker"
+	//mage:import
 	_ "github.com/elastic/beats/v7/dev-tools/mage/target/unittest"
 	//mage:import
 	"github.com/elastic/beats/v7/dev-tools/mage/target/test"
@@ -60,7 +62,7 @@ func Build() error {
 // GolangCrossBuild build the Beat binary inside of the golang-builder.
 // Do not use directly, use crossBuild instead.
 func GolangCrossBuild() error {
-	if err := xpacketbeat.CopyNPCAPInstaller(); err != nil {
+	if err := xpacketbeat.CopyNPCAPInstaller("./npcap/installer/"); err != nil {
 		return err
 	}
 
@@ -81,16 +83,6 @@ func CrossBuild() error {
 
 		devtools.ImageSelector(xpacketbeat.ImageSelector),
 	)
-}
-
-// BuildGoDaemon builds the go-daemon binary (use crossBuildGoDaemon).
-func BuildGoDaemon() error {
-	return devtools.BuildGoDaemon()
-}
-
-// CrossBuildGoDaemon cross-builds the go-daemon binary using Docker.
-func CrossBuildGoDaemon() error {
-	return devtools.CrossBuildGoDaemon()
 }
 
 // AssembleDarwinUniversal merges the darwin/amd64 and darwin/arm64 into a single
@@ -118,7 +110,7 @@ func Package() {
 	packetbeat.CustomizePackaging()
 
 	mg.Deps(Update)
-	mg.Deps(CrossBuild, CrossBuildGoDaemon)
+	mg.Deps(CrossBuild)
 	mg.SerialDeps(devtools.Package, TestPackages)
 }
 
@@ -136,15 +128,19 @@ func TestPackages() error {
 	return devtools.TestPackages()
 }
 
-func SystemTest(ctx context.Context) error {
-	// Buildkite (CI) images have preinstalled npcap
-	if os.Getenv("CI") == "true" {
-		mg.SerialDeps(devtools.BuildSystemTestBinary)
-	} else {
-		mg.SerialDeps(xpacketbeat.GetNpcapInstaller, devtools.BuildSystemTestBinary)
-	}
+// GoIntegTest starts the docker containers and executes the Go integration tests.
+func GoIntegTest(ctx context.Context) error {
+	args := devtools.DefaultGoTestIntegrationFromHostArgs(ctx)
+	args.Env["ES_USER"] = args.Env["ES_SUPERUSER_USER"]
+	args.Env["ES_PASS"] = args.Env["ES_SUPERUSER_PASS"]
+	args.Packages = []string{"./tests/integration/"}
+	return devtools.GoIntegTestFromHost(ctx, args)
+}
 
-	args := devtools.DefaultGoTestIntegrationArgs()
+func SystemTest(ctx context.Context) error {
+	mg.SerialDeps(xpacketbeat.GetNpcapInstallerFn("./"), devtools.BuildSystemTestBinary)
+
+	args := devtools.DefaultGoTestIntegrationArgs(ctx)
 	args.Packages = []string{"./tests/system/..."}
 	return devtools.GoTest(ctx, args)
 }

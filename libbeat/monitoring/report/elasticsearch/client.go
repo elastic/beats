@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"time"
 
@@ -31,10 +32,10 @@ import (
 	"github.com/elastic/beats/v7/libbeat/esleg/eslegclient"
 	"github.com/elastic/beats/v7/libbeat/monitoring/report"
 	"github.com/elastic/beats/v7/libbeat/publisher"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/testing"
-	"github.com/elastic/elastic-agent-libs/version"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/testing"
+	"github.com/elastic/beats/v7/pkg/version"
 )
 
 var createDocPrivAvailableESVersion = version.MustNew("7.5.0")
@@ -49,12 +50,13 @@ type publishClient struct {
 func newPublishClient(
 	es *eslegclient.Connection,
 	params map[string]string,
+	logger *logp.Logger,
 ) (*publishClient, error) {
 	p := &publishClient{
 		es:     es,
 		params: params,
 
-		log: logp.NewLogger(logSelector),
+		log: logger.Named(logSelector),
 	}
 	return p, nil
 }
@@ -124,17 +126,13 @@ func (c *publishClient) Publish(ctx context.Context, batch publisher.Batch) erro
 
 		var params = map[string]string{}
 		// Copy params
-		for k, v := range c.params {
-			params[k] = v
-		}
+		maps.Copy(params, c.params)
 		// Extract potential additional params
 		p, err := event.Content.Meta.GetValue("params")
 		if err == nil {
 			p2, ok := p.(map[string]string)
 			if ok {
-				for k, v := range p2 {
-					params[k] = v
-				}
+				maps.Copy(params, p2)
 			}
 		}
 
@@ -171,7 +169,6 @@ func (c *publishClient) publishBulk(ctx context.Context, event publisher.Event, 
 		meta["_type"] = "doc"
 	}
 
-	//nolint:typecheck // typecheck linter is buggy and thinks opType is unused.
 	opType := events.OpTypeCreate
 	if esVersion.LessThan(createDocPrivAvailableESVersion) {
 		opType = events.OpTypeIndex
@@ -204,11 +201,11 @@ func (c *publishClient) publishBulk(ctx context.Context, event publisher.Event, 
 		Timestamp: event.Content.Timestamp,
 		Fields:    fields,
 	}
-	bulk := [2]interface{}{action, document}
+	bulk := [2]any{action, document}
 
 	// Currently one request per event is sent. Reason is that each event can contain different
 	// interval params and X-Pack requires to send the interval param.
-	_, result, err := c.es.Bulk(ctx, getMonitoringIndexName(), "", nil, bulk[:])
+	_, result, err := c.es.Bulk(ctx, getMonitoringIndexName(), "", nil, nil, bulk[:])
 	if err != nil {
 		apm.CaptureError(ctx, fmt.Errorf("failed to perform any bulk index operations: %w", err)).Send()
 		return err
@@ -226,7 +223,7 @@ func getMonitoringIndexName() string {
 
 func logBulkFailures(log *logp.Logger, result eslegclient.BulkResponse, events []report.Event) {
 	var response struct {
-		Items []map[string]map[string]interface{} `json:"items"`
+		Items []map[string]map[string]any `json:"items"`
 	}
 
 	if err := json.Unmarshal(result, &response); err != nil {

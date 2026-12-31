@@ -13,8 +13,8 @@ import (
 
 	"github.com/Azure/go-autorest/autorest"
 
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/o365audit/auth"
-	"github.com/elastic/elastic-agent-libs/logp"
 )
 
 // Transaction is the interface that wraps a request-response transaction to be
@@ -82,13 +82,19 @@ func (r *Poller) fetch(item Transaction) error {
 
 func (r *Poller) fetchWithDelay(item Transaction, minDelay time.Duration) error {
 	r.log.Debugf("* Fetch %s", item)
+
+	// Delay before getting the token, so it doesn't become stale.
+	delay := max(item.Delay(), minDelay)
+	r.log.Debugf(" -- wait %s for %s", delay, item)
+	time.Sleep(delay)
+
 	// The order here is important. item's decorators must come first as those
 	// set the URL, which is required by other decorators (WithQueryParameters).
 	decorators := append(
 		append([]autorest.PrepareDecorator{}, item.RequestDecorators()...),
 		r.decorators...)
 	if r.tp != nil {
-		token, err := r.tp.Token()
+		token, err := r.tp.Token(r.ctx)
 		if err != nil {
 			return fmt.Errorf("failed getting a token: %w", err)
 		}
@@ -99,12 +105,8 @@ func (r *Poller) fetchWithDelay(item Transaction, minDelay time.Duration) error 
 	if err != nil {
 		return fmt.Errorf("failed preparing request: %w", err)
 	}
-	delay := max(item.Delay(), minDelay)
-	r.log.Debugf(" -- wait %s for %s", delay, request.URL.String())
-
-	response, err := autorest.Send(request,
-		autorest.DoCloseIfError(),
-		autorest.AfterDelay(delay))
+	response, err := autorest.Send(request, //nolint:bodyclose // on success the body is closed by the readJSONBody call in item.OnResponse
+		autorest.DoCloseIfError())
 	if err != nil {
 		r.log.Warnf("-- error sending request: %v", err)
 		return r.fetchWithDelay(item, max(time.Minute, r.interval))
@@ -123,8 +125,8 @@ func (r *Poller) fetchWithDelay(item Transaction, minDelay time.Duration) error 
 }
 
 // Logger returns the logger used.
-func (p *Poller) Logger() *logp.Logger {
-	return p.log
+func (r *Poller) Logger() *logp.Logger {
+	return r.log
 }
 
 // PollerOption is the type for additional configuration options for a Poller.
@@ -215,7 +217,6 @@ func (p *transactionList) pop() Transaction {
 // Enqueuer is the interface provided to actions so they can act on a Poller.
 type Enqueuer interface {
 	Enqueue(item Transaction) error
-	RenewToken() error
 }
 
 // Action is an operation returned by a transaction.
@@ -225,15 +226,6 @@ type Action func(q Enqueuer) error
 func (r *Poller) Enqueue(item Transaction) error {
 	r.list.push(item)
 	return nil
-}
-
-// RenewToken renews the token provider's master token in the case of an
-// authorization error.
-func (r *Poller) RenewToken() error {
-	if r.tp == nil {
-		return errors.New("can't renew token: no token provider set")
-	}
-	return r.tp.Renew()
 }
 
 // Terminate action causes the poll loop to finish with the given error.
@@ -251,19 +243,4 @@ func Fetch(item Transaction) Action {
 	return func(q Enqueuer) error {
 		return q.Enqueue(item)
 	}
-}
-
-// RenewToken will renew the token provider's master token in the case of an
-// authorization error.
-func RenewToken() Action {
-	return func(q Enqueuer) error {
-		return q.RenewToken()
-	}
-}
-
-func max(a, b time.Duration) time.Duration {
-	if a < b {
-		return b
-	}
-	return a
 }

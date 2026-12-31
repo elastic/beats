@@ -24,9 +24,9 @@ import (
 
 	"github.com/elastic/beats/v7/libbeat/tests/compose"
 	"github.com/elastic/beats/v7/metricbeat/module/consul"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 
 	"github.com/stretchr/testify/assert"
 
@@ -59,7 +59,7 @@ func TestFetch(t *testing.T) {
 		//Check heapObjects
 		heapObjects, ok := runtime["heap_objects"].(float64)
 		assert.True(t, ok)
-		assert.True(t, heapObjects > float64(0))
+		assert.Greater(t, heapObjects, float64(0))
 
 	}
 }

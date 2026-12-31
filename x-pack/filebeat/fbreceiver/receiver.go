@@ -6,32 +6,31 @@ package fbreceiver
 
 import (
 	"context"
+	"fmt"
 
-	"github.com/elastic/beats/v7/libbeat/beat"
+	xpInstance "github.com/elastic/beats/v7/x-pack/libbeat/cmd/instance"
 
 	"go.opentelemetry.io/collector/component"
-	"go.uber.org/zap"
 )
 
 type filebeatReceiver struct {
-	beat   *beat.Beat
-	beater beat.Beater
-	logger *zap.Logger
+	xpInstance.BeatReceiver
 }
 
 func (fb *filebeatReceiver) Start(ctx context.Context, host component.Host) error {
-	go func() {
-		fb.logger.Info("starting filebeat receiver")
-		err := fb.beater.Run(fb.beat)
-		if err != nil {
-			fb.logger.Error("filebeat receiver run error", zap.Error(err))
-		}
-	}()
+	fb.Logger.Info("starting filebeat receiver")
+	if err := fb.BeatReceiver.Start(ctx, host); err != nil {
+		return fmt.Errorf("error starting filebeat receiver: %w", err)
+	}
+
 	return nil
 }
 
 func (fb *filebeatReceiver) Shutdown(ctx context.Context) error {
-	fb.logger.Info("stopping filebeat receiver")
-	fb.beater.Stop()
+	fb.Logger.Info("stopping filebeat receiver")
+	if err := fb.BeatReceiver.Shutdown(ctx); err != nil {
+		return fmt.Errorf("error stopping filebeat receiver: %w", err)
+	}
+
 	return nil
 }

@@ -24,10 +24,11 @@ import (
 
 	"github.com/elastic/beats/v7/filebeat/channel"
 	"github.com/elastic/beats/v7/filebeat/input/file"
+	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/management/status"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 var inputList = monitoring.NewUniqueList()
@@ -61,6 +62,7 @@ type Runner struct {
 	Once           bool
 	beatDone       chan struct{}
 	statusReporter status.StatusReporter
+	logger         *logp.Logger
 }
 
 // New instantiates a new Runner
@@ -68,6 +70,7 @@ func New(
 	conf *conf.C,
 	connector channel.Connector,
 	beatDone chan struct{},
+	info beat.Info,
 	states []file.State,
 ) (*Runner, error) {
 	input := &Runner{
@@ -76,12 +79,16 @@ func New(
 		done:     make(chan struct{}),
 		Once:     false,
 		beatDone: beatDone,
+		logger:   info.Logger,
 	}
 
 	var err error
 	if err = conf.Unpack(&input.config); err != nil {
 		return nil, err
 	}
+
+	// log config related warnings
+	input.config.checkUnsupportedConfig(info.Logger)
 
 	var f Factory
 	f, err = GetFactory(input.config.Type)
@@ -94,10 +101,11 @@ func New(
 		Done:              input.done,
 		BeatDone:          input.beatDone,
 		Meta:              nil,
+		UserAgent:         info.UserAgent,
 		GetStatusReporter: input.GetStatusReporter,
 	}
 	var ipt Input
-	ipt, err = f(conf, connector, context)
+	ipt, err = f(conf, connector, context, info.Logger)
 	if err != nil {
 		return input, err
 	}
@@ -143,10 +151,10 @@ func (p *Runner) Run() {
 	for {
 		select {
 		case <-p.done:
-			logp.Info("input ticker stopped")
+			p.logger.Info("input ticker stopped")
 			return
 		case <-time.After(p.config.ScanFrequency):
-			logp.Debug("input", "Run input")
+			p.logger.Named("input").Debug("Run input")
 			p.input.Run()
 		}
 	}

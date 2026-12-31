@@ -35,9 +35,9 @@ import (
 	"github.com/elastic/beats/v7/libbeat/outputs/codec"
 	"github.com/elastic/beats/v7/libbeat/outputs/outil"
 	"github.com/elastic/beats/v7/libbeat/publisher"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/testing"
-	"github.com/elastic/elastic-agent-libs/transport"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/testing"
+	"github.com/elastic/beats/v7/pkg/transport"
 )
 
 type client struct {
@@ -52,7 +52,8 @@ type client struct {
 	mux      sync.Mutex
 	done     chan struct{}
 
-	producer sarama.AsyncProducer
+	producerMux sync.RWMutex
+	producer    sarama.AsyncProducer
 
 	recordHeaders []sarama.RecordHeader
 
@@ -96,9 +97,10 @@ func newKafkaClient(
 	headers []header,
 	writer codec.Codec,
 	cfg *sarama.Config,
+	logger *logp.Logger,
 ) (*client, error) {
 	c := &client{
-		log:      logp.NewLogger(logSelector),
+		log:      logger.Named(logSelector),
 		observer: observer,
 		hosts:    hosts,
 		topic:    topic,
@@ -160,8 +162,15 @@ func (c *client) Close() error {
 		return nil
 	}
 
+	// Releases any Publish goroutine blocked on a channel send.
 	close(c.done)
+
+	// Take the write lock so AsyncClose, which closes the input channel, waits
+	// for in-flight sends to finish instead of racing with them; see send.
+	c.producerMux.Lock()
 	c.producer.AsyncClose()
+	c.producerMux.Unlock()
+
 	c.wg.Wait()
 	c.producer = nil
 	return nil
@@ -173,7 +182,7 @@ func (c *client) Publish(_ context.Context, batch publisher.Batch) error {
 
 	ref := &msgRef{
 		client: c,
-		count:  int32(len(events)),
+		count:  int32(len(events)), //nolint:gosec //keep old behavior
 		total:  len(events),
 		failed: nil,
 		batch:  batch,
@@ -192,10 +201,35 @@ func (c *client) Publish(_ context.Context, batch publisher.Batch) error {
 
 		msg.ref = ref
 		msg.initProducerMessage()
-		ch <- &msg.msg
+		if !c.send(ch, &msg.msg) {
+			c.log.Errorf("output closing, dropping event")
+			ref.done()
+			c.observer.PermanentErrors(1)
+		}
 	}
 
 	return nil
+}
+
+// send delivers msg to the producer's input channel, returning false if the
+// client is closing and the message was dropped instead.
+func (c *client) send(ch chan<- *sarama.ProducerMessage, msg *sarama.ProducerMessage) bool {
+	c.producerMux.RLock()
+	defer c.producerMux.RUnlock()
+
+	// Check if `ch` is still open (closed by producer.AsyncClose).
+	select {
+	case <-c.done:
+		return false
+	default:
+	}
+
+	select {
+	case <-c.done:
+		return false
+	case ch <- msg:
+		return true
+	}
 }
 
 func (c *client) String() string {
@@ -391,6 +425,11 @@ func (r *msgRef) fail(msg *message, err error) {
 			len(msg.key)+len(msg.value))
 		r.client.observer.PermanentErrors(1)
 
+	// drop event if it exceeds size larger than max_message_bytes
+	case strings.Contains(err.Error(), "Attempt to produce message larger than configured Producer.MaxMessageBytes"):
+		r.client.log.Errorf("Kafka (topic=%v): dropping message as it exceeds max_message_bytes:", msg.topic)
+		r.client.observer.PermanentErrors(1)
+
 	case isAuthError(err):
 		r.client.log.Errorf("Kafka (topic=%v): authorisation error: %s", msg.topic, err)
 		r.client.observer.PermanentErrors(1)
@@ -403,7 +442,7 @@ func (r *msgRef) fail(msg *message, err error) {
 	default:
 		r.failed = append(r.failed, msg.data)
 		if r.err == nil {
-			// Don't overwrite an existing error. This way at tne end of the batch
+			// Don't overwrite an existing error. This way at the end of the batch
 			// we report the first error that we saw, rather than the last one.
 			r.err = err
 		}
@@ -431,7 +470,7 @@ func (r *msgRef) dec() {
 			stats.AckedEvents(success)
 		}
 
-		r.client.log.Debugf("Kafka publish failed with: %+v", err)
+		r.client.log.Errorf("Kafka publish failed with: %v", err)
 	} else {
 		r.batch.ACK()
 		stats.AckedEvents(r.total)

@@ -22,9 +22,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/elastic/elastic-agent-autodiscover/bus"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/autodiscover/bus"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestGenerateAppender(t *testing.T) {
@@ -92,7 +93,7 @@ condition.equals:
 				t.Fatal(err)
 			}
 
-			appender, err := NewConfigAppender(config)
+			appender, err := NewConfigAppender(config, logptest.NewTestingLogger(t, ""))
 			assert.NoError(t, err)
 			assert.NotNil(t, appender)
 
@@ -103,10 +104,10 @@ condition.equals:
 			appender.Append(test.event)
 
 			cfgs, _ := test.event["config"].([]*conf.C)
-			assert.Equal(t, len(cfgs), 1)
+			assert.Len(t, cfgs, 1)
 
 			out := mapstr.M{}
-			cfgs[0].Unpack(&out)
+			cfgs[0].Unpack(&out) //nolint:errcheck // test assertion follows
 
 			assert.Equal(t, out, test.result)
 		})

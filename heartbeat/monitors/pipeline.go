@@ -23,7 +23,7 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common/acker"
 	"github.com/elastic/beats/v7/libbeat/publisher/pipetool"
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 // Defines a synchronous pipeline wrapper interface
@@ -51,9 +51,9 @@ type wrappedClient struct {
 }
 
 // returns a new pipeline with the provided SyncPipelineClientWrapper.
-func WithSyncPipelineWrapper(pipeline beat.Pipeline, pw *SyncPipelineWrapper) beat.Pipeline {
+func WithSyncPipelineWrapper(pipeline beat.Pipeline, pw *SyncPipelineWrapper, logger *logp.Logger) beat.Pipeline {
 	pipeline = pipetool.WithACKer(pipeline, acker.TrackingCounter(func(_, total int) {
-		logp.L().Debugf("ack callback receives with events count of %d", total)
+		logger.Debugf("ack callback receives with events count of %d", total)
 		pw.onACK(total)
 	}))
 

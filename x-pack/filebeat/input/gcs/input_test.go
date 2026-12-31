@@ -24,9 +24,9 @@ import (
 
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	beattest "github.com/elastic/beats/v7/libbeat/publisher/testing"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/gcs/mock"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
 )
 
 const (
@@ -37,12 +37,13 @@ const (
 	beatsNdJSONBucket        = "beatsndjsonbucket"
 	beatsGzJSONBucket        = "beatsgzjsonbucket"
 	beatsJSONWithArrayBucket = "beatsjsonwitharraybucket"
+	beatsCSVBucket           = "beatscsvbucket"
 )
 
 func Test_StorageClient(t *testing.T) {
 	tests := []struct {
 		name        string
-		baseConfig  map[string]interface{}
+		baseConfig  map[string]any
 		mockHandler func() http.Handler
 		expected    map[string]bool
 		checkJSON   bool
@@ -50,13 +51,13 @@ func Test_StorageClient(t *testing.T) {
 	}{
 		{
 			name: "SingleBucketWithPoll_NoErr",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"project_id":                 "elastic-sa",
 				"auth.credentials_file.path": "testdata/gcs_creds.json",
 				"max_workers":                2,
 				"poll":                       true,
 				"poll_interval":              "5s",
-				"buckets": []map[string]interface{}{
+				"buckets": []map[string]any{
 					{
 						"name": "gcs-test-new",
 					},
@@ -71,13 +72,13 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "SingleBucketWithoutPoll_NoErr",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"project_id":                 "elastic-sa",
 				"auth.credentials_file.path": "testdata/gcs_creds.json",
 				"max_workers":                2,
 				"poll":                       false,
 				"poll_interval":              "10s",
-				"buckets": []map[string]interface{}{
+				"buckets": []map[string]any{
 					{
 						"name": bucketGcsTestNew,
 					},
@@ -92,13 +93,13 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "TwoBucketsWithPoll_NoErr",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"project_id":                 "elastic-sa",
 				"auth.credentials_file.path": "testdata/gcs_creds.json",
 				"max_workers":                2,
 				"poll":                       true,
 				"poll_interval":              "5s",
-				"buckets": []map[string]interface{}{
+				"buckets": []map[string]any{
 					{
 						"name": bucketGcsTestNew,
 					},
@@ -118,13 +119,13 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "TwoBucketsWithoutPoll_NoErr",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"project_id":                 "elastic-sa",
 				"auth.credentials_file.path": "testdata/gcs_creds.json",
 				"max_workers":                2,
 				"poll":                       false,
 				"poll_interval":              "10s",
-				"buckets": []map[string]interface{}{
+				"buckets": []map[string]any{
 					{
 						"name": bucketGcsTestNew,
 					},
@@ -144,13 +145,13 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "SingleBucketWithPoll_InvalidBucketErr",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"project_id":                 "elastic-sa",
 				"auth.credentials_file.path": "testdata/gcs_creds.json",
 				"max_workers":                2,
 				"poll":                       true,
 				"poll_interval":              "5s",
-				"buckets": []map[string]interface{}{
+				"buckets": []map[string]any{
 					{
 						"name": "gcs-test",
 					},
@@ -158,17 +159,17 @@ func Test_StorageClient(t *testing.T) {
 			},
 			mockHandler: mock.GCSServer,
 			expected:    map[string]bool{},
-			isError:     errors.New("storage: bucket doesn't exist"),
+			isError:     errors.New("storage: bucket doesn't exist: googleapi: got HTTP response code 404 with body: "),
 		},
 		{
 			name: "SingleBucketWithoutPoll_InvalidBucketErr",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"project_id":                 "elastic-sa",
 				"auth.credentials_file.path": "testdata/gcs_creds.json",
 				"max_workers":                2,
 				"poll":                       false,
 				"poll_interval":              "5s",
-				"buckets": []map[string]interface{}{
+				"buckets": []map[string]any{
 					{
 						"name": "gcs-test",
 					},
@@ -176,17 +177,17 @@ func Test_StorageClient(t *testing.T) {
 			},
 			mockHandler: mock.GCSServer,
 			expected:    map[string]bool{},
-			isError:     errors.New("storage: bucket doesn't exist"),
+			isError:     errors.New("storage: bucket doesn't exist: googleapi: got HTTP response code 404 with body: "),
 		},
 		{
 			name: "TwoBucketsWithPoll_InvalidBucketErr",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"project_id":                 "elastic-sa",
 				"auth.credentials_file.path": "testdata/gcs_creds.json",
 				"max_workers":                2,
 				"poll":                       true,
 				"poll_interval":              "5s",
-				"buckets": []map[string]interface{}{
+				"buckets": []map[string]any{
 					{
 						"name": "gcs-test",
 					},
@@ -197,17 +198,17 @@ func Test_StorageClient(t *testing.T) {
 			},
 			mockHandler: mock.GCSServer,
 			expected:    map[string]bool{},
-			isError:     errors.New("storage: bucket doesn't exist"),
+			isError:     errors.New("storage: bucket doesn't exist: googleapi: got HTTP response code 404 with body: "),
 		},
 		{
 			name: "SingleBucketWithPoll_InvalidConfigValue",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"project_id":                 "elastic-sa",
 				"auth.credentials_file.path": "testdata/gcs_creds.json",
 				"max_workers":                5100,
 				"poll":                       true,
 				"poll_interval":              "5s",
-				"buckets": []map[string]interface{}{
+				"buckets": []map[string]any{
 					{
 						"name": "gcs-test",
 					},
@@ -219,13 +220,13 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "TwoBucketWithPoll_InvalidConfigValue",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"project_id":                 "elastic-sa",
 				"auth.credentials_file.path": "testdata/gcs_creds.json",
 				"max_workers":                5100,
 				"poll":                       true,
 				"poll_interval":              "5s",
-				"buckets": []map[string]interface{}{
+				"buckets": []map[string]any{
 					{
 						"name": "gcs-test",
 					},
@@ -240,14 +241,14 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "SingleBucketWithPoll_parseJSON",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"project_id":                 "elastic-sa",
 				"auth.credentials_file.path": "testdata/gcs_creds.json",
 				"max_workers":                1,
 				"poll":                       true,
 				"poll_interval":              "5s",
 				"parse_json":                 true,
-				"buckets": []map[string]interface{}{
+				"buckets": []map[string]any{
 					{
 						"name": bucketGcsTestLatest,
 					},
@@ -262,13 +263,13 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "ReadJSON",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"project_id":                 "elastic-sa",
 				"auth.credentials_file.path": "testdata/gcs_creds.json",
 				"max_workers":                1,
 				"poll":                       true,
 				"poll_interval":              "5s",
-				"buckets": []map[string]interface{}{
+				"buckets": []map[string]any{
 					{
 						"name": beatsJSONBucket,
 					},
@@ -283,13 +284,13 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "ReadOctetStreamJSON",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"project_id":                 "elastic-sa",
 				"auth.credentials_file.path": "testdata/gcs_creds.json",
 				"max_workers":                1,
 				"poll":                       true,
 				"poll_interval":              "5s",
-				"buckets": []map[string]interface{}{
+				"buckets": []map[string]any{
 					{
 						"name": beatsMultilineJSONBucket,
 					},
@@ -303,13 +304,13 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "ReadNDJSON",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"project_id":                 "elastic-sa",
 				"auth.credentials_file.path": "testdata/gcs_creds.json",
 				"max_workers":                1,
 				"poll":                       true,
 				"poll_interval":              "5s",
-				"buckets": []map[string]interface{}{
+				"buckets": []map[string]any{
 					{
 						"name": beatsNdJSONBucket,
 					},
@@ -323,13 +324,13 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "ReadMultilineGzJSON",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"project_id":                 "elastic-sa",
 				"auth.credentials_file.path": "testdata/gcs_creds.json",
 				"max_workers":                1,
 				"poll":                       true,
 				"poll_interval":              "5s",
-				"buckets": []map[string]interface{}{
+				"buckets": []map[string]any{
 					{
 						"name": beatsGzJSONBucket,
 					},
@@ -343,13 +344,13 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "ReadJSONWithRootAsArray",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"project_id":                 "elastic-sa",
 				"auth.credentials_file.path": "testdata/gcs_creds.json",
 				"max_workers":                1,
 				"poll":                       true,
 				"poll_interval":              "5s",
-				"buckets": []map[string]interface{}{
+				"buckets": []map[string]any{
 					{
 						"name": beatsJSONWithArrayBucket,
 					},
@@ -365,14 +366,14 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "FilterByTimeStampEpoch",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"project_id":                 "elastic-sa",
 				"auth.credentials_file.path": "testdata/gcs_creds.json",
 				"max_workers":                1,
 				"poll":                       true,
 				"poll_interval":              "5s",
 				"timestamp_epoch":            1661385600,
-				"buckets": []map[string]interface{}{
+				"buckets": []map[string]any{
 					{
 						"name": bucketGcsTestNew,
 					},
@@ -386,18 +387,18 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "FilterByFileSelectorRegexSingle",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"project_id":                 "elastic-sa",
 				"auth.credentials_file.path": "testdata/gcs_creds.json",
 				"max_workers":                1,
 				"poll":                       true,
 				"poll_interval":              "5s",
-				"file_selectors": []map[string]interface{}{
+				"file_selectors": []map[string]any{
 					{
 						"regex": "docs/",
 					},
 				},
-				"buckets": []map[string]interface{}{
+				"buckets": []map[string]any{
 					{
 						"name": bucketGcsTestNew,
 					},
@@ -410,13 +411,13 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "FilterByFileSelectorRegexMulti",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"project_id":                 "elastic-sa",
 				"auth.credentials_file.path": "testdata/gcs_creds.json",
 				"max_workers":                1,
 				"poll":                       true,
 				"poll_interval":              "5s",
-				"file_selectors": []map[string]interface{}{
+				"file_selectors": []map[string]any{
 					{
 						"regex": "docs/",
 					},
@@ -424,7 +425,7 @@ func Test_StorageClient(t *testing.T) {
 						"regex": "data",
 					},
 				},
-				"buckets": []map[string]interface{}{
+				"buckets": []map[string]any{
 					{
 						"name": bucketGcsTestNew,
 					},
@@ -438,19 +439,19 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "ExpandEventListFromField",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"project_id":                   "elastic-sa",
 				"auth.credentials_file.path":   "testdata/gcs_creds.json",
 				"max_workers":                  1,
 				"poll":                         true,
 				"poll_interval":                "5s",
 				"expand_event_list_from_field": "Events",
-				"file_selectors": []map[string]interface{}{
+				"file_selectors": []map[string]any{
 					{
 						"regex": "events-array",
 					},
 				},
-				"buckets": []map[string]interface{}{
+				"buckets": []map[string]any{
 					{
 						"name": beatsJSONBucket,
 					},
@@ -464,16 +465,16 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "MultiContainerWithMultiFileSelectors",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"project_id":                 "elastic-sa",
 				"auth.credentials_file.path": "testdata/gcs_creds.json",
 				"max_workers":                1,
 				"poll":                       true,
 				"poll_interval":              "5s",
-				"buckets": []map[string]interface{}{
+				"buckets": []map[string]any{
 					{
 						"name": bucketGcsTestNew,
-						"file_selectors": []map[string]interface{}{
+						"file_selectors": []map[string]any{
 							{
 								"regex": "docs/",
 							},
@@ -481,7 +482,7 @@ func Test_StorageClient(t *testing.T) {
 					},
 					{
 						"name": bucketGcsTestLatest,
-						"file_selectors": []map[string]interface{}{
+						"file_selectors": []map[string]any{
 							{
 								"regex": "data_3",
 							},
@@ -497,18 +498,18 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "FilterByFileSelectorEmptyRegex",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"project_id":                 "elastic-sa",
 				"auth.credentials_file.path": "testdata/gcs_creds.json",
 				"max_workers":                1,
 				"poll":                       true,
 				"poll_interval":              "5s",
-				"file_selectors": []map[string]interface{}{
+				"file_selectors": []map[string]any{
 					{
 						"regex": "",
 					},
 				},
-				"buckets": []map[string]interface{}{
+				"buckets": []map[string]any{
 					{
 						"name": bucketGcsTestNew,
 					},
@@ -523,13 +524,13 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "RetryWithDefaultValues",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"project_id":                 "elastic-sa",
 				"auth.credentials_file.path": "testdata/gcs_creds.json",
 				"max_workers":                1,
 				"poll":                       true,
 				"poll_interval":              "1m",
-				"buckets": []map[string]interface{}{
+				"buckets": []map[string]any{
 					{
 						"name": "gcs-test-new",
 					},
@@ -544,19 +545,19 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "RetryWithCustomValues",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"project_id":                 "elastic-sa",
 				"auth.credentials_file.path": "testdata/gcs_creds.json",
 				"max_workers":                1,
 				"poll":                       true,
 				"poll_interval":              "10s",
-				"retry": map[string]interface{}{
+				"retry": map[string]any{
 					"max_attempts":             5,
 					"initial_backoff_duration": "1s",
 					"max_backoff_duration":     "3s",
 					"backoff_multiplier":       1.4,
 				},
-				"buckets": []map[string]interface{}{
+				"buckets": []map[string]any{
 					{
 						"name": "gcs-test-new",
 					},
@@ -571,19 +572,19 @@ func Test_StorageClient(t *testing.T) {
 		},
 		{
 			name: "RetryMinimumValueCheck",
-			baseConfig: map[string]interface{}{
+			baseConfig: map[string]any{
 				"project_id":                 "elastic-sa",
 				"auth.credentials_file.path": "testdata/gcs_creds.json",
 				"max_workers":                1,
 				"poll":                       true,
 				"poll_interval":              "10s",
-				"retry": map[string]interface{}{
+				"retry": map[string]any{
 					"max_attempts":             5,
 					"initial_backoff_duration": "1s",
 					"max_backoff_duration":     "3s",
 					"backoff_multiplier":       1,
 				},
-				"buckets": []map[string]interface{}{
+				"buckets": []map[string]any{
 					{
 						"name": "gcs-test-new",
 					},
@@ -592,6 +593,182 @@ func Test_StorageClient(t *testing.T) {
 			mockHandler: mock.GCSRetryServer,
 			expected:    map[string]bool{},
 			isError:     errors.New("requires value >= 1.1 accessing 'retry.backoff_multiplier'"),
+		},
+		{
+			name: "BatchSizeGlobal",
+			baseConfig: map[string]any{
+				"project_id":                 "elastic-sa",
+				"auth.credentials_file.path": "testdata/gcs_creds.json",
+				"batch_size":                 3,
+				"max_workers":                2,
+				"poll":                       true,
+				"poll_interval":              "5s",
+				"buckets": []map[string]any{
+					{
+						"name": "gcs-test-new",
+					},
+				},
+			},
+			mockHandler: mock.GCSServer,
+			expected: map[string]bool{
+				mock.Gcs_test_new_object_ata_json:      true,
+				mock.Gcs_test_new_object_data3_json:    true,
+				mock.Gcs_test_new_object_docs_ata_json: true,
+			},
+		},
+		{
+			name: "BatchSizeBucketLevel",
+			baseConfig: map[string]any{
+				"project_id":                 "elastic-sa",
+				"auth.credentials_file.path": "testdata/gcs_creds.json",
+				"max_workers":                2,
+				"poll":                       true,
+				"poll_interval":              "5s",
+				"buckets": []map[string]any{
+					{
+						"name":       "gcs-test-new",
+						"batch_size": 3,
+					},
+				},
+			},
+			mockHandler: mock.GCSServer,
+			expected: map[string]bool{
+				mock.Gcs_test_new_object_ata_json:      true,
+				mock.Gcs_test_new_object_data3_json:    true,
+				mock.Gcs_test_new_object_docs_ata_json: true,
+			},
+		},
+		{
+			name: "ReadCSVRootLevel",
+			baseConfig: map[string]any{
+				"project_id":                 "elastic-sa",
+				"auth.credentials_file.path": "testdata/gcs_creds.json",
+				"max_workers":                1,
+				"poll":                       true,
+				"poll_interval":              "10s",
+				"decoding.codec.csv.enabled": true,
+				"decoding.codec.csv.comma":   " ",
+				"buckets": []map[string]any{
+					{
+						"name": beatsCSVBucket,
+					},
+				},
+			},
+			mockHandler: mock.GCSFileServer,
+			expected: map[string]bool{
+				mock.BeatsFilesBucket_csv[0]: true,
+				mock.BeatsFilesBucket_csv[1]: true,
+			},
+		},
+		{
+			name: "ReadCSVBucketLevel",
+			baseConfig: map[string]any{
+				"project_id":                 "elastic-sa",
+				"auth.credentials_file.path": "testdata/gcs_creds.json",
+				"max_workers":                1,
+				"poll":                       true,
+				"poll_interval":              "10s",
+				"buckets": []map[string]any{
+					{
+						"name":                       beatsCSVBucket,
+						"decoding.codec.csv.enabled": true,
+						"decoding.codec.csv.comma":   " ",
+					},
+				},
+			},
+			mockHandler: mock.GCSFileServer,
+			expected: map[string]bool{
+				mock.BeatsFilesBucket_csv[0]: true,
+				mock.BeatsFilesBucket_csv[1]: true,
+			},
+		},
+		{
+			name: "CustomContentTypeUnsupported",
+			baseConfig: map[string]any{
+				"project_id":                 "elastic-sa",
+				"auth.credentials_file.path": "testdata/gcs_creds.json",
+				"max_workers":                2,
+				"poll":                       true,
+				"poll_interval":              "10s",
+				"buckets": []map[string]any{
+					{
+						"name":                  beatsGzJSONBucket,
+						"content_type":          "application/xyz-plain",
+						"override_content_type": true,
+					},
+				},
+			},
+			mockHandler: mock.GCSFileServer,
+			expected: map[string]bool{
+				"job with jobId beatsgzjsonbucket-multiline.json.gz-worker-0 encountered an error: content-type application/xyz-plain not supported": true,
+			},
+		},
+		{
+			name: "CustomContentTypeSupported",
+			baseConfig: map[string]any{
+				"project_id":                 "elastic-sa",
+				"auth.credentials_file.path": "testdata/gcs_creds.json",
+				"max_workers":                2,
+				"poll":                       true,
+				"poll_interval":              "10s",
+				"buckets": []map[string]any{
+					{
+						"name":         beatsGzJSONBucket,
+						"content_type": "application/x-gzip",
+					},
+				},
+			},
+			mockHandler: mock.GCSFileServerNoContentType,
+			expected: map[string]bool{
+				mock.BeatsFilesBucket_multiline_json_gz[0]: true,
+				mock.BeatsFilesBucket_multiline_json_gz[1]: true,
+			},
+		},
+		{
+			// The invalid content-type specified is ignored since a
+			// content-type already exists and we are not overriding it.
+			// So we expect a successful run.
+			name: "CustomContentTypeIgnored",
+			baseConfig: map[string]any{
+				"project_id":                 "elastic-sa",
+				"auth.credentials_file.path": "testdata/gcs_creds.json",
+				"max_workers":                2,
+				"poll":                       true,
+				"poll_interval":              "10s",
+				"buckets": []map[string]any{
+					{
+						"name":         beatsNdJSONBucket,
+						"content_type": "application/xyz-plain",
+					},
+				},
+			},
+			mockHandler: mock.GCSFileServer,
+			expected: map[string]bool{
+				mock.BeatsFilesBucket_log_ndjson[0]: true,
+				mock.BeatsFilesBucket_log_ndjson[1]: true,
+			},
+		},
+		{
+			// This checks if the root level content-type specifications are respected.
+			name: "CustomContentTypeAtRootLevel",
+			baseConfig: map[string]any{
+				"project_id":                 "elastic-sa",
+				"auth.credentials_file.path": "testdata/gcs_creds.json",
+				"max_workers":                2,
+				"poll":                       true,
+				"poll_interval":              "10s",
+				"content_type":               "application/x-gzip",
+				"buckets": []map[string]any{
+					{
+						"name": beatsGzJSONBucket,
+					},
+				},
+			},
+			mockHandler: mock.GCSFileServerNoContentType,
+			expected: map[string]bool{
+				mock.BeatsFilesBucket_multiline_json_gz[0]: true,
+				mock.BeatsFilesBucket_multiline_json_gz[1]: true,
+			},
 		},
 	}
 	for _, tt := range tests {
@@ -658,7 +835,7 @@ func Test_StorageClient(t *testing.T) {
 					cancel()
 					return
 				case got := <-chanClient.Channel:
-					var val interface{}
+					var val any
 					var err error
 					if !tt.checkJSON {
 						val, err = got.Fields.GetValue("message")

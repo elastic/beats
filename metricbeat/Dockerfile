@@ -1,5 +1,6 @@
-FROM golang:1.22.10
+FROM golang:1.27.4-bookworm
 COPY --from=docker:26.0.0-alpine3.19 /usr/local/bin/docker  /usr/local/bin/
+COPY --from=docker:26.0.0-alpine3.19 /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/lib/docker/cli-plugins/docker-compose
 
 RUN \
     apt update \
@@ -21,13 +22,12 @@ ENV VIRTUAL_ENV=/opt/venv
 RUN python3 -m venv $VIRTUAL_ENV
 ENV PATH="$VIRTUAL_ENV/bin:$PATH"
 
-RUN pip3 install --upgrade pip==20.1.1
+RUN pip3 install --upgrade pip==26.2.2
 RUN pip3 install --upgrade setuptools==47.3.2
 RUN pip3 install --upgrade PyYAML==6.0.1
 RUN pip3 install requests==2.32.3
 RUN pip3 install urllib3==1.26.19
 RUN pip3 install docker==7.1.0
-RUN pip3 install git+https://github.com/pkoutsovasilis/compose@2c4d825881a624bd87c390a13f362ae76dcd6180
 
 # Oracle instant client
 RUN cd /usr/lib \

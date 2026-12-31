@@ -1,5 +1,5 @@
 # Module: azure
-# Docs: https://www.elastic.co/guide/en/beats/metricbeat/main/metricbeat-module-azure.html
+# Docs: https://www.elastic.co/guide/en/beats/metricbeat/current/metricbeat-module-azure.html
 
 - module: azure
   metricsets:
@@ -104,6 +104,13 @@
 #  tenant_id: '${AZURE_TENANT_ID:""}'
 #  subscription_id: '${AZURE_SUBSCRIPTION_ID:""}'
 #  refresh_list_interval: 600s
+#  # How far back to query usage data on each fetch. It must be a positive multiple of 24h
+#  # and defaults to 24h. Azure Cost Management data can be updated for up to 72 hours, so
+#  # set this to 72h to capture late cost corrections.
+#  billing_usage_lookback: 72h
+#  # Length of the forecast period. It must be a positive multiple of 24h and defaults to
+#  # 720h (30 days).
+#  billing_forecast_window: 720h
 
 #- module: azure
 #  metricsets:
@@ -111,7 +118,12 @@
 #  enabled: true
 #  period: 300s
 #  application_id: ''
-#  api_key: ''
+#  # auth_type: "api_key" (default) or "client_secret"
+#  auth_type: "client_secret"
+#  client_id: '${AZURE_CLIENT_ID:""}'
+#  client_secret: '${AZURE_CLIENT_SECRET:""}'
+#  tenant_id: '${AZURE_TENANT_ID:""}'
+#  #api_key: ''
 #  metrics:
 #   - id: ["requests/count", "requests/duration"]
 

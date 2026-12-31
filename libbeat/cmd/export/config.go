@@ -21,7 +21,7 @@ import (
 	"os"
 
 	"github.com/spf13/cobra"
-	"gopkg.in/yaml.v2"
+	"go.yaml.in/yaml/v2"
 
 	"github.com/elastic/beats/v7/libbeat/cmd/instance"
 	"github.com/elastic/beats/v7/libbeat/common/cli"
@@ -45,7 +45,7 @@ func exportConfig(settings instance.Settings) error {
 		fatalfInitCmd(err)
 	}
 
-	var config map[string]interface{}
+	var config map[string]any
 	err = b.RawConfig.Unpack(&config)
 	if err != nil {
 		fatalf("Error unpacking config: %+v.", err)

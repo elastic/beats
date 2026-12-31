@@ -9,7 +9,7 @@ package etw
 import (
 	"fmt"
 
-	"github.com/elastic/beats/v7/x-pack/libbeat/reader/etw"
+	"github.com/elastic/beats/v7/libbeat/reader/etw"
 )
 
 var validTraceLevel = map[string]bool{
@@ -51,28 +51,78 @@ type config struct {
 	MatchAllKeyword uint64 `config:"match_all_keyword"`
 	// Session is the name of an existing session to read from.
 	// Run 'logman query -ets' to list existing sessions.
-	Session string `config:"session"`
+	Session        string      `config:"session"`
+	EnableProperty []string    `config:"enable_property"`
+	EventFilter    EventFilter `config:"event_filters"`
+	BufferSize     uint32      `config:"buffer_size"`
+	MinimumBuffers uint32      `config:"minimum_buffers"`
+	MaximumBuffers uint32      `config:"maximum_buffers"`
+	// FailureThreshold is the number of consecutive events that must fail to
+	// render before the input reports Degraded. 0 disables Degraded reporting
+	// for render failures.
+	FailureThreshold uint `config:"failure_threshold"`
+	// RecoveryThreshold is the number of consecutive events that must render
+	// successfully, after the input has reported Degraded, before it reports
+	// Running again. Must be at least 1 when FailureThreshold is non-zero.
+	RecoveryThreshold uint `config:"recovery_threshold"`
+}
+
+type EventFilter struct {
+	EventIDs []uint16 `config:"event_ids"` // Event IDs to filter
+	FilterIn bool     `config:"filter_in"` // Whether to include or exclude these event IDs
 }
 
 func convertConfig(cfg config) etw.Config {
+	// we might want to add support for multiple providers in the future
 	return etw.Config{
-		Logfile:         cfg.Logfile,
-		ProviderGUID:    cfg.ProviderGUID,
-		ProviderName:    cfg.ProviderName,
-		SessionName:     cfg.SessionName,
-		TraceLevel:      cfg.TraceLevel,
-		MatchAnyKeyword: cfg.MatchAnyKeyword,
-		MatchAllKeyword: cfg.MatchAllKeyword,
-		Session:         cfg.Session,
+		Logfile:        cfg.Logfile,
+		SessionName:    cfg.SessionName,
+		Session:        cfg.Session,
+		BufferSize:     cfg.BufferSize,
+		MinimumBuffers: cfg.MinimumBuffers,
+		MaximumBuffers: cfg.MaximumBuffers,
+		Providers: []etw.ProviderConfig{
+			{
+				GUID:            cfg.ProviderGUID,
+				Name:            cfg.ProviderName,
+				TraceLevel:      cfg.TraceLevel,
+				MatchAnyKeyword: cfg.MatchAnyKeyword,
+				MatchAllKeyword: cfg.MatchAllKeyword,
+				EnableProperty:  cfg.EnableProperty,
+				EventFilter: etw.EventFilter{
+					EventIDs: cfg.EventFilter.EventIDs,
+					FilterIn: cfg.EventFilter.FilterIn,
+				},
+			},
+		},
 	}
+}
+
+// provider returns whichever provider identifier the user configured, for
+// use in log and status messages. Validate guarantees at most one is set.
+func (c *config) provider() string {
+	if c.ProviderName != "" {
+		return c.ProviderName
+	}
+	return c.ProviderGUID
 }
 
 func defaultConfig() config {
 	return config{
-		TraceLevel:      "verbose",
-		MatchAnyKeyword: 0xffffffffffffffff,
+		TraceLevel:        "verbose",
+		MatchAnyKeyword:   0xffffffffffffffff,
+		BufferSize:        64,
+		FailureThreshold:  defaultFailureThreshold,
+		RecoveryThreshold: defaultRecoveryThreshold,
 	}
 }
+
+// The health thresholds follow the Kubernetes probe defaults (three failures
+// to go unhealthy, one success to recover), which the awss3 input also uses.
+const (
+	defaultFailureThreshold  = 3
+	defaultRecoveryThreshold = 1
+)
 
 func (c *config) Validate() error {
 	if c.ProviderName == "" && c.ProviderGUID == "" && c.Logfile == "" && c.Session == "" {
@@ -108,6 +158,10 @@ func (c *config) Validate() error {
 		if c.Session != "" {
 			return fmt.Errorf("configuration constraint error: file and existing session cannot be defined together")
 		}
+	}
+
+	if c.FailureThreshold > 0 && c.RecoveryThreshold == 0 {
+		return fmt.Errorf("recovery_threshold must be at least 1 if failure_threshold is set")
 	}
 
 	return nil

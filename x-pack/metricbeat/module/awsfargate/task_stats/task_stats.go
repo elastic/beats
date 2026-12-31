@@ -8,18 +8,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io/ioutil"
+	"io"
 	"net/http"
 	"os"
 	"time"
 
-	"github.com/docker/docker/api/types"
+	dcontainer "github.com/moby/moby/api/types/container"
 
 	"github.com/elastic/beats/v7/libbeat/common"
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	"github.com/elastic/beats/v7/metricbeat/module/docker/cpu"
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/x-pack/metricbeat/module/awsfargate"
-	"github.com/elastic/elastic-agent-libs/logp"
 )
 
 var (
@@ -91,7 +91,7 @@ type Limits struct {
 // New creates a new instance of the MetricSet. New is responsible for unpacking
 // any MetricSet specific configuration options if there are any.
 func New(base mb.BaseMetricSet) (mb.MetricSet, error) {
-	logger := logp.NewLogger(metricsetName)
+	logger := base.Logger().Named(metricsetName)
 	metricSet, err := awsfargate.NewMetricSet(base)
 	if err != nil {
 		return nil, fmt.Errorf("error creating %s metricset: %w", metricsetName, err)
@@ -164,13 +164,13 @@ func (m *MetricSet) queryTaskMetadataEndpoints() ([]Stats, error) {
 	return formattedStats, nil
 }
 
-func getTaskStats(taskStatsResp *http.Response) (map[string]types.StatsJSON, error) {
-	taskStatsBody, err := ioutil.ReadAll(taskStatsResp.Body)
+func getTaskStats(taskStatsResp *http.Response) (map[string]dcontainer.StatsResponse, error) {
+	taskStatsBody, err := io.ReadAll(taskStatsResp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("ioutil.ReadAll failed: %w", err)
 	}
 
-	var taskStatsOutput map[string]types.StatsJSON
+	var taskStatsOutput map[string]dcontainer.StatsResponse
 	err = json.Unmarshal(taskStatsBody, &taskStatsOutput)
 	if err != nil {
 		return nil, fmt.Errorf("json.Unmarshal failed: %w", err)
@@ -179,7 +179,7 @@ func getTaskStats(taskStatsResp *http.Response) (map[string]types.StatsJSON, err
 }
 
 func getTask(taskResp *http.Response) (TaskMetadata, error) {
-	taskBody, err := ioutil.ReadAll(taskResp.Body)
+	taskBody, err := io.ReadAll(taskResp.Body)
 	if err != nil {
 		return TaskMetadata{}, fmt.Errorf("ioutil.ReadAll failed: %w", err)
 	}
@@ -192,7 +192,7 @@ func getTask(taskResp *http.Response) (TaskMetadata, error) {
 	return taskOutput, nil
 }
 
-func getStatsList(taskStatsOutput map[string]types.StatsJSON, taskOutput TaskMetadata) []Stats {
+func getStatsList(taskStatsOutput map[string]dcontainer.StatsResponse, taskOutput TaskMetadata) []Stats {
 	containersInfo := map[string]container{}
 
 	taskInfo := TaskInfo{
@@ -215,9 +215,15 @@ func getStatsList(taskStatsOutput map[string]types.StatsJSON, taskOutput TaskMet
 
 	var formattedStats []Stats
 	for id, taskStats := range taskStatsOutput {
+		// An empty current or previous sample (e.g. the container started
+		// between the daemon's two reads) would yield invalid CPU deltas.
+		if taskStats.Read.IsZero() || taskStats.PreRead.IsZero() {
+			continue
+		}
+
 		if c, ok := containersInfo[id]; ok {
 			statsPerContainer := Stats{
-				Time:         common.Time(taskStats.Stats.Read),
+				Time:         common.Time(taskStats.Read),
 				taskInfo:     taskInfo,
 				Container:    getContainerMetadata(&c),
 				cpuStats:     getCPUStats(taskStats),

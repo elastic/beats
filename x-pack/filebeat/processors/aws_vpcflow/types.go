@@ -34,13 +34,13 @@ var dataTypeNames = map[dataType]string{
 
 func (dt dataType) String() string {
 	if dt < integerType || timestampType < dt {
-		return fmt.Sprintf("invaild(%d)", dt)
+		return fmt.Sprintf("invalid(%d)", dt)
 	}
 	return dataTypeNames[dt]
 }
 
 // toType converts the given value string value to the specified data type.
-func toType(value string, typ dataType) (interface{}, error) {
+func toType(value string, typ dataType) (any, error) {
 	switch typ {
 	case stringType:
 		return value, nil

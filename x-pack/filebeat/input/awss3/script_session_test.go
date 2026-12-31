@@ -10,17 +10,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/paths"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestSessionScriptParams(t *testing.T) {
-	logp.TestingSetup()
+
+	path := paths.New()
 
 	t.Run("register method is optional", func(t *testing.T) {
-		_, err := newScriptFromConfig(log, &scriptConfig{Source: header + footer})
+		_, err := newScriptFromConfig(log, &scriptConfig{Source: header + footer}, path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -28,10 +30,10 @@ func TestSessionScriptParams(t *testing.T) {
 
 	t.Run("register required for params", func(t *testing.T) {
 		_, err := newScriptFromConfig(log, &scriptConfig{
-			Source: header + footer, Params: map[string]interface{}{
+			Source: header + footer, Params: map[string]any{
 				"p1": 42,
 			},
-		})
+		}, path)
 		if assert.Error(t, err) {
 			assert.Contains(t, err.Error(), "params were provided")
 		}
@@ -49,16 +51,16 @@ func TestSessionScriptParams(t *testing.T) {
 		`
 		_, err := newScriptFromConfig(log, &scriptConfig{
 			Source: script,
-			Params: map[string]interface{}{
+			Params: map[string]any{
 				"p1": 42,
 			},
-		})
+		}, path)
 		assert.NoError(t, err)
 	})
 }
 
 func TestSessionTestFunction(t *testing.T) {
-	logp.TestingSetup()
+	path := paths.New()
 
 	const script = `
 		var fail = false;
@@ -90,7 +92,7 @@ func TestSessionTestFunction(t *testing.T) {
 	t.Run("test method is optional", func(t *testing.T) {
 		_, err := newScriptFromConfig(log, &scriptConfig{
 			Source: header + footer,
-		})
+		}, path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -99,26 +101,25 @@ func TestSessionTestFunction(t *testing.T) {
 	t.Run("test success", func(t *testing.T) {
 		_, err := newScriptFromConfig(log, &scriptConfig{
 			Source: script,
-			Params: map[string]interface{}{
+			Params: map[string]any{
 				"fail": false,
 			},
-		})
+		}, path)
 		assert.NoError(t, err)
 	})
 
 	t.Run("test failure", func(t *testing.T) {
 		_, err := newScriptFromConfig(log, &scriptConfig{
 			Source: script,
-			Params: map[string]interface{}{
+			Params: map[string]any{
 				"fail": true,
 			},
-		})
+		}, path)
 		assert.Error(t, err)
 	})
 }
 
 func TestSessionTimeout(t *testing.T) {
-	logp.TestingSetup()
 
 	const runawayLoop = `
 		var m = JSON.parse(n);
@@ -130,7 +131,7 @@ func TestSessionTimeout(t *testing.T) {
 	p, err := newScriptFromConfig(log, &scriptConfig{
 		Source:  header + runawayLoop + footer,
 		Timeout: 100 * time.Millisecond,
-	})
+	}, paths.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +162,7 @@ func TestSessionParallel(t *testing.T) {
 
 	p, err := newScriptFromConfig(log, &scriptConfig{
 		Source: header + script + footer,
-	})
+	}, paths.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +173,7 @@ func TestSessionParallel(t *testing.T) {
 
 	var wg sync.WaitGroup
 	wg.Add(goroutines)
-	for i := 0; i < goroutines; i++ {
+	for range goroutines {
 		go func() {
 			defer wg.Done()
 			for ctx.Err() == nil {
@@ -244,7 +245,7 @@ func TestCreateS3EventsFromNotification(t *testing.T) {
 		return evts;
 	}
 `
-	s, err := newScriptFromConfig(log, &scriptConfig{Source: script})
+	s, err := newScriptFromConfig(log, &scriptConfig{Source: script}, paths.New())
 	require.NoError(t, err)
 
 	evts, err := s.run(n)
@@ -298,7 +299,7 @@ func TestParseXML(t *testing.T) {
 		return evts;
 	}
 `
-	s, err := newScriptFromConfig(log, &scriptConfig{Source: script})
+	s, err := newScriptFromConfig(log, &scriptConfig{Source: script}, paths.New())
 	require.NoError(t, err)
 
 	evts, err := s.run(n)

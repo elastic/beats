@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//go:build !requirefips
+
 package tlsmeta
 
 import (
@@ -26,7 +28,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/go-lookslike"
 	"github.com/elastic/go-lookslike/testslike"
 	"github.com/elastic/go-lookslike/validator"
@@ -113,9 +115,7 @@ func TestCertFields(t *testing.T) {
 	certNotAfter, err := time.Parse(time.RFC3339, "2020-07-16T03:15:39Z")
 	require.NoError(t, err)
 
-	elasticCertFields := lookslike.Strict(lookslike.MustCompile(map[string]interface{}{
-		"certificate_not_valid_after":  certNotAfter,
-		"certificate_not_valid_before": certNotBefore,
+	elasticCertFields := lookslike.Strict(lookslike.MustCompile(map[string]any{
 		"server": mapstr.M{
 			"hash": mapstr.M{
 				"sha1":   "b7b4b89ef0d0caf39d223736f0fdbb03c7b426f1",
@@ -144,9 +144,7 @@ func TestCertFields(t *testing.T) {
 	letsEncryptCert := letsEncryptCerts(t)[0]
 
 	letsEncryptCertFields := func(notBefore time.Time, notAfter time.Time) validator.Validator {
-		return lookslike.Strict(lookslike.MustCompile(map[string]interface{}{
-			"certificate_not_valid_before": notBefore,
-			"certificate_not_valid_after":  notAfter,
+		return lookslike.Strict(lookslike.MustCompile(map[string]any{
 			"server": mapstr.M{
 				"hash": mapstr.M{
 					"sha1":   "98d7ca35e3608b0ee7accc9ec665babdbdc6e39c",

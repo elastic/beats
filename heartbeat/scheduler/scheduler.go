@@ -28,9 +28,10 @@ import (
 	"golang.org/x/sync/semaphore"
 
 	"github.com/elastic/beats/v7/heartbeat/config"
+	"github.com/elastic/beats/v7/heartbeat/monitors/maintwin"
 	"github.com/elastic/beats/v7/heartbeat/scheduler/timerqueue"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 )
 
 var debugf = logp.MakeDebug("scheduler")
@@ -50,6 +51,7 @@ type Scheduler struct {
 	jobLimitSem map[string]*semaphore.Weighted
 	runOnce     bool
 	runOnceWg   *sync.WaitGroup
+	logger      *logp.Logger
 }
 
 type schedulerStats struct {
@@ -72,11 +74,11 @@ type Schedule interface {
 	RunOnInit() bool
 }
 
-func getJobLimitSem(jobLimitByType map[string]*config.JobLimit) map[string]*semaphore.Weighted {
+func getJobLimitSem(jobLimitByType map[string]*config.JobLimit, logger *logp.Logger) map[string]*semaphore.Weighted {
 	jobLimitSem := map[string]*semaphore.Weighted{}
 	for jobType, jobLimit := range jobLimitByType {
 		if jobLimit.Limit > 0 {
-			logp.L().Infof("limiting to %d concurrent jobs for '%s' type", jobLimit.Limit, jobType)
+			logger.Infof("limiting to %d concurrent jobs for '%s' type", jobLimit.Limit, jobType)
 			jobLimitSem[jobType] = semaphore.NewWeighted(jobLimit.Limit)
 		}
 	}
@@ -84,7 +86,14 @@ func getJobLimitSem(jobLimitByType map[string]*config.JobLimit) map[string]*sema
 }
 
 // NewWithLocation creates a new Scheduler using the given runAt zone.
-func Create(limit int64, registry *monitoring.Registry, location *time.Location, jobLimitByType map[string]*config.JobLimit, runOnce bool) *Scheduler {
+func Create(
+	limit int64,
+	registry *monitoring.Registry,
+	location *time.Location,
+	jobLimitByType map[string]*config.JobLimit,
+	runOnce bool,
+	logger *logp.Logger,
+) *Scheduler {
 	ctx, cancelCtx := context.WithCancel(context.Background())
 
 	if limit < 1 {
@@ -102,7 +111,7 @@ func Create(limit int64, registry *monitoring.Registry, location *time.Location,
 		ctx:         ctx,
 		cancelCtx:   cancelCtx,
 		limitSem:    semaphore.NewWeighted(limit),
-		jobLimitSem: getJobLimitSem(jobLimitByType),
+		jobLimitSem: getJobLimitSem(jobLimitByType, logger),
 		timerQueue:  timerqueue.NewTimerQueue(ctx),
 		runOnce:     runOnce,
 		runOnceWg:   &sync.WaitGroup{},
@@ -113,6 +122,7 @@ func Create(limit int64, registry *monitoring.Registry, location *time.Location,
 			waitingTasks:       waitingTasksGauge,
 			jobsMissedDeadline: jobsMissedDeadlineCounter,
 		},
+		logger: logger,
 	}
 
 	sched.timerQueue.Start()
@@ -137,7 +147,7 @@ func (s *Scheduler) missedDeadlineReporter() {
 			missingNow := s.stats.jobsMissedDeadline.Get()
 			missedDelta := missingNow - missedAtLastCheck
 			if missedDelta > 0 {
-				logp.Warn("%d tasks have missed their schedule deadlines by more than 1 second in the last %s.", missedDelta, interval)
+				s.logger.Warnf("%d tasks have missed their schedule deadlines by more than 1 second in the last %s.", missedDelta, interval)
 			}
 			missedAtLastCheck = missingNow
 		}
@@ -161,11 +171,11 @@ func (s *Scheduler) WaitForRunOnce() {
 // has already stopped.
 var ErrAlreadyStopped = errors.New("attempted to add job to already stopped scheduler")
 
-type AddTask func(sched Schedule, id string, entrypoint TaskFunc, jobType string) (removeFn context.CancelFunc, err error)
+type AddTask func(sched Schedule, pmws []maintwin.ParsedMaintWin, id string, entrypoint TaskFunc, jobType string) (removeFn context.CancelFunc, err error)
 
 // Add adds the given TaskFunc to the current scheduler. Will return an error if the scheduler
 // is done.
-func (s *Scheduler) Add(sched Schedule, id string, entrypoint TaskFunc, jobType string) (removeFn context.CancelFunc, err error) {
+func (s *Scheduler) Add(sched Schedule, pmws []maintwin.ParsedMaintWin, id string, entrypoint TaskFunc, jobType string) (removeFn context.CancelFunc, err error) {
 	if errors.Is(s.ctx.Err(), context.Canceled) {
 		return nil, ErrAlreadyStopped
 	}
@@ -178,7 +188,7 @@ func (s *Scheduler) Add(sched Schedule, id string, entrypoint TaskFunc, jobType 
 
 	var taskFn timerqueue.TimerTaskFn
 
-	taskFn = func(_ time.Time) {
+	taskFn = func(now time.Time) {
 		select {
 		case <-jobCtx.Done():
 			debugf("Job '%v' canceled", id)
@@ -187,9 +197,24 @@ func (s *Scheduler) Add(sched Schedule, id string, entrypoint TaskFunc, jobType 
 		}
 		s.stats.activeJobs.Inc()
 		debugf("Job '%s' started", id)
-		sj := newSchedJob(jobCtx, s, id, jobType, entrypoint)
+		sj := newSchedJob(jobCtx, s, id, jobType, entrypoint, s.logger)
 
-		lastRanAt := sj.run()
+		var activeMainWin *maintwin.ParsedMaintWin
+		for _, pmw := range pmws {
+			if pmw.IsActive(now) {
+				pmwCopy := pmw
+				activeMainWin = &pmwCopy
+				break
+			}
+		}
+
+		var lastRanAt time.Time
+		if activeMainWin == nil {
+			lastRanAt = sj.run()
+		} else {
+			s.logger.Infof("Job '%s' is in maintenance window '%s' , skipping", id, activeMainWin.Rule)
+			lastRanAt = now
+		}
 		s.stats.activeJobs.Dec()
 
 		if s.runOnce {

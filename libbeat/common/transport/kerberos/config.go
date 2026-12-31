@@ -33,24 +33,32 @@ const (
 )
 
 var (
-	InvalidAuthType = errors.New("invalid authentication type")
+	ErrInvalidAuthType = errors.New("invalid authentication type")
 
 	authTypes = map[string]AuthType{
 		authPasswordStr: authPassword,
 		authKeytabStr:   authKeytab,
 	}
+
+	authTypeInverse = map[AuthType]string{
+		authPassword: authPasswordStr,
+		authKeytab:   authKeytabStr,
+	}
 )
 
 type Config struct {
-	Enabled     *bool    `config:"enabled" yaml:"enabled,omitempty"`
-	AuthType    AuthType `config:"auth_type" validate:"required"`
-	KeyTabPath  string   `config:"keytab"`
-	ConfigPath  string   `config:"config_path" validate:"required"`
-	ServiceName string   `config:"service_name"`
-	Username    string   `config:"username"`
-	Password    string   `config:"password"`
-	Realm       string   `config:"realm" validate:"required"`
-	EnableFAST  bool     `config:"enable_krb5_fast"`
+	Enabled    *bool    `config:"enabled" yaml:"enabled,omitempty"`
+	AuthType   AuthType `config:"auth_type" validate:"required"`
+	KeyTabPath string   `config:"keytab"`
+	// ConfigPath is a krb5.conf file on the host. Mutually exclusive with Krb5Conf.
+	ConfigPath string `config:"config_path"`
+	// Krb5Conf is an inline krb5.conf. Mutually exclusive with ConfigPath.
+	Krb5Conf    string `config:"krb5_conf"`
+	ServiceName string `config:"service_name"`
+	Username    string `config:"username"`
+	Password    string `config:"password"`
+	Realm       string `config:"realm" validate:"required"`
+	EnableFAST  bool   `config:"enable_krb5_fast"`
 }
 
 // IsEnabled returns true if the `enable` field is set to true in the yaml.
@@ -70,23 +78,6 @@ func (t *AuthType) Unpack(value string) error {
 	return nil
 }
 
-func (c *Config) Validate() error {
-	switch c.AuthType {
-	case authPassword:
-		if c.Username == "" {
-			return fmt.Errorf("password authentication is selected for Kerberos, but username is not configured")
-		}
-		if c.Password == "" {
-			return fmt.Errorf("password authentication is selected for Kerberos, but password is not configured")
-		}
-
-	case authKeytab:
-		if c.KeyTabPath == "" {
-			return fmt.Errorf("keytab authentication is selected for Kerberos, but path to keytab is not configured")
-		}
-	default:
-		return InvalidAuthType
-	}
-
-	return nil
+func (t *AuthType) String() string {
+	return authTypeInverse[*t]
 }

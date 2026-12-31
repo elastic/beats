@@ -20,9 +20,10 @@ import (
 	"github.com/PaesslerAG/jsonpath"
 
 	inputcursor "github.com/elastic/beats/v7/filebeat/input/v2/input-cursor"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	"github.com/elastic/beats/v7/libbeat/management/status"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 	"github.com/elastic/mito/lib/xml"
 )
 
@@ -31,6 +32,20 @@ const requestNamespace = "request"
 type httpClient struct {
 	client  *http.Client
 	limiter *rateLimiter
+}
+
+// httpError represents an HTTP error with status code, message, and body.
+type httpError struct {
+	StatusCode int    // HTTP status code.
+	Status     string // HTTP status message.
+	Body       []byte // HTTP body.
+}
+
+func (e *httpError) Error() string {
+	if len(e.Body) == 0 {
+		return fmt.Sprintf("server responded with status code %s", e.Status)
+	}
+	return fmt.Sprintf("server responded with status code %s: %s", e.Status, e.Body)
 }
 
 func (r *requester) doRequest(ctx context.Context, trCtx *transformContext, publisher inputcursor.Publisher) error {
@@ -57,20 +72,26 @@ func (r *requester) doRequest(ctx context.Context, trCtx *transformContext, publ
 			// perform and store regular call responses
 			httpResp, err = rf.collectResponse(ctx, trCtx, r)
 			if err != nil {
-				return fmt.Errorf("failed to collect first response: %w", err)
+				err = fmt.Errorf("failed to collect first response: %w", err)
+				r.status.UpdateStatus(status.Degraded, err.Error())
+				return err
 			}
 
 			if rf.saveFirstResponse {
 				// store first response in transform context
-				var bodyMap map[string]interface{}
+				var bodyMap map[string]any
 				body, err := io.ReadAll(httpResp.Body)
 				if err != nil {
-					return fmt.Errorf("failed to read http response body: %w", err)
+					err = fmt.Errorf("failed to read http response body: %w", err)
+					r.status.UpdateStatus(status.Degraded, err.Error())
+					return err
 				}
 				httpResp.Body = io.NopCloser(bytes.NewReader(body))
 				err = json.Unmarshal(body, &bodyMap)
 				if err != nil {
-					r.log.Errorf("unable to unmarshal first_response.body: %v", textContextError{error: err, body: body})
+					err = textContextError{error: err, body: body}
+					r.status.UpdateStatus(status.Degraded, "unable to unmarshal first response body: "+err.Error())
+					r.log.Errorf("unable to unmarshal first_response.body: %v", err)
 				}
 				firstResponse := response{
 					url:    *httpResp.Request.URL,
@@ -82,8 +103,8 @@ func (r *requester) doRequest(ctx context.Context, trCtx *transformContext, publ
 
 			if len(r.requestFactories) == 1 {
 				finalResps = append(finalResps, httpResp)
-				p := newPublisher(trCtx, publisher, true, r.log)
-				r.responseProcessors[i].startProcessing(ctx, trCtx, finalResps, true, p)
+				p := newPublisher(trCtx, publisher, true, r.metrics, r.status, r.log)
+				r.responseProcessors[i].startProcessing(ctx, trCtx, finalResps, true, false, p)
 				n = p.eventCount()
 				continue
 			}
@@ -119,8 +140,8 @@ func (r *requester) doRequest(ctx context.Context, trCtx *transformContext, publ
 				return err
 			}
 			// we avoid unnecessary pagination here since chaining is present, thus avoiding any unexpected updates to cursor values
-			p := newPublisher(trCtx, publisher, false, r.log)
-			r.responseProcessors[i].startProcessing(ctx, trCtx, finalResps, false, p)
+			p := newPublisher(trCtx, publisher, false, r.metrics, r.status, r.log)
+			r.responseProcessors[i].startProcessing(ctx, trCtx, finalResps, false, true, p)
 			n = p.eventCount()
 		} else {
 			if len(ids) == 0 {
@@ -152,20 +173,26 @@ func (r *requester) doRequest(ctx context.Context, trCtx *transformContext, publ
 				// reformat urls of requestFactory using ids
 				rf.url, err = generateNewUrl(rf.replace, urlString, id)
 				if err != nil {
-					return fmt.Errorf("failed to generate new url: %w", err)
+					err = fmt.Errorf("failed to generate new url: %w", err)
+					r.status.UpdateStatus(status.Degraded, err.Error())
+					return err
 				}
 
 				// reformat url accordingly if replaceWith clause exists
 				if doReplaceWith {
 					rf.url, err = generateNewUrl(strings.TrimSpace(replaceArr[0]), rf.url.String(), val)
 					if err != nil {
-						return fmt.Errorf("failed to generate new url with replacement: %w", err)
+						err = fmt.Errorf("failed to generate new url with replacement: %w", err)
+						r.status.UpdateStatus(status.Degraded, err.Error())
+						return err
 					}
 				}
 				// collect data from new urls
 				httpResp, err = rf.collectResponse(ctx, chainTrCtx, r)
 				if err != nil {
-					return fmt.Errorf("failed to collect tail response %d: %w", i, err)
+					err = fmt.Errorf("failed to collect tail response %d: %w", i, err)
+					r.status.UpdateStatus(status.Degraded, err.Error())
+					return err
 				}
 				// store data according to response type
 				if i == len(r.requestFactories)-1 && len(ids) != 0 {
@@ -189,11 +216,12 @@ func (r *requester) doRequest(ctx context.Context, trCtx *transformContext, publ
 				resps = intermediateResps
 			}
 
-			p := newPublisher(chainTrCtx, publisher, i < len(r.requestFactories), r.log)
+			p := newPublisher(chainTrCtx, publisher, i < len(r.requestFactories), r.metrics, r.status, r.log)
+			allowStringArray := i < len(r.requestFactories)-1
 			if rf.isChain {
-				rf.chainResponseProcessor.startProcessing(ctx, chainTrCtx, resps, true, p)
+				rf.chainResponseProcessor.startProcessing(ctx, chainTrCtx, resps, true, allowStringArray, p)
 			} else {
-				r.responseProcessors[i].startProcessing(ctx, trCtx, resps, true, p)
+				r.responseProcessors[i].startProcessing(ctx, trCtx, resps, true, false, p)
 			}
 			n += p.eventCount()
 		}
@@ -202,8 +230,13 @@ func (r *requester) doRequest(ctx context.Context, trCtx *transformContext, publ
 	defer httpResp.Body.Close()
 	// if pagination exists for the parent request along with chaining, then for each page response the chain is processed
 	if isChainWithPageExpected {
-		n += r.processRemainingChainEvents(ctx, trCtx, publisher, initialResponse, chainIndex)
+		nChain, err := r.processRemainingChainEvents(ctx, trCtx, publisher, initialResponse, chainIndex)
+		n += nChain
+		if err != nil {
+			return err
+		}
 	}
+	r.status.UpdateStatus(status.Running, "")
 	r.log.Infof("request finished: %d events published", n)
 
 	return nil
@@ -250,10 +283,11 @@ func (c *httpClient) do(ctx context.Context, req *http.Request) (*http.Response,
 
 	if resp.StatusCode >= http.StatusBadRequest {
 		body, _ := io.ReadAll(resp.Body)
-		if len(body) == 0 {
-			return nil, fmt.Errorf("server responded with status code %d", resp.StatusCode)
+		return nil, &httpError{
+			StatusCode: resp.StatusCode,
+			Status:     resp.Status,
+			Body:       body,
 		}
-		return nil, fmt.Errorf("server responded with status code %d: %s", resp.StatusCode, body)
 	}
 	return resp, nil
 }
@@ -274,12 +308,19 @@ type requestFactory struct {
 	chainResponseProcessor *responseProcessor
 	saveFirstResponse      bool
 	log                    *logp.Logger
+	userAgent              string
+
+	// originURL and allowedOrigins constrain the URL that transforms
+	// can produce. When originURL is non-nil, newHTTPRequest validates
+	// the post-transform URL against originURL and allowedOrigins.
+	originURL      *url.URL
+	allowedOrigins []*url.URL
 }
 
-func newRequestFactory(ctx context.Context, config config, log *logp.Logger, metrics *inputMetrics, reg *monitoring.Registry) ([]*requestFactory, error) {
+func newRequestFactory(ctx context.Context, config config, stat status.StatusReporter, log *logp.Logger, metrics *inputMetrics, reg *monitoring.Registry, userAgent string) ([]*requestFactory, error) {
 	// config validation already checked for errors here
 	rfs := make([]*requestFactory, 0, len(config.Chain)+1)
-	ts, _ := newBasicTransformsFromConfig(registeredTransforms, config.Request.Transforms, requestNamespace, log)
+	ts, _ := newBasicTransformsFromConfig(registeredTransforms, config.Request.Transforms, requestNamespace, stat, log)
 	// regular call requestFactory object
 	rf := &requestFactory{
 		url:               *config.Request.URL.URL,
@@ -287,6 +328,7 @@ func newRequestFactory(ctx context.Context, config config, log *logp.Logger, met
 		body:              config.Request.Body,
 		transforms:        ts,
 		log:               log,
+		userAgent:         userAgent,
 		encoder:           registeredEncoders[config.Request.EncodeAs],
 		saveFirstResponse: config.Response.SaveFirstResponse,
 	}
@@ -300,28 +342,39 @@ func newRequestFactory(ctx context.Context, config config, log *logp.Logger, met
 		xmlDetails, err = xml.Details([]byte(config.Response.XSD))
 		if err != nil {
 			log.Errorf("error while collecting xml decoder type hints: %v", err)
+			stat.UpdateStatus(status.Failed, "error while collecting xml decoder type hints: "+err.Error())
 			return nil, err
 		}
 	}
 	rfs = append(rfs, rf)
+	var chainAllowedOrigins []*url.URL
+	for _, s := range config.Response.PaginationAllowedHosts {
+		u, err := url.Parse(s)
+		if err != nil {
+			continue // already validated by responseConfig.Validate
+		}
+		chainAllowedOrigins = append(chainAllowedOrigins, u)
+	}
 	for _, ch := range config.Chain {
 		var rf *requestFactory
 		// chain calls requestFactory object
 		if ch.Step != nil {
-			ts, _ := newBasicTransformsFromConfig(registeredTransforms, ch.Step.Request.Transforms, requestNamespace, log)
+			ts, _ := newBasicTransformsFromConfig(registeredTransforms, ch.Step.Request.Transforms, requestNamespace, stat, log)
 			ch.Step.Auth = tryAssignAuth(config.Auth, ch.Step.Auth)
-			client, err := newChainHTTPClient(ctx, ch.Step.Auth, ch.Step.Request, log, reg)
+			client, err := newHTTPClient(ctx, ch.Step.Auth, ch.Step.Request, stat, log, reg, nil)
 			if err != nil {
 				return nil, fmt.Errorf("failed in creating chain http client with error: %w", err)
 			}
 
-			responseProcessor := newChainResponseProcessor(ch, client, xmlDetails, metrics, log)
+			responseProcessor := newChainResponseProcessor(ch, client, xmlDetails, metrics, stat, log)
+			stepURL := ch.Step.Request.URL.URL
 			rf = &requestFactory{
-				url:                    *ch.Step.Request.URL.URL,
+				url:                    *stepURL,
 				method:                 ch.Step.Request.Method,
 				body:                   ch.Step.Request.Body,
 				transforms:             ts,
 				log:                    log,
+				userAgent:              userAgent,
 				encoder:                registeredEncoders[config.Request.EncodeAs],
 				replace:                ch.Step.Replace,
 				replaceWith:            ch.Step.ReplaceWith,
@@ -329,26 +382,32 @@ func newRequestFactory(ctx context.Context, config config, log *logp.Logger, met
 				chainClient:            client,
 				chainResponseProcessor: responseProcessor,
 			}
+			if ch.Step.Replace == "" {
+				rf.originURL = stepURL
+				rf.allowedOrigins = chainAllowedOrigins
+			}
 			if ch.Step.Auth != nil && ch.Step.Auth.Basic.isEnabled() {
 				rf.user = ch.Step.Auth.Basic.User
 				rf.password = ch.Step.Auth.Basic.Password
 			}
 		} else if ch.While != nil {
-			ts, _ := newBasicTransformsFromConfig(registeredTransforms, ch.While.Request.Transforms, requestNamespace, log)
-			policy := newHTTPPolicy(evaluateResponse, ch.While.Until, log)
+			ts, _ := newBasicTransformsFromConfig(registeredTransforms, ch.While.Request.Transforms, requestNamespace, stat, log)
+			policy := newHTTPPolicy(evaluateResponse, ch.While.Until, stat, log)
 			ch.While.Auth = tryAssignAuth(config.Auth, ch.While.Auth)
-			client, err := newChainHTTPClient(ctx, ch.While.Auth, ch.While.Request, log, reg, policy)
+			client, err := newHTTPClient(ctx, ch.While.Auth, ch.While.Request, stat, log, reg, policy)
 			if err != nil {
 				return nil, fmt.Errorf("failed in creating chain http client with error: %w", err)
 			}
 
-			responseProcessor := newChainResponseProcessor(ch, client, xmlDetails, metrics, log)
+			responseProcessor := newChainResponseProcessor(ch, client, xmlDetails, metrics, stat, log)
+			whileURL := ch.While.Request.URL.URL
 			rf = &requestFactory{
-				url:                    *ch.While.Request.URL.URL,
+				url:                    *whileURL,
 				method:                 ch.While.Request.Method,
 				body:                   ch.While.Request.Body,
 				transforms:             ts,
 				log:                    log,
+				userAgent:              userAgent,
 				encoder:                registeredEncoders[config.Request.EncodeAs],
 				replace:                ch.While.Replace,
 				replaceWith:            ch.While.ReplaceWith,
@@ -356,6 +415,10 @@ func newRequestFactory(ctx context.Context, config config, log *logp.Logger, met
 				isChain:                true,
 				chainClient:            client,
 				chainResponseProcessor: responseProcessor,
+			}
+			if ch.While.Replace == "" {
+				rf.originURL = whileURL
+				rf.allowedOrigins = chainAllowedOrigins
 			}
 			if ch.While.Auth != nil && ch.While.Auth.Basic.isEnabled() {
 				rf.user = ch.While.Auth.Basic.User
@@ -367,7 +430,7 @@ func newRequestFactory(ctx context.Context, config config, log *logp.Logger, met
 	return rfs, nil
 }
 
-func evaluateResponse(expression *valueTpl, data []byte, log *logp.Logger) (bool, error) {
+func evaluateResponse(expression *valueTpl, data []byte, stat status.StatusReporter, log *logp.Logger) (bool, error) {
 	var dataMap mapstr.M
 
 	err := json.Unmarshal(data, &dataMap)
@@ -382,9 +445,12 @@ func evaluateResponse(expression *valueTpl, data []byte, log *logp.Logger) (bool
 		lastResponse:  &response{body: dataMap},
 	}
 
-	val, err := expression.Execute(paramCtx, tr, "response_evaluation", nil, log)
+	val, err := expression.Execute(paramCtx, tr, "response_evaluation", nil, stat, log)
 	if err != nil {
 		return false, fmt.Errorf("error while evaluating expression: %w", err)
+	}
+	if val == "" {
+		return false, nil
 	}
 	result, err := strconv.ParseBool(val)
 	if err != nil {
@@ -405,6 +471,16 @@ func (rf *requestFactory) newHTTPRequest(ctx context.Context, trCtx *transformCo
 	trReq, err := rf.newRequest(trCtx)
 	if err != nil {
 		return nil, err
+	}
+
+	if rf.originURL != nil {
+		target := trReq.url()
+		if !allowedOrigin(rf.originURL, rf.allowedOrigins, &target) {
+			return nil, fmt.Errorf(
+				"pagination URL origin %q does not match configured origin %q",
+				target.Host, rf.originURL.Host,
+			)
+		}
 	}
 
 	var body []byte
@@ -446,7 +522,7 @@ func (rf *requestFactory) newRequest(ctx *transformContext) (transformable, erro
 
 	header := http.Header{}
 	header.Set("Accept", "application/json")
-	header.Set("User-Agent", userAgent)
+	header.Set("User-Agent", rf.userAgent)
 	req.setHeader(header)
 
 	var err error
@@ -470,18 +546,68 @@ func (rf *requestFactory) newRequest(ctx *transformContext) (transformable, erro
 	return req, nil
 }
 
+// allowedOrigin returns true if target shares the same origin as base,
+// or if it matches any of the additional allowed origins. An allowed
+// origin only matches when the target also does not downgrade from the
+// base scheme, so an HTTP entry in the allowlist cannot bypass HTTPS
+// enforcement on the configured request URL.
+func allowedOrigin(base *url.URL, allowed []*url.URL, target *url.URL) bool {
+	if sameOrigin(base, target) {
+		return true
+	}
+	if base.Scheme == "https" && target.Scheme != "https" {
+		return false
+	}
+	for _, a := range allowed {
+		if sameOrigin(a, target) {
+			return true
+		}
+	}
+	return false
+}
+
+// sameOrigin returns true when target shares the same origin (scheme,
+// hostname, and port) as base. HTTPS-to-HTTP downgrades are rejected
+// explicitly; scheme upgrades also fail because the default ports
+// differ (80 vs 443). Explicit default ports are normalised so that
+// https://example.com and https://example.com:443 are the same origin.
+func sameOrigin(base, target *url.URL) bool {
+	if base.Scheme == "https" && target.Scheme != "https" {
+		return false
+	}
+	return base.Hostname() == target.Hostname() && portOrDefault(base) == portOrDefault(target)
+}
+
+func portOrDefault(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	switch u.Scheme {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	default:
+		return ""
+	}
+}
+
 type requester struct {
 	client             *httpClient
 	requestFactories   []*requestFactory
 	responseProcessors []*responseProcessor
+	metrics            *inputMetrics
+	status             status.StatusReporter
 	log                *logp.Logger
 }
 
-func newRequester(client *httpClient, reqs []*requestFactory, resps []*responseProcessor, log *logp.Logger) *requester {
+func newRequester(client *httpClient, reqs []*requestFactory, resps []*responseProcessor, metrics *inputMetrics, stat status.StatusReporter, log *logp.Logger) *requester {
 	return &requester{
 		client:             client,
 		requestFactories:   reqs,
 		responseProcessors: resps,
+		metrics:            metrics,
+		status:             stat,
 		log:                log,
 	}
 }
@@ -506,7 +632,7 @@ func (r *requester) getIdsFromResponses(intermediateResps []*http.Response, repl
 		}
 
 		// get replace values from collected json
-		var v interface{}
+		var v any
 		if err := json.Unmarshal(b, &v); err != nil {
 			return nil, fmt.Errorf("cannot unmarshal data: %w", textContextError{error: err, body: b})
 		}
@@ -516,7 +642,7 @@ func (r *requester) getIdsFromResponses(intermediateResps []*http.Response, repl
 		}
 
 		switch tresp := values.(type) {
-		case []interface{}:
+		case []any:
 			for _, v := range tresp {
 				switch v.(type) {
 				case float64, string:
@@ -536,34 +662,40 @@ func (r *requester) getIdsFromResponses(intermediateResps []*http.Response, repl
 }
 
 // processRemainingChainEvents, processes the remaining pagination events for chain blocks
-func (r *requester) processRemainingChainEvents(stdCtx context.Context, trCtx *transformContext, publisher inputcursor.Publisher, initialResp []*http.Response, chainIndex int) int {
+func (r *requester) processRemainingChainEvents(stdCtx context.Context, trCtx *transformContext, publisher inputcursor.Publisher, initialResp []*http.Response, chainIndex int) (int, error) {
 	// we start from 0, and skip the 1st event since we have already processed it
-	p := newChainProcessor(r, trCtx, publisher, chainIndex)
-	r.responseProcessors[0].startProcessing(stdCtx, trCtx, initialResp, true, p)
-	return p.eventCount()
+	p := newChainProcessor(r, trCtx, publisher, chainIndex, r.status)
+	r.responseProcessors[0].startProcessing(stdCtx, trCtx, initialResp, true, true, p)
+	return p.eventCount(), p.err
 }
 
 // chainProcessor is a chained processing handler.
 type chainProcessor struct {
-	req   *requester
-	trCtx *transformContext
-	pub   inputcursor.Publisher
-	idx   int
-	tail  bool
-	n     int
+	req    *requester
+	trCtx  *transformContext
+	pub    inputcursor.Publisher
+	idx    int
+	tail   bool
+	n      int
+	err    error
+	status status.StatusReporter
 }
 
-func newChainProcessor(req *requester, trCtx *transformContext, pub inputcursor.Publisher, idx int) *chainProcessor {
+func newChainProcessor(req *requester, trCtx *transformContext, pub inputcursor.Publisher, idx int, stat status.StatusReporter) *chainProcessor {
 	return &chainProcessor{
-		req:   req,
-		trCtx: trCtx,
-		pub:   pub,
-		idx:   idx,
+		req:    req,
+		trCtx:  trCtx,
+		pub:    pub,
+		idx:    idx,
+		status: stat,
 	}
 }
 
-// handleEvents processes msg as a request body in an execution chain.
+// handleEvent processes msg as a request body in an execution chain.
 func (p *chainProcessor) handleEvent(ctx context.Context, msg mapstr.M) {
+	if p.err != nil {
+		return
+	}
 	if !p.tail {
 		// Skip first event as it has already been processed.
 		p.tail = true
@@ -576,12 +708,16 @@ func (p *chainProcessor) handleEvent(ctx context.Context, msg mapstr.M) {
 	// we construct a new response here from each of the pagination events
 	err := json.NewEncoder(body).Encode(msg)
 	if err != nil {
+		p.setErr(fmt.Errorf("error processing chain event: %w", err))
 		p.req.log.Errorf("error processing chain event: %v", err)
 		return
 	}
 	response.Body = io.NopCloser(body)
+	defer response.Body.Close()
 
-	// updates the cursor for pagination last_event & last_response when chaining is present
+	// Parent-page cursor must be visible to this page's chain transforms,
+	// but it must not stick if the chain itself fails.
+	savedCursor := p.trCtx.cursor.clone()
 	p.trCtx.updateLastEvent(msg)
 	p.trCtx.updateCursor()
 
@@ -592,15 +728,12 @@ func (p *chainProcessor) handleEvent(ctx context.Context, msg mapstr.M) {
 			p.req.log.Debugf("ignored error processing chain event: %v", err)
 			return
 		}
+		p.trCtx.cursor.restore(savedCursor)
+		p.setErr(err)
 		p.req.log.Errorf("error processing chain event: %v", err)
 		return
 	}
 	p.n += n
-
-	err = response.Body.Close()
-	if err != nil {
-		p.req.log.Errorf("error closing http response body: %v", err)
-	}
 }
 
 func (p *chainProcessor) handleError(err error) {
@@ -608,7 +741,15 @@ func (p *chainProcessor) handleError(err error) {
 		p.req.log.Debugf("ignored error processing response: %v", err)
 		return
 	}
+	p.setErr(err)
+	p.status.UpdateStatus(status.Degraded, "error processing response: "+err.Error())
 	p.req.log.Errorf("error processing response: %v", err)
+}
+
+func (p *chainProcessor) setErr(err error) {
+	if p.err == nil {
+		p.err = err
+	}
 }
 
 // notLogged is an error that is not logged except at DEBUG.
@@ -692,7 +833,9 @@ func (r *requester) processChainPaginationEvents(ctx context.Context, trCtx *tra
 			// collect data from new urls
 			httpResp, err = rf.collectResponse(ctx, chainTrCtx, r)
 			if err != nil {
-				return -1, fmt.Errorf("failed to collect response: %w", err)
+				err = fmt.Errorf("failed to collect response: %w", err)
+				r.status.UpdateStatus(status.Degraded, err.Error())
+				return -1, err
 			}
 
 			// store data according to response type
@@ -716,8 +859,8 @@ func (r *requester) processChainPaginationEvents(ctx context.Context, trCtx *tra
 			}
 			resps = intermediateResps
 		}
-		p := newPublisher(chainTrCtx, publisher, i < len(r.requestFactories), r.log)
-		rf.chainResponseProcessor.startProcessing(ctx, chainTrCtx, resps, true, p)
+		p := newPublisher(chainTrCtx, publisher, i < len(r.requestFactories), r.metrics, r.status, r.log)
+		rf.chainResponseProcessor.startProcessing(ctx, chainTrCtx, resps, true, i < len(r.requestFactories)-1, p)
 		n += p.eventCount()
 	}
 
@@ -752,20 +895,23 @@ func generateNewUrl(replacement, oldUrl, id string) (url.URL, error) {
 
 // publisher is an event publication handler.
 type publisher struct {
-	trCtx *transformContext
-	pub   inputcursor.Publisher
-	n     int
-	log   *logp.Logger
+	trCtx   *transformContext
+	pub     inputcursor.Publisher
+	n       int
+	status  status.StatusReporter
+	log     *logp.Logger
+	metrics *inputMetrics
 }
 
-func newPublisher(trCtx *transformContext, pub inputcursor.Publisher, publish bool, log *logp.Logger) *publisher {
+func newPublisher(trCtx *transformContext, pub inputcursor.Publisher, publish bool, metrics *inputMetrics, stat status.StatusReporter, log *logp.Logger) *publisher {
 	if !publish {
 		pub = nil
 	}
 	return &publisher{
-		trCtx: trCtx,
-		pub:   pub,
-		log:   log,
+		trCtx:  trCtx,
+		pub:    pub,
+		status: stat,
+		log:    log,
 	}
 }
 
@@ -783,12 +929,13 @@ func (p *publisher) handleEvent(_ context.Context, msg mapstr.M) {
 			return
 		}
 	}
-	if len(*p.trCtx.firstEventClone()) == 0 {
+	if len(*p.trCtx.firstEvent) == 0 {
 		p.trCtx.updateFirstEvent(msg)
 	}
 	p.trCtx.updateLastEvent(msg)
 	p.trCtx.updateCursor()
 
+	p.metrics.addEventsPublished(1)
 	p.n++
 }
 
@@ -798,6 +945,7 @@ func (p *publisher) handleError(err error) {
 		p.log.Debugf("ignored error processing response: %v", err)
 		return
 	}
+	p.status.UpdateStatus(status.Degraded, "error processing response: "+err.Error())
 	p.log.Errorf("error processing response: %v", err)
 }
 
@@ -818,7 +966,7 @@ const (
 )
 
 func fetchValueFromContext(trCtx *transformContext, expression string) (string, bool, error) {
-	var val interface{}
+	var val any
 
 	switch keys := processExpression(expression); keys[0] {
 	case lastResponse:
@@ -881,7 +1029,7 @@ func responseToMap(r *response) (mapstr.M, error) {
 	if r.body == nil {
 		return nil, fmt.Errorf("response body is empty for request url: %s", &r.url)
 	}
-	respMap := map[string]interface{}{
+	respMap := map[string]any{
 		"header": make(mapstr.M),
 		"body":   r.body,
 	}
@@ -893,7 +1041,7 @@ func responseToMap(r *response) (mapstr.M, error) {
 	return respMap, nil
 }
 
-func iterateRecursive(m mapstr.M, keys []string, depth int) (interface{}, error) {
+func iterateRecursive(m mapstr.M, keys []string, depth int) (any, error) {
 	val := m[keys[depth]]
 
 	if val == nil {
@@ -912,7 +1060,7 @@ func iterateRecursive(m mapstr.M, keys []string, depth int) (interface{}, error)
 	case reflect.String:
 		return v.String(), nil
 	case reflect.Map:
-		nextMap, ok := v.Interface().(map[string]interface{})
+		nextMap, ok := v.Interface().(map[string]any)
 		if !ok {
 			return nil, errors.New("unable to parse the value of the given expression")
 		}

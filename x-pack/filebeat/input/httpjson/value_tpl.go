@@ -23,12 +23,12 @@ import (
 	"strings"
 	"text/template"
 	"time"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
-
+	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/libbeat/version"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/useragent"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/useragent"
 )
 
 // we define custom delimiters to prevent issues when using template values as part of other Go templates.
@@ -82,6 +82,7 @@ func (t *valueTpl) Unpack(in string) error {
 			"urlEncode":           urlEncode,
 			"userAgent":           userAgentString,
 			"uuid":                uuidString,
+			"terminate":           func(s string) (any, error) { return nil, &errTerminate{s} },
 		}).
 		Delims(leftDelim, rightDelim).
 		Parse(in)
@@ -94,20 +95,36 @@ func (t *valueTpl) Unpack(in string) error {
 	return nil
 }
 
-func (t *valueTpl) Execute(trCtx *transformContext, tr transformable, targetName string, defaultVal *valueTpl, log *logp.Logger) (val string, err error) {
+type errTerminate struct {
+	Reason string
+}
+
+func (e *errTerminate) Error() string {
+	if e.Reason != "" {
+		return "terminated template: " + e.Reason
+	}
+	return "terminated template"
+}
+
+func (t *valueTpl) Execute(trCtx *transformContext, tr transformable, targetName string, defaultVal *valueTpl, stat status.StatusReporter, log *logp.Logger) (val string, err error) {
 	fallback := func(err error) (string, error) {
 		if defaultVal != nil {
 			log.Debugw("template execution: falling back to default value", "target", targetName)
-			return defaultVal.Execute(emptyTransformContext(), transformable{}, targetName, nil, log)
+			return defaultVal.Execute(emptyTransformContext(), transformable{}, targetName, nil, stat, log)
 		}
 		return "", err
 	}
 
 	defer func() {
 		if r := recover(); r != nil {
+			// Let's make this slightly less awful than it currently is.
+			log.Debugw("panicked in template", "target", targetName, "error", r)
 			val, err = fallback(errExecutingTemplate)
 		}
 		if err != nil {
+			if _, ignoreEmpty := stat.(ignoreEmptyValueReporter); !ignoreEmpty || !errors.Is(err, errEmptyTemplateResult) {
+				stat.UpdateStatus(status.Degraded, fmt.Sprintf("failed to execute template %s: %v", targetName, err))
+			}
 			log.Debugw("template execution failed", "target", targetName, "error", err)
 		}
 		tryDebugTemplateValue(targetName, val, log)
@@ -115,19 +132,27 @@ func (t *valueTpl) Execute(trCtx *transformContext, tr transformable, targetName
 
 	buf := new(bytes.Buffer)
 	data := tr.Clone()
+	// Note that mapstr.M methods are available from within the template.
+	// This allows templates to mutate values within the maps. Doing so
+	// is not supported and will lead to undefined behaviour. The only way
+	// to prevent this is to clone the map, which is excessively expensive.
 	data.Put("cursor", trCtx.cursorMap())
-	data.Put("first_event", trCtx.firstEventClone())
-	data.Put("last_event", trCtx.lastEventClone())
-	data.Put("last_response", trCtx.lastResponseClone().templateValues())
+	data.Put("first_event", trCtx.firstEvent)
+	data.Put("last_event", trCtx.lastEvent)
+	data.Put("last_response", trCtx.lastResponse.templateValues())
 	if trCtx.firstResponse != nil {
-		data.Put("first_response", trCtx.firstResponseClone().templateValues())
+		data.Put("first_response", trCtx.firstResponse.templateValues())
 	}
-	// This is only set when chaining is used
 	if trCtx.parentTrCtx != nil {
-		data.Put("parent_last_response", trCtx.parentTrCtx.lastResponseClone().templateValues())
+		data.Put("parent_last_response", trCtx.parentTrCtx.lastResponse.templateValues())
 	}
 
 	if err := t.Template.Execute(buf, data); err != nil {
+		var termErr *errTerminate
+		if errors.As(err, &termErr) {
+			log.Debugw("template execution terminated", "target", targetName, "reason", termErr.Reason)
+			return "", nil
+		}
 		return fallback(err)
 	}
 
@@ -317,7 +342,7 @@ func getRFC5988Link(rel string, links []string) string {
 	return getMatchLink(rel, links)
 }
 
-func toInt(v interface{}) int64 {
+func toInt(v any) int64 {
 	vv := reflect.ValueOf(v)
 	switch vv.Kind() {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
@@ -350,7 +375,7 @@ func div(a, b int64) int64 {
 	return a / b
 }
 
-func min(arg1, arg2 reflect.Value) (interface{}, error) {
+func min(arg1, arg2 reflect.Value) (any, error) {
 	lessThan, err := lt(arg1, arg2)
 	if err != nil {
 		return nil, err
@@ -363,7 +388,7 @@ func min(arg1, arg2 reflect.Value) (interface{}, error) {
 	return arg2.Interface(), nil
 }
 
-func max(arg1, arg2 reflect.Value) (interface{}, error) {
+func max(arg1, arg2 reflect.Value) (any, error) {
 	lessThan, err := lt(arg1, arg2)
 	if err != nil {
 		return nil, err
@@ -483,17 +508,14 @@ func hexDecode(enc string) string {
 }
 
 func uuidString() string {
-	uuid, err := uuid.NewV4()
-	if err != nil {
-		return ""
-	}
+	uuid := uuid.NewV4()
 	return uuid.String()
 }
 
 // join concatenates the elements of its first argument to create a single string. The separator
 // string sep is placed between elements in the resulting string. If the first argument is not of
 // type string or []string, its elements will be stringified.
-func join(v interface{}, sep string) string {
+func join(v any, sep string) string {
 	// check for []string or string to avoid using reflect
 	switch t := v.(type) {
 	case []string:
@@ -551,7 +573,7 @@ func replaceAll(old, new, s string) string {
 }
 
 // toJSON converts the given structure into a JSON string.
-func toJSON(i interface{}) (string, error) {
+func toJSON(i any) (string, error) {
 	result, err := json.Marshal(i)
 	if err != nil {
 		return "", fmt.Errorf("toJSON failed: %w", err)

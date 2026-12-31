@@ -18,6 +18,7 @@
 package input_logfile
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -25,19 +26,33 @@ import (
 	"time"
 
 	"github.com/elastic/beats/v7/libbeat/common/cleanup"
+	"github.com/elastic/beats/v7/libbeat/common/file"
 	"github.com/elastic/beats/v7/libbeat/common/transform/typeconv"
 	"github.com/elastic/beats/v7/libbeat/statestore"
 
-	"github.com/elastic/elastic-agent-libs/logp"
+	inpFile "github.com/elastic/beats/v7/filebeat/input/file"
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/go-concert"
 	"github.com/elastic/go-concert/unison"
 )
 
+// ErrKeyGone indicates the registry key does not exist (anymore)
+var ErrKeyGone = errors.New("registry key does not exist")
+
 // sourceStore is a store which can access resources using the Source
 // from an input.
 type sourceStore struct {
-	identifier *sourceIdentifier
-	store      *store
+	// identifier is the sourceIdentifier used to generate IDs fro this store.
+	identifier *SourceIdentifier
+	// identifiersToTakeOver are matchers for previous input instances whose
+	// states this sourceStore will take over.
+	identifiersToTakeOver []InputMatcher
+	// takeOverAnyID, when true, takes over states from any previous filestream
+	// input ID rather than only those in identifiersToTakeOver.
+	takeOverAnyID bool
+	// store is the underlying store that encapsulates
+	// the in-memory and persistent store.
+	store *store
 }
 
 // store encapsulates the persistent store and the in memory state store, that
@@ -89,7 +104,7 @@ type resource struct {
 	// stateMutex is used to lock the resource when it is update/read from
 	// multiple go-routines like the ACK handler or the input publishing an
 	// event.
-	// stateMutex is used to access the fields 'stored', 'state', 'internalInSync' and 'version'.
+	// It is used to access the fields 'key', 'stored', 'state', 'internalInSync' and 'version'.
 	stateMutex sync.Mutex
 
 	// stored indicates that the state is available in the registry file. It is false for new entries.
@@ -108,10 +123,10 @@ type resource struct {
 	// When processing update operations on ACKs, the state is applied to cursor
 	// first, which is finally written to the persistent store. This ensures that
 	// we always write the complete state of the key/value pair.
-	cursor             interface{}
-	pendingCursorValue interface{}
-	pendingUpdate      interface{} // delta value of most recent pending updateOp
-	cursorMeta         interface{}
+	cursor             any
+	pendingCursorValue any
+	pendingUpdate      any // delta value of most recent pending updateOp
+	cursorMeta         any
 }
 
 type (
@@ -128,8 +143,8 @@ type (
 	state struct {
 		TTL     time.Duration
 		Updated time.Time
-		Cursor  interface{}
-		Meta    interface{}
+		Cursor  any
+		Meta    any
 	}
 
 	stateInternal struct {
@@ -141,10 +156,11 @@ type (
 // hook into store close for testing purposes
 var closeStore = (*store).close
 
-func openStore(log *logp.Logger, statestore StateStore, prefix string) (*store, error) {
+func openStore(log *logp.Logger, statestore statestore.States, prefix string) (*store, error) {
 	ok := false
 
-	persistentStore, err := statestore.Access()
+	// Empty arguments select the shared file store for filestream.
+	persistentStore, err := statestore.StoreFor("", "")
 	if err != nil {
 		return nil, err
 	}
@@ -163,19 +179,32 @@ func openStore(log *logp.Logger, statestore StateStore, prefix string) (*store, 
 	}, nil
 }
 
-func newSourceStore(s *store, identifier *sourceIdentifier) *sourceStore {
+// newSourceStore store returns a souceStore that will operate on the provided
+// store. identifier is required and is used to generate the ID for the
+// resources stored on store. identifiersToTakeOver is used by the TakeOver
+// method when taking over states from other Filestream inputs.
+// identifiersToTakeOver is optional and can be nil.
+func newSourceStore(
+	s *store,
+	identifier *SourceIdentifier,
+	identifiersToTakeOver []InputMatcher,
+	takeOverAnyID bool,
+) *sourceStore {
+
 	return &sourceStore{
-		store:      s,
-		identifier: identifier,
+		store:                 s,
+		identifier:            identifier,
+		identifiersToTakeOver: identifiersToTakeOver,
+		takeOverAnyID:         takeOverAnyID,
 	}
 }
 
-func (s *sourceStore) FindCursorMeta(src Source, v interface{}) error {
+func (s *sourceStore) FindCursorMeta(src Source, v any) error {
 	key := s.identifier.ID(src)
 	return s.store.findCursorMeta(key, v)
 }
 
-func (s *sourceStore) UpdateMetadata(src Source, v interface{}) error {
+func (s *sourceStore) UpdateMetadata(src Source, v any) error {
 	key := s.identifier.ID(src)
 	return s.store.updateMetadata(key, v)
 }
@@ -185,9 +214,127 @@ func (s *sourceStore) Remove(src Source) error {
 	return s.store.remove(key)
 }
 
-func (s *sourceStore) ResetCursor(src Source, cur interface{}) error {
+func (s *sourceStore) ResetCursor(src Source, cur any) error {
 	key := s.identifier.ID(src)
 	return s.store.resetCursor(key, cur)
+}
+
+// IterateOnPrefix iterates over all entries that match this input's prefix.
+// The callback receives the key and cursor metadata for each entry.
+func (s *sourceStore) IterateOnPrefix(fn func(key string, meta any)) {
+	s.store.ephemeralStore.mu.Lock()
+	defer s.store.ephemeralStore.mu.Unlock()
+
+	for key, res := range s.store.ephemeralStore.table {
+		// MatchesInput is a cheap, lock-free key check, so filter on it first to
+		// avoid locking resources that belong to other inputs.
+		if !s.identifier.MatchesInput(key) {
+			continue
+		}
+
+		// Take the resource lock once to both check deletion and snapshot
+		// cursorMeta: writers (updateOp.Execute, updateMetadata, UpdateKey) mutate
+		// these while holding only stateMutex, not ephemeralStore.mu, so reading
+		// them without the resource lock would be a data race on the interface value.
+		res.stateMutex.Lock()
+		deleted := res.unsafeIsDeleted()
+		meta := res.cursorMeta
+		res.stateMutex.Unlock()
+		if deleted {
+			continue
+		}
+
+		fn(key, meta)
+	}
+}
+
+// UpdateKey updates an entry from oldKey to newKey with updated metadata.
+// This is used by the growing fingerprint migration (see
+// fileProspector.migrateGrowingFingerprint) to update the registry key when
+// a file's fingerprint grows.
+//
+// This operation updates the key IN PLACE without requiring the resource lock.
+// This is safe because:
+//   - We hold the ephemeral store mutex, preventing concurrent table modifications
+//   - We hold the resource's stateMutex while modifying state fields
+//   - The harvester holding the resource lock continues to work with the same
+//     *resource pointer - only the key field and table entry change
+//   - Cursor updates from the harvester continue to work on the same resource
+func (s *sourceStore) UpdateKey(oldKey, newKey string, meta any) error {
+	s.store.ephemeralStore.mu.Lock()
+	defer s.store.ephemeralStore.mu.Unlock()
+
+	res := s.store.ephemeralStore.table[oldKey]
+	if res == nil {
+		return fmt.Errorf("old key %s: %w", oldKey, ErrKeyGone)
+	}
+
+	if res.isDeleted() {
+		return fmt.Errorf("old key %s is deleted: %w", oldKey, ErrKeyGone)
+	}
+
+	// Check if new key already exists
+	if existing := s.store.ephemeralStore.table[newKey]; existing != nil && !existing.isDeleted() {
+		return fmt.Errorf("new key %s already exists", newKey)
+	}
+
+	res.stateMutex.Lock()
+	defer res.stateMutex.Unlock()
+
+	oldKeyValue := res.key
+	oldMeta := res.cursorMeta
+	oldStored := res.stored
+	res.key = newKey
+	res.cursorMeta = meta
+	res.stored = false
+	// The entry belongs to a live, just-scanned file; refresh Updated so the migrated entry is not
+	// immediately eligible for clean_inactive gc.
+	res.internalState.Updated = time.Now()
+
+	// Update the table: remove old entry, add new entry with same resource.
+	s.store.ephemeralStore.table[newKey] = res
+	delete(s.store.ephemeralStore.table, oldKey)
+
+	// Persist the entry under the new key BEFORE removing the old one, so a
+	// crash between the two leaves the state recoverable under newKey. This
+	// mirrors the ordering in UpdateIdentifiers/TakeOver. writeState sets
+	// res.stored=true only on a successful write.
+	s.store.writeState(res)
+	if !res.stored {
+		// The write under newKey failed. Roll back so memory and disk agree on oldKey again.
+		res.key = oldKeyValue
+		res.cursorMeta = oldMeta
+		res.stored = oldStored
+		s.store.ephemeralStore.table[oldKeyValue] = res
+		delete(s.store.ephemeralStore.table, newKey)
+		return fmt.Errorf(
+			"UpdateKey: failed to persist new key %q; keeping old key %q to avoid state loss",
+			newKey, oldKeyValue)
+	}
+
+	// Best-effort cleanup: newKey is already durable and the table is swapped.
+	// Returning an error here can't undo the migration.
+	// See also: UpdateIdentifiers and TakeOver remove the old key the same best-effort way.
+	// The persistent store has no atomic multi-key write, so a crash between the newKey write and
+	// this removal can leave a stale oldKey that later prefix-matches another file.
+	if err := s.store.persistentStore.Remove(oldKeyValue); err != nil {
+		s.store.log.Errorf(
+			"UpdateKey: failed to remove old key %q from persistent store: %v",
+			oldKeyValue, err)
+	}
+
+	return nil
+}
+
+// KeyExists returns true if a non-deleted entry exists for the given key.
+// Unlike FindCursorMeta, this performs no Retain/Release and no deserialization.
+func (s *sourceStore) KeyExists(key string) bool {
+	s.store.ephemeralStore.mu.Lock()
+	defer s.store.ephemeralStore.mu.Unlock()
+	if res := s.store.ephemeralStore.table[key]; res != nil {
+		return !res.isDeleted()
+	}
+	return false
 }
 
 // CleanIf sets the TTL of a resource if the predicate return true.
@@ -214,7 +361,7 @@ func (s *sourceStore) CleanIf(pred func(v Value) bool) {
 
 // UpdateIdentifiers copies an existing resource to a new ID and marks the previous one
 // for removal.
-func (s *sourceStore) UpdateIdentifiers(getNewID func(v Value) (string, interface{})) {
+func (s *sourceStore) UpdateIdentifiers(getNewID func(v Value) (string, any)) {
 	s.store.ephemeralStore.mu.Lock()
 	defer s.store.ephemeralStore.mu.Unlock()
 
@@ -223,14 +370,7 @@ func (s *sourceStore) UpdateIdentifiers(getNewID func(v Value) (string, interfac
 		// they're actually removed from the in-memory registry (ephemeralStore)
 		// and marked as removed in the registry operations log. So we need
 		// to skip all entries that were soft deleted.
-		//
-		//  - res.internalState.TTL == 0: entry has been deleted
-		//  - res.internalState.TTL == -1: entry will never be removed by TTL
-		//  - res.internalState.TTL > 0: entry will be removed once its TTL
-		//    is reached
-		//
-		// If the entry has been deleted, skip it
-		if res.internalState.TTL == 0 {
+		if res.isDeleted() {
 			continue
 		}
 
@@ -266,12 +406,244 @@ func (s *sourceStore) UpdateIdentifiers(getNewID func(v Value) (string, interfac
 			// We cannot use store.remove because it will
 			// acquire the same lock we hold, causing a deadlock.
 			// See store.remove for details.
+			// Fully remove the old resource from all stores.
+			//  - 1. Update the TLL, which soft-deletes it. This is the
+			//    mechanism used by store.remove. We cannot call store.remove
+			//    because it will acquire a lock we're holding.
+			//  - 2. Remove the resource from the in-memory store
+			//  - 3. Finally, synchronously remove it from the disk store.
 			s.store.UpdateTTL(res, 0)
+			delete(s.store.ephemeralStore.table, res.key)
+			_ = s.store.persistentStore.Remove(res.key)
 			s.store.log.Infof("migrated entry in registry from '%s' to '%s'. Cursor: %v", key, newKey, r.cursor)
 		}
 
 		res.lock.Unlock()
 	}
+}
+
+// TakeOver allows one Filestream input to take over states from other
+// Filestream inputs or the Log input. fn should return the new registry ID
+// and new CursorMeta. If fn returns an empty string, the entry is skipped.
+//
+// When fn returns a valid ID:
+//   - If the old resource was from a Filestream input, it is removed from both
+//     the in-memory and disk store.
+//   - If it was from a Log input, it is left untouched.
+func (s *sourceStore) TakeOver(fn func(TakeOverState) (string, any)) {
+	// Lock the ephemeral store so we can migrate the states in one go
+	s.store.ephemeralStore.mu.Lock()
+	defer s.store.ephemeralStore.mu.Unlock()
+
+	matchPreviousFilestreamIDs := func(key string) bool {
+		if s.takeOverAnyID {
+			// Match any filestream key that isn't from the current input.
+			return strings.HasPrefix(key, "filestream::") && !s.identifier.MatchesInput(key)
+		}
+		for _, identifier := range s.identifiersToTakeOver {
+			if identifier.MatchesInput(key) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Iterate through the states from any Filestream input
+	fromFilestreamInput := map[string]struct{}{}
+	for key, res := range s.store.ephemeralStore.table {
+		// Entries in the registry are soft deleted, once the gcStore runs,
+		// they're actually removed from the in-memory registry (ephemeralStore)
+		// and marked as removed in the registry operations log. So we need
+		// to skip all entries that were soft deleted.
+		if res.isDeleted() {
+			continue
+		}
+
+		if !matchPreviousFilestreamIDs(key) {
+			continue
+		}
+
+		fromFilestreamInput[key] = struct{}{}
+	}
+
+	// Iterate through the whole store, no matter input type or input ID.
+	// That's the only way to access the log input states.
+	// We only iterate through the whole store if we're not migrating from
+	// a Filestream input.
+	fromLogInput := map[string]TakeOverState{}
+	if len(s.identifiersToTakeOver) == 0 && !s.takeOverAnyID {
+		_ = s.store.persistentStore.Each(func(key string, value statestore.ValueDecoder) (bool, error) {
+			if strings.HasPrefix(key, "filebeat::logs::") {
+				logSt := inpFile.State{}
+				if err := value.Decode(&logSt); err != nil {
+					return true, err
+				}
+
+				st, err := newTakeOverState(logSt, nil)
+				if err != nil {
+					// This should never happen. newTakeOverState can only fail if
+					// Filestream state format has changed and when using the
+					// Log input state, the Filestream one is ignored
+					s.store.log.Errorf("cannot initialise TakeOver state: %s", err)
+					return true, err
+				}
+
+				st.Key = key
+				fromLogInput[key] = st
+			}
+
+			return true, nil
+		})
+	}
+
+	// Migrate all states from the Filestream input
+	for k := range fromFilestreamInput {
+		res := s.store.ephemeralStore.unsafeFind(k, false)
+		if res == nil {
+			// The resource does not exist or has been deleted.
+			// This should never happen, but better safe than sorry
+			continue
+		}
+
+		if !res.lock.TryLock() {
+			res.Release()
+			s.store.log.Infof("cannot lock '%s', will not migrate its state", k)
+			continue
+		}
+
+		// cleanup must be called on any "exit point" from this loop iteration.
+		// It is responsible for correctly releasing the locked resource.
+		cleanup := func() {
+			res.Release()
+			res.lock.Unlock()
+		}
+
+		st, err := newTakeOverState(inpFile.State{}, res)
+		if err != nil {
+			// This should never happen. newTakeOverState can only fail if
+			// Filestream state format has changed
+			s.store.log.Errorf("cannot initialise TakeOver state: %s", err)
+			cleanup()
+			continue
+		}
+		newKey, updatedMeta := fn(st)
+		if len(newKey) > 0 {
+			// If the new key already exists in the store, do nothing.
+			// Unlock the resource and return
+			if res := s.store.ephemeralStore.unsafeFind(newKey, false); res != nil {
+				res.Release()
+				cleanup()
+				continue
+			}
+
+			r := res.copyWithNewKey(newKey)
+			r.cursorMeta = updatedMeta
+			r.stored = false
+			// writeState only writes to the log file (disk)
+			// the write is synchronous
+			s.store.writeState(r)
+
+			// Add the new resource to the ephemeralStore so the rest of the
+			// codebase can have access to the new value
+			s.store.ephemeralStore.table[newKey] = r
+
+			// Remove the old key from the store aka delete. This is also
+			// synchronously written to the disk.
+			// We cannot use store.remove because it will
+			// acquire the same lock we hold, causing a deadlock.
+			// See store.remove for details.
+			// Fully remove the old resource from all stores.
+			//  - 1. Update the TTL, which soft-deletes it.
+			//  - 2. Remove the resource from the in-memory store
+			//  - 3. Finally, synchronously remove it from the disk store.
+			s.store.UpdateTTL(res, 0)
+			delete(s.store.ephemeralStore.table, res.key)
+			_ = s.store.persistentStore.Remove(res.key)
+			s.store.log.Infof("migrated entry in registry from '%s' to '%s'. Cursor: %v", k, newKey, r.cursor)
+		}
+
+		cleanup()
+	}
+
+	// Migrate all states from the Log input
+	for k, v := range fromLogInput {
+		newKey, updatedMeta := fn(v)
+		if len(newKey) > 0 {
+			res := s.store.ephemeralStore.unsafeFind(newKey, true)
+
+			// If the new key already exists in the store, the file has already
+			// been taken over. Skip it to avoid overwriting a valid Filestream
+			// state with a potentially stale Log input state.
+			if !res.IsNew() {
+				res.Release()
+				s.store.log.Infof("state for '%s' already exists as '%s', skipping takeover from Log input", k, newKey)
+				continue
+			}
+
+			res.cursorMeta = updatedMeta
+			// Convert the offset to the correct type
+			res.cursor = struct {
+				Offset int64 `json:"offset" struct:"offset"`
+			}{
+				Offset: v.logInpOffset,
+			}
+
+			// Write to disk
+			s.store.writeState(res)
+
+			// Update in-memory store
+			s.store.ephemeralStore.table[newKey] = res
+
+			res.Release()
+			s.store.log.Infof("migrated entry in registry from '%s' to '%s'. Cursor: %v", k, newKey, res.cursor)
+		}
+	}
+}
+
+// TakeOverState is the state of a file whose state is being taken over.
+// [newTakeOverState] correctly populates the fields according to the source
+// state (Log or Filestream). Only the fields required outside of this package
+// are exported.
+type TakeOverState struct {
+	FileStateOS    file.StateOS
+	IdentifierName string
+	Key            string
+	Source         string
+
+	logInpOffset int64
+}
+
+// newTakeOverState creates a TakeOverState populated by the logSt or filestreamSt.
+// If filestreamSt is not nil, it is used, otherwise logSt is used.
+// An error is only returned if filestreamSt.UnpackCursorMeta fails, the only
+// reason for it to fail is if the data format in the store has changed.
+func newTakeOverState(logSt inpFile.State, filestreamSt *resource) (TakeOverState, error) {
+	st := TakeOverState{}
+
+	if filestreamSt != nil {
+		// This struct matches the fileMeta defined at input/filestream/input.go
+		meta := struct {
+			IdentifierName string `json:"identifier_name" struct:"identifier_name"`
+			Source         string `json:"source" struct:"source"`
+		}{}
+		if err := filestreamSt.UnpackCursorMeta(&meta); err != nil {
+			return st, err
+		}
+
+		st.Source = meta.Source
+		st.IdentifierName = meta.IdentifierName
+		st.Key = filestreamSt.key
+
+		return st, nil
+	}
+
+	st.Source = logSt.Source
+	st.IdentifierName = logSt.IdentifierName
+	st.FileStateOS = logSt.FileStateOS
+	st.logInpOffset = logSt.Offset
+	st.Key = logSt.Id
+
+	return st, nil
 }
 
 func (s *store) Retain() { s.refCount.Retain() }
@@ -283,7 +655,7 @@ func (s *store) Release() {
 
 func (s *store) close() {
 	if err := s.persistentStore.Close(); err != nil {
-		s.log.Errorf("Closing registry store did report an error: %+v", err)
+		s.log.Errorf("Closing registry store reported an error: %+v", err)
 	}
 }
 
@@ -294,25 +666,28 @@ func (s *store) Get(key string) *resource {
 	return s.ephemeralStore.Find(key, true)
 }
 
-func (s *store) findCursorMeta(key string, to interface{}) error {
+func (s *store) findCursorMeta(key string, to any) error {
 	resource := s.ephemeralStore.Find(key, false)
 	if resource == nil {
 		return fmt.Errorf("resource '%s' not found", key)
 	}
-	return typeconv.Convert(to, resource.cursorMeta)
+	defer resource.Release()
+	return resource.UnpackCursorMeta(to)
 }
 
 // updateMetadata updates the cursor metadata in the persistent store.
-func (s *store) updateMetadata(key string, meta interface{}) error {
+func (s *store) updateMetadata(key string, meta any) error {
 	resource := s.ephemeralStore.Find(key, true)
 	if resource == nil {
 		return fmt.Errorf("resource '%s' not found", key)
 	}
+	defer resource.Release()
+
+	resource.stateMutex.Lock()
+	defer resource.stateMutex.Unlock()
 
 	resource.cursorMeta = meta
-
 	s.writeState(resource)
-	resource.Release()
 	return nil
 }
 
@@ -333,7 +708,7 @@ func (s *store) writeState(r *resource) {
 
 // resetCursor sets the cursor to the value in cur in the persistent store and
 // drops all pending cursor operations.
-func (s *store) resetCursor(key string, cur interface{}) error {
+func (s *store) resetCursor(key string, cur any) error {
 	r := s.ephemeralStore.Find(key, false)
 	if r == nil {
 		return fmt.Errorf("resource '%s' not found", key)
@@ -388,7 +763,7 @@ func (s *store) UpdateTTL(resource *resource, ttl time.Duration) {
 
 	s.writeState(resource)
 
-	if resource.isDeleted() {
+	if resource.unsafeIsDeleted() {
 		// version must be incremented to make sure existing resource
 		// instances do not overwrite the removal of the entry
 		resource.version++
@@ -404,6 +779,17 @@ func (s *states) Find(key string, create bool) *resource {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	return s.unsafeFind(key, create)
+}
+
+// unsafeFind DOES NOT LOCK THE STORE!!! Only call unsafeFind if you're
+// currently holding the lock from states.mu.
+//
+// unsafeFind returns the resource for a given key. If the key is unknown and
+// create is set to false nil will be returned.
+// The resource returned by unsafeFind is marked as active. (*resource).Release
+// must be called to mark the resource as inactive again.
+func (s *states) unsafeFind(key string, create bool) *resource {
 	if resource := s.table[key]; resource != nil && !resource.isDeleted() {
 		resource.Retain()
 		return resource
@@ -419,6 +805,10 @@ func (s *states) Find(key string, create bool) *resource {
 		key:    key,
 		lock:   unison.MakeMutex(),
 	}
+	// -1 means this resource will not be cleaned up due to a timeout.
+	// The zero-value for internalState.TTL means this resource is
+	// soft-deleted.
+	resource.internalState.TTL = -1
 	s.table[key] = resource
 	resource.Retain()
 	return resource
@@ -431,7 +821,17 @@ func (r *resource) IsNew() bool {
 	return r.pendingCursorValue == nil && r.pendingUpdate == nil && r.cursor == nil
 }
 
+// isDeleted locks stateMutex then checks whether [resource] is deleted.
 func (r *resource) isDeleted() bool {
+	r.stateMutex.Lock()
+	defer r.stateMutex.Unlock()
+	return r.unsafeIsDeleted()
+}
+
+// unsafeIsDeleted DOES NOT LOCK THE RESOURCE!!!
+// Only call unsafeIsDeleted if you're currently holding the
+// lock from resource.stateMutex
+func (r *resource) unsafeIsDeleted() bool {
 	return !r.internalState.Updated.IsZero() && r.internalState.TTL == 0
 }
 
@@ -453,14 +853,16 @@ func (r *resource) UpdatesReleaseN(n uint) {
 func (r *resource) Finished() bool { return r.pending.Load() == 0 }
 
 // UnpackCursor deserializes the in memory state.
-func (r *resource) UnpackCursor(to interface{}) error {
+func (r *resource) UnpackCursor(to any) error {
 	r.stateMutex.Lock()
 	defer r.stateMutex.Unlock()
 	return typeconv.Convert(to, r.activeCursor())
 }
 
 // UnpackCursorMeta unpacks the cursor metadata's into the provided struct.
-func (r *resource) UnpackCursorMeta(to interface{}) error {
+func (r *resource) UnpackCursorMeta(to any) error {
+	r.stateMutex.Lock()
+	defer r.stateMutex.Unlock()
 	return typeconv.Convert(to, r.cursorMeta)
 }
 
@@ -502,24 +904,12 @@ func (r *resource) copyInto(dst *resource) {
 }
 
 func (r *resource) copyWithNewKey(key string) *resource {
-	internalState := r.internalState
-
-	// This is required to prevent the cleaner from removing the
-	// entry from the registry immediately.
-	// It still might be removed if the output is blocked for a long
-	// time. If removed the whole file is resent to the output when found/updated.
-	internalState.Updated = time.Now()
-	return &resource{
-		key:                    key,
-		stored:                 r.stored,
-		internalState:          internalState,
-		activeCursorOperations: r.activeCursorOperations,
-		cursor:                 r.cursor,
-		pendingCursorValue:     nil,
-		pendingUpdate:          nil,
-		cursorMeta:             r.cursorMeta,
-		lock:                   unison.MakeMutex(),
+	dst := &resource{
+		key:  key,
+		lock: unison.MakeMutex(),
 	}
+	r.copyInto(dst)
+	return dst
 }
 
 // pendingCursor returns the current published cursor state not yet ACKed.
@@ -527,9 +917,9 @@ func (r *resource) copyWithNewKey(key string) *resource {
 // Note: The stateMutex must be locked when calling pendingCursor.
 //
 //nolint:errcheck // not changing behaviour on this commit
-func (r *resource) pendingCursor() interface{} {
+func (r *resource) pendingCursor() any {
 	if r.pendingUpdate != nil {
-		var tmp interface{}
+		var tmp any
 		typeconv.Convert(&tmp, &r.cursor)
 		typeconv.Convert(&tmp, r.pendingUpdate)
 		r.pendingCursorValue = tmp
@@ -539,7 +929,7 @@ func (r *resource) pendingCursor() interface{} {
 }
 
 // activeCursor
-func (r *resource) activeCursor() interface{} {
+func (r *resource) activeCursor() any {
 	if r.activeCursorOperations != 0 {
 		return r.pendingCursor()
 	}
@@ -570,7 +960,7 @@ func readStates(log *logp.Logger, store *statestore.Store, prefix string) (*stat
 
 		var st state
 		if err := dec.Decode(&st); err != nil {
-			log.Errorf("Failed to read regisry state for '%v', cursor state will be ignored. Error was: %+v",
+			log.Errorf("Failed to read registry state for '%v', cursor state will be ignored. Error was: %+v",
 				key, err)
 			return true, nil
 		}

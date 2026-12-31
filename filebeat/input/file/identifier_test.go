@@ -27,7 +27,8 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/elastic/beats/v7/libbeat/common/file"
-	conf "github.com/elastic/elastic-agent-libs/config"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 type stateTestCase struct {
@@ -65,10 +66,9 @@ func TestINodeDeviceIdentifier(t *testing.T) {
 		},
 	}
 
-	identifier, _ := newINodeDeviceIdentifier(nil)
+	identifier, _ := newINodeDeviceIdentifier(nil, nil)
 	for name, test := range tests {
-		test := test
-		for i := 0; i < len(test.states); i++ {
+		for i := range len(test.states) {
 			test.states[i].Id, test.states[i].IdentifierName = identifier.GenerateID(test.states[i])
 		}
 
@@ -109,10 +109,9 @@ func TestPathIdentifier(t *testing.T) {
 		},
 	}
 
-	identifier, _ := newPathIdentifier(nil)
+	identifier, _ := newPathIdentifier(nil, nil)
 	for name, test := range tests {
-		test := test
-		for i := 0; i < len(test.states); i++ {
+		for i := range len(test.states) {
 			test.states[i].Id, test.states[i].IdentifierName = identifier.GenerateID(test.states[i])
 		}
 		t.Run(name, func(t *testing.T) {
@@ -180,8 +179,7 @@ func TestInodeMarkerIdentifier(t *testing.T) {
 
 	identifier := newMockInodeMarkerIdentifier()
 	for name, test := range tests {
-		test := test
-		for i := 0; i < len(test.states); i++ {
+		for i := range len(test.states) {
 			test.states[i].Id, test.states[i].IdentifierName = identifier.GenerateID(test.states[i])
 		}
 		t.Run(name, func(t *testing.T) {
@@ -193,7 +191,8 @@ func TestInodeMarkerIdentifier(t *testing.T) {
 
 func newMockInodeMarkerIdentifier() StateIdentifier {
 	cfg := conf.MustNewConfigFrom(map[string]string{"path": filepath.Join("testdata", "identifier_marker")})
-	i, err := newINodeMarkerIdentifier(cfg)
+	logger, _ := logp.NewDevelopmentLogger("")
+	i, err := newINodeMarkerIdentifier(cfg, logger)
 	fmt.Println(err)
 	return i
 }

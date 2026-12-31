@@ -16,9 +16,10 @@ import (
 	"github.com/elastic/beats/v7/libbeat/cmd"
 	"github.com/elastic/beats/v7/libbeat/common/reload"
 	lbmanagement "github.com/elastic/beats/v7/libbeat/management"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/x-pack/libbeat/management"
 	"github.com/elastic/elastic-agent-client/v7/pkg/proto"
-	conf "github.com/elastic/elastic-agent-libs/config"
 )
 
 // InitBeatsForTest tinkers with a bunch of global variables so beats will start up properly in a test environment
@@ -38,12 +39,12 @@ func InitBeatsForTest(t *testing.T, beatRoot *cmd.BeatsRootCmd) {
 }
 
 func fleetClientFactory(srv MockV2Handler) lbmanagement.ManagerFactory {
-	return func(cfg *conf.C, registry *reload.Registry) (lbmanagement.Manager, error) {
+	return func(cfg *conf.C, registry *reload.Registry, logger *logp.Logger) (lbmanagement.Manager, error) {
 		c := management.DefaultConfig()
 		if err := cfg.Unpack(&c); err != nil {
 			return nil, err
 		}
-		return management.NewV2AgentManagerWithClient(c, registry, srv.Client, management.WithStopOnEmptyUnits)
+		return management.NewV2AgentManagerWithClient(c, registry, srv.Client, logger, management.WithStopOnEmptyUnits)
 	}
 }
 

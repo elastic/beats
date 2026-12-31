@@ -28,10 +28,9 @@ import (
 
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	"github.com/elastic/beats/v7/metricbeat/mb/parse"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	fs "github.com/elastic/elastic-agent-system-metrics/metric/system/filesystem"
-	"github.com/elastic/elastic-agent-system-metrics/metric/system/resolve"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	fs "github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/filesystem"
+	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/resolve"
 )
 
 func init() {
@@ -67,7 +66,7 @@ func New(base mb.BaseMetricSet) (mb.MetricSet, error) {
 		config.IgnoreTypes = fs.DefaultIgnoredTypes(sys)
 	}
 	if len(config.IgnoreTypes) > 0 {
-		logp.Info("Ignoring filesystem types: %s", strings.Join(config.IgnoreTypes, ", "))
+		base.Logger().Infof("Ignoring filesystem types: %s", strings.Join(config.IgnoreTypes, ", "))
 	}
 	return &MetricSet{
 		BaseMetricSet: base,
@@ -127,11 +126,17 @@ func (m *MetricSet) Diagnostics() []diagnostics.DiagnosticSetup {
 }
 
 func (m *MetricSet) filesystemsDiag() []byte {
-	sys := m.BaseMetricSet.Module().(resolve.Resolver)
+	sys, ok := m.Module().(resolve.Resolver)
+	if !ok {
+		return fmt.Appendf(nil, "Error fetching data: module %T does not implement resolve.Resolver", m.Module())
+	}
 	return diagnostics.GetRawFileOrErrorString(sys, "/proc/filesystems")
 }
 
 func (m *MetricSet) mountsDiag() []byte {
-	sys := m.BaseMetricSet.Module().(resolve.Resolver)
+	sys, ok := m.Module().(resolve.Resolver)
+	if !ok {
+		return fmt.Appendf(nil, "Error fetching data: module %T does not implement resolve.Resolver", m.Module())
+	}
 	return diagnostics.GetRawFileOrErrorString(sys, "/proc/mounts")
 }

@@ -15,26 +15,26 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//go:build !aix
+//go:build linux || darwin || windows
 
 package kubernetes
 
 import (
 	"fmt"
 	"time"
+	"uuid"
 
-	"github.com/elastic/elastic-agent-autodiscover/utils"
+	"github.com/elastic/beats/v7/pkg/autodiscover/utils"
 
-	"github.com/gofrs/uuid/v5"
 	k8s "k8s.io/client-go/kubernetes"
 
-	"github.com/elastic/elastic-agent-autodiscover/bus"
-	"github.com/elastic/elastic-agent-autodiscover/kubernetes"
-	"github.com/elastic/elastic-agent-autodiscover/kubernetes/metadata"
+	"github.com/elastic/beats/v7/pkg/autodiscover/bus"
+	"github.com/elastic/beats/v7/pkg/autodiscover/kubernetes"
+	"github.com/elastic/beats/v7/pkg/autodiscover/kubernetes/metadata"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 type service struct {
@@ -48,8 +48,14 @@ type service struct {
 }
 
 // NewServiceEventer creates an eventer that can discover and process service objects
-func NewServiceEventer(uuid uuid.UUID, cfg *conf.C, client k8s.Interface, publish func(event []bus.Event)) (Eventer, error) {
-	logger := logp.NewLogger("autodiscover.service")
+func NewServiceEventer(
+	uuid uuid.UUID,
+	cfg *conf.C,
+	client k8s.Interface,
+	publish func(event []bus.Event),
+	logger *logp.Logger,
+) (Eventer, error) {
+	logger = logger.Named("service")
 
 	config := defaultConfig()
 	err := cfg.Unpack(&config)
@@ -57,11 +63,14 @@ func NewServiceEventer(uuid uuid.UUID, cfg *conf.C, client k8s.Interface, publis
 		return nil, err
 	}
 
+	// log warning about any unsupported params
+	config.checkUnsupportedParams(logger)
+
 	watcher, err := kubernetes.NewNamedWatcher("service", client, &kubernetes.Service{}, kubernetes.WatchOptions{
 		SyncTimeout:  config.SyncPeriod,
 		Namespace:    config.Namespace,
 		HonorReSyncs: true,
-	}, nil)
+	}, nil, logger)
 
 	if err != nil {
 		return nil, fmt.Errorf("couldn't create watcher for %T due to error %w", &kubernetes.Service{}, err)
@@ -82,7 +91,7 @@ func NewServiceEventer(uuid uuid.UUID, cfg *conf.C, client k8s.Interface, publis
 			SyncTimeout:  config.SyncPeriod,
 			Namespace:    config.Namespace,
 			HonorReSyncs: true,
-		}, nil)
+		}, nil, logger)
 		if err != nil {
 			return nil, fmt.Errorf("couldn't create watcher for %T due to error %w", &kubernetes.Namespace{}, err)
 		}
@@ -104,14 +113,14 @@ func NewServiceEventer(uuid uuid.UUID, cfg *conf.C, client k8s.Interface, publis
 }
 
 // OnAdd ensures processing of service objects that are newly created
-func (s *service) OnAdd(obj interface{}) {
+func (s *service) OnAdd(obj any) {
 	s.logger.Debugf("Watcher service add: %+v", obj)
-	s.emit(obj.(*kubernetes.Service), "start")
+	s.emit(obj.(*kubernetes.Service), "start") //nolint:errcheck // informer object type is validated
 }
 
 // OnUpdate ensures processing of service objects that are updated
-func (s *service) OnUpdate(obj interface{}) {
-	svc := obj.(*kubernetes.Service)
+func (s *service) OnUpdate(obj any) {
+	svc := obj.(*kubernetes.Service) //nolint:errcheck // informer object type is validated
 	// Once service is in terminated state, mark it for deletion
 	if svc.GetObjectMeta().GetDeletionTimestamp() != nil {
 		time.AfterFunc(s.config.CleanupTimeout, func() { s.emit(svc, "stop") })
@@ -123,9 +132,9 @@ func (s *service) OnUpdate(obj interface{}) {
 }
 
 // OnDelete ensures processing of service objects that are deleted
-func (s *service) OnDelete(obj interface{}) {
+func (s *service) OnDelete(obj any) {
 	s.logger.Debugf("Watcher service delete: %+v", obj)
-	time.AfterFunc(s.config.CleanupTimeout, func() { s.emit(obj.(*kubernetes.Service), "stop") })
+	time.AfterFunc(s.config.CleanupTimeout, func() { s.emit(obj.(*kubernetes.Service), "stop") }) //nolint:errcheck // informer object type is validated
 }
 
 // GenerateHints creates hints needed for hints builder
@@ -138,7 +147,7 @@ func (s *service) GenerateHints(event bus.Event) bus.Event {
 	annotations := make(mapstr.M, 0)
 	rawMeta, ok := event["kubernetes"]
 	if ok {
-		kubeMeta = rawMeta.(mapstr.M)
+		kubeMeta = rawMeta.(mapstr.M) //nolint:errcheck // type validated by map lookup
 		// The builder base config can configure any of the field values of kubernetes if need be.
 		e["kubernetes"] = kubeMeta
 		if rawAnn, ok := kubeMeta["annotations"]; ok {

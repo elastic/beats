@@ -26,10 +26,11 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/elastic/beats/v7/metricbeat/mb"
-	"github.com/elastic/elastic-agent-autodiscover/bus"
-	"github.com/elastic/elastic-agent-libs/keystore"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/autodiscover/bus"
+	"github.com/elastic/beats/v7/pkg/keystore"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/testing/testutils"
 )
 
 func TestMain(m *testing.M) {
@@ -112,8 +113,8 @@ func TestGenerateHints(t *testing.T) {
 					"timeout":    "3s",
 					"period":     "1m",
 					"enabled":    true,
-					"hosts":      []interface{}{"1.2.3.4:9090"},
-					"processors": []interface{}{},
+					"hosts":      []any{"1.2.3.4:9090"},
+					"processors": []any{},
 				},
 			},
 		},
@@ -137,8 +138,8 @@ func TestGenerateHints(t *testing.T) {
 					"timeout":    "3s",
 					"period":     "1m",
 					"enabled":    true,
-					"hosts":      []interface{}{"1.2.3.4:9090"},
-					"processors": []interface{}{},
+					"hosts":      []any{"1.2.3.4:9090"},
+					"processors": []any{},
 				},
 			},
 		},
@@ -160,7 +161,7 @@ func TestGenerateHints(t *testing.T) {
 					"timeout":    "3s",
 					"period":     "1m",
 					"enabled":    true,
-					"processors": []interface{}{},
+					"processors": []any{},
 				},
 			},
 		},
@@ -183,7 +184,7 @@ func TestGenerateHints(t *testing.T) {
 					"timeout":    "3s",
 					"period":     "1m",
 					"enabled":    true,
-					"processors": []interface{}{},
+					"processors": []any{},
 				},
 			},
 		},
@@ -205,7 +206,7 @@ func TestGenerateHints(t *testing.T) {
 					"timeout":    "3s",
 					"period":     "1m",
 					"enabled":    true,
-					"processors": []interface{}{},
+					"processors": []any{},
 				},
 			},
 		},
@@ -252,8 +253,8 @@ func TestGenerateHints(t *testing.T) {
 					"timeout":    "3s",
 					"period":     "1m",
 					"enabled":    true,
-					"hosts":      []interface{}{"1.2.3.4:9090"},
-					"processors": []interface{}{},
+					"hosts":      []any{"1.2.3.4:9090"},
+					"processors": []any{},
 				},
 			},
 		},
@@ -283,10 +284,10 @@ func TestGenerateHints(t *testing.T) {
 					"timeout":    "3s",
 					"period":     "1m",
 					"enabled":    true,
-					"hosts":      []interface{}{"1.2.3.4:9090"},
-					"processors": []interface{}{
-						map[string]interface{}{
-							"add_locale": map[string]interface{}{
+					"hosts":      []any{"1.2.3.4:9090"},
+					"processors": []any{
+						map[string]any{
+							"add_locale": map[string]any{
 								"abbrevation": "MST",
 							},
 						},
@@ -328,11 +329,11 @@ func TestGenerateHints(t *testing.T) {
 					"module":     "mockmoduledefaults",
 					"namespace":  "test",
 					"metricsets": []string{"default"},
-					"hosts":      []interface{}{"1.2.3.4:9090"},
+					"hosts":      []any{"1.2.3.4:9090"},
 					"timeout":    "3s",
 					"period":     "1m",
 					"enabled":    true,
-					"processors": []interface{}{},
+					"processors": []any{},
 				},
 			},
 		},
@@ -373,11 +374,11 @@ func TestGenerateHints(t *testing.T) {
 					"module":     "mockmoduledefaults",
 					"namespace":  "test",
 					"metricsets": []string{"default"},
-					"hosts":      []interface{}{"tcp(1.2.3.4:3306)/"},
+					"hosts":      []any{"tcp(1.2.3.4:3306)/"},
 					"timeout":    "3s",
 					"period":     "1m",
 					"enabled":    true,
-					"processors": []interface{}{},
+					"processors": []any{},
 				},
 			},
 		},
@@ -400,11 +401,11 @@ func TestGenerateHints(t *testing.T) {
 					"module":     "mockmoduledefaults",
 					"namespace":  "test",
 					"metricsets": []string{"default"},
-					"hosts":      []interface{}{"1.2.3.4:3306"},
+					"hosts":      []any{"1.2.3.4:3306"},
 					"timeout":    "3s",
 					"period":     "1m",
 					"enabled":    true,
-					"processors": []interface{}{},
+					"processors": []any{},
 				},
 			},
 		},
@@ -427,11 +428,11 @@ func TestGenerateHints(t *testing.T) {
 					"module":     "mockmoduledefaults",
 					"namespace":  "test",
 					"metricsets": []string{"default"},
-					"hosts":      []interface{}{"http://1.2.3.4:3306/metrics"},
+					"hosts":      []any{"http://1.2.3.4:3306/metrics"},
 					"timeout":    "3s",
 					"period":     "1m",
 					"enabled":    true,
-					"processors": []interface{}{},
+					"processors": []any{},
 				},
 			},
 		},
@@ -455,11 +456,11 @@ func TestGenerateHints(t *testing.T) {
 					"module":     "mockmoduledefaults",
 					"namespace":  "test",
 					"metricsets": []string{"default"},
-					"hosts":      []interface{}{"1.2.3.4:3306"},
+					"hosts":      []any{"1.2.3.4:3306"},
 					"timeout":    "3s",
 					"period":     "1m",
 					"enabled":    true,
-					"processors": []interface{}{},
+					"processors": []any{},
 				},
 			},
 		},
@@ -491,8 +492,8 @@ func TestGenerateHints(t *testing.T) {
 					"timeout":    "3s",
 					"period":     "1m",
 					"enabled":    true,
-					"hosts":      []interface{}{"1.2.3.4:9090"},
-					"processors": []interface{}{},
+					"hosts":      []any{"1.2.3.4:9090"},
+					"processors": []any{},
 				},
 				{
 					"module":     "mockmoduledefaults",
@@ -501,8 +502,8 @@ func TestGenerateHints(t *testing.T) {
 					"timeout":    "3s",
 					"period":     "1m",
 					"enabled":    true,
-					"hosts":      []interface{}{"1.2.3.4:9090/fake"},
-					"processors": []interface{}{},
+					"hosts":      []any{"1.2.3.4:9090/fake"},
+					"processors": []any{},
 				},
 			},
 		},
@@ -527,8 +528,8 @@ func TestGenerateHints(t *testing.T) {
 					"timeout":    "3s",
 					"period":     "1m",
 					"enabled":    true,
-					"hosts":      []interface{}{"1.2.3.4:9090"},
-					"processors": []interface{}{},
+					"hosts":      []any{"1.2.3.4:9090"},
+					"processors": []any{},
 				},
 				{
 					"module":     "mockmoduledefaults",
@@ -537,8 +538,8 @@ func TestGenerateHints(t *testing.T) {
 					"timeout":    "3s",
 					"period":     "1m",
 					"enabled":    true,
-					"hosts":      []interface{}{"1.2.3.4:9091"},
-					"processors": []interface{}{},
+					"hosts":      []any{"1.2.3.4:9091"},
+					"processors": []any{},
 				},
 			},
 		},
@@ -564,8 +565,8 @@ func TestGenerateHints(t *testing.T) {
 					"timeout":    "3s",
 					"period":     "1m",
 					"enabled":    true,
-					"hosts":      []interface{}{"1.2.3.4:9091"},
-					"processors": []interface{}{},
+					"hosts":      []any{"1.2.3.4:9091"},
+					"processors": []any{},
 				},
 			},
 		},
@@ -594,11 +595,11 @@ func TestGenerateHints(t *testing.T) {
 					"timeout":    "3s",
 					"period":     "1m",
 					"enabled":    true,
-					"hosts":      []interface{}{"1.2.3.4:9090"},
-					"processors": []interface{}{},
-					"metrics_filters": map[string]interface{}{
-						"exclude": []interface{}{"foo", "bar"},
-						"include": []interface{}{"xxx", "yyy"},
+					"hosts":      []any{"1.2.3.4:9090"},
+					"processors": []any{},
+					"metrics_filters": map[string]any{
+						"exclude": []any{"foo", "bar"},
+						"include": []any{"xxx", "yyy"},
 					},
 				},
 			},
@@ -615,7 +616,7 @@ func TestGenerateHints(t *testing.T) {
 		m := metricHints{
 			Key:      defaultConfig().Key,
 			Registry: mockRegister,
-			logger:   logp.NewLogger("hints.builder"),
+			logger:   logptest.NewTestingLogger(t, "").Named("hints.builder"),
 		}
 		cfgs := m.CreateConfig(test.event)
 		assert.Equal(t, len(cfgs), test.len, test.message)
@@ -628,13 +629,13 @@ func TestGenerateHints(t *testing.T) {
 		for _, cfg := range cfgs {
 			config := mapstr.M{}
 			err := cfg.Unpack(&config)
-			ok := assert.Nil(t, err, test.message)
+			ok := assert.NoError(t, err, test.message)
 			if !ok {
 				break
 			}
 			// metricsets order is random, order it for tests
 			if v, err := config.GetValue("metricsets"); err == nil {
-				if msets, ok := v.([]interface{}); ok {
+				if msets, ok := v.([]any); ok {
 					metricsets := make([]string, len(msets))
 					for i, v := range msets {
 						var ok bool
@@ -683,12 +684,12 @@ func TestGenerateHintsDoesNotAccessGlobalKeystore(t *testing.T) {
 			result: mapstr.M{
 				"module":     "mockmoduledefaults",
 				"metricsets": []string{"default"},
-				"hosts":      []interface{}{"1.2.3.4:9090"},
+				"hosts":      []any{"1.2.3.4:9090"},
 				"timeout":    "3s",
 				"period":     "1m",
 				"enabled":    true,
 				"password":   "env_secret",
-				"processors": []interface{}{},
+				"processors": []any{},
 			},
 		},
 	}
@@ -699,18 +700,18 @@ func TestGenerateHintsDoesNotAccessGlobalKeystore(t *testing.T) {
 		m := metricHints{
 			Key:      defaultConfig().Key,
 			Registry: mockRegister,
-			logger:   logp.NewLogger("hints.builder"),
+			logger:   logptest.NewTestingLogger(t, "").Named("hints.builder"),
 		}
 		cfgs := m.CreateConfig(test.event)
 		assert.Equal(t, len(cfgs), test.len)
 		if len(cfgs) != 0 {
 			config := mapstr.M{}
 			err := cfgs[0].Unpack(&config)
-			assert.Nil(t, err, test.message)
+			assert.NoError(t, err, test.message)
 
 			// metricsets order is random, order it for tests
 			if v, err := config.GetValue("metricsets"); err == nil {
-				if msets, ok := v.([]interface{}); ok {
+				if msets, ok := v.([]any); ok {
 					metricsets := make([]string, len(msets))
 					for i, v := range msets {
 						var ok bool
@@ -752,6 +753,7 @@ func NewMockPrometheus(base mb.BaseMetricSet) (mb.MetricSet, error) {
 // `PASSWORD` with the value of `secret` variable.
 func createAnExistingKeystore(t *testing.T, path string, secret string) keystore.Keystore {
 	t.Helper()
+	testutils.SkipIfFIPSOnly(t, "keystore implementation does not use NewGCMWithRandomNonce.")
 	keyStore, err := keystore.NewFileKeystore(path)
 	// Fail fast in the test suite
 	if err != nil {

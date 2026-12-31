@@ -17,11 +17,13 @@ import (
 	"go.uber.org/zap/zapcore"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	protobuf "google.golang.org/protobuf/proto"
 
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 	"github.com/elastic/elastic-agent-client/v7/pkg/client"
 	"github.com/elastic/elastic-agent-client/v7/pkg/client/mock"
 	"github.com/elastic/elastic-agent-client/v7/pkg/proto"
-	"github.com/elastic/elastic-agent-libs/logp"
 
 	"github.com/elastic/beats/v7/libbeat/cfgfile"
 	"github.com/elastic/beats/v7/libbeat/common/reload"
@@ -46,7 +48,8 @@ func TestManagerV2(t *testing.T) {
 	fqdnEnabled := atomic.Bool{}
 	allStopped := atomic.Bool{}
 	onObserved := func(observed *proto.CheckinObserved, currentIdx int) {
-		if currentIdx == 1 {
+		switch currentIdx {
+		case 1:
 			oCfg := output.Config()
 			iCfgs := inputs.Configs()
 			apmCfg := apm.Config()
@@ -54,7 +57,7 @@ func TestManagerV2(t *testing.T) {
 				configsSet.Store(true)
 				t.Log("output, inputs, and APM configuration set")
 			}
-		} else if currentIdx == 2 {
+		case 2:
 			oCfg := output.Config()
 			iCfgs := inputs.Configs()
 			apmCfg := apm.Config()
@@ -63,7 +66,7 @@ func TestManagerV2(t *testing.T) {
 				configsSet.Store(false)
 				t.Log("output, inputs, and APM configuration cleared (should not happen)")
 			}
-		} else {
+		default:
 			oCfg := output.Config()
 			iCfgs := inputs.Configs()
 			apmCfg := apm.Config()
@@ -128,8 +131,8 @@ func TestManagerV2(t *testing.T) {
 						Streams: []*proto.Stream{
 							{
 								Id: "system/metrics-system.filesystem-default-system-1",
-								Source: integration.RequireNewStruct(t, map[string]interface{}{
-									"metricsets": []interface{}{"filesystem"},
+								Source: integration.RequireNewStruct(t, map[string]any{
+									"metricsets": []any{"filesystem"},
 									"period":     "1m",
 								}),
 							},
@@ -149,15 +152,15 @@ func TestManagerV2(t *testing.T) {
 						Streams: []*proto.Stream{
 							{
 								Id: "system/metrics-system.filesystem-default-system-2",
-								Source: integration.RequireNewStruct(t, map[string]interface{}{
-									"metricsets": []interface{}{"filesystem"},
+								Source: integration.RequireNewStruct(t, map[string]any{
+									"metricsets": []any{"filesystem"},
 									"period":     "1m",
 								}),
 							},
 							{
 								Id: "system/metrics-system.filesystem-default-system-3",
-								Source: integration.RequireNewStruct(t, map[string]interface{}{
-									"metricsets": []interface{}{"filesystem"},
+								Source: integration.RequireNewStruct(t, map[string]any{
+									"metricsets": []any{"filesystem"},
 									"period":     "1m",
 								}),
 							},
@@ -254,9 +257,10 @@ func TestManagerV2(t *testing.T) {
 
 	m, err := NewV2AgentManagerWithClient(&Config{
 		Enabled: true,
-	}, r, client)
+	}, r, client, logptest.NewTestingLogger(t, ""))
 	require.NoError(t, err)
 
+	//nolint:staticcheck // We want to ensure Start still has the same behaviour
 	err = m.Start()
 	require.NoError(t, err)
 	defer m.Stop()
@@ -266,7 +270,7 @@ func TestManagerV2(t *testing.T) {
 	}, 15*time.Second, 300*time.Millisecond)
 }
 
-func TestManagerV2_ReloadCount(t *testing.T) {
+func TestManagerV2_ReloadCountOnConfigChange(t *testing.T) {
 	r := reload.NewRegistry()
 
 	output := &reloadable{}
@@ -323,8 +327,8 @@ func TestManagerV2_ReloadCount(t *testing.T) {
 						Streams: []*proto.Stream{
 							{
 								Id: "system/metrics-system.filesystem-default-system-1",
-								Source: integration.RequireNewStruct(t, map[string]interface{}{
-									"metricsets": []interface{}{"filesystem"},
+								Source: integration.RequireNewStruct(t, map[string]any{
+									"metricsets": []any{"filesystem"},
 									"period":     "1m",
 								}),
 							},
@@ -358,8 +362,8 @@ func TestManagerV2_ReloadCount(t *testing.T) {
 						Streams: []*proto.Stream{
 							{
 								Id: "system/metrics-system.filesystem-default-system-1",
-								Source: integration.RequireNewStruct(t, map[string]interface{}{
-									"metricsets": []interface{}{"filesystem"},
+								Source: integration.RequireNewStruct(t, map[string]any{
+									"metricsets": []any{"filesystem"},
 									"period":     "10m",
 								}),
 							},
@@ -388,7 +392,7 @@ func TestManagerV2_ReloadCount(t *testing.T) {
 
 	m, err := NewV2AgentManagerWithClient(&Config{
 		Enabled: true,
-	}, r, client)
+	}, r, client, logptest.NewTestingLogger(t, ""))
 	require.NoError(t, err)
 
 	err = m.Start()
@@ -399,6 +403,195 @@ func TestManagerV2_ReloadCount(t *testing.T) {
 	assert.Equal(t, 1, output.reloadCount) // initial load
 	assert.Equal(t, 2, inputs.reloadCount) // initial load + config update
 	assert.Equal(t, 0, apm.reloadCount)    // no apm tracing config applied
+}
+
+func TestManagerV2_ReloadCountOnAgentInfoChange(t *testing.T) {
+	r := reload.NewRegistry()
+
+	r.MustRegisterOutput(&reloadable{})
+	inputs := &reloadableList{}
+	r.MustRegisterInput(inputs)
+
+	// tagAgentInfo returns a copy of info with new tags, a change that must trigger an inputs reload.
+	tagAgentInfo := func(info *proto.AgentInfo, tags ...string) *proto.AgentInfo {
+		tagged := protobuf.CloneOf(info)
+		tagged.Tags = tags
+		return tagged
+	}
+
+	agentInfo := &proto.AgentInfo{
+		Id:       "elastic-agent-id",
+		Version:  version.GetDefaultVersion(),
+		Snapshot: true,
+	}
+	units := []*proto.UnitExpected{
+		{
+			Id:             "input-unit",
+			Type:           proto.UnitType_INPUT,
+			ConfigStateIdx: 1,
+			Config: &proto.UnitExpectedConfig{
+				Id:      "input",
+				Streams: []*proto.Stream{{Id: "stream"}},
+			},
+			State:    proto.State_HEALTHY,
+			LogLevel: proto.UnitLogLevel_INFO,
+		},
+	}
+	srv := integration.NewMockServer([]*proto.CheckinExpected{
+		{
+			AgentInfo:   agentInfo,
+			Units:       units,
+			FeaturesIdx: 1,
+		},
+		{
+			AgentInfo:   tagAgentInfo(agentInfo, "production"),
+			Units:       units,
+			FeaturesIdx: 1,
+		},
+	},
+		nil,
+		500*time.Millisecond,
+	)
+	require.NoError(t, srv.Start())
+	defer srv.Stop()
+
+	client := client.NewV2(fmt.Sprintf(":%d", srv.Port), "", client.VersionInfo{
+		Name: "program",
+	}, client.WithGRPCDialOptions(grpc.WithTransportCredentials(insecure.NewCredentials())))
+
+	m, err := NewV2AgentManagerWithClient(&Config{
+		Enabled: true,
+	}, r, client, logptest.NewTestingLogger(t, ""))
+	require.NoError(t, err)
+
+	require.NoError(t, m.PreInit(), "could not pre-init ManagerV2")
+	defer m.Stop()
+	m.PostInit()
+
+	require.Eventually(t, func() bool {
+		inputs.mx.Lock()
+		defer inputs.mx.Unlock()
+		return inputs.reloadCount == 2 // initial load + agent info update
+	}, 10*time.Second, 10*time.Millisecond, "expected inputs to be reloaded when only the agent info changed")
+	assert.Equal(t, []string{"production"}, m.AgentInfo().Tags)
+}
+
+func TestManagerV2_PreInitAppliesBufferedUnitsAfterPostInit(t *testing.T) {
+	beatReady := atomic.Bool{}
+
+	r := reload.NewRegistry()
+	output := &reloadable{}
+	r.MustRegisterOutput(output)
+	inputs := &reloadableList{}
+	r.MustRegisterInput(inputs)
+
+	agentInfo := &proto.AgentInfo{
+		Id:      "elastic-agent-id",
+		Version: version.GetDefaultVersion(),
+	}
+	units := []*proto.UnitExpected{
+		{
+			Id:       "output-unit",
+			Type:     proto.UnitType_OUTPUT,
+			State:    proto.State_HEALTHY,
+			LogLevel: proto.UnitLogLevel_INFO,
+			Config: &proto.UnitExpectedConfig{
+				Id:   "default",
+				Type: "elasticsearch",
+				Name: "elasticsearch",
+			},
+		},
+		{
+			Id:       "input-unit-1",
+			Type:     proto.UnitType_INPUT,
+			State:    proto.State_HEALTHY,
+			LogLevel: proto.UnitLogLevel_INFO,
+			Config: &proto.UnitExpectedConfig{
+				Id:   "filestram-unit-id",
+				Type: "filestream",
+				Name: "filesteam",
+				Streams: []*proto.Stream{
+					{
+						Id: "filestream-input-id",
+						Source: integration.RequireNewStruct(t, map[string]any{
+							"id":    "filestream-input-id",
+							"paths": []any{"/foo/bar"},
+						}),
+					},
+				},
+			},
+		},
+	}
+
+	server := &mock.StubServerV2{
+		CheckinV2Impl: func(observed *proto.CheckinObserved) *proto.CheckinExpected {
+			if !beatReady.Load() {
+				for _, u := range observed.Units {
+					if u.State != proto.State_STARTING {
+						t.Errorf(
+							"Unit %q is not in %q state, got %q",
+							u.GetId(), proto.State_STARTING,
+							u.GetState().String())
+					}
+				}
+			}
+
+			return &proto.CheckinExpected{
+				AgentInfo:   agentInfo,
+				Units:       units,
+				Features:    nil,
+				FeaturesIdx: 1,
+			}
+		},
+		ActionImpl: func(response *proto.ActionResponse) error { return nil },
+	}
+	require.NoError(t, server.Start())
+	defer server.Stop()
+
+	client := client.NewV2(
+		fmt.Sprintf(":%d", server.Port),
+		"",
+		client.VersionInfo{},
+		client.WithGRPCDialOptions(grpc.WithTransportCredentials(insecure.NewCredentials())))
+
+	m, err := NewV2AgentManagerWithClient(
+		&Config{
+			Enabled: true,
+		},
+		r,
+		client,
+		logp.NewNopLogger(),
+	)
+	require.NoError(t, err)
+	defer m.Stop()
+
+	mm, ok := m.(*BeatV2Manager)
+	require.True(t, ok, "NewV2AgentManagerWithClient must return a BeatV2Manager")
+
+	mm.changeDebounce = 10 * time.Millisecond
+	mm.forceReloadDebounce = 20 * time.Millisecond
+
+	require.NoError(t, m.PreInit())
+
+	// Ensure unit changes are received while the beat is not ready.
+	require.Eventually(t, func() bool {
+		mm.mx.Lock()
+		defer mm.mx.Unlock()
+		return len(mm.units) == len(units)
+	}, 5*time.Second, 10*time.Millisecond, "expected manager to receive units before PostInit")
+
+	// Wait for debounce windows to pass while not ready; nothing should be reloaded.
+	time.Sleep(mm.changeDebounce + 2*mm.forceReloadDebounce)
+	assert.Nil(t, output.Config(), "output should not be reloaded before PostInit")
+	assert.Empty(t, inputs.Configs(), "inputs should not be reloaded before PostInit")
+
+	// Once ready, previously buffered unit state should eventually be applied.
+	m.PostInit()
+	beatReady.Store(true)
+	require.Eventually(t, func() bool {
+		return output.Config() != nil && len(inputs.Configs()) > 0
+	}, 5*time.Second, 10*time.Millisecond,
+		"expected buffered units to be applied after PostInit without requiring new unit changes")
 }
 
 func TestOutputError(t *testing.T) {
@@ -434,7 +627,7 @@ func TestOutputError(t *testing.T) {
 				Type: "mock",
 				Name: "mock",
 				Source: integration.RequireNewStruct(t,
-					map[string]interface{}{
+					map[string]any{
 						"Is":        "this",
 						"required?": "Yes!",
 					}),
@@ -461,7 +654,7 @@ func TestOutputError(t *testing.T) {
 				Type: "mock",
 				Name: "mock",
 				Source: integration.RequireNewStruct(t,
-					map[string]interface{}{
+					map[string]any{
 						"this":     "is",
 						"required": true,
 					}),
@@ -505,6 +698,7 @@ func TestOutputError(t *testing.T) {
 		},
 		r,
 		client,
+		logptest.NewTestingLogger(t, ""),
 	)
 	if err != nil {
 		t.Fatalf("could not instantiate ManagerV2: %s", err)
@@ -546,7 +740,7 @@ func TestErrorPerUnit(t *testing.T) {
 	r.MustRegisterOutput(output)
 	inputs := &mockReloadable{
 		ReloadFn: func(configs []*reload.ConfigWithMeta) error {
-			errs := []error{}
+			var errs []error
 			for _, input := range configs {
 				errs = append(errs, cfgfile.UnitError{
 					UnitID: input.InputUnitID,
@@ -571,7 +765,7 @@ func TestErrorPerUnit(t *testing.T) {
 			Type: "mock",
 			Name: "mock",
 			Source: integration.RequireNewStruct(t,
-				map[string]interface{}{
+				map[string]any{
 					"Is":        "this",
 					"required?": "Yes!",
 				}),
@@ -591,7 +785,7 @@ func TestErrorPerUnit(t *testing.T) {
 			Streams: []*proto.Stream{
 				{
 					Id: "filestream-id",
-					Source: integration.RequireNewStruct(t, map[string]interface{}{
+					Source: integration.RequireNewStruct(t, map[string]any{
 						"id": "input-unit1",
 					}),
 				},
@@ -611,7 +805,7 @@ func TestErrorPerUnit(t *testing.T) {
 			Streams: []*proto.Stream{
 				{
 					Id: "filestream-id",
-					Source: integration.RequireNewStruct(t, map[string]interface{}{
+					Source: integration.RequireNewStruct(t, map[string]any{
 						"id": "input-unit2",
 					}),
 				},
@@ -672,6 +866,7 @@ func TestErrorPerUnit(t *testing.T) {
 		},
 		r,
 		client,
+		logptest.NewTestingLogger(t, ""),
 	)
 	if err != nil {
 		t.Fatalf("could not instantiate ManagerV2: %s", err)
@@ -685,6 +880,176 @@ func TestErrorPerUnit(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return stateReached.Load()
 	}, 10*time.Second, 100*time.Millisecond, "desired state, was not reached")
+}
+
+// TestPartialInputFailureDoesNotBlockHealthyUnits verifies that when one input
+// unit fails config validation, the remaining healthy units still transition
+// from CONFIGURING to HEALTHY instead of being stuck. This is a regression
+// test for the premature return in the errList case of reload().
+func TestPartialInputFailureDoesNotBlockHealthyUnits(t *testing.T) {
+	r := reload.NewRegistry()
+
+	output := &mockOutput{
+		ReloadFn: func(config *reload.ConfigWithMeta) error {
+			return nil
+		},
+	}
+	r.MustRegisterOutput(output)
+
+	const failUnitID = "input-unit-fail"
+	inputs := &mockReloadable{
+		ReloadFn: func(configs []*reload.ConfigWithMeta) error {
+			var errs []error
+			for _, cfg := range configs {
+				if cfg.InputUnitID == failUnitID {
+					errs = append(errs, cfgfile.UnitError{
+						UnitID: cfg.InputUnitID,
+						Err:    errors.New("config validation error"),
+					})
+				}
+			}
+			return errors.Join(errs...)
+		},
+	}
+	r.MustRegisterInput(inputs)
+
+	stateReached := atomic.Bool{}
+
+	outputUnit := &proto.UnitExpected{
+		Id:             "output-unit",
+		Type:           proto.UnitType_OUTPUT,
+		State:          proto.State_HEALTHY,
+		ConfigStateIdx: 1,
+		LogLevel:       proto.UnitLogLevel_DEBUG,
+		Config: &proto.UnitExpectedConfig{
+			Id:   "default",
+			Type: "mock",
+			Name: "mock",
+			Source: integration.RequireNewStruct(t, map[string]any{
+				"key": "value",
+			}),
+		},
+	}
+	healthyInputUnit := &proto.UnitExpected{
+		Id:             "input-unit-ok",
+		Type:           proto.UnitType_INPUT,
+		State:          proto.State_HEALTHY,
+		ConfigStateIdx: 1,
+		LogLevel:       proto.UnitLogLevel_DEBUG,
+		Config: &proto.UnitExpectedConfig{
+			Id:   "input-unit-config-id-ok",
+			Type: "filestream",
+			Name: "ok",
+			Streams: []*proto.Stream{
+				{
+					Id: "filestream-id-ok",
+					Source: integration.RequireNewStruct(t, map[string]any{
+						"id": "input-unit-ok",
+					}),
+				},
+			},
+		},
+	}
+	failingInputUnit := &proto.UnitExpected{
+		Id:             failUnitID,
+		Type:           proto.UnitType_INPUT,
+		State:          proto.State_HEALTHY,
+		ConfigStateIdx: 1,
+		LogLevel:       proto.UnitLogLevel_DEBUG,
+		Config: &proto.UnitExpectedConfig{
+			Id:   "input-unit-config-id-fail",
+			Type: "filestream",
+			Name: "fail",
+			Streams: []*proto.Stream{
+				{
+					Id: "filestream-id-fail",
+					Source: integration.RequireNewStruct(t, map[string]any{
+						"id": failUnitID,
+					}),
+				},
+			},
+		},
+	}
+
+	units := []*proto.UnitExpected{outputUnit, healthyInputUnit, failingInputUnit}
+	desiredState := []*proto.UnitExpected{
+		outputUnit,
+		healthyInputUnit,
+		{
+			Id:             failUnitID,
+			Type:           proto.UnitType_INPUT,
+			State:          proto.State_FAILED,
+			ConfigStateIdx: 1,
+		},
+	}
+
+	server := &mock.StubServerV2{
+		CheckinV2Impl: func(observed *proto.CheckinObserved) *proto.CheckinExpected {
+			if DoesStateMatch(observed, desiredState, 0) {
+				stateReached.Store(true)
+			}
+			return &proto.CheckinExpected{
+				Units: units,
+			}
+		},
+		ActionImpl: func(response *proto.ActionResponse) error { return nil },
+	}
+
+	if err := server.Start(); err != nil {
+		t.Fatalf("could not start mock Elastic-Agent server: %s", err)
+	}
+	defer server.Stop()
+
+	c := client.NewV2(
+		fmt.Sprintf(":%d", server.Port),
+		"",
+		client.VersionInfo{},
+		client.WithGRPCDialOptions(grpc.WithTransportCredentials(insecure.NewCredentials())))
+
+	m, err := NewV2AgentManagerWithClient(
+		&Config{Enabled: true},
+		r,
+		c,
+		logptest.NewTestingLogger(t, ""),
+	)
+	if err != nil {
+		t.Fatalf("could not instantiate ManagerV2: %s", err)
+	}
+
+	require.NoError(t, m.PreInit(), "could not pre-init ManagerV2")
+	defer m.Stop()
+	m.PostInit()
+
+	require.Eventually(t, func() bool {
+		return stateReached.Load()
+	}, 10*time.Second, 100*time.Millisecond,
+		"healthy units must reach HEALTHY state when a sibling input unit fails config validation")
+}
+
+// TestReloadNilOutputUnit verifies reload does not panic when no output unit is present.
+func TestReloadNilOutputUnit(t *testing.T) {
+	r := reload.NewRegistry()
+	output := &mockOutput{
+		ReloadFn: func(config *reload.ConfigWithMeta) error {
+			return nil
+		},
+	}
+	r.MustRegisterOutput(output)
+
+	m, err := NewV2AgentManagerWithClient(
+		&Config{Enabled: false},
+		r,
+		nil,
+		logptest.NewTestingLogger(t, ""),
+	)
+	require.NoError(t, err, "could not instantiate ManagerV2")
+
+	mm, ok := m.(*BeatV2Manager)
+	require.True(t, ok, "unexpected type for BeatV2Manager: %T", m)
+
+	require.NotPanics(t, func() {
+		mm.reload(map[unitKey]*agentUnit{})
+	}, "reload must not panic when there is no output unit")
 }
 
 type reloadable struct {

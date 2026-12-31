@@ -18,15 +18,18 @@
 package beat
 
 import (
+	"time"
+
 	"github.com/elastic/beats/v7/libbeat/api"
+	"github.com/elastic/beats/v7/libbeat/beatmonitoring"
 	"github.com/elastic/beats/v7/libbeat/common/reload"
+	"github.com/elastic/beats/v7/libbeat/features"
 	"github.com/elastic/beats/v7/libbeat/instrumentation"
 	"github.com/elastic/beats/v7/libbeat/management"
 	"github.com/elastic/beats/v7/libbeat/version"
-	"github.com/elastic/elastic-agent-client/v7/pkg/proto"
-	"github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/keystore"
-	"github.com/elastic/elastic-agent-libs/useragent"
+	"github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/keystore"
+	"github.com/elastic/beats/v7/pkg/useragent"
 )
 
 // Creator initializes and configures a new Beater instance used to execute
@@ -44,6 +47,14 @@ type Creator func(*Beat, *config.C) (Beater, error)
 // The Stop() method is invoked the first time (and only the first time) a
 // shutdown signal is received. The Stop()-method normally will stop the Run()-loop,
 // such that the beat can gracefully shutdown.
+//
+// Shutdown ownership: the Beater owns shutdown sequencing. On Stop, the Beater
+// is responsible for closing the inputs/clients it connected to the publisher
+// pipeline before Run returns, so that final events can be published and their
+// acknowledgments finalized. The framework disconnects the publisher pipeline
+// only after Run returns; a Beater must not assume the pipeline is still
+// connected once it has been told to stop. See
+// https://github.com/elastic/beats/issues/49794.
 type Beater interface {
 	// The main event loop. This method should block until signalled to stop by an
 	// invocation of the Stop() method.
@@ -59,6 +70,8 @@ type Beater interface {
 type Beat struct {
 	Info      Info     // beat metadata.
 	Publisher Pipeline // Publisher pipeline
+
+	Monitoring beatmonitoring.Monitoring
 
 	InSetupCmd bool // this is set to true when the `setup` command is called
 
@@ -86,39 +99,78 @@ type Beat struct {
 
 	API      *api.Server      // API server. This is nil unless the http endpoint is enabled.
 	Registry *reload.Registry // input, & output registry for configuration manager, should be instantiated in NewBeat
+
+	// ShutdownTimeout, when set by a Creator, tells the framework how long the
+	// Beater may take to drain in-flight events (and persist their cursors)
+	// during shutdown before the publisher pipeline is force-disconnected. The
+	// framework's shutdown watchdog waits at least this long (plus a fixed grace
+	// margin) for beater.Run to return before forcing a disconnect, so a
+	// configured shutdown_timeout is not cut short. Zero means use the default
+	// grace period. See https://github.com/elastic/beats/issues/49794.
+	ShutdownTimeout time.Duration
+}
+
+func (beat *Beat) userAgentMode() useragent.AgentManagementMode {
+	if beat.Manager == nil {
+		return useragent.AgentManagementModeUnknown
+	}
+	if !management.UnderAgent() {
+		return useragent.AgentManagementModeStandalone
+	}
+
+	info := beat.Manager.AgentInfo()
+	switch info.ManagedMode {
+	case management.AgentManagedMode_MANAGED:
+		return useragent.AgentManagementModeManaged
+	case management.AgentManagedMode_STANDALONE:
+		return useragent.AgentManagementModeUnmanaged
+	}
+	// this is probably not reachable
+	return useragent.AgentManagementModeUnknown
+}
+
+func (beat *Beat) userAgentUnprivilegedMode() useragent.AgentUnprivilegedMode {
+	if beat.Manager == nil || !management.UnderAgent() {
+		return useragent.AgentUnprivilegedModeUnknown
+	}
+	if beat.Manager.AgentInfo().Unprivileged {
+		return useragent.AgentUnprivilegedModeUnprivileged
+	}
+	return useragent.AgentUnprivilegedModePrivileged
 }
 
 // GenerateUserAgent populates the UserAgent field on the beat.Info struct
 func (beat *Beat) GenerateUserAgent() {
-	// if we're in fleet mode, construct some additional elements for the UA comment field
-	comments := []string{}
-	if beat.Manager != nil && beat.Manager.Enabled() {
-		info := beat.Manager.AgentInfo()
-		if info.ManagedMode == proto.AgentManagedMode_MANAGED {
-			comments = append(comments, "Managed")
-		} else if info.ManagedMode == proto.AgentManagedMode_STANDALONE {
-			comments = append(comments, "Standalone")
-		}
-
-		if info.Unprivileged {
-			comments = append(comments, "Unprivileged")
-		}
+	userAgentProduct := "Libbeat"
+	if beat.Info.Beat != "" {
+		userAgentProduct = beat.Info.Beat
 	}
 
-	UserAgentProduct := beat.Info.Beat
-	if UserAgentProduct == "" {
-		UserAgentProduct = "Libbeat"
-	}
+	mode := beat.userAgentMode()
+	unprivileged := beat.userAgentUnprivilegedMode()
 
-	finalUserAgent := useragent.UserAgent(UserAgentProduct, version.GetDefaultVersion(),
-		version.Commit(), version.BuildTime().String(), comments...)
-	beat.Info.UserAgent = finalUserAgent
+	var uaOpts []string
+	if features.IsElasticsearchStateStoreEnabled() {
+		uaOpts = append(uaOpts, "agentless")
+	}
+	beat.Info.UserAgent = useragent.UserAgentWithBeatTelemetry(userAgentProduct, version.GetDefaultVersion(),
+		mode, unprivileged, beat.Info.FIPSDistribution, uaOpts...)
 }
 
 // BeatConfig struct contains the basic configuration of every beat
 type BeatConfig struct {
 	// output/publishing related configurations
 	Output config.Namespace `config:"output"`
+}
+
+// SetupPipelinesEnabled reports whether Beats should load ingest pipelines
+// during normal publishing.
+func SetupPipelinesEnabled(cfg *config.C) bool {
+	if cfg == nil {
+		return true
+	}
+	enabled, err := cfg.Bool("setup.pipelines.enabled", -1)
+	return err != nil || enabled
 }
 
 // OverwritePipelinesCallback can be used by the Beat to register Ingest pipeline loader

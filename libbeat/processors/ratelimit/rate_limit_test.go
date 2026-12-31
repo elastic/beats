@@ -18,15 +18,19 @@
 package ratelimit
 
 import (
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jonboulle/clockwork"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 )
 
 func TestNew(t *testing.T) {
@@ -51,7 +55,7 @@ func TestNew(t *testing.T) {
 	for name, test := range cases {
 		t.Run(name, func(t *testing.T) {
 			config := conf.MustNewConfigFrom(test.config)
-			_, err := new(config)
+			_, err := new(config, logptest.NewTestingLogger(t, ""))
 			if test.err == "" {
 				require.NoError(t, err)
 			} else {
@@ -73,7 +77,7 @@ func TestRateLimit(t *testing.T) {
 		inEvents = append(inEvents, event)
 	}
 
-	withField := func(in beat.Event, key string, value interface{}) beat.Event {
+	withField := func(in beat.Event, key string, value any) beat.Event {
 		out := in
 		out.Fields = in.Fields.Clone()
 
@@ -152,7 +156,7 @@ func TestRateLimit(t *testing.T) {
 
 	for name, test := range cases {
 		t.Run(name, func(t *testing.T) {
-			p, err := new(conf.MustNewConfigFrom(test.config))
+			p, err := new(conf.MustNewConfigFrom(test.config), logptest.NewTestingLogger(t, ""))
 			require.NoError(t, err)
 
 			fakeClock := clockwork.NewFakeClock()
@@ -174,5 +178,71 @@ func TestRateLimit(t *testing.T) {
 
 			require.Equal(t, test.outEvents, out)
 		})
+	}
+}
+
+// TestRateLimitConcurrentRun exercises a single processor instance from
+// multiple goroutines. A beat-level (global) processor can be run
+// concurrently, so makeKey must not mutate the shared config. Run with -race
+// to catch the regression where makeKey sorted config.Fields in place on every
+// Run.
+func TestRateLimitConcurrentRun(t *testing.T) {
+	// Provide the fields unsorted so a per-Run sort would actually mutate the
+	// shared slice and trip the race detector.
+	p, err := new(conf.MustNewConfigFrom(mapstr.M{
+		"limit":  "1000000/s",
+		"fields": []string{"gamma", "alpha", "beta"},
+	}), logptest.NewTestingLogger(t, ""))
+	require.NoError(t, err)
+
+	const (
+		goroutines = 8
+		perRoutine = 200
+	)
+
+	var wg sync.WaitGroup
+	for g := range goroutines {
+		wg.Go(func() {
+			for i := range perRoutine {
+				event := beat.Event{
+					Fields: mapstr.M{
+						"alpha": g,
+						"beta":  i,
+						"gamma": g + i,
+					},
+				}
+				_, err := p.Run(&event)
+				assert.NoError(t, err)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func TestAllocs(t *testing.T) {
+	p, err := new(conf.MustNewConfigFrom(mapstr.M{
+		"limit": "100/s",
+	}), logp.NewNopLogger())
+	require.NoError(t, err)
+	event := beat.Event{Fields: mapstr.M{"field": 1}}
+
+	allocs := testing.AllocsPerRun(1000, func() {
+		p.Run(&event) //nolint:errcheck // ignore
+	})
+	if allocs > 0 {
+		t.Errorf("allocs = %v; want 0", allocs)
+	}
+}
+
+func BenchmarkRateLimit(b *testing.B) {
+	p, err := new(conf.MustNewConfigFrom(mapstr.M{
+		"limit": "100/s",
+	}), logp.NewNopLogger())
+	require.NoError(b, err)
+	event := beat.Event{Fields: mapstr.M{"field": 1}}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		p.Run(&event) //nolint:errcheck // ignore
 	}
 }

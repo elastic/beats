@@ -2,9 +2,10 @@
 // or more contributor license agreements. Licensed under the Elastic License;
 // you may not use this file except in compliance with the Elastic License.
 
-// See _meta/terraform/README.md for integration test usage instructions.
+// See integration_helpers_test.go and _meta/terraform/README.md for
+// integration test usage instructions.
 
-//go:build integration && aws
+//go:build integration
 
 package awss3
 
@@ -12,7 +13,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io/ioutil"
 	"os"
 	"path"
 	"path/filepath"
@@ -27,12 +27,12 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/stretchr/testify/assert"
+	"go.yaml.in/yaml/v2"
 	"golang.org/x/sync/errgroup"
-	"gopkg.in/yaml.v2"
 
-	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/x-pack/libbeat/schedule"
 )
 
 const (
@@ -40,8 +40,7 @@ const (
 )
 
 const (
-	terraformOutputYML   = "_meta/terraform/outputs.yml"
-	terraformOutputLsYML = "_meta/terraform/outputs-localstack.yml"
+	terraformOutputYML = "_meta/terraform/outputs.yml"
 )
 
 type terraformOutputData struct {
@@ -54,19 +53,16 @@ type terraformOutputData struct {
 	QueueURLForEB    string `yaml:"queue_url_for_eventbridge"`
 }
 
-func getTerraformOutputs(t *testing.T, isLocalStack bool) terraformOutputData {
+// terraformOutputsOrSkip returns the outputs of the Terraform module in
+// _meta/terraform, and skips the test if it has not been applied.
+func terraformOutputsOrSkip(t *testing.T) terraformOutputData {
 	t.Helper()
 
 	_, filename, _, _ := runtime.Caller(0)
 
-	var outputFile string
-	if isLocalStack {
-		outputFile = terraformOutputLsYML
-	} else {
-		outputFile = terraformOutputYML
-	}
+	outputFile := terraformOutputYML
 
-	ymlData, err := ioutil.ReadFile(path.Join(path.Dir(filename), outputFile))
+	ymlData, err := os.ReadFile(path.Join(path.Dir(filename), outputFile))
 	if os.IsNotExist(err) {
 		t.Skipf("Run 'terraform apply' in %v to setup S3 and SQS for the test.", filepath.Dir(outputFile))
 	}
@@ -138,91 +134,63 @@ file_selectors:
 }
 
 func createSQSInput(t *testing.T, cfg *conf.C) *sqsReaderInput {
-	inputV2, err := Plugin(openTestStatestore()).Manager.Create(cfg)
+	t.Helper()
+	in, err := Plugin(logp.NewLogger(inputName), openTestStatestore(), nil, schedule.Periodic).Manager.Create(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	return inputV2.(*sqsReaderInput)
+	return in.(*sqsReaderInput)
 }
 
 func createS3Input(t *testing.T, cfg *conf.C) *s3PollerInput {
-	inputV2, err := Plugin(openTestStatestore()).Manager.Create(cfg)
+	t.Helper()
+	in, err := Plugin(logp.NewLogger(inputName), openTestStatestore(), nil, schedule.Periodic).Manager.Create(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	return inputV2.(*s3PollerInput)
+	return in.(*s3PollerInput)
 }
 
-func newV2Context() (v2.Context, func()) {
-	ctx, cancel := context.WithCancel(context.Background())
-	return v2.Context{
-		Logger:      logp.NewLogger(inputName).With("id", inputID),
-		ID:          inputID,
-		Cancelation: ctx,
-	}, cancel
+func createInput(t *testing.T, cfg *conf.C) *sqsReaderInput {
+	t.Helper()
+	return createSQSInput(t, cfg)
 }
 
-// Creates a default config for Localstack based tests
+// Creates a default config for AWS Emulator based tests
 func defaultTestConfig(region, queueURL string) config {
 	c := config{
-		APITimeout:          120 * time.Second,
-		VisibilityTimeout:   300 * time.Second,
-		BucketListInterval:  120 * time.Second,
-		BucketListPrefix:    "",
-		SQSWaitTime:         20 * time.Second,
-		SQSMaxReceiveCount:  5,
-		MaxNumberOfMessages: 5,
-		PathStyle:           true,
-		RegionName:          region,
-		QueueURL:            queueURL,
+		APITimeout:         120 * time.Second,
+		VisibilityTimeout:  300 * time.Second,
+		BucketListInterval: 120 * time.Second,
+		BucketListPrefix:   "",
+		SQSWaitTime:        20 * time.Second,
+		SQSMaxReceiveCount: 5,
+		NumberOfWorkers:    1,
+		PathStyle:          true,
+		RegionName:         region,
+		QueueURL:           queueURL,
 	}
 	c.ReaderConfig.InitDefaults()
 	return c
 }
 
-// Create an aws config for Localstack based tests
-func makeLocalstackConfig(awsRegion string) (aws.Config, error) {
-	awsLocalstackEndpoint := "http://localhost:4566" // Default Localstack endpoint
-
-	// Add a custom endpointResolver to the awsConfig so that all the requests are routed to this endpoint
-	customResolver := aws.EndpointResolverWithOptionsFunc(func(service, region string, options ...interface{}) (aws.Endpoint, error) {
-		return aws.Endpoint{
-			PartitionID:   "aws",
-			URL:           awsLocalstackEndpoint,
-			SigningRegion: awsRegion,
-		}, nil
-	})
-
-	return awsConfig.LoadDefaultConfig(context.TODO(),
-		awsConfig.WithRegion(awsRegion),
-		awsConfig.WithEndpointResolverWithOptions(customResolver),
-	)
-}
-
 // Tests reading SQS notifcation via awss3 input when an object is PUT in S3
-// and a notification is generated to SQS on Localstack
-func TestInputRunSQSOnLocalstack(t *testing.T) {
+// and a notification is generated to SQS on the AWS Emulator
+func TestInputRunSQSOnEmulator(t *testing.T) {
 	logp.TestingSetup()
 
-	// Terraform is used to set up S3,SQS and must be executed manually.
-	tfConfig := getTerraformOutputs(t, true)
+	// The test creates its own S3 bucket and SQS queue on the emulator, so the
+	// queue starts empty.
+	emulator := emulatorForTest(t)
+	bucketAndQueue := emulator.newBucketAndQueue(t, "v1-sqs")
 
-	// Read the necessary terraform outputs
-	region := tfConfig.AWSRegion
-	bucketName := tfConfig.BucketName
-	queueUrl := tfConfig.QueueURL
+	region := emulatorRegion
+	bucketName := bucketAndQueue.Bucket
+	queueUrl := bucketAndQueue.QueueURL
 
 	// Create a default config for the awss3 input
 	config := defaultTestConfig(region, queueUrl)
-	awsCfg, err := makeLocalstackConfig(region)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Ensure SQS is empty before testing.
-	drainSQS(t, region, queueUrl, awsCfg)
+	awsCfg := emulator.AWSConfig
 
 	// Upload test files to S3 to generate SQS notification
 	s3Client := s3.NewFromConfig(awsCfg, func(o *s3.Options) {
@@ -239,14 +207,14 @@ func TestInputRunSQSOnLocalstack(t *testing.T) {
 		"testdata/log.txt",
 	)
 
-	inputCtx, cancel := newV2Context()
+	inputCtx, cancel := newV2ContextWithRegistry(t)
 	t.Cleanup(cancel)
 	time.AfterFunc(15*time.Second, func() {
 		cancel()
 	})
 
 	// Initialize s3Input with the test config
-	s3Input := newSQSReaderInput(config, awsCfg)
+	s3Input := newSQSReaderInput(config, awsCfg, nil)
 	// Run S3 Input with desired context
 	var errGroup errgroup.Group
 	errGroup.Go(func() error {
@@ -257,19 +225,25 @@ func TestInputRunSQSOnLocalstack(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	assert.EqualValues(t, 8, s3Input.metrics.sqsMessagesReceivedTotal.Get()) // S3 could batch notifications.
+	// The queue also holds the s3:TestEvent message that the emulator sends
+	// when the bucket notification is set up, as S3 does. The input deletes it.
+	assert.EqualValues(t, 9, s3Input.metrics.sqsMessagesReceivedTotal.Get())
 	assert.EqualValues(t, 0, s3Input.metrics.sqsMessagesInflight.Get())
-	assert.EqualValues(t, 7, s3Input.metrics.sqsMessagesDeletedTotal.Get())
+	assert.EqualValues(t, 8, s3Input.metrics.sqsMessagesDeletedTotal.Get())
 	assert.EqualValues(t, 1, s3Input.metrics.sqsMessagesReturnedTotal.Get()) // Invalid JSON is returned so that it can eventually be DLQed.
 	assert.EqualValues(t, 0, s3Input.metrics.sqsVisibilityTimeoutExtensionsTotal.Get())
 	assert.EqualValues(t, 0, s3Input.metrics.s3ObjectsInflight.Get())
 	assert.EqualValues(t, 8, s3Input.metrics.s3ObjectsRequestedTotal.Get())
-	assert.EqualValues(t, uint64(0x13), s3Input.metrics.s3EventsCreatedTotal.Get())
-	assert.Greater(t, 0.0, s3Input.metrics.sqsLagTime.Mean())
+	assert.EqualValues(t, 0, s3Input.metrics.s3EventsCreatedTotal.Get()) // Only the S3 polling input counts the events it creates.
+	assert.Greater(t, s3Input.metrics.sqsLagTime.Mean(), 0.0)
 	assert.EqualValues(t, 0.0, s3Input.metrics.sqsWorkerUtilization.Get()) // Workers are reset after processing and hence utilization should be 0 at the end
 }
 
 func TestInputRunSQSWithConfig(t *testing.T) {
+	// The input runs against real SQS queue URLs, so it needs the AWS account
+	// that the Terraform module is applied to.
+	terraformOutputsOrSkip(t)
+
 	tests := []struct {
 		name           string
 		queue_url      string
@@ -297,9 +271,10 @@ func TestInputRunSQSWithConfig(t *testing.T) {
 			want:      "us-east-1",
 		},
 		{
+			// Any sqs.<region>.* host gives its region.
 			name:      "no region custom queue domain",
 			queue_url: "https://sqs.us-east-1.xyz.abc/627959692251/test-s3-logs",
-			wantErr:   errBadQueueURL,
+			want:      "us-east-1",
 		},
 		{
 			name:      "region",
@@ -308,10 +283,11 @@ func TestInputRunSQSWithConfig(t *testing.T) {
 			want:      "us-west-2",
 		},
 		{
+			// default_region applies only when the queue URL gives no region.
 			name:           "default_region",
 			queue_url:      "https://sqs.us-east-1.amazonaws.com/627959692251/test-s3-logs",
 			default_region: "us-west-2",
-			want:           "us-west-2",
+			want:           "us-east-1",
 		},
 		{
 			name:           "region and default_region",
@@ -398,7 +374,7 @@ func TestInputRunSQSWithConfig(t *testing.T) {
 
 		s3Input := createInput(t, conf.MustNewConfigFrom(config))
 
-		inputCtx, cancel := newV2Context()
+		inputCtx, cancel := newV2ContextWithRegistry(t)
 		t.Cleanup(cancel)
 		time.AfterFunc(5*time.Second, func() {
 			cancel()
@@ -418,20 +394,10 @@ func TestInputRunSQSWithConfig(t *testing.T) {
 			t.Fatal(test.name, err)
 		}
 
-		// If the endpoint starts with s3, the endpoint resolver should be null at this point
-		// If the endpoint does not start with s3, the endpointresolverwithoptions should be set
-		// If the endpoint is not set, the endpoint resolver should be null
-		if test.endpoint == "" {
-			assert.Nil(t, s3Input.awsConfig.EndpointResolver, test.name)
-			assert.Nil(t, s3Input.awsConfig.EndpointResolverWithOptions, test.name)
-		} else if strings.HasPrefix(test.endpoint, "https://s3") {
-			// S3 resolvers are added later in the code than this integration test covers
-			assert.Nil(t, s3Input.awsConfig.EndpointResolver, test.name)
-			assert.Nil(t, s3Input.awsConfig.EndpointResolverWithOptions, test.name)
-		} else { // If the endpoint is specified but is not s3
-			assert.Nil(t, s3Input.awsConfig.EndpointResolver, test.name)
-			assert.NotNil(t, s3Input.awsConfig.EndpointResolverWithOptions, test.name)
-		}
+		// The endpoint is never set on the shared AWS config: the S3 and SQS
+		// clients apply it in s3ConfigModifier and sqsConfigModifier.
+		assert.Nil(t, s3Input.awsConfig.EndpointResolver, test.name)            //nolint:staticcheck // checks the deprecated field is unset
+		assert.Nil(t, s3Input.awsConfig.EndpointResolverWithOptions, test.name) //nolint:staticcheck // checks the deprecated field is unset
 
 		assert.EqualValues(t, test.want, s3Input.awsConfig.Region, test.name)
 	}
@@ -441,7 +407,7 @@ func TestInputRunSQS(t *testing.T) {
 	logp.TestingSetup()
 
 	// Terraform is used to set up S3 and SQS and must be executed manually.
-	tfConfig := getTerraformOutputs(t, false)
+	tfConfig := terraformOutputsOrSkip(t)
 	awsCfg := makeAWSConfig(t, tfConfig.AWSRegion)
 
 	// Ensure SQS is empty before testing.
@@ -461,7 +427,7 @@ func TestInputRunSQS(t *testing.T) {
 
 	sqsInput := createSQSInput(t, makeTestConfigSQS(tfConfig.QueueURL))
 
-	inputCtx, cancel := newV2Context()
+	inputCtx, cancel := newV2ContextWithRegistry(t)
 	t.Cleanup(cancel)
 	time.AfterFunc(15*time.Second, func() {
 		cancel()
@@ -483,7 +449,7 @@ func TestInputRunSQS(t *testing.T) {
 	assert.EqualValues(t, 0, sqsInput.metrics.sqsVisibilityTimeoutExtensionsTotal.Get())
 	assert.EqualValues(t, 0, sqsInput.metrics.s3ObjectsInflight.Get())
 	assert.EqualValues(t, 7, sqsInput.metrics.s3ObjectsRequestedTotal.Get())
-	assert.EqualValues(t, 12, sqsInput.metrics.s3EventsCreatedTotal.Get())
+	assert.EqualValues(t, 0, sqsInput.metrics.s3EventsCreatedTotal.Get()) // Only the S3 polling input counts the events it creates.
 	assert.Greater(t, sqsInput.metrics.sqsLagTime.Mean(), 0.0)
 	assert.EqualValues(t, 0.0, sqsInput.metrics.sqsWorkerUtilization.Get()) // Workers are reset after processing and hence utilization should be 0 at the end
 }
@@ -492,7 +458,7 @@ func TestInputRunS3(t *testing.T) {
 	logp.TestingSetup()
 
 	// Terraform is used to set up S3 and must be executed manually.
-	tfConfig := getTerraformOutputs(t, false)
+	tfConfig := terraformOutputsOrSkip(t)
 	awsCfg := makeAWSConfig(t, tfConfig.AWSRegion)
 
 	s3Client := s3.NewFromConfig(awsCfg)
@@ -509,7 +475,7 @@ func TestInputRunS3(t *testing.T) {
 
 	s3Input := createS3Input(t, makeTestConfigS3(tfConfig.BucketName))
 
-	inputCtx, cancel := newV2Context()
+	inputCtx, cancel := newV2ContextWithRegistry(t)
 	t.Cleanup(cancel)
 	time.AfterFunc(15*time.Second, func() {
 		cancel()
@@ -540,7 +506,7 @@ func uploadS3TestFiles(t *testing.T, region, bucket string, s3Client *s3.Client,
 	_, basefile, _, _ := runtime.Caller(0)
 	basedir := path.Dir(basefile)
 	for _, filename := range filenames {
-		data, err := ioutil.ReadFile(path.Join(basedir, filename))
+		data, err := os.ReadFile(path.Join(basedir, filename))
 		if err != nil {
 			t.Fatalf("Failed to open file %q, %v", filename, err)
 		}
@@ -685,7 +651,7 @@ func TestGetRegionForBucketARN(t *testing.T) {
 	logp.TestingSetup()
 
 	// Terraform is used to set up S3 and must be executed manually.
-	tfConfig := getTerraformOutputs(t, false)
+	tfConfig := terraformOutputsOrSkip(t)
 
 	cfg, err := awsConfig.LoadDefaultConfig(context.TODO())
 	if err != nil {
@@ -703,7 +669,7 @@ func TestPaginatorListPrefix(t *testing.T) {
 	logp.TestingSetup()
 
 	// Terraform is used to set up S3 and must be executed manually.
-	tfConfig := getTerraformOutputs(t, false)
+	tfConfig := terraformOutputsOrSkip(t)
 	awsCfg := makeAWSConfig(t, tfConfig.AWSRegion)
 
 	s3Client := s3.NewFromConfig(awsCfg)
@@ -726,10 +692,11 @@ func TestPaginatorListPrefix(t *testing.T) {
 
 	s3API := &awsS3API{
 		client: s3Client,
+		log:    logp.NewNopLogger(),
 	}
 
 	var objects []string
-	paginator := s3API.ListObjectsPaginator(tfConfig.BucketName, "log")
+	paginator := s3API.ListObjectsPaginator(tfConfig.BucketName, "log", "")
 	for paginator.HasMorePages() {
 		page, err := paginator.NextPage(context.Background())
 		assert.NoError(t, err)
@@ -751,7 +718,7 @@ func TestInputRunSNS(t *testing.T) {
 	logp.TestingSetup()
 
 	// Terraform is used to set up S3, SNS and SQS and must be executed manually.
-	tfConfig := getTerraformOutputs(t, false)
+	tfConfig := terraformOutputsOrSkip(t)
 	awsCfg := makeAWSConfig(t, tfConfig.AWSRegion)
 
 	// Ensure SQS is empty before testing.
@@ -771,7 +738,7 @@ func TestInputRunSNS(t *testing.T) {
 
 	sqsInput := createSQSInput(t, makeTestConfigSQS(tfConfig.QueueURLForSNS))
 
-	inputCtx, cancel := newV2Context()
+	inputCtx, cancel := newV2ContextWithRegistry(t)
 	t.Cleanup(cancel)
 	time.AfterFunc(15*time.Second, func() {
 		cancel()
@@ -793,7 +760,7 @@ func TestInputRunSNS(t *testing.T) {
 	assert.EqualValues(t, 0, sqsInput.metrics.sqsVisibilityTimeoutExtensionsTotal.Get())
 	assert.EqualValues(t, 0, sqsInput.metrics.s3ObjectsInflight.Get())
 	assert.EqualValues(t, 7, sqsInput.metrics.s3ObjectsRequestedTotal.Get())
-	assert.EqualValues(t, 12, sqsInput.metrics.s3EventsCreatedTotal.Get())
+	assert.EqualValues(t, 0, sqsInput.metrics.s3EventsCreatedTotal.Get()) // Only the S3 polling input counts the events it creates.
 	assert.Greater(t, sqsInput.metrics.sqsLagTime.Mean(), 0.0)
 	assert.EqualValues(t, 0.0, sqsInput.metrics.sqsWorkerUtilization.Get()) // Workers are reset after processing and hence utilization should be 0 at the end
 }
@@ -802,7 +769,7 @@ func TestInputRunEventbridgeSQS(t *testing.T) {
 	logp.TestingSetup()
 
 	// Terraform is used to set up S3 and SQS and must be executed manually.
-	tfConfig := getTerraformOutputs(t, false)
+	tfConfig := terraformOutputsOrSkip(t)
 	awsCfg := makeAWSConfig(t, tfConfig.AWSRegion)
 
 	// Ensure SQS is empty before testing.
@@ -822,7 +789,7 @@ func TestInputRunEventbridgeSQS(t *testing.T) {
 
 	sqsInput := createSQSInput(t, makeTestConfigSQS(tfConfig.QueueURLForEB))
 
-	inputCtx, cancel := newV2Context()
+	inputCtx, cancel := newV2ContextWithRegistry(t)
 	t.Cleanup(cancel)
 	time.AfterFunc(15*time.Second, func() {
 		cancel()
@@ -844,7 +811,7 @@ func TestInputRunEventbridgeSQS(t *testing.T) {
 	assert.EqualValues(t, 0, sqsInput.metrics.sqsVisibilityTimeoutExtensionsTotal.Get())
 	assert.EqualValues(t, 0, sqsInput.metrics.s3ObjectsInflight.Get())
 	assert.EqualValues(t, 7, sqsInput.metrics.s3ObjectsRequestedTotal.Get())
-	assert.EqualValues(t, 12, sqsInput.metrics.s3EventsCreatedTotal.Get())
+	assert.EqualValues(t, 0, sqsInput.metrics.s3EventsCreatedTotal.Get()) // Only the S3 polling input counts the events it creates.
 	assert.Greater(t, sqsInput.metrics.sqsLagTime.Mean(), 0.0)
 	assert.EqualValues(t, 0.0, sqsInput.metrics.sqsWorkerUtilization.Get()) // Workers are reset after processing and hence utilization should be 0 at the end
 }

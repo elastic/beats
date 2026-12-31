@@ -1,11 +1,11 @@
 #!/bin/sh
 
 # check if service principal is OK
-KRB5_CONFIG=/etc/krb5.conf \
-    kinit -k -t /etc/HTTP_elasticsearch_kerberos.elastic.keytab HTTP/elasticsearch_kerberos.elastic@ELASTIC
-
+export KRB5_CONFIG=/etc/krb5.conf 
+kinit -k -t /etc/HTTP_localhost.keytab HTTP/localhost@$REALM_NAME
 
 # check if beats user can connect
-echo testing | KRB5_CONFIG=/etc/krb5.conf kinit beats@ELASTIC
+printf '%s\n' testing | kinit beats@$REALM_NAME
 klist
-curl --negotiate -u : -XGET http://elasticsearch_kerberos.elastic:9200/
+
+curl -f -u admin:testing http://localhost:9200/

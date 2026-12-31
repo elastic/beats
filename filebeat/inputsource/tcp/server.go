@@ -18,6 +18,7 @@
 package tcp
 
 import (
+	"context"
 	"crypto/tls"
 	"fmt"
 	"net"
@@ -26,7 +27,8 @@ import (
 
 	"github.com/elastic/beats/v7/filebeat/inputsource"
 	"github.com/elastic/beats/v7/filebeat/inputsource/common/streaming"
-	"github.com/elastic/elastic-agent-libs/transport/tlscommon"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/transport/tlscommon"
 )
 
 // Server represent a TCP server
@@ -35,14 +37,16 @@ type Server struct {
 
 	config    *Config
 	tlsConfig *tlscommon.TLSConfig
+	logger    *logp.Logger
 }
 
 // New creates a new tcp server
 func New(
 	config *Config,
 	factory streaming.HandlerFactory,
+	logger *logp.Logger,
 ) (*Server, error) {
-	tlsConfig, err := tlscommon.LoadTLSServerConfig(config.TLS)
+	tlsConfig, err := tlscommon.LoadTLSServerConfig(config.TLS, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -54,12 +58,13 @@ func New(
 	server := &Server{
 		config:    config,
 		tlsConfig: tlsConfig,
+		logger:    logger,
 	}
 	server.Listener = streaming.NewListener(inputsource.FamilyTCP, config.Host, factory, server.createServer, &streaming.ListenerConfig{
 		Timeout:        config.Timeout,
 		MaxMessageSize: config.MaxMessageSize,
 		MaxConnections: config.MaxConnections,
-	})
+	}, logger)
 
 	return server, nil
 }
@@ -75,11 +80,14 @@ func (s *Server) createServer() (net.Listener, error) {
 			return nil, err
 		}
 	} else {
-		l, err = net.Listen(network, s.config.Host)
+		l, err = (&net.ListenConfig{}).Listen(context.Background(), network, s.config.Host)
 		if err != nil {
 			return nil, err
 		}
 	}
+
+	// Log the bound address so an ephemeral (host ...:0) port can be discovered.
+	s.logger.Infof("Started listening for TCP connection on: %s", l.Addr())
 
 	if s.config.MaxConnections > 0 {
 		return netutil.LimitListener(l, s.config.MaxConnections), nil

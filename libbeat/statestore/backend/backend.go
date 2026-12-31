@@ -17,6 +17,8 @@
 
 package backend
 
+import "context"
+
 // Registry provides access to stores managed by the backend storage.
 type Registry interface {
 	// Access opens a store. The store will be closed by the frontend, once all
@@ -33,7 +35,7 @@ type Registry interface {
 // ValueDecoder is used to decode values into go structs or maps within a transaction.
 // A ValueDecoder is supposed to be invalidated by beats after the loop operations has returned.
 type ValueDecoder interface {
-	Decode(to interface{}) error
+	Decode(to any) error
 }
 
 // Store provides access to key value pairs.
@@ -42,7 +44,7 @@ type Store interface {
 	Close() error
 
 	// Has checks if the key exists. No error must be returned if the key does
-	// not exists, but the bool return must be false.
+	// not exist, but the bool return must be false.
 	// An error return value must indicate internal errors only. The store is
 	// assumed to be in a 'bad' but recoverable state if 'Has' fails.
 	Has(key string) (bool, error)
@@ -51,13 +53,13 @@ type Store interface {
 	// Besides internal implementation specific errors an error is assumed
 	// to be returned if the key does not exist or the type of the value
 	// passed is incompatible to the actual value in the store (decoding error).
-	Get(key string, value interface{}) error
+	Get(key string, value any) error
 
 	// Set inserts or overwrites a key pair in the store.
 	// The `value` parameters can be assumed to be a struct or a map.  Besides
 	// internal implementation specific errors, an error should be returned if
 	// the value given can not be encoded.
-	Set(key string, value interface{}) error
+	Set(key string, value any) error
 
 	// Remove removes and entry from the store.
 	Remove(string) error
@@ -68,4 +70,18 @@ type Store interface {
 	// is assumed to be invalidated once fn returns
 	// The loop shall return if fn returns an error or false.
 	Each(fn func(string, ValueDecoder) (bool, error)) error
+}
+
+// ReadyWaiter is implemented by a Store that cannot serve operations as soon
+// as it is opened. Its operations block until it is ready, without a way
+// to cancel them, so callers use WaitReady first.
+type ReadyWaiter interface {
+	// WaitReady blocks until the store is ready or ctx is done. It returns
+	// an error if ctx is done first, the store is closed first, or the
+	// store failed to become ready.
+	WaitReady(ctx context.Context) error
+}
+
+type WithESStateStoreExtension interface {
+	WithESStateStoreExtension(esStoreExtension Registry)
 }

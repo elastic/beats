@@ -15,18 +15,19 @@ import (
 	"os"
 	"testing"
 	"time"
+	"uuid"
 
 	_ "embed"
 
-	"github.com/gofrs/uuid/v5"
 	"github.com/google/go-cmp/cmp"
+
+	"github.com/elastic/beats/v7/x-pack/filebeat/input/entityanalytics/provider/jamf/testjamf"
 )
 
 var logResponses = flag.Bool("log_response", false, "use to log users/devices returned from the API")
 
 var (
-	//go:embed testdata/computers.json
-	computers []byte
+	computers = testjamf.ComputersJSON
 
 	//go:embed testdata/users.json
 	users []byte
@@ -80,7 +81,7 @@ var jamfTests = []struct {
 					w.Write([]byte("{\n  \"httpStatus\" : 405,\n  \"errors\" : [ ]\n}"))
 					return
 				}
-				tok.Token = uuid.Must(uuid.NewV4()).String()
+				tok.Token = uuid.NewV4().String()
 				tok.Expires = time.Now().In(time.UTC).Add(time.Hour)
 				fmt.Fprintf(w, "{\n  \"token\" : \"%s\",\n  \"expires\" : \"%s\"\n}", tok.Token, tok.Expires.Format(time.RFC3339))
 			}))
@@ -126,7 +127,7 @@ var jamfTests = []struct {
 
 			return tenant, username, password, cli, srv.Close, nil
 		},
-		wantComputers: mustParseJSON[*Computers]("testdata/computers.json", computers),
+		wantComputers: mustParseJSON[*Computers]("testjamf/testdata/computers.json", computers),
 		wantUsers:     mustParseJSON[*Users]("testdata/users.json", users).Users,
 	},
 }

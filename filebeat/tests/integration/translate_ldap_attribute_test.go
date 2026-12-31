@@ -15,30 +15,34 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//go:build integration
+//go:build integration && !requirefips
 
 package integration
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/client"
-	"github.com/docker/go-connections/nat"
 	"github.com/go-ldap/ldap/v3"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/libbeat/tests/integration"
-	"github.com/elastic/elastic-agent-autodiscover/docker"
+	"github.com/elastic/beats/v7/pkg/autodiscover/docker"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
 
 const translateguidCfg = `
@@ -97,7 +101,7 @@ func TestTranslateGUIDWithLDAP(t *testing.T) {
 
 	// 1. Generate the log file path
 	logFilePath := path.Join(tempDir, "log.log")
-	integration.GenerateLogFile(t, logFilePath, 1, false)
+	integration.WriteLogFile(t, logFilePath, 1, false)
 
 	// 2. Write configuration file and start Filebeat
 	filebeat.WriteConfigFile(
@@ -118,22 +122,58 @@ func TestTranslateGUIDWithLDAP(t *testing.T) {
 		return true
 	}, 10*time.Second, time.Second)
 
-	// 3. Wait for the event with the expected translated guid
-	filebeat.WaitFileContains(
-		outputFile,
-		fmt.Sprintf(`"fields":{"guid":"%s","common_name":["User1","user01"]}`, entryUUID),
-		20*time.Second,
-	)
+	// 3. Wait for the event with the expected translated guid.
+	// We parse JSON to avoid depending on non-deterministic key or element ordering:
+	// go-structform iterates map[string]interface{} without sorting, so "guid" and
+	// "common_name" can appear in either order; LDAP multi-value attribute order is
+	// also server-dependent.
+	require.Eventually(t, func() bool {
+		return hasTranslatedEvent(outputFile, entryUUID, []string{"User1", "user01"})
+	}, 20*time.Second, 100*time.Millisecond,
+		"expected event with guid %q and common_name=[User1,user01] in %s", entryUUID, outputFile)
+}
+
+// hasTranslatedEvent scans an NDJSON file for an event whose fields.guid equals
+// wantUUID and whose fields.common_name contains all of wantUsers.
+func hasTranslatedEvent(filename, wantUUID string, wantUsers []string) bool {
+	slices.Sort(wantUsers)
+
+	f, err := os.Open(filename)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		var event struct {
+			Fields struct {
+				GUID       string   `json:"guid"`
+				CommonName []string `json:"common_name"`
+			}
+		}
+		if err := json.Unmarshal(sc.Bytes(), &event); err != nil {
+			continue
+		}
+		if event.Fields.GUID != wantUUID {
+			continue
+		}
+		slices.Sort(event.Fields.CommonName)
+		if slices.Equal(event.Fields.CommonName, wantUsers) {
+			return true
+		}
+	}
+	return false
 }
 
 func startOpenldapContainer(t *testing.T) {
 	ctx := context.Background()
-	c, err := docker.NewClient(client.DefaultDockerHost, nil, nil)
+	c, err := docker.NewClient(client.DefaultDockerHost, nil, nil, logptest.NewTestingLogger(t, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	reader, err := c.ImagePull(ctx, "bitnami/openldap:2", image.PullOptions{})
+	reader, err := c.ImagePull(ctx, "bitnamilegacy/openldap:2", client.ImagePullOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,39 +183,41 @@ func startOpenldapContainer(t *testing.T) {
 	reader.Close()
 
 	resp, err := c.ContainerCreate(ctx,
-		&container.Config{
-			Image: "bitnami/openldap:2",
-			ExposedPorts: nat.PortSet{
-				"1389/tcp": struct{}{},
+		client.ContainerCreateOptions{
+			Config: &container.Config{
+				Image: "bitnamilegacy/openldap:2",
+				ExposedPorts: network.PortSet{
+					network.MustParsePort("1389/tcp"): struct{}{},
+				},
+				Env: []string{
+					"LDAP_URI=ldap://openldap:1389",
+					"LDAP_BASE=dc=example,dc=org",
+					"LDAP_BIND_DN=cn=admin,dc=example,dc=org",
+					"LDAP_BIND_PASSWORD=adminpassword",
+				},
 			},
-			Env: []string{
-				"LDAP_URI=ldap://openldap:1389",
-				"LDAP_BASE=dc=example,dc=org",
-				"LDAP_BIND_DN=cn=admin,dc=example,dc=org",
-				"LDAP_BIND_PASSWORD=adminpassword",
-			},
-		},
-		&container.HostConfig{
-			PortBindings: nat.PortMap{
-				"1389/tcp": []nat.PortBinding{
-					{
-						HostIP:   "0.0.0.0",
-						HostPort: "1389",
+			HostConfig: &container.HostConfig{
+				PortBindings: network.PortMap{
+					network.MustParsePort("1389/tcp"): []network.PortBinding{
+						{
+							HostIP:   netip.MustParseAddr("0.0.0.0"),
+							HostPort: "1389",
+						},
 					},
 				},
 			},
-		}, nil, nil, "")
+		})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := c.ContainerStart(ctx, resp.ID, container.StartOptions{}); err != nil {
+	if _, err := c.ContainerStart(ctx, resp.ID, client.ContainerStartOptions{}); err != nil {
 		t.Fatal(err)
 	}
 
 	t.Cleanup(func() {
 		defer c.Close()
-		if err := c.ContainerRemove(ctx, resp.ID, container.RemoveOptions{RemoveVolumes: true, Force: true}); err != nil {
+		if _, err := c.ContainerRemove(ctx, resp.ID, client.ContainerRemoveOptions{RemoveVolumes: true, Force: true}); err != nil {
 			t.Error(err)
 		}
 	})

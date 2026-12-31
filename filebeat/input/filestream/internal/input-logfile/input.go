@@ -19,26 +19,32 @@ package input_logfile
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
-	"github.com/elastic/beats/v7/filebeat/input/filestream/internal/task"
 	input "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common/acker"
 	"github.com/elastic/beats/v7/libbeat/management/status"
-	"github.com/elastic/go-concert/ctxtool"
 )
 
 type managedInput struct {
-	userID           string
-	metricsID        string
-	manager          *InputManager
-	ackCH            *updateChan
-	sourceIdentifier *sourceIdentifier
-	prospector       Prospector
-	harvester        Harvester
-	cleanTimeout     time.Duration
-	harvesterLimit   uint64
+	// id is the input ID, it is defined by setting 'id'
+	// in the input configuration
+	id                 string
+	manager            *InputManager
+	ackCH              *updateChan
+	sourceIdentifier   *SourceIdentifier
+	previousMatchers   []InputMatcher
+	takeOverAnyID      bool
+	prospector         Prospector
+	harvester          Harvester
+	cleanTimeout       time.Duration
+	harvesterLimit     uint64
+	readUntilEOF       ReadUntilEOFConfig
+	backoff            BackoffConfig
+	stateCheckInterval time.Duration
 }
 
 // Name is required to implement the v2.Input interface
@@ -49,62 +55,88 @@ func (inp *managedInput) Test(ctx input.TestContext) error {
 	return inp.prospector.Test()
 }
 
-// Run
+// Run runs the input
 func (inp *managedInput) Run(
 	ctx input.Context,
 	pipeline beat.PipelineConnector,
 ) (err error) {
-	ctx.UpdateStatus(status.Starting, "")
-	groupStore := inp.manager.getRetainedStore()
-	defer groupStore.Release()
 
-	// Setup cancellation using a custom cancel context. All workers will be
-	// stopped if one failed badly by returning an error.
-	cancelCtx, cancel := context.WithCancel(ctxtool.FromCanceller(ctx.Cancelation))
-	defer cancel()
-	ctx.Cancelation = cancelCtx
-
-	metrics := NewMetrics(inp.metricsID)
-	defer metrics.Close()
-
-	hg := &defaultHarvesterGroup{
-		pipeline:     pipeline,
-		readers:      newReaderGroup(),
-		cleanTimeout: inp.cleanTimeout,
-		harvester:    inp.harvester,
-		store:        groupStore,
-		ackCH:        inp.ackCH,
-		identifier:   inp.sourceIdentifier,
-		tg: task.NewGroup(
-			inp.harvesterLimit,
-			time.Minute, // magic number
-			ctx.Logger,
-			"harvester:"),
-		metrics: metrics,
+	// Acquire a lease on the shared cache entry.
+	leaseRelease, ok := inp.manager.acquireLease()
+	if !ok {
+		return errors.New("input manager store is not available")
 	}
-
-	prospectorStore := inp.manager.getRetainedStore()
-	defer prospectorStore.Release()
-	sourceStore := newSourceStore(prospectorStore, inp.sourceIdentifier)
-
-	// Mark it as running for now.
-	// Any errors encountered by harverter will change state to Degraded
-	ctx.UpdateStatus(status.Running, "")
-
-	inp.prospector.Run(ctx, sourceStore, hg)
+	defer leaseRelease()
 
 	// Notify the manager the input has stopped, currently that is used to
 	// keep track of duplicated IDs
-	inp.manager.StopInput(inp.userID)
+	defer inp.manager.StopInput(inp.id)
+	ctx.UpdateStatus(status.Starting, "")
+	// Retain both stores before starting any goroutines so that a failed
+	// second retain cannot leave already-running harvesters without a way to
+	// stop cleanly.
+	groupStore, err := inp.manager.getRetainedStore()
+	if err != nil {
+		return err
+	}
+	defer groupStore.Release()
+
+	prospectorStore, err := inp.manager.getRetainedStore()
+	if err != nil {
+		return err
+	}
+	defer prospectorStore.Release()
+	sourceStore := newSourceStore(prospectorStore, inp.sourceIdentifier, inp.previousMatchers, inp.takeOverAnyID)
+
+	// Setup cancellation using a custom cancel context. All harvesters will be
+	// stopped if one failed badly by returning an error.
+	cancelCtx, cancel := context.WithCancel(ctx.Cancelation)
+	defer cancel()
+	ctx.Cancelation = cancelCtx
+
+	metrics := NewMetrics(ctx.MetricsRegistry, inp.manager.Logger)
+
+	// The harvester scheduler is shared by every filestream input in the process.
+	engine, releaseEngine := acquireEngine(inp.manager.Logger)
+	defer releaseEngine()
+
+	hg := newHarvesterRunner(
+		engine,
+		releaseEngine,
+		ctx,
+		inp.harvesterLimit,
+		pipeline,
+		inp.harvester,
+		inp.cleanTimeout,
+		groupStore,
+		inp.ackCH,
+		inp.sourceIdentifier,
+		metrics,
+		inp.id,
+		inp.readUntilEOF,
+		inp.backoff,
+		inp.stateCheckInterval,
+	)
+	hg.start()
+
+	if err := inp.prospector.TakeOver(sourceStore, inp.sourceIdentifier.ID); err != nil {
+		return fmt.Errorf("prospector failed to take over states: %w", err)
+	}
+
+	// Mark it as running for now.
+	// Any errors encountered by harvester will change state to Degraded
+	ctx.UpdateStatus(status.Running, "")
+
+	inp.prospector.Run(ctx, sourceStore, hg, metrics)
 
 	return nil
 }
 
 func newInputACKHandler(ch *updateChan) beat.EventListener {
-	return acker.EventPrivateReporter(func(acked int, private []interface{}) {
+	return acker.EventPrivateReporter(func(acked int, private []any) {
 		var n uint
 		var last int
-		for i := 0; i < len(private); i++ {
+		for i := range private {
 			current := private[i]
 			if current == nil {
 				continue
@@ -122,6 +154,7 @@ func newInputACKHandler(ch *updateChan) beat.EventListener {
 			return
 		}
 
+		//nolint:errcheck // We know it is always the correct type
 		op := private[last].(*updateOp)
 		ch.Send(scheduledUpdate{op: op, n: n})
 	})

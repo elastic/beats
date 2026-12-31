@@ -21,80 +21,74 @@ package filestream
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	loginp "github.com/elastic/beats/v7/filebeat/input/filestream/internal/input-logfile"
 	v2 "github.com/elastic/beats/v7/filebeat/input/v2"
 	"github.com/elastic/beats/v7/libbeat/beat"
+	"github.com/elastic/beats/v7/libbeat/beatmonitoring"
 	"github.com/elastic/beats/v7/libbeat/common/acker"
 	"github.com/elastic/beats/v7/libbeat/common/file"
 	"github.com/elastic/beats/v7/libbeat/common/transform/typeconv"
+	"github.com/elastic/beats/v7/libbeat/monitoring/inputmon"
 	"github.com/elastic/beats/v7/libbeat/statestore"
 	"github.com/elastic/beats/v7/libbeat/statestore/storetest"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/go-concert/unison"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
 )
 
 type inputTestingEnvironment struct {
+	testLogger *logptest.Logger
 	t          *testing.T
 	workingDir string
-	stateStore loginp.StateStore
+	stateStore statestore.States
+
 	pipeline   *mockPipelineConnector
+	monitoring beatmonitoring.Monitoring
 
 	pluginInitOnce sync.Once
 	plugin         v2.Plugin
 
-	wg  sync.WaitGroup
-	grp unison.TaskGroup
+	wg sync.WaitGroup
 }
 
 type registryEntry struct {
 	Cursor struct {
 		Offset int `json:"offset"`
 	} `json:"cursor"`
-	Meta interface{} `json:"meta,omitempty"`
+	Meta any `json:"meta,omitempty"`
 }
 
 func newInputTestingEnvironment(t *testing.T) *inputTestingEnvironment {
-	logp.DevelopmentSetup(logp.ToObserverOutput())
-
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("Debug Logs:\n")
-			for _, log := range logp.ObserverLogs().TakeAll() {
-				data, err := json.Marshal(log)
-				if err != nil {
-					t.Errorf("failed encoding log as JSON: %s", err)
-				}
-				t.Logf("%s", string(data))
-			}
-			return
-		}
-	})
+	logger := logptest.NewFileLogger(
+		t,
+		filepath.Join("..", "..", "build", "integration-tests"),
+	)
 
 	return &inputTestingEnvironment{
+		testLogger: logger,
 		t:          t,
 		workingDir: t.TempDir(),
 		stateStore: openTestStatestore(),
 		pipeline:   &mockPipelineConnector{},
+		monitoring: beatmonitoring.NewMonitoring(),
 	}
 }
 
-func (e *inputTestingEnvironment) mustCreateInput(config map[string]interface{}) v2.Input {
+func (e *inputTestingEnvironment) mustCreateInput(config map[string]any) v2.Input {
 	e.t.Helper()
-	e.grp = unison.TaskGroup{}
 	manager := e.getManager()
-	_ = manager.Init(&e.grp)
 	c := conf.MustNewConfigFrom(config)
 	inp, err := manager.Create(c)
 	if err != nil {
@@ -103,46 +97,54 @@ func (e *inputTestingEnvironment) mustCreateInput(config map[string]interface{})
 	return inp
 }
 
-func (e *inputTestingEnvironment) createInput(config map[string]interface{}) (v2.Input, error) {
-	e.grp = unison.TaskGroup{}
+func (e *inputTestingEnvironment) createInput(config map[string]any) (v2.Input, error) {
 	manager := e.getManager()
-	_ = manager.Init(&e.grp)
 	c := conf.MustNewConfigFrom(config)
-	inp, err := manager.Create(c)
-	if err != nil {
-		return nil, err
-	}
-
-	return inp, nil
+	return manager.Create(c)
 }
 
 func (e *inputTestingEnvironment) getManager() v2.InputManager {
 	e.pluginInitOnce.Do(func() {
-		e.plugin = Plugin(logp.L(), e.stateStore)
+		e.plugin = Plugin(e.testLogger.Logger, e.stateStore)
 	})
 	return e.plugin.Manager
 }
 
-func (e *inputTestingEnvironment) startInput(ctx context.Context, inp v2.Input) {
-	e.wg.Add(1)
-	go func(wg *sync.WaitGroup, grp *unison.TaskGroup) {
-		defer wg.Done()
-		defer func() { _ = grp.Stop() }()
-		inputCtx := v2.Context{Logger: logp.L(), Cancelation: ctx, ID: "fake-ID"}
+func (e *inputTestingEnvironment) startInput(ctx context.Context, id string, inp v2.Input) {
+	e.wg.Go(func() {
+		logger := e.testLogger.Named("metrics-registry")
+		reg := inputmon.NewMetricsRegistry(
+			id, inp.Name(), e.monitoring.InputsRegistry(), logger)
+		defer inputmon.CancelMetricsRegistry(
+			id, inp.Name(), e.monitoring.InputsRegistry(), logger)
+
+		inputCtx := v2.Context{
+			ID:              id,
+			IDWithoutName:   id,
+			Name:            inp.Name(),
+			Cancelation:     ctx,
+			MetricsRegistry: reg,
+			Logger:          e.testLogger.Named("input.filestream"),
+		}
 		_ = inp.Run(inputCtx, e.pipeline)
-	}(&e.wg, &e.grp)
+	})
 }
 
 func (e *inputTestingEnvironment) waitUntilInputStops() {
 	e.wg.Wait()
+	//nolint:errcheck // It's a test, let it panic if the casting fails
+	e.getManager().(*filestreamInputManager).Close()
 }
 
-func (e *inputTestingEnvironment) mustWriteToFile(filename string, data []byte) {
+// mustWriteToFile writes data to file and returns the full path
+func (e *inputTestingEnvironment) mustWriteToFile(filename string, data []byte) string {
 	path := e.abspath(filename)
 	err := os.WriteFile(path, data, 0o644)
 	if err != nil {
 		e.t.Fatalf("failed to write file '%s': %+v", path, err)
 	}
+
+	return path
 }
 
 func (e *inputTestingEnvironment) mustAppendToFile(filename string, data []byte) {
@@ -194,7 +196,8 @@ func (e *inputTestingEnvironment) abspath(filename string) string {
 }
 
 func (e *inputTestingEnvironment) requireRegistryEntryCount(expectedCount int) {
-	inputStore, _ := e.stateStore.Access()
+	inputStore, _ := e.stateStore.StoreFor("", "")
+	defer inputStore.Close()
 
 	actual := 0
 	err := inputStore.Each(func(_ string, _ statestore.ValueDecoder) (bool, error) {
@@ -205,39 +208,32 @@ func (e *inputTestingEnvironment) requireRegistryEntryCount(expectedCount int) {
 		e.t.Fatalf("error while iterating through registry: %+v", err)
 	}
 
-	require.Equal(e.t, actual, expectedCount)
+	require.Equal(e.t, expectedCount, actual)
 }
 
 // requireOffsetInRegistry checks if the expected offset is set for a file.
 func (e *inputTestingEnvironment) requireOffsetInRegistry(filename, inputID string, expectedOffset int) {
 	e.t.Helper()
-	var offsetStr strings.Builder
+	require.EventuallyWithT(e.t, func(ct *assert.CollectT) {
+		var offsetStr strings.Builder
 
-	filepath := e.abspath(filename)
-	fi, err := os.Stat(filepath)
-	if err != nil {
-		e.t.Fatalf("cannot stat file when cheking for offset: %+v", err)
-	}
+		filepath := e.abspath(filename)
+		fi, err := os.Stat(filepath)
+		assert.NoError(ct, err, "cannot stat file when checking for offset")
 
-	id := getIDFromPath(filepath, inputID, fi)
-	var entry registryEntry
-	require.Eventuallyf(e.t, func() bool {
+		id := getIDFromPath(filepath, inputID, fi)
+		var entry registryEntry
 		offsetStr.Reset()
 
 		entry, err = e.getRegistryState(id)
-		if err != nil {
-			e.t.Fatalf("could not get state for '%s' from registry, err: %s", id, err)
-		}
+		assert.NoError(ct, err, "error getting state for ID '%s' from the registry", id)
 
 		fmt.Fprint(&offsetStr, entry.Cursor.Offset)
-
-		return expectedOffset == entry.Cursor.Offset
+		assert.Equal(ct, expectedOffset, entry.Cursor.Offset, "expected offset does not match")
 	},
-		time.Second,
+		10*time.Second,
 		100*time.Millisecond,
-		"expected offset: '%d', cursor offset: '%s'",
-		expectedOffset,
-		&offsetStr)
+		"failed to get expected registry offset")
 }
 
 // requireMetaInRegistry checks if the expected metadata is saved to the registry.
@@ -311,8 +307,8 @@ func (e *inputTestingEnvironment) waitUntilOffsetInRegistry(
 			e.t.Fatalf("could not stat '%s', err: %s", filepath, err)
 		}
 
-		fileSizeString.WriteString(fmt.Sprint(fi.Size()))
-		cursorString.WriteString(fmt.Sprint(entry.Cursor.Offset))
+		fmt.Fprint(&fileSizeString, fi.Size())
+		fmt.Fprint(&cursorString, entry.Cursor.Offset)
 
 		return entry.Cursor.Offset == expectedOffset
 	},
@@ -331,7 +327,8 @@ func (e *inputTestingEnvironment) requireNoEntryInRegistry(filename, inputID str
 		e.t.Fatalf("cannot stat file when cheking for offset: %+v", err)
 	}
 
-	inputStore, _ := e.stateStore.Access()
+	inputStore, _ := e.stateStore.StoreFor("", "")
+	defer inputStore.Close()
 	id := getIDFromPath(filepath, inputID, fi)
 
 	var entry registryEntry
@@ -352,7 +349,8 @@ func (e *inputTestingEnvironment) requireOffsetInRegistryByID(key string, expect
 }
 
 func (e *inputTestingEnvironment) getRegistryState(key string) (registryEntry, error) {
-	inputStore, _ := e.stateStore.Access()
+	inputStore, _ := e.stateStore.StoreFor("", "")
+	defer inputStore.Close()
 
 	var entry registryEntry
 	err := inputStore.Get(key, &entry)
@@ -362,7 +360,6 @@ func (e *inputTestingEnvironment) getRegistryState(key string) (registryEntry, e
 			keys = append(keys, key)
 			return false, nil
 		})
-		e.t.Logf("keys in store: %v", keys)
 
 		return registryEntry{},
 			fmt.Errorf("error when getting expected key '%s' from store: %w",
@@ -373,7 +370,7 @@ func (e *inputTestingEnvironment) getRegistryState(key string) (registryEntry, e
 }
 
 func getIDFromPath(filepath, inputID string, fi os.FileInfo) string {
-	identifier, _ := newINodeDeviceIdentifier(nil)
+	identifier, _ := newINodeDeviceIdentifier(nil, nil)
 	src := identifier.GetSource(loginp.FSEvent{
 		Descriptor: loginp.FileDescriptor{
 			Info: file.ExtendFileInfo(fi),
@@ -387,58 +384,10 @@ func getIDFromPath(filepath, inputID string, fi os.FileInfo) string {
 // waitUntilEventCount waits until total count events arrive to the client.
 func (e *inputTestingEnvironment) waitUntilEventCount(count int) {
 	e.t.Helper()
-	msg := &strings.Builder{}
-	require.Eventuallyf(e.t, func() bool {
-		msg.Reset()
-
+	require.EventuallyWithT(e.t, func(t *assert.CollectT) {
 		events := e.pipeline.GetAllEvents()
-		sum := len(events)
-		if sum == count {
-			return true
-		}
-		fmt.Fprintf(msg, "unexpected number of events; expected: %d, actual: %d\n",
-			count, sum)
-
-		return false
-	}, 2*time.Minute, 10*time.Millisecond, "%s", msg)
-}
-
-// waitUntilEventCountCtx calls waitUntilEventCount, but fails if ctx is cancelled.
-func (e *inputTestingEnvironment) waitUntilEventCountCtx(ctx context.Context, count int) {
-	e.t.Helper()
-	ch := make(chan struct{})
-
-	go func() {
-		e.waitUntilEventCount(count)
-		ch <- struct{}{}
-	}()
-
-	select {
-	case <-ctx.Done():
-		logLines := map[string][]string{}
-		for _, evt := range e.pipeline.GetAllEvents() {
-			flat := evt.Fields.Flatten()
-			pathi, _ := flat.GetValue("log.file.path")
-			path, ok := pathi.(string)
-			if !ok {
-				e.t.Fatalf("waitUntilEventCountCtx: path is not a string: %v", pathi)
-			}
-			msgi, _ := flat.GetValue("message")
-			msg, ok := msgi.(string)
-			if !ok {
-				e.t.Fatalf("waitUntilEventCountCtx: message is not a string: %v", msgi)
-			}
-			logLines[path] = append(logLines[path], msg)
-		}
-
-		e.t.Fatalf("waitUntilEventCountCtx: %v. Want %d events, got %d: %v",
-			ctx.Err(),
-			count,
-			len(e.pipeline.GetAllEvents()),
-			logLines)
-	case <-ch:
-		return
-	}
+		require.Len(t, events, count, "unexpected number of events")
+	}, 2*time.Minute, 10*time.Millisecond)
 }
 
 // waitUntilAtLeastEventCount waits until at least count events arrive to the client.
@@ -458,7 +407,7 @@ func (e *inputTestingEnvironment) waitUntilHarvesterIsDone() {
 	require.Eventually(
 		e.t,
 		func() bool {
-			return e.pipeline.clients[len(e.pipeline.clients)-1].closed
+			return e.pipeline.clients[len(e.pipeline.clients)-1].closed.Load()
 		},
 		time.Second*10,
 		time.Millisecond*10,
@@ -486,13 +435,13 @@ func (e *inputTestingEnvironment) requireEventsReceived(events []string) {
 	}
 
 	var missingEvents []string
-	for i, found := range foundEvents {
-		if !found {
-			missingEvents = append(missingEvents, events[i])
+	for i, ev := range events {
+		if !foundEvents[i] {
+			missingEvents = append(missingEvents, ev)
 		}
 	}
 
-	require.Equal(e.t, 0, len(missingEvents),
+	require.Empty(e.t, missingEvents,
 		"following events are missing: %+v", missingEvents)
 }
 
@@ -500,6 +449,7 @@ func (e *inputTestingEnvironment) getOutputMessages() []string {
 	messages := make([]string, 0)
 	for _, c := range e.pipeline.clients {
 		for _, evt := range c.GetEvents() {
+			//nolint:errcheck // It's a test, we can force the type cast
 			messages = append(messages, evt.Fields["message"].(string))
 		}
 	}
@@ -539,11 +489,25 @@ func (e *inputTestingEnvironment) requireEventTimestamp(nr int, ts string) {
 	require.True(e.t, selectedEvent.Timestamp.Equal(tm), "got: %s, expected: %s", selectedEvent.Timestamp.String(), tm.String())
 }
 
+// logContains ensures s is a sub string on any log line.
+// If s is not found, the test fails
+func (e *inputTestingEnvironment) logContains(s string) {
+	e.t.Helper()
+	e.testLogger.LogContains(e.t, s)
+}
+
+func (e *inputTestingEnvironment) WaitLogsContains(s string, timeout time.Duration, msgAndArgs ...any) {
+	e.t.Helper()
+	e.testLogger.WaitLogsContains(e.t, s, timeout, msgAndArgs...)
+}
+
+var _ statestore.States = (*testInputStore)(nil)
+
 type testInputStore struct {
 	registry *statestore.Registry
 }
 
-func openTestStatestore() loginp.StateStore {
+func openTestStatestore() statestore.States {
 	return &testInputStore{
 		registry: statestore.NewRegistry(storetest.NewMemoryStoreBackend()),
 	}
@@ -553,8 +517,12 @@ func (s *testInputStore) Close() {
 	s.registry.Close()
 }
 
-func (s *testInputStore) Access() (*statestore.Store, error) {
+func (s *testInputStore) StoreFor(_, _ string) (*statestore.Store, error) {
 	return s.registry.Get("filebeat")
+}
+
+func (s *testInputStore) StoreKey(_, _ string) string {
+	return fmt.Sprintf("test:%p", s.registry)
 }
 
 func (s *testInputStore) CleanupInterval() time.Duration {
@@ -565,9 +533,91 @@ type mockClient struct {
 	publishing []beat.Event
 	published  []beat.Event
 	ackHandler beat.EventListener
-	closed     bool
-	mtx        sync.Mutex
-	canceler   context.CancelFunc
+	closed     atomic.Bool
+	// publishingStarted is set the first time PublishAll is called. It must
+	// be readable without holding mtx because PublishAll keeps mtx while
+	// invoking ackHandler.ACKEvents, which can block (e.g. with a blocking
+	// ack handler used in TestFilestreamTruncateBlockedOutput).
+	publishingStarted atomic.Bool
+	mtx               sync.Mutex
+	// done is closed by cancel() to release a blocked ack handler. Tests call
+	// cancel either directly (via this client) or via
+	// mockPipelineConnector.cancelAllClients.
+	done       chan struct{}
+	cancelOnce sync.Once
+
+	allowedEventsSet bool          // make the zero value unblocked
+	allowedEvents    int           // Maximum number of events to accept before blocking
+	eventsAccepted   int           // Current number of events accepted
+	blocked          bool          // Whether the client is currently blocked
+	blockChan        chan struct{} // Channel to signal when blocking should be released
+}
+
+// SetAllowedEvents sets the maximum number of events the client will accept
+// before blocking.
+func (c *mockClient) SetAllowedEvents(limit int) {
+	c.mtx.Lock()
+	defer c.mtx.Unlock()
+
+	c.allowedEventsSet = true
+	c.allowedEvents = limit
+	c.eventsAccepted = 0
+	c.blocked = false
+	c.blockChan = make(chan struct{}, 1)
+}
+
+// AllowMoreEvents allows the client to accept more n events.
+func (c *mockClient) AllowMoreEvents(n int) {
+	c.mtx.Lock()
+	defer c.mtx.Unlock()
+
+	c.allowedEventsSet = true
+	c.allowedEvents += n
+	if c.blocked && c.eventsAccepted < c.allowedEvents {
+		c.blocked = false
+		select {
+		case c.blockChan <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// Unblock removes all event count restrictions and unblocks the client
+func (c *mockClient) Unblock() {
+	c.mtx.Lock()
+	defer c.mtx.Unlock()
+
+	c.allowedEventsSet = false
+	c.allowedEvents = 0
+
+	c.blocked = false
+	select {
+	case c.blockChan <- struct{}{}:
+	default:
+	}
+}
+
+// cancel releases a blocked ack handler. Safe to call from multiple goroutines
+// and idempotent.
+func (c *mockClient) cancel() {
+	c.cancelOnce.Do(func() { close(c.done) })
+}
+
+// waitIfBlocked acquires c.mtx.
+func (c *mockClient) waitIfBlocked() {
+	c.mtx.Lock()
+	unlock := sync.OnceFunc(func() {
+		c.mtx.Unlock()
+	})
+	defer unlock()
+
+	if c.allowedEventsSet &&
+		c.eventsAccepted >= c.allowedEvents {
+
+		c.blocked = true
+		unlock()
+		<-c.blockChan
+	}
 }
 
 // GetEvents returns the published events
@@ -585,10 +635,20 @@ func (c *mockClient) Publish(e beat.Event) {
 
 // PublishAll mocks the Client PublishAll method
 func (c *mockClient) PublishAll(events []beat.Event) {
+	c.waitIfBlocked()
+
 	c.mtx.Lock()
 	defer c.mtx.Unlock()
 
+	c.eventsAccepted += len(events)
+
 	c.publishing = append(c.publishing, events...)
+	if len(events) > 0 {
+		// Only flag as started for non-empty batches so an empty PublishAll
+		// does not wake waitUntilPublishingHasStarted prematurely (preserving
+		// the pre-fix semantics of `len(c.publishing) > 0`).
+		c.publishingStarted.Store(true)
+	}
 	for _, event := range events {
 		c.ackHandler.AddEvent(event, true)
 	}
@@ -598,7 +658,7 @@ func (c *mockClient) PublishAll(events []beat.Event) {
 }
 
 func (c *mockClient) waitUntilPublishingHasStarted() {
-	for len(c.publishing) == 0 {
+	for !c.publishingStarted.Load() {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
@@ -608,11 +668,11 @@ func (c *mockClient) Close() error {
 	c.mtx.Lock()
 	defer c.mtx.Unlock()
 
-	if c.closed {
+	if c.closed.Load() {
 		return fmt.Errorf("mock client already closed")
 	}
 
-	c.closed = true
+	c.closed.Store(true)
 	return nil
 }
 
@@ -621,6 +681,9 @@ type mockPipelineConnector struct {
 	blocking bool
 	clients  []*mockClient
 	mtx      sync.Mutex
+
+	allowedEventsSet bool // make the zero value unblocked
+	allowedEvents    int
 }
 
 // GetAllEvents returns all events associated with a pipeline
@@ -646,15 +709,33 @@ func (pc *mockPipelineConnector) ConnectWith(config beat.ClientConfig) (beat.Cli
 	pc.mtx.Lock()
 	defer pc.mtx.Unlock()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	c := &mockClient{
-		canceler:   cancel,
-		ackHandler: newMockACKHandler(ctx, pc.blocking, config),
+	c := newMockClient(pc.blocking, config)
+	pc.clients = append(pc.clients, c)
+	if pc.allowedEventsSet {
+		c.SetAllowedEvents(pc.allowedEvents)
+	}
+	return c, nil
+}
+
+func (pc *mockPipelineConnector) Disconnect(ctx context.Context) error {
+	pc.mtx.Lock()
+	defer pc.mtx.Unlock()
+
+	var err error
+	for _, c := range pc.clients {
+		err = errors.Join(err, c.Close())
 	}
 
-	pc.clients = append(pc.clients, c)
+	return err
+}
 
-	return c, nil
+func newMockClient(blocking bool, config beat.ClientConfig) *mockClient {
+	done := make(chan struct{})
+	return &mockClient{
+		done:       done,
+		ackHandler: newMockACKHandler(done, blocking, config),
+		blockChan:  make(chan struct{}, 1),
+	}
 }
 
 func (pc *mockPipelineConnector) cancelAllClients() {
@@ -662,22 +743,61 @@ func (pc *mockPipelineConnector) cancelAllClients() {
 	defer pc.mtx.Unlock()
 
 	for _, client := range pc.clients {
-		client.canceler()
+		client.cancel()
 	}
 }
 
-func newMockACKHandler(starter context.Context, blocking bool, config beat.ClientConfig) beat.EventListener {
+// SetAllowedEvents sets the maximum number of events the client will accept
+// before blocking. The limit is propagated to every existing client and to
+// any client that connects afterward.
+func (pc *mockPipelineConnector) SetAllowedEvents(limit int) {
+	pc.mtx.Lock()
+	defer pc.mtx.Unlock()
+
+	pc.allowedEventsSet = true
+	pc.allowedEvents = limit
+	for _, client := range pc.clients {
+		client.SetAllowedEvents(limit)
+	}
+}
+
+// AllowMoreEvents allows the client to accept more n events.
+func (pc *mockPipelineConnector) AllowMoreEvents(n int) {
+	pc.mtx.Lock()
+	defer pc.mtx.Unlock()
+
+	pc.allowedEventsSet = true
+	pc.allowedEvents += n
+	for _, client := range pc.clients {
+		client.AllowMoreEvents(n)
+	}
+}
+
+// UnblockClients removes all event count restrictions and unblocks the client
+func (pc *mockPipelineConnector) UnblockClients() {
+	pc.mtx.Lock()
+	defer pc.mtx.Unlock()
+
+	pc.allowedEventsSet = false
+	for _, client := range pc.clients {
+		client.Unblock()
+	}
+}
+
+func newMockACKHandler(done <-chan struct{}, blocking bool, config beat.ClientConfig) beat.EventListener {
 	if !blocking {
 		return config.EventListener
 	}
 
-	return acker.Combine(blockingACKer(starter), config.EventListener)
+	return acker.Combine(blockingACKer(done), config.EventListener)
 }
 
-func blockingACKer(starter context.Context) beat.EventListener {
-	return acker.EventPrivateReporter(func(acked int, private []interface{}) {
-		for starter.Err() == nil {
-		}
+// blockingACKer blocks the publisher's ack call until done is closed. Tests
+// rely on this to hold cursorPublisher.forward in PublishAll long enough to
+// observe back-pressure scenarios.
+func blockingACKer(done <-chan struct{}) beat.EventListener {
+	return acker.EventPrivateReporter(func(acked int, private []any) {
+		<-done
 	})
 }
 

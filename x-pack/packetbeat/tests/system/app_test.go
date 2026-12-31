@@ -3,7 +3,6 @@
 // you may not use this file except in compliance with the Elastic License.
 
 //go:build integration
-// +build integration
 
 package system
 
@@ -13,6 +12,8 @@ import (
 	"io/fs"
 	"net"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -24,7 +25,7 @@ import (
 )
 
 // Keep in sync with NpcapVersion in magefile.go.
-const NpcapVersion = "1.79"
+const NpcapVersion = "1.90"
 
 func TestWindowsNpcapInstaller(t *testing.T) {
 	if runtime.GOOS != "windows" {
@@ -50,6 +51,24 @@ func TestWindowsNpcapInstaller(t *testing.T) {
 	if !strings.Contains(installedNpcapVersion, NpcapVersion) {
 		t.Errorf("unexpected npcap version installed: want:%s have:%s", NpcapVersion, installedNpcapVersion)
 	}
+
+	// Importing the packetbeat/npcap package must not load wpcap.dll on its own,
+	// since other beats would keep the DLL open and block Npcap upgrades on Windows.
+	// See https://github.com/elastic/elastic-agent/issues/14517.
+	out, err := runWpcapProbe(t)
+	require.NoErrorf(t, err, "wpcap.dll must not be held by a process that only imports the capture code:\n%s", out)
+}
+
+func runWpcapProbe(t testing.TB) (output string, err error) {
+	t.Helper()
+
+	probe := filepath.Join(t.TempDir(), "wpcapprobe.exe")
+	if b, err := exec.CommandContext(t.Context(), "go", "build", "-o", probe, filepath.FromSlash("testdata/wpcapprobe.go")).CombinedOutput(); err != nil {
+		t.Fatalf("failed to build wpcap probe: %v\n%s", err, b)
+	}
+
+	b, err := exec.CommandContext(t.Context(), probe).CombinedOutput()
+	return strings.TrimSpace(string(b)), err
 }
 
 func TestDevices(t *testing.T) {
@@ -65,7 +84,26 @@ func TestDevices(t *testing.T) {
 	}
 	t.Log("Expect interfaces:\n", expected)
 
+ifcsLoop:
 	for _, ifc := range ifcs {
-		assert.Contains(t, stdout, ifc.Name)
+		if strings.Contains(stdout, ifc.Name) {
+			continue ifcsLoop
+		}
+		addrs, err := ifc.Addrs()
+		assert.NoError(t, err)
+		maddrs, err := ifc.MulticastAddrs()
+		assert.NoError(t, err)
+		addrs = append(addrs, maddrs...)
+		for _, addr := range addrs {
+			s := addr.String()
+			// remove the network mask suffix
+			if idx := strings.Index(s, "/"); idx > -1 {
+				s = s[:idx]
+			}
+			if strings.Contains(stdout, s) {
+				continue ifcsLoop
+			}
+		}
+		t.Errorf("interface %q not found", ifc.Name)
 	}
 }

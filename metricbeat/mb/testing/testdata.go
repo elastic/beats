@@ -20,29 +20,31 @@ package testing
 import (
 	"encoding/json"
 	"fmt"
-	"io/ioutil"
+	"log"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
 
-	"github.com/mitchellh/hashstructure"
-	"gopkg.in/yaml.v2"
+	"github.com/gohugoio/hashstructure"
+	"go.yaml.in/yaml/v2"
 
 	"github.com/elastic/beats/v7/libbeat/asset"
 	"github.com/elastic/beats/v7/libbeat/mapping"
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	"github.com/elastic/beats/v7/metricbeat/mb/testing/flags"
-	"github.com/elastic/elastic-agent-libs/mapstr"
+	"github.com/elastic/beats/v7/pkg/mapstr"
 
 	_ "github.com/elastic/beats/v7/metricbeat/include/fields"
 )
 
 const (
 	expectedExtension  = "-expected.json"
-	applicationJson    = "application/json"
+	textPlain          = "text/plain"
 	expectedFolder     = "_meta/testdata"
 	expectedDataFolder = "_meta"
 )
@@ -106,7 +108,7 @@ type DataConfig struct {
 	//     foo: bar
 	//
 	// (notice last two lines)
-	Module map[string]interface{} `yaml:"module"`
+	Module map[string]any `yaml:"module"`
 
 	// OmitDocumentedFieldsCheck is a list of fields that must be omitted from the function that checks if the field
 	// is contained in {metricset}/_meta/fields.yml
@@ -122,7 +124,7 @@ func defaultDataConfig() DataConfig {
 		WritePath:   expectedFolder,
 		DataPath:    expectedDataFolder,
 		Suffix:      "json",
-		ContentType: applicationJson,
+		ContentType: textPlain,
 	}
 }
 
@@ -131,7 +133,7 @@ func ReadDataConfig(t *testing.T, f string) DataConfig {
 	t.Helper()
 	config := defaultDataConfig()
 
-	configFile, err := ioutil.ReadFile(f)
+	configFile, err := os.ReadFile(f)
 	if err != nil {
 		t.Fatalf("failed to read '%s': %v", f, err)
 	}
@@ -294,13 +296,13 @@ func runTest(t *testing.T, file string, module, metricSetName string, config Dat
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err = ioutil.WriteFile(expectedFile, outputIndented, 0644); err != nil {
+		if err := os.WriteFile(expectedFile, outputIndented, 0644); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	// Read expected file
-	expected, err := ioutil.ReadFile(expectedFile)
+	expected, err := os.ReadFile(expectedFile)
 	if err != nil {
 		t.Fatalf("could not read file: %s", err)
 	}
@@ -362,7 +364,10 @@ func writeDataJSON(t *testing.T, data mapstr.M, path string) {
 	// Add hardcoded timestamp
 	data.Put("@timestamp", "2019-03-01T08:05:34.853Z")
 	output, err := json.MarshalIndent(&data, "", "    ")
-	if err = ioutil.WriteFile(path, output, 0644); err != nil {
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, output, 0644); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -379,7 +384,7 @@ func checkDocumented(data []mapstr.M, omitFields []string) error {
 		return err
 	}
 	documentedFields := fields.GetKeys()
-	keys := map[string]interface{}{}
+	keys := map[string]any{}
 
 	for _, k := range documentedFields {
 		keys[k] = struct{}{}
@@ -395,7 +400,7 @@ func checkDocumented(data []mapstr.M, omitFields []string) error {
 	return nil
 }
 
-func documentedFieldCheck(foundKeys mapstr.M, knownKeys map[string]interface{}, omitFields []string) error {
+func documentedFieldCheck(foundKeys mapstr.M, knownKeys map[string]any, omitFields []string) error {
 	// Sort all found keys to guarantee consistent validation messages
 	sortedFoundKeys := make([]string, 0, len(foundKeys))
 	for k := range foundKeys {
@@ -477,16 +482,14 @@ func omitDocumentedField(field, omitField string) bool {
 }
 
 // getConfig returns config for elasticsearch module
-func getConfig(module, metricSet, url string, config DataConfig) map[string]interface{} {
-	moduleConfig := map[string]interface{}{
+func getConfig(module, metricSet, url string, config DataConfig) map[string]any {
+	moduleConfig := map[string]any{
 		"module":     module,
 		"metricsets": []string{metricSet},
 		"hosts":      []string{url},
 	}
 
-	for k, v := range config.Module {
-		moduleConfig[k] = v
-	}
+	maps.Copy(moduleConfig, config.Module)
 
 	return moduleConfig
 }
@@ -494,7 +497,7 @@ func getConfig(module, metricSet, url string, config DataConfig) map[string]inte
 // server starts a server with a mock output
 func server(t *testing.T, path string, url string, contentType string) *httptest.Server {
 
-	body, err := ioutil.ReadFile(path)
+	body, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("could not read file: %s", err)
 	}
@@ -509,7 +512,11 @@ func server(t *testing.T, path string, url string, contentType string) *httptest
 		if r.URL.Path+query == url {
 			w.Header().Set("Content-Type", contentType)
 			w.WriteHeader(200)
-			w.Write(body)
+			_, err := w.Write(body)
+			if err != nil {
+				log.Printf("Failed to write response: %v", err)
+				return
+			}
 		} else {
 			w.WriteHeader(404)
 		}

@@ -18,6 +18,7 @@
 package stress
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"time"
@@ -26,8 +27,9 @@ import (
 	"github.com/elastic/beats/v7/libbeat/outputs"
 	"github.com/elastic/beats/v7/libbeat/publisher/pipeline"
 	"github.com/elastic/beats/v7/libbeat/publisher/processing"
-	conf "github.com/elastic/elastic-agent-libs/config"
-	"github.com/elastic/elastic-agent-libs/logp"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/paths"
 )
 
 type config struct {
@@ -61,31 +63,43 @@ func RunTests(
 
 	log := logp.L()
 
+	info.Paths = paths.New()
+	info.Paths.Home = "."
+	info.Paths.Config = "."
+	info.Paths.Data = "."
+	info.Paths.Logs = "."
+
 	processing, err := processing.MakeDefaultSupport(false, nil)(info, log, cfg)
 	if err != nil {
 		return err
 	}
 
-	pipeline, err := pipeline.Load(info,
+	pipelineSettings := pipeline.Settings{
+		WaitClose:     0,
+		WaitCloseMode: pipeline.NoWaitOnClose,
+		Processors:    processing,
+	}
+
+	pipeline, err := pipeline.LoadWithSettings(info,
 		pipeline.Monitors{
 			Metrics:   nil,
 			Telemetry: nil,
 			Logger:    log,
 		},
 		config.Pipeline,
-		processing,
 		func(stat outputs.Observer) (string, outputs.Group, error) {
 			cfg := config.Output
 			out, err := outputs.Load(nil, info, stat, cfg.Name(), cfg.Config())
 			return cfg.Name(), out, err
 		},
+		pipelineSettings,
 	)
 	if err != nil {
 		return fmt.Errorf("loading pipeline failed: %w", err)
 	}
 	defer func() {
 		log.Info("Stop pipeline")
-		pipeline.Close()
+		pipeline.Disconnect(context.Background())
 		log.Info("pipeline closed")
 	}()
 
@@ -98,7 +112,7 @@ func RunTests(
 	for i := 0; i < config.Generate.Worker; i++ {
 		i := i
 		withWG(&genWG, func() {
-			err := generate(cs, pipeline, config.Generate, i, errors)
+			err := generate(cs, pipeline, config.Generate, i, errors, log)
 			if err != nil {
 				log.Errorf("Generator failed with: %v", err)
 			}
@@ -117,9 +131,7 @@ func RunTests(
 }
 
 func withWG(wg *sync.WaitGroup, fn func()) {
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		fn()
-	}()
+	})
 }

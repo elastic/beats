@@ -159,7 +159,7 @@
 
             - name: destinationMacAddress
               type: keyword
-              description: Six colon-seperated hexadecimal numbers.
+              description: Six colon-separated hexadecimal numbers.
 
             - name: destinationNtDomain
               type: keyword
@@ -471,7 +471,7 @@
 
             - name: deviceZoneURI
               type: keyword
-              description: Thee URI for the Zone that the device asset has been assigned to in ArcSight.
+              description: The URI for the Zone that the device asset has been assigned to in ArcSight.
 
             - name: endTime
               type: date
@@ -638,7 +638,7 @@
               description: >
                 Identifies the source that an event refers to in an IP network.
                 The format should be a fully qualified domain name (FQDN) associated with the source node, when a
-                mode is available. Examples: 'host' or 'host.domain.com'.
+                mode is available. Examples: 'host' or 'host.example.com'.
 
             - name: sourceMacAddress
               type: keyword
@@ -740,7 +740,7 @@
 
             - name: categoryOutcome
               type: keyword
-              description: Outcome of the event (e.g. sucess, failure, or attempt).
+              description: Outcome of the event (e.g. success, failure, or attempt).
 
             - name: managerReceiptTime
               type: date

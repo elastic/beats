@@ -44,7 +44,11 @@ func Build() error {
 }
 
 // BuildSystemTestBinary builds a binary instrumented for use with Python system tests.
+// Deprecated: For Go integration tests only. The test binary is now built automatically via TestMain.
 func BuildSystemTestBinary() error {
+	fmt.Println("WARNING: BuildSystemTestBinary is deprecated for Go integration tests only. " +
+		"The test binary is now built automatically via TestMain. " +
+		"This target remains required for Python system tests.")
 	return devtools.BuildSystemTestBinary()
 }
 
@@ -57,16 +61,6 @@ func GolangCrossBuild() error {
 // CrossBuild cross-builds the beat for all target platforms.
 func CrossBuild() error {
 	return filebeat.CrossBuild()
-}
-
-// BuildGoDaemon builds the go-daemon binary (use crossBuildGoDaemon).
-func BuildGoDaemon() error {
-	return devtools.BuildGoDaemon()
-}
-
-// CrossBuildGoDaemon cross-builds the go-daemon binary using Docker.
-func CrossBuildGoDaemon() error {
-	return devtools.CrossBuildGoDaemon()
 }
 
 // AssembleDarwinUniversal merges the darwin/amd64 and darwin/arm64 into a single
@@ -94,7 +88,7 @@ func Package() {
 	filebeat.CustomizePackaging()
 
 	mg.Deps(Update)
-	mg.Deps(CrossBuild, CrossBuildGoDaemon)
+	mg.Deps(CrossBuild)
 	mg.SerialDeps(devtools.Package, TestPackages)
 }
 
@@ -168,7 +162,17 @@ func Update() {
 func includeList() error {
 	options := devtools.DefaultIncludeListOptions()
 	options.ImportDirs = []string{"input/*", "processors/*"}
-	return devtools.GenerateIncludeListGo(options)
+	options.BuildTags = "\n//go:build !edr\n"
+	if err := devtools.GenerateIncludeListGo(options); err != nil {
+		return err
+	}
+	// generate include/list_edr.go
+	return devtools.GenerateIncludeListGo(devtools.IncludeListOptions{
+		Outfile:               "include/list_edr.go",
+		BuildTags:             "\n//go:build edr\n",
+		Pkg:                   "include",
+		ForceInitializeModule: true,
+	})
 }
 
 // IntegTest executes integration tests (it uses Docker to run the tests).
@@ -178,12 +182,55 @@ func IntegTest() {
 
 // GoIntegTest starts the docker containers and executes the Go integration tests.
 func GoIntegTest(ctx context.Context) error {
-	mg.Deps(BuildSystemTestBinary)
-	return devtools.GoIntegTestFromHost(ctx, devtools.DefaultGoTestIntegrationFromHostArgs())
+	args := devtools.DefaultGoTestIntegrationFromHostArgs(ctx)
+	// ES_USER must be admin in order for the Go Integration tests to function because they require
+	// indices:data/read/search
+	args.Env["ES_USER"] = args.Env["ES_SUPERUSER_USER"]
+	args.Env["ES_PASS"] = args.Env["ES_SUPERUSER_PASS"]
+	return devtools.GoIntegTestFromHost(ctx, args)
+}
+
+// GoFIPSOnlyIntegTest starts the docker containers and executes the Go integration tests with GODEBUG=fips140=only set.
+func GoFIPSOnlyIntegTest(ctx context.Context) error {
+	args := devtools.DefaultGoTestIntegrationFromHostArgs(ctx)
+	// ES_USER must be admin in order for the Go Integration tests to function because they require
+	// indices:data/read/search
+	args.Env["ES_USER"] = args.Env["ES_SUPERUSER_USER"]
+	args.Env["ES_PASS"] = args.Env["ES_SUPERUSER_PASS"]
+	return devtools.GoIntegTestFromHost(ctx, args)
+}
+
+// GoAWSS3IntegTest executes the Go integration tests of the aws-s3 input
+// only. They run against the AWS Emulator in Docker and need no AWS account.
+// The tests against real AWS resources also run once the Terraform module in
+// input/awss3/_meta/terraform has been applied; see its README.md.
+func GoAWSS3IntegTest(ctx context.Context) error {
+	args := devtools.DefaultGoTestIntegrationArgs(ctx)
+	args.TestName = "AWS S3 Integration"
+	args.Packages = []string{"./input/awss3"}
+	// The TestBenchmark tests measure throughput for minutes; the unit test
+	// and goIntegTest runs still run them.
+	args.ExtraFlags = append(args.ExtraFlags, "-skip=^TestBenchmark")
+	args.OutputFile = "build/TEST-go-aws_s3_integration.out"
+	args.JUnitReportFile = "build/TEST-go-aws_s3_integration.xml"
+	if args.CoverageProfileFile != "" {
+		args.CoverageProfileFile = "build/TEST-go-aws_s3_integration.cov"
+	}
+	return devtools.GoTest(ctx, args)
+}
+
+// GoWindowsIntegTest executes the Go windows integration tests.
+func GoWindowsIntegTest(ctx context.Context) error {
+	return devtools.GoTest(ctx, devtools.DefaultGoWindowsTestIntegrationArgs())
 }
 
 // PythonIntegTest starts the docker containers and executes the Python integration tests.
 func PythonIntegTest(ctx context.Context) error {
 	mg.Deps(Fields, Dashboards, devtools.BuildSystemTestBinary)
 	return devtools.PythonIntegTestFromHost(devtools.DefaultPythonTestIntegrationFromHostArgs())
+}
+
+// FipsECHTest runs a smoke test using a FIPS enabled binary targetting an ECH deployment.
+func FipsECHTest(ctx context.Context) error {
+	return devtools.GoTest(ctx, devtools.DefaultECHTestArgs())
 }

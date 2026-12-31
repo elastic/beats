@@ -36,16 +36,16 @@ import (
 	"os"
 	"sync"
 	"time"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
 	"golang.org/x/text/transform"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/common"
 	file_helper "github.com/elastic/beats/v7/libbeat/common/file"
-	"github.com/elastic/elastic-agent-libs/logp"
-	"github.com/elastic/elastic-agent-libs/mapstr"
-	"github.com/elastic/elastic-agent-libs/monitoring"
+	"github.com/elastic/beats/v7/pkg/logp"
+	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/monitoring"
 
 	"github.com/elastic/beats/v7/filebeat/channel"
 	"github.com/elastic/beats/v7/filebeat/harvester"
@@ -56,11 +56,11 @@ import (
 	"github.com/elastic/beats/v7/libbeat/reader/readfile"
 	"github.com/elastic/beats/v7/libbeat/reader/readfile/encoding"
 	"github.com/elastic/beats/v7/libbeat/reader/readjson"
-	conf "github.com/elastic/elastic-agent-libs/config"
+	conf "github.com/elastic/beats/v7/pkg/config"
 )
 
 var (
-	harvesterMetrics = monitoring.Default.NewRegistry("filebeat.harvester")
+	harvesterMetrics = monitoring.Default.GetOrCreateRegistry("filebeat.harvester")
 	filesMetrics     = monitoring.GetNamespace("dataset").GetRegistry()
 
 	harvesterStarted   = monitoring.NewInt(harvesterMetrics, "started")
@@ -132,10 +132,7 @@ func NewHarvester(
 	publishState func(file.State) bool,
 	outletFactory OutletFactory,
 ) (*Harvester, error) {
-	id, err := uuid.NewV4()
-	if err != nil {
-		return nil, err
-	}
+	id := uuid.NewV4()
 
 	logger = logger.Named("harvester").With("harvester_id", id)
 	h := &Harvester{
@@ -154,6 +151,8 @@ func NewHarvester(
 	if err := config.Unpack(&h.config); err != nil {
 		return nil, err
 	}
+
+	h.config.checkUnsupportedParams(logger)
 
 	encodingFactory, ok := encoding.FindEncoding(h.config.Encoding)
 	if !ok || encodingFactory == nil {
@@ -178,7 +177,7 @@ func (h *Harvester) open() error {
 	case harvester.LogType, harvester.DockerType, harvester.ContainerType:
 		return h.openFile()
 	default:
-		return fmt.Errorf("Invalid harvester type: %+v", h.config)
+		return fmt.Errorf("invalid harvester type: %+v", h.config)
 	}
 }
 
@@ -217,7 +216,7 @@ func (h *Harvester) Setup() error {
 }
 
 func newHarvesterProgressMetrics(id string) *harvesterProgressMetrics {
-	r := filesMetrics.NewRegistry(id)
+	r := filesMetrics.GetOrCreateRegistry(id)
 	return &harvesterProgressMetrics{
 		metricsRegistry:             r,
 		filename:                    monitoring.NewString(r, "name"),
@@ -310,11 +309,9 @@ func (h *Harvester) Run() error {
 
 	logger.Infof("Harvester started for paths: %v", h.config.Paths)
 
-	h.doneWg.Add(1)
-	go func() {
+	h.doneWg.Go(func() {
 		h.monitorFileSize()
-		h.doneWg.Done()
-	}()
+	})
 
 	for {
 		select {
@@ -334,7 +331,7 @@ func (h *Harvester) Run() error {
 				logger.Info("File was removed. Closing because close_removed is enabled.")
 			case errors.Is(err, ErrRenamed):
 				logger.Info("File was renamed. Closing because close_renamed is enabled.")
-			case errors.Is(err, ErrClosed):
+			case errors.Is(err, ErrClosed), errors.Is(err, os.ErrClosed):
 				logger.Info("Reader was closed. Closing.")
 			case errors.Is(err, io.EOF):
 				logger.Info("End of file reached. Closing because close_eof is enabled.")
@@ -427,7 +424,7 @@ func (h *Harvester) onMessage(
 		// No data or event is filtered out -> send empty event with state update
 		// only. The call can fail on filebeat shutdown.
 		// The event will be filtered out, but forwarded to the registry as is.
-		err := forwarder.Send(beat.Event{Private: state})
+		err := forwarder.Send(beat.Event{Private: state}, h.logger)
 		return err == nil
 	}
 
@@ -444,7 +441,7 @@ func (h *Harvester) onMessage(
 	// Check if json fields exist
 	var jsonFields mapstr.M
 	if f, ok := fields["json"]; ok {
-		jsonFields = f.(mapstr.M)
+		jsonFields, _ = f.(mapstr.M)
 	}
 
 	var meta mapstr.M
@@ -471,7 +468,7 @@ func (h *Harvester) onMessage(
 		Fields:    fields,
 		Meta:      meta,
 		Private:   state,
-	})
+	}, h.logger)
 	return err == nil
 }
 
@@ -527,7 +524,7 @@ func (h *Harvester) openFile() error {
 
 	f, err := file_helper.ReadOpen(h.state.Source)
 	if err != nil {
-		return fmt.Errorf("Failed opening %s: %w", h.state.Source, err)
+		return fmt.Errorf("failed opening %s: %w", h.state.Source, err)
 	}
 
 	harvesterOpenFiles.Add(1)
@@ -549,16 +546,16 @@ func (h *Harvester) validateFile(f *os.File) error {
 
 	info, err := f.Stat()
 	if err != nil {
-		return fmt.Errorf("Failed getting stats for file %s: %w", h.state.Source, err)
+		return fmt.Errorf("failed getting stats for file %s: %w", h.state.Source, err)
 	}
 
 	if !info.Mode().IsRegular() {
-		return fmt.Errorf("Tried to open non regular file: %q %s", info.Mode(), info.Name())
+		return fmt.Errorf("tried to open non regular file: %q %s", info.Mode(), info.Name())
 	}
 
 	// Compares the stat of the opened file to the state given by the input. Abort if not match.
 	if !os.SameFile(h.state.Fileinfo, info) {
-		return errors.New("file info is not identical with opened file. Aborting harvesting and retrying file later again")
+		return errors.New("file info is not identical with opened file. Aborting harvesting and retrying file later")
 	}
 
 	h.encoding, err = h.encodingFactory(f)
@@ -662,7 +659,7 @@ func (h *Harvester) newLogFileReader() (reader.Reader, error) {
 		return nil, err
 	}
 
-	reader, err := debug.AppendReaders(h.log)
+	reader, err := debug.AppendReaders(h.log, h.logger)
 	if err != nil {
 		return nil, err
 	}
@@ -678,24 +675,24 @@ func (h *Harvester) newLogFileReader() (reader.Reader, error) {
 		BufferSize: h.config.BufferSize,
 		Terminator: h.config.LineTerminator,
 		MaxBytes:   encReaderMaxBytes,
-	})
+	}, h.logger)
 	if err != nil {
 		return nil, err
 	}
 
 	if h.config.DockerJSON != nil {
 		// Docker json-file format, add custom parsing to the pipeline
-		r = readjson.New(r, h.config.DockerJSON.Stream, h.config.DockerJSON.Partial, h.config.DockerJSON.Format, h.config.DockerJSON.CRIFlags)
+		r = readjson.New(r, h.config.DockerJSON.Stream, h.config.DockerJSON.Partial, h.config.DockerJSON.Format, h.config.DockerJSON.CRIFlags, h.config.MaxBytes, h.logger)
 	}
 
 	if h.config.JSON != nil {
-		r = readjson.NewJSONReader(r, h.config.JSON)
+		r = readjson.NewJSONReader(r, h.config.JSON, h.logger)
 	}
 
 	r = readfile.NewStripNewline(r, h.config.LineTerminator)
 
 	if h.config.Multiline != nil {
-		r, err = multiline.New(r, "\n", h.config.MaxBytes, h.config.Multiline)
+		r, err = multiline.New(r, "\n", h.config.MaxBytes, h.config.Multiline, h.logger)
 		if err != nil {
 			return nil, err
 		}

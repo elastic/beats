@@ -11,7 +11,6 @@
 package wintest_test
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -25,14 +24,15 @@ import (
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/esleg/eslegclient"
 	"github.com/elastic/beats/v7/libbeat/version"
+	"github.com/elastic/beats/v7/pkg/logp/logptest"
+	"github.com/elastic/beats/v7/pkg/transport/httpcommon"
 	"github.com/elastic/beats/v7/winlogbeat/module"
 	"github.com/elastic/beats/v7/x-pack/winlogbeat/module/wintest"
-	"github.com/elastic/elastic-agent-libs/transport/httpcommon"
 )
 
 // ecsVersion is the expected ECS version for testing purposes.
 // Change this when ECS version is bumped.
-const ecsVersion = "1.12.0"
+const ecsVersion = "8.17.0"
 
 func TestSimulate(t *testing.T) {
 	const (
@@ -49,7 +49,7 @@ func TestSimulate(t *testing.T) {
 		t.Fatal(err)
 	}
 	if *wintest.KeepRunning {
-		fmt.Fprintln(os.Stdout, "docker-compose", "-p", devtools.DockerComposeProjectName(), "rm", "--stop", "--force")
+		fmt.Fprintln(os.Stdout, "docker", "compose", "-p", devtools.DockerComposeProjectName(), "rm", "--stop", "--force")
 	}
 	t.Cleanup(func() {
 		stop := !*wintest.KeepRunning
@@ -67,14 +67,13 @@ func TestSimulate(t *testing.T) {
 		Password:         pass,
 		CompressionLevel: 3,
 		Transport:        httpcommon.HTTPTransportSettings{Timeout: time.Minute},
-	})
+	}, logptest.NewTestingLogger(t, ""))
 	if err != nil {
 		t.Fatalf("unexpected error making connection: %v", err)
 	}
 	defer conn.Close()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	err = conn.Connect(ctx)
 	if err != nil {
 		t.Fatalf("unexpected error making connection: %v", err)
@@ -83,6 +82,7 @@ func TestSimulate(t *testing.T) {
 	info := beat.Info{
 		IndexPrefix: indexPrefix,
 		Version:     version.GetDefaultVersion(),
+		Logger:      logptest.NewTestingLogger(t, ""),
 	}
 	loaded, err := module.UploadPipelines(info, conn, true)
 	if err != nil {
@@ -93,6 +93,7 @@ func TestSimulate(t *testing.T) {
 		"powershell_operational",
 		"routing",
 		"security",
+		"security_standard",
 		"sysmon",
 	}
 	if len(loaded) != len(wantPipelines) {

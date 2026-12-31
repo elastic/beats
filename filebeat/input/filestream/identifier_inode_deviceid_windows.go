@@ -22,9 +22,10 @@ package filestream
 import (
 	"fmt"
 
-	conf "github.com/elastic/elastic-agent-libs/config"
+	conf "github.com/elastic/beats/v7/pkg/config"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
-func newINodeMarkerIdentifier(cfg *conf.C) (fileIdentifier, error) {
+func newINodeMarkerIdentifier(cfg *conf.C, _ *logp.Logger) (fileIdentifier, error) {
 	return nil, fmt.Errorf("inode_deviceid is not supported on Windows")
 }

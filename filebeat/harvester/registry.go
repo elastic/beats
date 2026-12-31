@@ -20,10 +20,9 @@ package harvester
 import (
 	"errors"
 	"sync"
+	"uuid"
 
-	"github.com/gofrs/uuid/v5"
-
-	"github.com/elastic/elastic-agent-libs/logp"
+	"github.com/elastic/beats/v7/pkg/logp"
 )
 
 // Registry struct manages (start / stop) a list of harvesters
@@ -71,7 +70,7 @@ func (r *Registry) WaitForCompletion() {
 }
 
 // Start starts the given harvester and add its to the registry
-func (r *Registry) Start(h Harvester) error {
+func (r *Registry) Start(h Harvester, logger *logp.Logger) error {
 	// Make sure stop is not called during starting a harvester
 	r.Lock()
 	defer r.Unlock()
@@ -95,7 +94,7 @@ func (r *Registry) Start(h Harvester) error {
 		// Starts harvester and picks the right type. In case type is not set, set it to default (log)
 		err := h.Run()
 		if err != nil {
-			logp.Err("Error running input: %v", err)
+			logger.Errorf("Error running input: %v", err)
 		}
 	}()
 	return nil
