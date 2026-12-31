@@ -88,7 +88,6 @@ linters:
         - github.com/fsnotify/fsevents
         - github.com/fsnotify/fsnotify
         - github.com/google/gopacket
-        - github.com/insomniacslk/dhcp
         - github.com/meraki/dashboard-api-go/v3
         - github.com/snowflakedb/gosnowflake
       replace-local: false
