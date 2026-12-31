@@ -175,41 +175,24 @@ func (r *gzipSeekerReader) Seek(offset int64, whence int) (int64, error) {
 		return finalOffset, nil
 	}
 
-	// Calculate how many bytes we need to advance from current position
-	bytesToAdvance := finalOffset - r.offset
-
-	var err error
-	if bytesToAdvance <= r.buffSize {
-		_, err = r.Read(make([]byte, bytesToAdvance))
-		if err != nil && !errors.Is(err, io.EOF) {
-			return r.offset, fmt.Errorf(
-				"gzipSeekerReader: could read bytesToAdvance=%d: %w",
-				bytesToAdvance, err)
+	// Advance by reading and discarding data. gzip.Reader.Read can return
+	// fewer bytes than requested (e.g. at a window boundary or at the end of a
+	// gzip member), so keep reading until the target offset is reached.
+	buff := make([]byte, min(finalOffset-r.offset, r.buffSize))
+	for r.offset < finalOffset {
+		_, err := r.Read(buff[:min(finalOffset-r.offset, int64(len(buff)))])
+		if errors.Is(err, io.EOF) {
+			break
 		}
-
-		r.offset = finalOffset
-		return r.offset, nil
-	}
-
-	chunks := bytesToAdvance / r.buffSize
-	leftover := bytesToAdvance % r.buffSize
-	buff := make([]byte, r.buffSize)
-	for i := range chunks {
-		_, err = r.gzr.Read(buff)
-		if err != nil && !errors.Is(err, io.EOF) {
+		if err != nil {
 			return r.offset, fmt.Errorf(
-				"gzipSeekerReader: could read chunk %d: %w", i, err)
+				"gzipSeekerReader: could not advance to offset %d: %w",
+				finalOffset, err)
 		}
 	}
 
-	if leftover > 0 {
-		_, err = r.Read(make([]byte, leftover))
-		if err != nil && !errors.Is(err, io.EOF) {
-			return r.offset, fmt.Errorf(
-				"gzipSeekerReader: could read leftover %d: %w", leftover, err)
-		}
-	}
-
+	// Seeking past the end of the data mimics os.File.Seek: it does not error
+	// and returns the requested offset.
 	r.offset = finalOffset
 	return finalOffset, nil
 }
