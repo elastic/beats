@@ -575,7 +575,7 @@ backoff:
 // TestInputManager_Create_StateCheckInterval asserts InputManager.Create wires
 // close.on_state_change.check_interval (independently parsed here, like
 // backoff and read_until_eof) into the harvesterRunner it builds: defaulted
-// when absent, and taken from the config when set.
+// when absent, taken from the config when set, and rejected unless positive.
 func TestInputManager_Create_StateCheckInterval(t *testing.T) {
 	newManager := func(t *testing.T) *InputManager {
 		t.Helper()
@@ -627,6 +627,21 @@ close.on_state_change.check_interval: 20s
 		require.True(t, ok)
 		assert.Equal(t, 20*time.Second, mi.stateCheckInterval)
 	})
+
+	for name, interval := range map[string]string{"zero": "0", "negative": "-1s"} {
+		t.Run("rejected when "+name, func(t *testing.T) {
+			cim := newManager(t)
+			cfg := config.MustNewConfigFrom(`
+type: filestream
+id: check-interval-` + name + `
+paths:
+  - /var/log/foo
+close.on_state_change.check_interval: ` + interval + `
+`)
+			_, err := cim.Create(cfg)
+			assert.ErrorContains(t, err, "accessing 'close.on_state_change.check_interval'")
+		})
+	}
 }
 
 func newBufferLogger() (*logp.Logger, *bytes.Buffer) {

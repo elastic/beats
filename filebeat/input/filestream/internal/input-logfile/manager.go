@@ -176,7 +176,7 @@ func (cim *InputManager) Create(config *conf.C) (inp v2.Input, retErr error) {
 		Backoff             BackoffConfig      `config:"backoff"`
 		Close               struct {
 			OnStateChange struct {
-				CheckInterval time.Duration `config:"check_interval" validate:"nonzero"`
+				CheckInterval time.Duration `config:"check_interval" validate:"nonzero,positive"`
 			} `config:"on_state_change"`
 		} `config:"close"`
 	}{
