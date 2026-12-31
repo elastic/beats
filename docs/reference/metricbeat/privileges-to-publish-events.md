@@ -32,7 +32,7 @@ To grant the required privileges:
     | Cluster | `monitor` | Retrieve cluster details (e.g. version) |
     | Cluster | `read_ilm` | Read the ILM policy when connecting to clusters that support ILM.Not needed when `setup.ilm.check_exists` is `false`. |
     | Index | `create_doc` on `metricbeat-*` indices | Write events into {{es}} |
-    | Index | `auto_configure` on `metricbeat-*` indices | Update the datastream mapping. Consider either disabling entirely or adding therule `-{{beat_default_index_prefix}}-*` to the cluster settings[action.auto_create_index](https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-create)to prevent unwanted indices creations from the agents. |
+    | Index | `auto_configure` on `metricbeat-*` indices | Update the datastream mapping. Consider either disabling entirely or adding therule `-{{beat_default_index_prefix}}-*` to the cluster settings[action.auto_create_index](https://www.elastic.co/docs/api/elasticsearch/operation/operation-create)to prevent unwanted indices creations from the agents. |
 
     Omit any privileges that aren’t relevant in your environment.
 
