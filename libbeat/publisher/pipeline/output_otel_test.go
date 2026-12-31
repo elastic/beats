@@ -677,3 +677,27 @@ func TestSpawningDispatcherCloseWaitsForPublish(t *testing.T) {
 	assert.Equal(t, int32(2), client.published.Load(), "Close should wait for in-flight publishes")
 	assert.True(t, client.closed.Load(), "Close should close the client")
 }
+
+// TestWaitCloseGivesUpOnStuckACKCallback checks that a force-close does not
+// hang shutdown when an ACK callback never returns.
+func TestWaitCloseGivesUpOnStuckACKCallback(t *testing.T) {
+	t.Parallel()
+
+	// Set up a controller with one producer whose ACK callback hangs. The
+	// controller's own consumer delivers events and acknowledges them.
+	controller, err := newOTelOutputController(beatInfoForTest(t), monitorsForTest(), nilObserver, nil, memqueue.Settings{Events: 8})
+	require.NoError(t, err)
+	controller.forceCloseGracePeriod = testForceCloseGracePeriod
+	callback := newStuckACKCallback(t)
+	producer := controller.queueProducer(queue.ProducerConfig{ACK: callback.ack})
+
+	// Publish an event and wait for its acknowledgement to start the callback.
+	_, published := producer.Publish(testEvent(1))
+	require.True(t, published, "publishing to an open queue should succeed")
+	callback.waitUntilRunning(t)
+
+	// Shut down with an expired context, so waitClose force-closes the queue.
+	requireFinishesAfterGracePeriod(t, testForceCloseGracePeriod, func() {
+		assert.NoError(t, controller.waitClose(cancelledContext(), true))
+	})
+}
