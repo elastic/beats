@@ -24,9 +24,9 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/elastic/beats/v7/libbeat/common/match"
 	"github.com/elastic/beats/v7/pkg/logp"
 	"github.com/elastic/beats/v7/pkg/mapstr"
-	"github.com/elastic/beats/v7/pkg/match"
 	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/cgroup"
 	"github.com/elastic/beats/v7/pkg/systemmetrics/metric/system/resolve"
 	"github.com/elastic/beats/v7/pkg/transform/typeconv"

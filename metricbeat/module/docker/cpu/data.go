@@ -18,9 +18,9 @@
 package cpu
 
 import (
-	"github.com/elastic/beats/v7/libbeat/opt"
 	"github.com/elastic/beats/v7/metricbeat/mb"
 	"github.com/elastic/beats/v7/pkg/mapstr"
+	"github.com/elastic/beats/v7/pkg/opt"
 )
 
 func eventsMapping(r mb.ReporterV2, cpuStatsList []CPUStats) {

@@ -24,8 +24,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/elastic/beats/v7/metricbeat/helper/windows/pdh"
 	mbtest "github.com/elastic/beats/v7/metricbeat/mb/testing"
+	"github.com/elastic/beats/v7/pkg/helpers/windows/pdh"
 	"github.com/elastic/beats/v7/pkg/logp/logptest"
 
 	"github.com/stretchr/testify/assert"
@@ -109,7 +109,7 @@ func TestQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = q.AddCounter(path[0], "TestInstanceName", "float", false)
+	err = q.AddCounter(path[0], "TestInstanceName", "float", false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func TestLongOutputFormat(t *testing.T) {
 		t.Fatal(err)
 	}
 	assert.NotEmpty(t, path)
-	err = query.AddCounter(path[0], "", "long", false)
+	err = query.AddCounter(path[0], "", "long", false, false)
 	if err != nil && !errors.Is(err, pdh.PDH_NO_MORE_DATA) {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func TestFloatOutputFormat(t *testing.T) {
 		t.Fatal(err)
 	}
 	assert.NotEmpty(t, path)
-	err = query.AddCounter(path[0], "", "float", false)
+	err = query.AddCounter(path[0], "", "float", false, false)
 	if err != nil && !errors.Is(err, pdh.PDH_NO_MORE_DATA) {
 		t.Fatal(err)
 	}

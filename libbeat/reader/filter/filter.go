@@ -23,9 +23,9 @@ import (
 	"io"
 	"time"
 
+	"github.com/elastic/beats/v7/libbeat/common/match"
 	"github.com/elastic/beats/v7/libbeat/reader"
 	"github.com/elastic/beats/v7/pkg/logp"
-	"github.com/elastic/beats/v7/pkg/match"
 )
 
 type Config struct {

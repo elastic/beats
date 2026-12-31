@@ -13,7 +13,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/elastic/beats/v7/metricbeat/helper/windows/pdh"
+	"github.com/elastic/beats/v7/pkg/helpers/windows/pdh"
 	"github.com/elastic/beats/v7/pkg/mapstr"
 	"github.com/elastic/go-sysinfo"
 
@@ -146,7 +146,7 @@ func (r *Reader) initAppPools() error {
 			continue
 		}
 		for _, v := range childQueries {
-			if err := r.query.AddCounter(v, "", "float", len(childQueries) > 1); err != nil {
+			if err := r.query.AddCounter(v, "", "float", len(childQueries) > 1, false); err != nil {
 				return fmt.Errorf(`failed to add counter (query="%v"): %w`, v, err)
 			}
 			r.workerProcesses[v] = key
