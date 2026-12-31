@@ -113,6 +113,9 @@ func NewPerfChannel(cfg ...PerfChannelConf) (channel *PerfChannel, err error) {
 		attr: perf.Attr{
 			Type:    perf.TracepointEvent,
 			ClockID: unix.CLOCK_MONOTONIC,
+			// Events must not record samples until MonitorProbe has
+			// installed their filters; Run enables them.
+			Options: perf.Options{Disabled: true},
 			SampleFormat: perf.SampleFormat{
 				Raw:      true,
 				StreamID: true,
