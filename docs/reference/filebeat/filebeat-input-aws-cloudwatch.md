@@ -91,6 +91,8 @@ A string to filter the results to include only log events from log streams that 
 * `lastSync` {applies_to}`stack: ga 9.1.0`: Read messages starting from the last known sync time, if available. If there is no last known sync, then
   fall back to the default mode (`beginning`). This value is stored in the registry, so it persists across restarts.
 
+{applies_to}`stack: ga 9.7` To replay from a specific time, set `start_position` to a quoted RFC 3339 timestamp, such as `"2026-01-15T18:55:00Z"`. The first scan reads events at or after that CloudWatch event timestamp and up to the current time minus `latency`. If that end time is earlier than the configured start, the input checks again at the next `scan_frequency` interval. After the first scan, normal polling continues.
+
 For example, in the case where `scan_frequency: 30s` and the current timestamp is `2020-06-24 12:00:00`:
 
 * If `start_position: beginning`, reading starts from the earliest possible timestamp of unix epoch zero value:

@@ -51,8 +51,12 @@ func defaultConfig() config {
 }
 
 func (c *config) Validate() error {
-	if c.StartPosition != beginning && c.StartPosition != end && c.StartPosition != lastSync {
-		return fmt.Errorf("start_position config parameter can only be one of %s, %s or %s", beginning, end, lastSync)
+	switch c.StartPosition {
+	case beginning, end, lastSync:
+	default:
+		if _, err := parseStartTimestamp(c.StartPosition); err != nil {
+			return err
+		}
 	}
 
 	if c.LogGroupARN == "" && c.LogGroupName == "" && c.LogGroupNamePrefix == "" {
@@ -69,4 +73,23 @@ func (c *config) Validate() error {
 			"config parameter is given")
 	}
 	return nil
+}
+
+func parseStartTimestamp(position string) (time.Time, error) {
+	start, err := time.Parse(time.RFC3339, position)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("invalid start_position %q: expected %q, %q, %q, or an RFC 3339 timestamp: %w",
+			position, beginning, end, lastSync, err)
+	}
+	if start.Before(time.Unix(0, 0)) {
+		return time.Time{}, fmt.Errorf("invalid start_position %q: timestamp must be at or after the Unix epoch", position)
+	}
+
+	// CloudWatch uses inclusive millisecond bounds. Round up so an event
+	// before a sub-millisecond start timestamp is excluded.
+	millisecond := start.Truncate(time.Millisecond)
+	if start.After(millisecond) {
+		start = millisecond.Add(time.Millisecond)
+	}
+	return start.UTC(), nil
 }

@@ -95,22 +95,35 @@ func (p *cloudwatchPoller) receive(ctx context.Context, logGroupIDs []string, cl
 	endTime := clock().Add(-p.config.Latency)
 
 	var startTime time.Time
-	// If we're starting at the end of the logs, advance the start time to the most recent scan window
-	if p.config.StartPosition == end {
+	switch p.config.StartPosition {
+	case end:
 		startTime = endTime.Add(-p.config.ScanFrequency)
-	}
-
-	if p.config.StartPosition == beginning {
+	case beginning:
 		startTime = time.Unix(0, 0)
-	}
-
-	if p.config.StartPosition == lastSync {
+	case lastSync:
 		state, err := p.stateHandler.GetState()
 		if err != nil {
 			p.log.Errorf("error retrieving state from stateHandler: %v, falling back to %s", err, beginning)
 			startTime = time.Unix(0, 0)
 		} else {
 			startTime = time.UnixMilli(state.LastSyncEpoch)
+		}
+	default:
+		var err error
+		startTime, err = parseStartTimestamp(p.config.StartPosition)
+		if err != nil {
+			p.log.Error(err)
+			return
+		}
+		// Keep the configured lower bound until the latency-adjusted end
+		// reaches it. No query or checkpoint is needed while waiting.
+		for endTime.Before(startTime) {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(p.config.ScanFrequency):
+				endTime = clock().Add(-p.config.Latency)
+			}
 		}
 	}
 
@@ -149,5 +162,5 @@ func unixMsFromTime(v time.Time) int64 {
 	if v.IsZero() {
 		return 0
 	}
-	return v.UnixNano() / int64(time.Millisecond)
+	return v.UnixMilli()
 }

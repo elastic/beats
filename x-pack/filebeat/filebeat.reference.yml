@@ -3229,10 +3229,9 @@ filebeat.inputs:
   # that have names starting with this prefix.
   #log_stream_prefix: test
 
-  # `start_position` allows users to specify whether this input should read log files
-  # from the `beginning` or from the `end`.
-  # `beginning`: reads from the beginning of the log group (default).
-  # `end`: read only new messages from current time minus `scan_frequency` going forward.
+  # Set `start_position` to `beginning` (default), `end`, `lastSync`, or a quoted
+  # RFC 3339 timestamp such as "2026-01-15T18:55:00Z".
+  # A timestamp sets the first scan's lower bound on CloudWatch event time.
   #start_position: beginning
 
   # This config parameter sets how often Filebeat checks for new log events from the
