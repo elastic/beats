@@ -87,12 +87,23 @@ counted as dropped and is not queued.
 
 ## Live queue
 
-A live query action waits for its rows to be handed to the output for at most
-`live.timeout`, counted from when the query returns, so a slow query does not
-use up the window. On the OTel runtime the action's own context can end first,
-at the Fleet action timeout (1 minute by default); that is handled the same
-way. If the timeout elapses, the action reports the rows handed over so far as
-its count, with an error. The remaining rows are skipped and a publish waiting
+A live query action waits for its rows to be handed to the output. It gives up
+when the output accepts none of them for `live.timeout`, counted from when the
+query returns or from the last accepted row. A slow query does not use up the
+timeout, and a large result is not cut while the output keeps accepting rows.
+A row is accepted when it enters the output's queue, which has room again once
+the output has delivered or dropped earlier events.
+
+The whole wait is limited to 10 minutes, or to `live.timeout` if that is longer,
+because other live queries wait behind it.
+
+On the OTel runtime the action's own context can end first, at the Fleet action
+timeout. That is 1 minute by default, or the query's own timeout if it sets
+one, and it includes the time the query takes to run. `live.timeout` does not
+extend it, so a query with a large result needs a longer query timeout there.
+
+In each of these cases the action reports the rows handed over so far as its
+count, with an error. The remaining rows are skipped and a publish waiting
 for the output is cancelled; without cancellation support, a row already
 inside a blocked `Publish` can still be delivered late. The action's
 response document is published after its rows and is not dropped by the
@@ -102,10 +113,14 @@ output, when the pipeline supports it. If osquerybeat is stopping, the
 action reports an error instead of a count. If no results stream is configured,
 the action reports that error instead.
 
-Live actions run one at a time. While one waits, `Attach` and `Clear` (called
-when osqueryd is re-registered) wait too, each queued action for up to its
-query time plus `live.timeout`. With several actions queued, that adds up to
-roughly N times (query time + `live.timeout`), rather than a single timeout.
+Live actions run one at a time, so each one waits for those before it, for up
+to their query time plus their publish time. With an output that accepts
+nothing, the publish time is `live.timeout`; with one that keeps accepting rows,
+it is at most the 10-minute limit. With several actions queued, these waits add
+up. An action whose own context ends while it waits is not run.
+
+An osqueryd restart does not wait for a running action. The action finishes
+publishing the rows it has, and later actions use the new osqueryd.
 
 A live query that fails but asked for a profile publishes the profile through
 the live queue and can wait up to `live.timeout` for it before reporting the
@@ -131,7 +146,7 @@ Reasons:
 | `expired` | scheduled | Older than `max_age` when the worker reached it |
 | `stale` | both | No current policy publishes it: the query was removed, moved to another namespace or changed SQL (also while it was in flight), osqueryd could not resolve its column types, no results stream is configured, or, for a profile or an action response, no profile or action response stream is configured |
 | `shutdown` | both | Osquerybeat was stopping |
-| `timeout` | live | The action stopped waiting after `live.timeout`, or its context ended first |
+| `timeout` | live | The output accepted no row for `live.timeout`, the publish reached the 10-minute limit, or the action's context ended first |
 | `rejected` | both | The queue refused the event, such as one the disk queue cannot serialize; reported under `dropped_rows` only |
 
 For a live action, an item is the action's results and profile, and its rows
@@ -173,9 +188,10 @@ collected and handed to the scheduled queue, not delivered.
 - Live query action responses are published asynchronously by the live
   worker, after the action's rows, instead of synchronously when the action
   returns.
-- Live query rows not handed to the output within `live.timeout` are skipped
-  and the action reports a partial count with an error. Before, they were
-  delivered eventually, once the blocked publish went through.
+- When the output accepts no live query row for `live.timeout`, or the publish
+  reaches the 10-minute limit, the remaining rows are skipped and the action
+  reports a partial count with an error. Before, they were delivered
+  eventually, once the blocked publish went through.
 - Queued scheduled results survive osqueryd restarts (an options or
   extensions change, or a crash) and are published once osqueryd runs again.
 - Results still queued when osquerybeat stops are dropped and counted as

@@ -52,6 +52,10 @@ type liveItem struct {
 	profiled  atomic.Bool   // set once job's profile is handed to Publish
 	cancelled atomic.Bool   // set when the waiting action gives up
 	done      chan struct{} // closed when the worker is finished with job, or by stop
+	// stalled fires when no row or profile was handed over for timeout. The
+	// worker restarts it for each one.
+	stalled *time.Timer
+	timeout time.Duration
 	// ctx is cancelled when the waiting action gives up or the dispatcher
 	// stops. Clients that implement beat.ContextPublisher then stop waiting
 	// for the output.
@@ -62,10 +66,23 @@ type liveItem struct {
 	req, res map[string]any
 }
 
+// progress restarts the stall timer, as a row or the profile was just handed
+// over.
+func (it *liveItem) progress() {
+	it.stalled.Reset(it.timeout)
+}
+
+// liveMaxPublish bounds how long an action waits for its rows in total, even
+// while the output keeps accepting them. The limit used is the larger of this
+// and publishing.live.timeout, so a timeout under 10 minutes does not change it
+// and a longer one raises it.
+const liveMaxPublish = 10 * time.Minute
+
 // liveResultDispatcher publishes live results, profiles and action responses
-// in order on one worker for the lifetime of the beat. An action waits for its
-// rows at most for the timeout, so a full output cannot hold it, or the
-// resetableActionHandler lock, indefinitely.
+// in order on one worker for the lifetime of the beat. An action stops waiting
+// for its rows when none is accepted for the timeout, or after liveMaxPublish,
+// so neither a full nor a slow output can hold it, or the live actions waiting
+// behind it, indefinitely.
 type liveResultDispatcher struct {
 	log      *logp.Logger
 	metrics  *publishingMetrics
@@ -104,25 +121,28 @@ func newLiveResultDispatcher(reg *monitoring.Registry, log *logp.Logger, timeout
 	return d
 }
 
-// setTimeout sets how long an action waits for its rows to be handed to the
-// output, counted from when the query returns.
+// setTimeout sets how long an action waits without any of its rows being
+// handed to the output, counted from when the query returns or the last row
+// was handed over.
 func (d *liveResultDispatcher) setTimeout(timeout time.Duration) {
 	d.timeout.Store(int64(timeout))
 }
 
-// publishResults hands job's profile and hits to the worker and waits until
-// all hits are handed to Publish, ctx is done, the timeout elapses or the
-// dispatcher stops. It returns the number of hits handed over that the queue
-// did not reject. Hits not handed over by then are skipped. A client that
-// implements beat.ContextPublisher stops waiting for the output then; with any
-// other client, a hit already inside a blocked Publish cannot be pulled back
-// and may be delivered late. On the process runtime ctx is the agent client's
-// lifetime context. On the OTel runtime it is the action request's context,
-// which ends at the Fleet action timeout (1 minute by default, or the action's
-// own timeout). So the end of ctx counts as a shutdown only while the
+// publishResults hands job's profile and hits to the worker and waits until all
+// hits are handed to Publish, ctx is done, the dispatcher stops, or the wait
+// times out (see waitPublished). It returns the number of hits handed over that
+// the queue did not reject. Hits not handed over by then are skipped. A client
+// that implements beat.ContextPublisher stops waiting for the output then; with
+// any other client, a hit already inside a blocked Publish cannot be pulled
+// back and may be delivered late. On the process runtime ctx is the agent
+// client's lifetime context. On the OTel runtime it is the action request's
+// context, which ends at the Fleet action timeout (1 minute by default, or the
+// action's own timeout). So the end of ctx counts as a shutdown only while the
 // dispatcher is stopping, and as a timeout otherwise.
 func (d *liveResultDispatcher) publishResults(ctx context.Context, pub actionQueryPublisher, job liveJob) (int, error) {
-	it := &liveItem{job: job, pub: pub, done: make(chan struct{})}
+	timeout := time.Duration(d.timeout.Load())
+	it := &liveItem{job: job, pub: pub, done: make(chan struct{}), stalled: time.NewTimer(timeout), timeout: timeout}
+	defer it.stalled.Stop()
 	it.ctx, it.cancel = context.WithCancel(d.ctx)
 	if !d.push(it) {
 		d.metrics.drop(dropShutdown, job.rows())
@@ -132,21 +152,7 @@ func (d *liveResultDispatcher) publishResults(ctx context.Context, pub actionQue
 	d.metrics.setQueue(1, job.rows())
 	defer d.metrics.setQueue(0, 0)
 
-	t := time.NewTimer(time.Duration(d.timeout.Load()))
-	defer t.Stop()
-	reason := ""
-	var ctxErr error // ctx's error when it ended while not stopping
-	select {
-	case <-it.done:
-	case <-t.C:
-		reason = dropTimeout
-	case <-ctx.Done():
-		reason = dropShutdown
-		if !d.isStopping() {
-			reason, ctxErr = dropTimeout, ctx.Err()
-		}
-	case <-d.stopping:
-	}
+	reason, cause := d.waitPublished(ctx, it)
 	if !d.abandon(it) {
 		// The worker has it. Cancelling made a cancellable publish return,
 		// so wait for the worker's own count: a row can still have been
@@ -184,10 +190,37 @@ func (d *liveResultDispatcher) publishResults(ctx context.Context, pub actionQue
 		// not the profile's.
 		return sent, nil
 	}
-	if ctxErr != nil {
-		return sent, fmt.Errorf("%w: %w", errLivePublishTimeout, ctxErr)
+	if cause != nil {
+		return sent, fmt.Errorf("%w: %w", errLivePublishTimeout, cause)
 	}
 	return sent, liveDropErrors[reason]
+}
+
+// waitPublished waits until the worker is finished with it, ctx is done, the
+// dispatcher stops, no row is accepted for the timeout, or the whole wait
+// reaches the larger of liveMaxPublish and the timeout. The returned reason is
+// the drop reason for rows not handed over, or "" if the worker finished or the
+// dispatcher stopped. The returned cause is set only for a timeout that was not
+// caused by a stalled output.
+func (d *liveResultDispatcher) waitPublished(ctx context.Context, it *liveItem) (reason string, cause error) {
+	limit := max(liveMaxPublish, it.timeout)
+	limited := time.NewTimer(limit)
+	defer limited.Stop()
+	select {
+	case <-it.done:
+		return "", nil
+	case <-it.stalled.C:
+		return dropTimeout, nil
+	case <-limited.C:
+		return dropTimeout, fmt.Errorf("not finished after %s", limit)
+	case <-ctx.Done():
+		if d.isStopping() {
+			return dropShutdown, nil
+		}
+		return dropTimeout, ctx.Err()
+	case <-d.stopping:
+		return "", nil
+	}
 }
 
 // liveCancelWait bounds how long an action that stopped waiting waits for the
@@ -282,12 +315,16 @@ func (d *liveResultDispatcher) publish(it *liveItem) {
 	if j.profile != nil && !d.abandoned(it) &&
 		it.pub.PublishQueryProfile(it.ctx, j.profileIndex, "", j.actionID, j.responseID, j.spaceID, j.profile, j.reqData) {
 		it.profiled.Store(true)
+		it.progress()
 	}
 	// stop runs before each hit, so its call count is the number of hits
 	// already handed to Publish; the waiting action reads it on timeout.
 	handed := 0
 	stop := func() bool {
 		it.handed.Store(int64(handed))
+		if handed > 0 {
+			it.progress()
+		}
 		handed++
 		return d.abandoned(it)
 	}

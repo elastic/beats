@@ -145,6 +145,109 @@ func TestExecuteHealthyPublishesAll(t *testing.T) {
 	})
 }
 
+// steadyPublisher accepts one row, or the profile, per interval, like an
+// output that is slow but not stuck. From row stallAt on, if set, it accepts
+// nothing until its context ends.
+type steadyPublisher struct {
+	interval time.Duration
+	stallAt  int
+}
+
+func (p steadyPublisher) PublishEach(ctx context.Context, _, _, _, _, _, _, _, _ string, _ map[string]any, hits []map[string]any, _ ecs.Mapping, _ any, stop func() bool) int {
+	for i := range hits {
+		if stop() {
+			return i
+		}
+		if p.stallAt > 0 && i >= p.stallAt {
+			<-ctx.Done()
+			return i
+		}
+		select {
+		case <-time.After(p.interval):
+		case <-ctx.Done():
+			return i
+		}
+	}
+	return len(hits)
+}
+
+func (p steadyPublisher) PublishQueryProfile(ctx context.Context, _, _, _, _, _ string, _ map[string]any, _ any) bool {
+	select {
+	case <-time.After(p.interval):
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// TestLiveTimeoutCountsFromLastAcceptedRow checks that the timeout measures a
+// stalled output, not the length of the publish, and that the whole wait is
+// still limited.
+func TestLiveTimeoutCountsFromLastAcceptedRow(t *testing.T) {
+	tests := []struct {
+		name        string
+		timeout     time.Duration
+		pub         steadyPublisher
+		hits        int
+		profile     map[string]any
+		wantCount   int
+		wantErr     string
+		wantElapsed time.Duration
+	}{
+		{
+			name:    "steady output outlasts the timeout",
+			timeout: time.Minute, pub: steadyPublisher{interval: 100 * time.Millisecond}, hits: 3000,
+			wantCount: 3000, wantElapsed: 5 * time.Minute,
+		},
+		{
+			name:    "each row takes most of the timeout",
+			timeout: time.Minute, pub: steadyPublisher{interval: 50 * time.Second}, hits: 5,
+			wantCount: 5, wantElapsed: 250 * time.Second,
+		},
+		{
+			name:    "profile counts as progress",
+			timeout: time.Minute, pub: steadyPublisher{interval: 50 * time.Second}, hits: 1, profile: map[string]any{},
+			wantCount: 1, wantElapsed: 100 * time.Second,
+		},
+		{
+			name:    "stall after progress",
+			timeout: time.Minute, pub: steadyPublisher{interval: time.Second, stallAt: 90}, hits: 200,
+			wantCount: 90, wantErr: "timed out publishing live query results", wantElapsed: 150 * time.Second,
+		},
+		{
+			name:    "slow output reaches the limit",
+			timeout: time.Minute, pub: steadyPublisher{interval: 7 * time.Second}, hits: 1000,
+			wantCount: 85, wantErr: "timed out publishing live query results: not finished after 10m0s", wantElapsed: liveMaxPublish,
+		},
+		{
+			name:    "longer timeout raises the limit",
+			timeout: 15 * time.Minute, pub: steadyPublisher{interval: 7 * time.Second}, hits: 100,
+			wantCount: 100, wantElapsed: 700 * time.Second,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := newLiveResultDispatcher(monitoring.NewRegistry(), logptest.NewTestingLogger(t, ""), test.timeout)
+				defer d.stop()
+
+				start := time.Now()
+				n, err := d.publishResults(t.Context(), test.pub, liveJob{actionID: "a1", hits: make([]map[string]any, test.hits), profile: test.profile})
+
+				assert.Equal(t, test.wantElapsed, time.Since(start), "the action must wait for as long as expected")
+				assert.Equal(t, test.wantCount, n, "report the rows handed to the output")
+				if test.wantErr == "" {
+					assert.NoError(t, err, "an output that keeps accepting rows must not time out")
+				} else {
+					assert.EqualError(t, err, test.wantErr, "report why the action stopped waiting")
+					assert.ErrorIs(t, err, errLivePublishTimeout, "Execute relies on this error to report the count")
+				}
+				assert.EqualValues(t, test.hits-test.wantCount, d.metrics.droppedRows[dropTimeout].Get(), "count the rows not handed to the output")
+			})
+		})
+	}
+}
+
 // queuedOnCancelPublisher blocks on hit blockAt until its context ends, and
 // then reports that hit as queued anyway, as a memqueue PublishContext does
 // when the queue takes the row as the context ends.
@@ -504,33 +607,6 @@ func TestExecuteCancelledWhileStoppingCountsShutdown(t *testing.T) {
 
 		close(pub.release)
 	})
-}
-
-// TestClearWaitBoundedByLiveTimeout checks that Clear behind one queued
-// action waits about the live timeout. With several actions queued on the
-// handler, the wait adds up per action. It uses real time: synctest does not
-// advance its clock while a goroutine waits for a sync.Mutex.
-func TestClearWaitBoundedByLiveTimeout(t *testing.T) {
-	log := logptest.NewTestingLogger(t, "")
-	pub := newGatedLivePublisher(0)
-	d := newLiveResultDispatcher(monitoring.NewRegistry(), log, 200*time.Millisecond)
-	rah := newResetableActionHandler(d, pub, log)
-	rah.Attach(newLiveTestHandler(t, d, pub, 5))
-
-	executed := make(chan struct{})
-	go func() {
-		defer close(executed)
-		_, _ = rah.Execute(context.Background(), liveRequest("a1"))
-	}()
-	<-pub.blocked
-
-	start := time.Now()
-	rah.Clear()
-	assert.Less(t, time.Since(start), time.Second, "Clear behind one action must wait about the live timeout, not until the output recovers")
-
-	<-executed
-	close(pub.release)
-	d.stop()
 }
 
 func TestLiveClientsCloseDoesNotWaitForStuckPublish(t *testing.T) {
