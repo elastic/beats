@@ -128,7 +128,15 @@ func (w *cwWorker) getLogEventsFromCloudWatch(ctx context.Context, logGroupId st
 	filterLogEventsInput := w.constructFilterLogEventsInput(startTime, endTime, logGroupId)
 	paginator := cloudwatchlogs.NewFilterLogEventsPaginator(w.svc, filterLogEventsInput)
 	for paginator.HasMorePages() && ctx.Err() == nil {
-		filterLogEventsOutput, err := paginator.NextPage(ctx)
+		pageCtx := ctx
+		var cancel context.CancelFunc
+		if w.config.APITimeout > 0 {
+			pageCtx, cancel = context.WithTimeout(ctx, w.config.APITimeout)
+		}
+		filterLogEventsOutput, err := paginator.NextPage(pageCtx)
+		if cancel != nil {
+			cancel()
+		}
 		if err != nil {
 			return 0, fmt.Errorf("error FilterLogEvents with Paginator: %w", err)
 		}

@@ -5,13 +5,17 @@
 package awscloudwatch
 
 import (
+	"context"
+	"net/http"
 	"testing"
 	"time"
 
 	awssdk "github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/beats/v7/pkg/logp"
 )
@@ -132,5 +136,44 @@ func TestFilterLogEventsInput(t *testing.T) {
 		result := cw.constructFilterLogEventsInput(test.startTime, test.endTime, test.logGroupId)
 		assert.Equal(t, test.expected, result)
 	}
+}
 
+type blockingHTTPClient struct{}
+
+func (blockingHTTPClient) Do(req *http.Request) (*http.Response, error) {
+	<-req.Context().Done()
+	return nil, req.Context().Err()
+}
+
+func TestCloudWatchAPITimeoutCancelsStalledRequests(t *testing.T) {
+	svc := cloudwatchlogs.New(cloudwatchlogs.Options{
+		Region:           "us-east-1",
+		BaseEndpoint:     awssdk.String("http://cloudwatch.invalid"),
+		Credentials:      credentials.NewStaticCredentialsProvider("k", "s", ""),
+		HTTPClient:       blockingHTTPClient{},
+		RetryMaxAttempts: 1,
+	})
+
+	t.Run("FilterLogEvents respects api_timeout", func(t *testing.T) {
+		cw := cwWorker{
+			config: config{
+				APITimeout: 50 * time.Millisecond,
+			},
+			log: logp.NewLogger("test"),
+			svc: svc,
+		}
+		start := time.Now()
+		_, err := cw.getLogEventsFromCloudWatch(context.Background(), "my-log-group", time.Now().Add(-time.Minute), time.Now())
+		require.Error(t, err)
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Less(t, time.Since(start), 2*time.Second)
+	})
+
+	t.Run("DescribeLogGroups respects api_timeout", func(t *testing.T) {
+		start := time.Now()
+		_, err := getLogGroupNames(context.Background(), svc, "/aws/test", false, 50*time.Millisecond)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Less(t, time.Since(start), 2*time.Second)
+	})
 }

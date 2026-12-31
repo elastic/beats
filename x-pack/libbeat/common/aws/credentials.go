@@ -15,6 +15,7 @@ import (
 	"time"
 
 	awssdk "github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awsConfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/credentials/stscreds"
@@ -97,11 +98,15 @@ func InitializeAWSConfig(beatsConfig ConfigAWS, logger *logp.Logger) (awssdk.Con
 		TLSConfig, _ := tlscommon.LoadTLSConfig(beatsConfig.TLS, logger)
 		tlsConfig = TLSConfig.ToConfig()
 	}
+	transport := awshttp.NewBuildableClient().GetTransport().Clone()
+	if proxy != nil {
+		transport.Proxy = proxy
+	}
+	if tlsConfig != nil {
+		transport.TLSClientConfig = tlsConfig
+	}
 	awsConfig.HTTPClient = &http.Client{
-		Transport: &http.Transport{
-			Proxy:           proxy,
-			TLSClientConfig: tlsConfig,
-		},
+		Transport: transport,
 	}
 	return awsConfig, nil
 }

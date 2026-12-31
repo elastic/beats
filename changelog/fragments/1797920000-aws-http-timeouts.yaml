@@ -1,0 +1,6 @@
+kind: bug-fix
+summary: Preserve AWS SDK default HTTP transport timeouts and enforce request deadlines in aws-cloudwatch input and AWS CloudWatch metricset.
+component:
+  - filebeat
+  - metricbeat
+issue: https://github.com/elastic/beats/issues/55313

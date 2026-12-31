@@ -666,3 +666,31 @@ func TestGetStartTimeEndTime_AlwaysCreatesContinuousIntervals(t *testing.T) {
 		})
 	}
 }
+
+type deadlineCheckingCloudWatchClient struct {
+	listMetricsHasDeadline   bool
+	getMetricDataHasDeadline bool
+}
+
+func (m *deadlineCheckingCloudWatchClient) ListMetrics(ctx context.Context, _ *cloudwatch.ListMetricsInput, _ ...func(*cloudwatch.Options)) (*cloudwatch.ListMetricsOutput, error) {
+	_, m.listMetricsHasDeadline = ctx.Deadline()
+	return &cloudwatch.ListMetricsOutput{}, nil
+}
+
+func (m *deadlineCheckingCloudWatchClient) GetMetricData(ctx context.Context, _ *cloudwatch.GetMetricDataInput, _ ...func(*cloudwatch.Options)) (*cloudwatch.GetMetricDataOutput, error) {
+	_, m.getMetricDataHasDeadline = ctx.Deadline()
+	return &cloudwatch.GetMetricDataOutput{}, nil
+}
+
+func TestCloudWatchPaginatorCallsHaveDeadline(t *testing.T) {
+	client := &deadlineCheckingCloudWatchClient{}
+
+	_, err := GetListMetricsOutput("AWS/EC2", "us-east-1", time.Minute, false, "", "123", client)
+	assert.NoError(t, err)
+	assert.True(t, client.listMetricsHasDeadline, "ListMetrics must be called with a deadline context")
+
+	queries := []cloudwatchtypes.MetricDataQuery{{Id: awssdk.String("q1")}}
+	_, err = GetMetricDataResults(queries, client, time.Now().Add(-time.Minute), time.Now())
+	assert.NoError(t, err)
+	assert.True(t, client.getMetricDataHasDeadline, "GetMetricData must be called with a deadline context")
+}
