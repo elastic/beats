@@ -197,8 +197,12 @@ func TestDoubleDoneIsSafe(t *testing.T) {
 	b, err := q.Get(0)
 	require.NoError(t, err)
 
-	// First Done: legitimate completion. Recycles the batch.
+	// First Done: the normal completion. ackLoop recycles the batch. Waiting
+	// for Done after a graceful close makes sure recycling has finished before
+	// the test uses the stale reference below.
 	b.Done()
+	require.NoError(t, q.Close(false))
+	<-q.Done()
 	// Capture the batch's available slot count after Done — should be
 	// back to full capacity.
 	require.Equal(t, 4, pool.Available())
@@ -229,7 +233,10 @@ func TestFreeEntriesAfterRecycleIsSafe(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 7, b.Entry(0))
 
-	b.Done() // recycle
+	b.Done()
+	// ackLoop recycles the batch after Done returns. Wait for it, so the
+	// stale call below runs on a recycled batch.
+	waitForACKLoopIdle(t, q)
 
 	// Stale FreeEntries should not panic and not touch fresh state.
 	assert.NotPanics(t, func() { b.FreeEntries() })
@@ -305,4 +312,16 @@ func TestConcurrentRecycleNoCorruption(t *testing.T) {
 	assert.Equal(t, poolSize, pool.Available(),
 		"every slot must return to the pool after recycling activity (got %d/%d)",
 		pool.Available(), poolSize)
+}
+
+// waitForACKLoopIdle waits until ackLoop has run the callbacks of every batch
+// on the ack list and recycled them. Reading the state under q.mu also makes
+// the recycled batches safe to read from the test goroutine.
+func waitForACKLoopIdle(t *testing.T, q *Queue[int]) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		return q.ackHead == nil && !q.acking
+	}, 5*time.Second, time.Millisecond)
 }
