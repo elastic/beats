@@ -127,6 +127,10 @@ OSS code (Apache 2.0) **cannot** import from `x-pack/` or `elastic-agent-client`
 - Keep comments concise, focused on "why" not "what"
 - Update documentation when changing behavior
 
+## Security
+
+Before reviewing code for vulnerabilities or triaging a security report, read `THREAT_MODEL.md`. It defines which inputs are untrusted, which components matter most, and which classes of findings are out of scope.
+
 ## Documentation
 
 For changes that affect published documentation or documentation generation, use the `docs-authoring` skill (`.agents/skills/docs-authoring/SKILL.md`).
