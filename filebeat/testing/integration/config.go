@@ -91,6 +91,8 @@ func FilestreamInputConfig(id, path string, opts FilestreamOptions) string {
     paths:
       - %s
     prospector.scanner.check_interval: %s
+    backoff.init: 100ms
+    backoff.max: 500ms
     file_identity.native: ~
     prospector.scanner.fingerprint.enabled: false
 `, id, path, scanInterval)
@@ -154,6 +156,7 @@ func FilestreamInputConfig(id, path string, opts FilestreamOptions) string {
 	}
 
 	sb.WriteString("\noutput.console:\n  enabled: true\n")
+	sb.WriteString("\nqueue.mem.flush.timeout: 0s\n")
 
 	if opts.GlobalProcessors != "" {
 		fmt.Fprintf(&sb, "\nprocessors:\n%s\n", opts.GlobalProcessors)

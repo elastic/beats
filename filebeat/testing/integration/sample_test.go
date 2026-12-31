@@ -54,6 +54,7 @@ filebeat.inputs:
 # without using an external service, this is an easy way
 output.console:
   enabled: true
+queue.mem.flush.timeout: 0s
 `
 		configGZIPTemplate := `
 filebeat.inputs:
@@ -67,6 +68,7 @@ filebeat.inputs:
 # without using an external service, this is an easy way
 output.console:
   enabled: true
+queue.mem.flush.timeout: 0s
 `
 		// we can generate any amount of expectations
 		// they are light-weight
