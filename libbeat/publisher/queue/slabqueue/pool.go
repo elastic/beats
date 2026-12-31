@@ -360,6 +360,7 @@ func (p *Pool[T]) putBatch(b *batch[T]) {
 	b.ackCounts = b.ackCounts[:0]
 	b.next = nil
 	b.done = false
+	b.liveReturned = false
 	b.freed = false
 	p.batchPool.Put(b)
 }

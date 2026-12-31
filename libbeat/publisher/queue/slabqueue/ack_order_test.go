@@ -378,6 +378,43 @@ func TestBatchDoneAfterForceCloseRunsNoACKCallback(t *testing.T) {
 	})
 }
 
+// TestBatchDoneBehindUnfinishedBatchReturnsBudget checks that a batch that
+// finishes while an earlier batch is still at the output returns its
+// live-event budget right away. The output may be waiting for more events to
+// finish the earlier batch, so holding the budget would stall it.
+func TestBatchDoneBehindUnfinishedBatchReturnsBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Set up a queue whose budget is full: two one-event batches are out
+		// at the output.
+		const liveEventLimit = 2
+		testQueue := NewPool[int](Settings{Events: liveEventLimit}, nil).Connect()
+		testQueue.SetTarget(liveEventLimit)
+		var receivedCounts []int
+		producer := testQueue.Producer(queue.ProducerConfig{ACK: func(count int) { receivedCounts = append(receivedCounts, count) }})
+		batches := publishOneEventBatches(t, testQueue, producer, liveEventLimit)
+
+		// Batch 2 finishes first. Batch 1 is still at the output.
+		batches[1].Done()
+		synctest.Wait()
+
+		// Expect batch 2's budget back, so a publish fits, and no callback
+		// yet: callbacks still run in publish order.
+		_, ok := producer.TryPublish(100)
+		assert.True(t, ok, "publishing into the budget batch 2 returned must succeed")
+		assert.Empty(t, receivedCounts, "batch 2's callback must wait for batch 1")
+
+		// Batch 1 finishes. Expect both callbacks, and the budget to count
+		// only the event published above: batch 2's must not be returned twice.
+		batches[0].Done()
+		synctest.Wait()
+		assert.Equal(t, []int{2}, receivedCounts, "both batches must be acknowledged together, in order")
+		assert.Equal(t, int64(1), testQueue.live.Load(), "only the event published above should still use the budget")
+
+		require.NoError(t, testQueue.Close(true))
+		<-testQueue.Done()
+	})
+}
+
 // TestSlowACKCallbackBlocksProducers checks that a slow callback makes this
 // queue's producers wait, so finished batches cannot pile up behind it
 // without bound. Batches waiting for ackLoop keep their live-event budget.
