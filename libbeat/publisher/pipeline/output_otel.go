@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/elastic/beats/v7/libbeat/beat"
 	"github.com/elastic/beats/v7/libbeat/otel/otelconsumer"
@@ -62,6 +63,10 @@ type otelOutputController struct {
 	consumer *eventConsumer
 
 	dispatcher *spawningDispatcher
+
+	// forceCloseGracePeriod is how long waitClose waits for the queue to
+	// finish after force-closing it. Tests set it lower so they run faster.
+	forceCloseGracePeriod time.Duration
 
 	// producers tracks every queue producer vended through queueProducer
 	// that has not yet been closed. Each pipeline's clients normally close
@@ -187,6 +192,8 @@ func newOTelOutputController(
 		consumer:   consumer,
 		dispatcher: dispatcher,
 		producers:  make(map[*trackedProducer]struct{}),
+
+		forceCloseGracePeriod: defaultForceCloseGracePeriod,
 	}, nil
 }
 
@@ -285,7 +292,7 @@ func (c *otelOutputController) waitClose(ctx context.Context, _ bool) error {
 		// ACKWaitChan still open (see slabqueue Queue.Close).
 		c.logger.Infof("Continue shutdown: Time out waiting for events to be published.")
 		c.queue.Close(true)
-		<-c.queue.Done()
+		waitForForceClosedQueue(c.logger, c.queue.Done(), c.forceCloseGracePeriod)
 	}
 
 	c.consumer.close()
