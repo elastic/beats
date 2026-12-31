@@ -475,7 +475,7 @@ func TestFetchOktaOauthClient_JWKJSONRoundTrip(t *testing.T) {
 		OktaJWKJSON: common.JSONBlob(testOktaJWKJSON),
 	}
 
-	client, err := cfg.fetchOktaOauthClient(context.Background(), srv.Client())
+	client, err := cfg.fetchOktaOauthClient(context.Background(), srv.Client(), srv.Client())
 	if err != nil {
 		t.Fatalf("fetchOktaOauthClient() error: %v", err)
 	}

@@ -166,14 +166,25 @@ type fakeS3GetterV2 struct {
 	contentType string
 	requestURL  string
 	err         error
+	// newBody, if set, replaces body: it returns the body of each GetObject.
+	newBody func() io.Reader
+	// onGet, if set, runs at the start of each GetObject.
+	onGet func()
 }
 
 func (f *fakeS3GetterV2) GetObject(_ context.Context, _, _, _ string) (*s3.GetObjectOutput, error) {
+	if f.onGet != nil {
+		f.onGet()
+	}
 	if f.err != nil {
 		return nil, f.err
 	}
+	var body io.Reader = strings.NewReader(f.body)
+	if f.newBody != nil {
+		body = f.newBody()
+	}
 	out := &s3.GetObjectOutput{
-		Body:        io.NopCloser(strings.NewReader(f.body)),
+		Body:        io.NopCloser(body),
 		ContentType: &f.contentType,
 	}
 	out.ResultMetadata = middleware.Metadata{}

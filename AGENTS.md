@@ -121,7 +121,7 @@ OSS code (Apache 2.0) **cannot** import from `x-pack/` or `elastic-agent-client`
 
 - Logging: accept `*logp.Logger` as a parameter. For tests prefer `logptest`
 - Use `github.com/stretchr/testify` in tests — always add a message explaining the failure. Use `assert` by default, `require` only when you actually need to interrupt the test
-- Use `github.com/gofrs/uuid/v5`
+- Use `uuid`
 - Write unit tests for new functionality. Use table-driven tests when appropriate
 - Document exported functions and types
 - Keep comments concise, focused on "why" not "what"
@@ -144,6 +144,8 @@ If the change is user-visible (not tests, CI, refactoring, or docs), add a chang
 
 ## Commits and PRs
 
+Rules for AI-assisted contributions: [AI.md](./AI.md). **Contributors outside Elastic must agree on the approach before writing code.** Do not open a pull request unless it references an issue labeled `help wanted` or `good first issue`, or one where a maintainer has agreed to the approach. A newly opened issue is not an invitation to submit a fix. If no such issue exists, stop and tell the user to discuss the change on an issue first. Pull requests without prior agreement may be closed without review.
+
 When writing commit messages, explain WHAT changed and WHY — the rationale and motivation, not just a description of the diff. The commit title is used as the squash-merge message. Add a trailer line `Assisted-By: <tool name>` for each AI tool used.
 
-When creating PRs, follow the template in `.github/PULL_REQUEST_TEMPLATE.md`
+When creating PRs, follow the template in `.github/PULL_REQUEST_TEMPLATE.md`, including the **Generative AI disclosure** section.

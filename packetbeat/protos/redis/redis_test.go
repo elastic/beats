@@ -301,6 +301,107 @@ func TestRedisParser_Array2Passes(t *testing.T) {
 	assert.Equal(t, len(array2PassesPart1)+len(array2PassesPart2), msg.size)
 }
 
+func TestRedisParser_SplitArrayHeader(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		parts     [][]byte
+		wantReq   bool
+		wantMsg   string
+		wantTotal int
+	}{
+		{
+			name: "split after star",
+			parts: [][]byte{
+				[]byte("*"),
+				[]byte("3\r\n$3\r\nSET\r\n$4\r\nkey1\r\n$5\r\nHello\r\n"),
+			},
+			wantReq:   true,
+			wantMsg:   "SET key1 Hello",
+			wantTotal: len(arrayRequest),
+		},
+		{
+			name: "split before CR",
+			parts: [][]byte{
+				[]byte("*3"),
+				[]byte("\r\n$3\r\nSET\r\n$4\r\nkey1\r\n$5\r\nHello\r\n"),
+			},
+			wantReq:   true,
+			wantMsg:   "SET key1 Hello",
+			wantTotal: len(arrayRequest),
+		},
+		{
+			name: "split between CR and LF",
+			parts: [][]byte{
+				[]byte("*3\r"),
+				[]byte("\n$3\r\nSET\r\n$4\r\nkey1\r\n$5\r\nHello\r\n"),
+			},
+			wantReq:   true,
+			wantMsg:   "SET key1 Hello",
+			wantTotal: len(arrayRequest),
+		},
+		{
+			name: "nested array split header",
+			parts: [][]byte{
+				[]byte("*2\r\n*1\r"),
+				[]byte("\n$3\r\nfoo\r\n+OK\r\n"),
+			},
+			wantReq:   false,
+			wantMsg:   "[[foo], OK]",
+			wantTotal: len("*2\r\n*1\r\n$3\r\nfoo\r\n+OK\r\n"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newTestStream(tc.parts[0])
+			ok, complete := st.parser.parse(&st.Buf)
+			assert.True(t, ok, "incomplete array header must not report parse error")
+			assert.False(t, complete, "incomplete array header must wait for more data")
+
+			st.Stream.Append(tc.parts[1])
+			ok, complete = st.parser.parse(&st.Buf)
+			assert.True(t, ok)
+			assert.True(t, complete)
+			assert.Equal(t, tc.wantReq, st.parser.message.isRequest)
+			assert.Equal(t, tc.wantMsg, string(st.parser.message.message))
+			assert.Equal(t, tc.wantTotal, st.parser.message.size)
+		})
+	}
+}
+
+func TestRedisParser_PipelinedSegmentedStream(t *testing.T) {
+	const numRequests = 20
+	var raw []byte
+	for i := 0; i < numRequests; i++ {
+		raw = append(raw, arrayRequest...)
+	}
+
+	st := newStream(time.Now(), nil, logp.NewNopLogger())
+	parsed := 0
+	const segSize = 3
+	for off := 0; off < len(raw); off += segSize {
+		end := off + segSize
+		if end > len(raw) {
+			end = len(raw)
+		}
+		assert.NoError(t, st.Append(raw[off:end]))
+		for st.Buf.Len() > 0 {
+			if st.parser.message == nil {
+				st.parser.message = newMessage(time.Now())
+			}
+			ok, complete := st.parser.parse(&st.Buf)
+			if !assert.True(t, ok, "unexpected parse failure at byte offset %d", off) {
+				return
+			}
+			if !complete {
+				break
+			}
+			assert.Equal(t, "SET key1 Hello", string(st.parser.message.message))
+			parsed++
+			st.PrepareForNewMessage()
+		}
+	}
+	assert.Equal(t, numRequests, parsed)
+}
+
 func BenchmarkParserNoArgsResult(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		parse(noArgsRequest)

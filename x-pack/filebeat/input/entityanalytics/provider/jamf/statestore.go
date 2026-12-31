@@ -96,7 +96,7 @@ func newStateStore(store *kvstore.Store) (*stateStore, error) {
 }
 
 // storeComputer stores a computer. If the computer does not exist in the store,
-// then the computer will be marked as discovered. Otherwise, the user will be
+// then the computer will be marked as discovered. Otherwise, the computer will be
 // marked as modified or deleted depending on the state of the IsManaged field.
 // changed will be returned true if the record is updated in any way.
 func (s *stateStore) storeComputer(c jamf.Computer) (_ *Computer, changed bool) {
@@ -114,9 +114,15 @@ func (s *stateStore) storeComputer(c jamf.Computer) (_ *Computer, changed bool) 
 
 	changed = !c.Equal(stored.Computer)
 	stored.Computer = c
-	if c.IsManaged != nil || !*c.IsManaged { // Assume no flag means unmanaged.
+	if c.IsManaged == nil || !*c.IsManaged { // Assume no flag means unmanaged.
 		stored.State = Deleted
 		return stored, changed
+	}
+	// A managed computer stored as deleted was either unmanaged before, or
+	// was stored by an earlier version that marked managed computers as
+	// deleted. Either way, its state has changed.
+	if stored.State == Deleted {
+		changed = true
 	}
 	if changed {
 		stored.State = Modified

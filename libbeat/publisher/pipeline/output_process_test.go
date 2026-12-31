@@ -68,9 +68,10 @@ func TestOutputReload(t *testing.T) {
 
 				logger := logptest.NewTestingLogger(t, "")
 
+				// The default 10s flush timeout would stall each iteration's last batch.
 				queueFactory, _, err := queueFactoryForUserConfig(
 					"mem",
-					conf.MustNewConfigFrom(fmt.Sprintf("events: %v", numEventsToPublish)),
+					conf.MustNewConfigFrom(fmt.Sprintf("events: %v\nflush.timeout: 10ms", numEventsToPublish)),
 					nil)
 				require.NoError(t, err)
 				outputController, err := newProcessOutputController(

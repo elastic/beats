@@ -2730,7 +2730,7 @@ func BenchmarkGetFiles(b *testing.B) {
 	s, err := newFileScanner(logp.NewNopLogger(), paths, cfg, CompressionNone)
 	require.NoError(b, err)
 
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		files := s.GetFiles(loginp.FileScanOptions{}).Files
 		require.Len(b, files, benchmarkFileCount)
 	}
@@ -2749,7 +2749,7 @@ func BenchmarkGetFilesWithFingerprint(b *testing.B) {
 	s, err := newFileScanner(logp.NewNopLogger(), paths, cfg, CompressionNone)
 	require.NoError(b, err)
 
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		files := s.GetFiles(loginp.FileScanOptions{}).Files
 		require.Len(b, files, benchmarkFileCount)
 	}
@@ -3647,4 +3647,229 @@ func TestFileWatcherScanOnceAttachesBridgingRawWhenNeeded(t *testing.T) {
 		assert.NotEmpty(t, events[0].Descriptor.Fingerprint.Raw,
 			"create must carry bridging raw when short fingerprint entries exist in the registry")
 	})
+}
+
+// cachedSentinelSum marks a fingerprint taken from an open harvester's
+// descriptor instead of read from the file.
+const cachedSentinelSum = "cached-sentinel-sum"
+
+// TestFileScannerReusesPinnedHarvesterFingerprint tests reuse from an open harvester.
+func TestFileScannerReusesPinnedHarvesterFingerprint(t *testing.T) {
+	cfg := fileScannerConfig{
+		Fingerprint: fingerprintConfig{Enabled: true, Offset: 0, Length: 64},
+	}
+
+	scanSum := func(t *testing.T, path string, tbl *fileStateTable) string {
+		t.Helper()
+		s, err := newFileScanner(logptest.NewTestingLogger(t, ""), []string{path}, cfg, CompressionNone)
+		require.NoError(t, err, "newFileScanner")
+		s.harvesterState = tbl
+		fd, ok := s.GetFiles(loginp.FileScanOptions{}).Files[path]
+		require.True(t, ok, "scan must find the file")
+		return fd.Fingerprint.Sum
+	}
+
+	// seedFunc lists the harvester's handle for the file at path, whose stat is info.
+	type seedFunc func(t *testing.T, tbl *fileStateTable, path string, info file.ExtendedFileInfo)
+	pinned := func(fp loginp.FingerprintID) seedFunc {
+		return func(_ *testing.T, tbl *fileStateTable, path string, info file.ExtendedFileInfo) {
+			pinnedHandle(tbl, "id", loginp.FileDescriptor{Filename: path, Info: info, Fingerprint: fp})
+		}
+	}
+
+	changeUntilCtimeMoves := func(t *testing.T, path string, before file.ExtendedFileInfo, change func() error) {
+		t.Helper()
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			assert.NoError(c, change(), "change the file")
+			fi, err := os.Stat(path)
+			if assert.NoError(c, err, "stat test file") {
+				assert.NotEqual(c, changeTime(before), changeTime(fi), "ctime must move")
+			}
+		}, 5*time.Second, 10*time.Millisecond, "the change must move the file's ctime")
+	}
+
+	tests := []struct {
+		name string
+		seed seedFunc
+		// change modifies the file after the harvester cached its descriptor.
+		change    func(t *testing.T, path string, info file.ExtendedFileInfo)
+		wantReuse bool
+	}{
+		{
+			name:      "reuses the cached fingerprint for an unchanged pinned file",
+			seed:      pinned(completeFP(cachedSentinelSum)),
+			wantReuse: true,
+		},
+		{
+			name: "re-reads when the file changed since the cached descriptor",
+			seed: pinned(completeFP(cachedSentinelSum)),
+			change: func(t *testing.T, path string, _ file.ExtendedFileInfo) {
+				future := time.Now().Add(time.Hour)
+				require.NoError(t, os.Chtimes(path, future, future), "move the file's timestamps")
+			},
+		},
+		{
+			name: "re-reads when only the ctime changed",
+			seed: pinned(completeFP(cachedSentinelSum)),
+			change: func(t *testing.T, path string, info file.ExtendedFileInfo) {
+				// chmod changes ctime without changing the size or mtime.
+				mode := os.FileMode(0o600)
+				changeUntilCtimeMoves(t, path, info, func() error {
+					mode ^= 0o040
+					return os.Chmod(path, mode)
+				})
+			},
+		},
+		{
+			name: "re-reads an in-place rewrite that restores mtime",
+			seed: pinned(completeFP(cachedSentinelSum)),
+			change: func(t *testing.T, path string, info file.ExtendedFileInfo) {
+				// Only ctime identifies this rewrite.
+				changeUntilCtimeMoves(t, path, info, func() error {
+					if err := os.WriteFile(path, []byte(strings.Repeat("B", 128)), 0o600); err != nil {
+						return err
+					}
+					return os.Chtimes(path, info.ModTime(), info.ModTime())
+				})
+				fi, err := os.Stat(path)
+				require.NoError(t, err, "stat test file")
+				require.Equal(t, info.Size(), fi.Size(), "the rewrite must keep the size")
+				require.True(t, info.ModTime().Equal(fi.ModTime()), "the rewrite must restore mtime")
+			},
+		},
+		{
+			name: "re-reads when the cached fingerprint is still growing",
+			seed: pinned(loginp.FingerprintID{Raw: "deadbeef"}),
+		},
+		{
+			name: "re-reads when the cached descriptor has no file info",
+			seed: func(_ *testing.T, tbl *fileStateTable, path string, info file.ExtendedFileInfo) {
+				h := publishHandle(tbl, "id", loginp.FileDescriptor{Filename: path, Fingerprint: completeFP(cachedSentinelSum)})
+				h.PinOSState(info.GetOSState())
+			},
+		},
+		{
+			name: "re-reads when the file is not pinned",
+			seed: func(_ *testing.T, tbl *fileStateTable, path string, info file.ExtendedFileInfo) {
+				publishHandle(tbl, "id", loginp.FileDescriptor{Filename: path, Info: info, Fingerprint: completeFP(cachedSentinelSum)})
+			},
+		},
+		{
+			name: "re-reads when a different inode is pinned",
+			seed: func(t *testing.T, tbl *fileStateTable, path string, info file.ExtendedFileInfo) {
+				h := publishHandle(tbl, "id", loginp.FileDescriptor{Filename: path, Info: info, Fingerprint: completeFP(cachedSentinelSum)})
+				h.PinOSState(nonZeroOSState(t))
+			},
+		},
+		{
+			name: "re-reads when the harvester was last seen at another path",
+			seed: func(t *testing.T, tbl *fileStateTable, path string, info file.ExtendedFileInfo) {
+				pinned(completeFP(cachedSentinelSum))(t, tbl, filepath.Join(filepath.Dir(path), "old.log"), info)
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			src := tempFileSource(t, strings.Repeat("A", 128))
+			path, info := src.newPath, src.desc.Info
+			if changeTime(info) == 0 {
+				t.Skip("no ctime on this platform: fingerprints are never reused")
+			}
+			tbl := newFileStateTable()
+			tc.seed(t, tbl, path, info)
+			if tc.change != nil {
+				tc.change(t, path, info)
+			}
+
+			want := scanSum(t, path, nil)
+			if tc.wantReuse {
+				want = cachedSentinelSum
+			}
+			assert.Equal(t, want, scanSum(t, path, tbl), "the cached fingerprint, or the one read from the file")
+		})
+	}
+}
+
+// TestFileScannerReuseKeepsGZIP checks that a reused fingerprint keeps the GZIP
+// flag the harvester's reader depends on.
+func TestFileScannerReuseKeepsGZIP(t *testing.T) {
+	tests := []struct {
+		name        string
+		compression string
+		content     []byte
+		wantGZIP    bool
+	}{
+		{name: "auto with a gzip file", compression: CompressionAuto, content: newGzippedDataSource(t), wantGZIP: true},
+		{name: "auto with a plain file", compression: CompressionAuto, content: plainContent},
+		{name: "gzip", compression: CompressionGZIP, content: newGzippedDataSource(t), wantGZIP: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "app.log")
+			require.NoError(t, os.WriteFile(path, tc.content, 0o600), "write app.log")
+			cfg := fileScannerConfig{Fingerprint: fingerprintConfig{Enabled: true, Offset: 0, Length: 64}}
+			s, err := newFileScanner(logptest.NewTestingLogger(t, ""), []string{path}, cfg, tc.compression)
+			require.NoError(t, err, "newFileScanner")
+			scan := func() loginp.FileDescriptor {
+				fd, ok := s.GetFiles(loginp.FileScanOptions{}).Files[path]
+				require.True(t, ok, "scan must find app.log")
+				return fd
+			}
+
+			seed := scan()
+			require.Equal(t, tc.wantGZIP, seed.GZIP, "the scanner's GZIP detection")
+			if changeTime(seed.Info) == 0 {
+				t.Skip("no ctime on this platform: fingerprints are never reused")
+			}
+			pinned := seed
+			pinned.Fingerprint = completeFP(cachedSentinelSum)
+			tbl := newFileStateTable()
+			pinnedHandle(tbl, "id", pinned)
+			s.harvesterState = tbl
+
+			fd := scan()
+			assert.Equal(t, cachedSentinelSum, fd.Fingerprint.Sum, "the scan must reuse the cached fingerprint")
+			assert.Equal(t, tc.wantGZIP, fd.GZIP, "the reused descriptor's GZIP flag")
+		})
+	}
+}
+
+// BenchmarkGetFilesWithFingerprintPinned compares scans with and without open
+// harvesters. With growing fingerprints every file was complete on the previous
+// scan, as in the watch loop's steady state.
+func BenchmarkGetFilesWithFingerprintPinned(b *testing.B) {
+	for _, growing := range []bool{false, true} {
+		for _, pinned := range []bool{false, true} {
+			harvesters := "none"
+			if pinned {
+				harvesters = "all"
+			}
+			b.Run(fmt.Sprintf("growing=%t/harvesters=%s", growing, harvesters), func(b *testing.B) {
+				paths := writeBenchmarkFiles(b, b.TempDir(), benchmarkFileCount)
+				cfg := fileScannerConfig{
+					Fingerprint: fingerprintConfig{Enabled: true, Offset: 0, Length: 1024, Growing: growing},
+				}
+				s, err := newFileScanner(logp.NewNopLogger(), paths, cfg, CompressionNone)
+				require.NoError(b, err, "newFileScanner")
+
+				seed := s.GetFiles(loginp.FileScanOptions{}).Files
+				advanceCompletedFingerprints(s, seed)
+				if pinned {
+					tbl := newFileStateTable()
+					for _, fd := range seed {
+						if changeTime(fd.Info) == 0 {
+							b.Skip("no ctime on this platform: fingerprints are never reused")
+						}
+						pinnedHandle(tbl, fd.Filename, fd)
+					}
+					s.harvesterState = tbl
+				}
+
+				for b.Loop() {
+					files := s.GetFiles(loginp.FileScanOptions{}).Files
+					require.Len(b, files, benchmarkFileCount, "scan must return every file")
+				}
+			})
+		}
+	}
 }

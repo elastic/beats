@@ -103,6 +103,7 @@ steps:
           provider: "gcp"
           image: "${IMAGE_UBUNTU_X86_64}"
           machineType: "${GCP_DEFAULT_MACHINE_TYPE}"
+          disableAuditbeat: true
         artifact_paths:
           - "x-pack/auditbeat/build/*.xml"
           - "x-pack/auditbeat/build/*.json"

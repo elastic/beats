@@ -18,6 +18,7 @@ import (
 	"go.opentelemetry.io/collector/consumer/consumererror"
 	"go.opentelemetry.io/collector/exporter"
 	"go.opentelemetry.io/collector/pdata/plog"
+	"go.opentelemetry.io/otel/metric/noop"
 
 	"github.com/elastic/beats/v7/libbeat/outputs"
 
@@ -40,6 +41,7 @@ type logstashExporter struct {
 	workers       []internal.Worker
 	workQueue     chan *internal.Work
 	settings      exporter.Settings
+	observer      outputs.Observer
 	mu            sync.RWMutex
 	componentHost component.Host
 
@@ -69,12 +71,22 @@ func newLogstashExporter(settings exporter.Settings, cfg component.Config) (*log
 	// ConsumeLogs, which wait in enqueueWork in arrival order.
 	workQueueSize := runtime.NumCPU()
 
+	meterProvider := settings.MeterProvider
+	if meterProvider == nil {
+		meterProvider = noop.NewMeterProvider()
+	}
+	observer, err := newOTelObserver(meterProvider.Meter(scopeName))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create Logstash exporter metrics: %w", err)
+	}
+
 	return &logstashExporter{
 		config:    logstashConfig,
 		rawConfig: rawConfig,
 		logger:    logger,
 		workQueue: make(chan *internal.Work, workQueueSize),
 		settings:  settings,
+		observer:  observer,
 		shutdown:  make(chan struct{}),
 	}, nil
 }
@@ -284,7 +296,7 @@ func (l *logstashExporter) makeLogstashWorkers(ctx context.Context) ([]internal.
 
 	beatVersion := otelctx.GetBeatVersion(ctx)
 	beatIndexPrefix := otelctx.GetBeatIndexPrefix(ctx)
-	group, err := logstash.MakeLogstashClients(beatVersion, l.logger, outputs.NewNilObserver(), l.rawConfig, beatIndexPrefix, nil)
+	group, err := logstash.MakeLogstashClients(beatVersion, l.logger, l.observer, l.rawConfig, beatIndexPrefix, nil)
 	if err != nil {
 		return nil, err
 	}

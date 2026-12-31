@@ -288,6 +288,7 @@ steps:
           provider: "gcp"
           image: "{{matrix.image}}"
           machineType: "${GCP_DEFAULT_MACHINE_TYPE}"
+          disableAuditbeat: true
         artifact_paths:
           - "auditbeat/build/*.xml"
           - "auditbeat/build/*.json"
@@ -321,6 +322,7 @@ steps:
           provider: "aws"
           image: "{{matrix.image}}"
           instanceType: "${AWS_ARM_INSTANCE_TYPE}"
+          disableAuditbeat: true
         artifact_paths:
           - "auditbeat/build/*.xml"
           - "auditbeat/build/*.json"

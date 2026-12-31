@@ -1,0 +1,11 @@
+kind: feature
+summary: Add the `autoops_kibana` Metricbeat module for the Elastic AutoOps service.
+description: |
+  Adds the beta `autoops_kibana` module, disabled by default. Every 30 seconds its metricsets
+  report the health of a Kibana process as one OTLP metrics payload in `autoops_kibana.otlp`:
+  status and process statistics (`kibana_stats`), alerting health (`kibana_alerting_health`),
+  rule and action runs per process and per cluster (`kibana_node_rules_actions`,
+  `kibana_cluster_rules_actions`), and Task Manager utilization and metrics
+  (`kibana_task_manager_btu`, `kibana_task_manager_metrics`). When a metricset cannot collect,
+  it reports a status metric that says why.
+component: metricbeat

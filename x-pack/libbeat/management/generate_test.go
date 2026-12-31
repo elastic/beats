@@ -87,6 +87,62 @@ func TestBareConfigForReceiver(t *testing.T) {
 	findFieldsInProcessors(t, processorFields, cfgMap)
 }
 
+// add_agent_metadata sets the policy data stream for every receiver input except
+// Synthetics, where Heartbeat routes screenshot and network events to their own
+// datasets and gets the policy data stream through its data_stream setting.
+func TestReceiverAgentMetadataDataStream(t *testing.T) {
+	cases := []struct {
+		inputType      string
+		heartbeatOwned bool
+	}{
+		{inputType: "system/metrics"},
+		{inputType: "filestream"},
+		{inputType: "synthetics/browser", heartbeatOwned: true},
+		{inputType: "synthetics/api", heartbeatOwned: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.inputType, func(t *testing.T) {
+			rawExpected := proto.UnitExpectedConfig{
+				Id:         "unit-id",
+				Type:       tc.inputType,
+				DataStream: &proto.DataStream{Namespace: "custom-ns"},
+				Streams: []*proto.Stream{{
+					Id:         "stream-id",
+					DataStream: &proto.DataStream{Type: "metrics", Dataset: "e2e"},
+					Source:     requireNewStruct(t, map[string]any{"period": "1m"}),
+				}},
+			}
+			inputs, err := CreateInputsFromStreamsForReceiver(&rawExpected, "logs", &client.AgentInfo{ID: "agent-id", Version: "9.7.0"})
+			require.NoError(t, err)
+			require.Len(t, inputs, 1)
+			reloadCfg, err := CreateReloadConfigFromInputs(inputs)
+			require.NoError(t, err)
+			cfgMap := mapstr.M{}
+			require.NoError(t, reloadCfg[0].Config.Unpack(&cfgMap))
+
+			findFieldsInProcessors(t, map[string]any{"add_agent_metadata.elastic_agent.id": "agent-id"}, cfgMap)
+			wantDataStream := map[string]any{"type": "metrics", "dataset": "e2e", "namespace": "custom-ns"}
+			if tc.heartbeatOwned {
+				procList, ok := cfgMap["processors"].([]any)
+				require.True(t, ok, "must be a list of processors")
+				for _, proc := range procList {
+					p, ok := proc.(map[string]any)
+					require.True(t, ok, "must be a map[string]any")
+					hasMetadataDataStream, err := mapstr.M(p).HasKey("add_agent_metadata.data_stream")
+					require.NoError(t, err)
+					assert.False(t, hasMetadataDataStream, "add_agent_metadata must not overwrite the Synthetics data stream")
+				}
+				gotDataStream, err := cfgMap.GetValue("data_stream")
+				require.NoError(t, err, "Heartbeat needs the policy data stream")
+				assert.Equal(t, wantDataStream, gotDataStream)
+			} else {
+				findFieldsInProcessors(t, map[string]any{"add_agent_metadata.data_stream": wantDataStream}, cfgMap)
+			}
+		})
+	}
+}
+
 func TestGlobalProcessInject(t *testing.T) {
 	// config with datastreams, metadata, etc, removed
 	rawExpected := proto.UnitExpectedConfig{

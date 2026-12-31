@@ -18,6 +18,7 @@ import (
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/lumberjack"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/o365audit"
 	"github.com/elastic/beats/v7/x-pack/filebeat/input/salesforce"
+	"github.com/elastic/beats/v7/x-pack/libbeat/schedule"
 )
 
 func xpackInputs(info beat.Info, log *logp.Logger, store statestore.States) []v2.Plugin {
@@ -26,7 +27,7 @@ func xpackInputs(info beat.Info, log *logp.Logger, store statestore.States) []v2
 		http_endpoint.Plugin(log),
 		httpjson.Plugin(log, store),
 		o365audit.Plugin(log, store),
-		awss3.Plugin(log, store, info.Paths),
+		awss3.Plugin(log, store, info.Paths, schedule.Periodic),
 		lumberjack.Plugin(log),
 		salesforce.Plugin(log, store),
 	}

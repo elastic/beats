@@ -1,0 +1,4 @@
+The `kibana_cluster_rules_actions` metricset reports how many rule and action tasks are overdue in
+the Kibana cluster, and the median and 99th percentile of how long they are overdue. It reads
+`GET /api/monitoring_collection/cluster_rules` and `/cluster_actions` one after the other, and
+reports both or neither. Every Kibana process of the cluster reports the same cluster-wide values.
