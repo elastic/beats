@@ -97,7 +97,7 @@ func (state ServiceState) String() string {
 	return ""
 }
 
-func GetServiceStates(log *logp.Logger, handle Handle, state ServiceEnumState, protectedServices map[string]struct{}) ([]Status, error) {
+func GetServiceStates(log *logp.Logger, handle windows.Handle, state uint32, protectedServices map[string]struct{}) ([]Status, error) {
 	var servicesReturned uint32
 	var bytesNeeded uint32
 
