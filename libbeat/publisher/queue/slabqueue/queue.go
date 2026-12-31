@@ -465,7 +465,6 @@ func (q *Queue[T]) Close(force bool) error {
 	// closes naturally as its events are acked (and a later force-close, e.g.
 	// on timeout, can still close them).
 	var releaseIndices []int
-	abandonedLive := 0
 	if force {
 		if len(q.producers) > 0 {
 			for p := range q.producers {
@@ -488,14 +487,9 @@ func (q *Queue[T]) Close(force bool) error {
 		// Drop the in-flight batch list. Batches still held by workers
 		// return their own budget when their Done runs, and get no ACK
 		// callbacks (see batch.Done). Batches that are done but waiting
-		// behind an unfinished one never reach ackLoop now, so return
-		// their budget here. Batches already on the ack list keep it until
-		// ackLoop runs their callbacks.
-		for pending := q.pendingHead; pending != nil; pending = pending.next {
-			if pending.done {
-				abandonedLive += len(pending.indices)
-			}
-		}
+		// behind an unfinished one already returned their budget in Done.
+		// Batches already on the ack list keep it until ackLoop runs their
+		// callbacks.
 		q.pendingHead = nil
 		q.pendingTail = nil
 	}
@@ -530,7 +524,6 @@ func (q *Queue[T]) Close(force bool) error {
 		// These FIFO events left circulation; return their per-queue budget.
 		q.releaseLive(len(releaseIndices))
 	}
-	q.releaseLive(abandonedLive)
 
 	if force {
 		// If ackLoop is idle, finish now. Otherwise ackLoop finishes once it
