@@ -1,0 +1,8 @@
+kind: enhancement
+summary: Add the resource ID to `autoops_kibana` events and report Task Manager metrics for Kibana 8.10 to 8.14.
+description: |
+  The events of the `autoops_kibana` module carry `orchestrator.resource.id` when `autoops_es` of
+  the same process has a resource ID. `kibana_task_manager_metrics` reports data instead of
+  `incomplete_payload` for Kibana 8.10 to 8.14, which counts no claim errors: the errors of claims
+  and task runs are derived as total minus success, and the runs have no `error.type`.
+component: metricbeat
