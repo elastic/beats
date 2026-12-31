@@ -7,7 +7,9 @@ package source
 
 import (
 	"os"
+	"os/exec"
 	"path"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -107,6 +109,13 @@ func fetchAndValidate(t *testing.T, psrc *ProjectSource) {
 		dir.Name(), os.FileMode(0770), mode)
 
 	validateFileContents(t, psrc.Workdir())
+	globalCLI, err := exec.LookPath("elastic-synthetics")
+	require.NoError(t, err, "find the bundled CLI")
+	globalInfo, err := os.Stat(globalCLI)
+	require.NoError(t, err, "read the bundled CLI file information")
+	localInfo, err := os.Stat(filepath.Join(psrc.Workdir(), "node_modules", ".bin", "elastic-synthetics"))
+	require.NoError(t, err, "read the project CLI file information")
+	assert.True(t, os.SameFile(globalInfo, localInfo), "the project CLI must point to the bundled executable")
 	// check if the working directory is deleted
 	require.NoError(t, psrc.Close())
 	_, err = os.Stat(psrc.TargetDirectory)
