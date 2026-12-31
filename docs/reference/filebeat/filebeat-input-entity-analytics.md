@@ -552,7 +552,7 @@ This endpoint returns the last sign-in timestamps for all users. The `signInActi
 
 Note that sign-in activity enrichment is **best-effort** and follows the same semantics as MFA enrichment: a sign-in event alone will not trigger an incremental user update. Updated sign-in activity is only included in a published user event when that user is already being published due to an identity delta. A full synchronization will always include the latest sign-in timestamps for all users.
 
-From 9.5.8 and 9.6.1, with `use_minimal_state: false`:
+{applies_to}`stack: preview 9.5+` With `use_minimal_state: false`:
 
 * A full synchronization replaces the stored users, devices and groups with those Azure Active Directory lists. Memberships that no longer exist are removed, and a user or device that is no longer listed is sent once as deleted. If the listing has no users, no devices or no groups, while more than one is stored, an unexpected empty response is more likely than a directory with all of them removed, so the stored entities of that kind are kept rather than all reported as deleted. When groups are kept, users and devices already stored keep their stored groups. The rest is sent and stored, and the synchronization then fails. To remove every user, device or group on purpose, remove all but one, let a full synchronization run, and then remove the last one.
 * A user or device deleted in an incremental update is sent once as deleted and then removed from state, and a deleted group is removed from its members' group memberships.
@@ -851,7 +851,11 @@ Override the default authentication scopes. Only change if directed to do so.
 
 #### `timeout` [_timeout_azuread]
 
-The timeout for Microsoft Graph API and token requests. From 9.5.8 and 9.6.1, it defaults to 90 seconds, whatever the value of `use_minimal_state`. In earlier versions, with `use_minimal_state: false`, requests have no timeout unless this is set, and with `use_minimal_state: true`, this setting is ignored.
+The timeout for Microsoft Graph API and token requests.
+
+{applies_to}`stack: preview 9.5+` Defaults to 90 seconds, whatever the value of `use_minimal_state`.
+
+In earlier versions, with `use_minimal_state: false`, requests have no timeout unless this is set, and with `use_minimal_state: true`, this setting is ignored.
 
 
 #### `select.users` [_select_users]
@@ -863,14 +867,14 @@ Override the default [user query selections](https://learn.microsoft.com/en-us/g
 
 Override the default [group query selections](https://learn.microsoft.com/en-us/graph/api/group-get?view=graph-rest-1.0&tabs=http#optional-query-parameters). This is a list of optional query parameters. The default is `["displayName", "members"]`.
 
-{applies_to}`stack: preview 9.5.8+` When `use_minimal_state` is `true`, the default is `["id", "displayName", "createdDateTime"]`. If you set this option, include `createdDateTime`. Microsoft Graph returns a 404 response for the members of a group that was deleted during a synchronization, and also for a new group that it hasn't replicated yet. Either way the group is left out of users' and devices' groups, and the provider uses `createdDateTime` to tell the two apart: for a group created less than an hour ago, the synchronization is incomplete, and the group is collected again by the next full synchronization. Without `createdDateTime`, the synchronization isn't reported as incomplete.
+{applies_to}`stack: preview 9.5+` When `use_minimal_state` is `true`, the default is `["id", "displayName", "createdDateTime"]`. If you set this option, include `createdDateTime`. Microsoft Graph returns a 404 response for the members of a group that was deleted during a synchronization, and also for a new group that it hasn't replicated yet. Either way the group is left out of users' and devices' groups, and the provider uses `createdDateTime` to tell the two apart: for a group created less than an hour ago, the synchronization is incomplete, and the group is collected again by the next full synchronization. Without `createdDateTime`, the synchronization isn't reported as incomplete.
 
 
 #### `select.devices` [_select_devices]
 
 Override the default [device query selections](https://learn.microsoft.com/en-us/graph/api/device-get?view=graph-rest-1.0&tabs=http#optional-query-parameters). This is a list of optional query parameters. The default is `["accountEnabled", "deviceId", "displayName", "operatingSystem", "operatingSystemVersion", "physicalIds", "extensionAttributes", "alternativeSecurityIds"]`.
 
-{applies_to}`stack: preview 9.5.8+` When `use_minimal_state` is `true`, the default is `["id", "accountEnabled", "deviceId", "displayName", "operatingSystem", "operatingSystemVersion", "physicalIds", "extensionAttributes", "alternativeSecurityIds", "registrationDateTime"]`. If you set this option, include `registrationDateTime`, which the provider uses in the same way as a group's `createdDateTime` (refer to [`select.groups`](#_select_groups)) when Microsoft Graph returns a 404 response for a device's owners.
+{applies_to}`stack: preview 9.5+` When `use_minimal_state` is `true`, the default is `["id", "accountEnabled", "deviceId", "displayName", "operatingSystem", "operatingSystemVersion", "physicalIds", "extensionAttributes", "alternativeSecurityIds", "registrationDateTime"]`. If you set this option, include `registrationDateTime`, which the provider uses in the same way as a group's `createdDateTime` (refer to [`select.groups`](#_select_groups)) when Microsoft Graph returns a 404 response for a device's owners.
 
 
 #### `expand.users` [_expand_users]
@@ -916,7 +920,7 @@ When `"sign_in_activity"` is included, the provider calls `/users?$select=id,sig
 
 Both enrichments are **best-effort**: they are skipped on no-op incremental updates (cycles where no user identity deltas occurred) and will not themselves trigger user update events.
 
-{applies_to}`stack: preview 9.5.8+` When `use_minimal_state` is `true`, a synchronization in which an enrichment request still fails after retrying, for example because the application lacks the `AuditLog.Read.All` permission, is incomplete (refer to [`use_minimal_state`](#_use_minimal_state)). If the permission is missing, every synchronization is incomplete.
+{applies_to}`stack: preview 9.5+` When `use_minimal_state` is `true`, a synchronization in which an enrichment request still fails after retrying, for example because the application lacks the `AuditLog.Read.All` permission, is incomplete (refer to [`use_minimal_state`](#_use_minimal_state)). If the permission is missing, every synchronization is incomplete.
 
 Both values can be specified together:
 
@@ -974,7 +978,7 @@ The provider periodically retrieves changes to user/device metadata from the Jam
 
 The computers-preview API has no filter for changed records, so each update fetches all computers. With `use_minimal_state: false`, an update sends only the computers that changed since they were last stored. With `use_minimal_state: true`, it sends all of them.
 
-From 9.5.8 and 9.6.1, with `use_minimal_state: false`:
+{applies_to}`stack: preview 9.5+` With `use_minimal_state: false`:
 
 * A computer that Jamf reports as unmanaged, or without a managed flag, is sent as deleted, and a managed computer is sent as modified when it changes.
 * All pages of computers are fetched when `page_size` is not set.
@@ -1086,14 +1090,14 @@ The Jamf user password, used for authentication. Field is required.
 
 The number of computer records to collect with each API request. Defaults to [API default](https://developer.jamf.com/jamf-pro/reference/get_preview-computers).
 
-{applies_to}`stack: preview 9.5.8+` A negative value is rejected at startup.
+{applies_to}`stack: preview 9.5+` A negative value is rejected at startup.
 
 
 #### `token_grace_period` [_token_grace_period]
 
 How long before the Jamf API token expires a new token is requested. Expressed as a duration string (e.g., 30s, 5m). Defaults to `1m` (1 minute).
 
-{applies_to}`stack: preview 9.5.8+` A negative value is rejected at startup. A value equal to or longer than the token's lifetime makes every request get a new token.
+{applies_to}`stack: preview 9.5+` A negative value is rejected at startup. A value equal to or longer than the token's lifetime makes every request get a new token.
 
 
 #### `sync_interval` [_sync_interval_3]
@@ -1236,7 +1240,7 @@ It also read roles permissions, only when the `perms` enrichment is enabled. In 
 
 Updates are tracked by the provider by retaining a record of the time of the last noted update in the returned user list. During provider updates the Okta provider makes use of the Okta API’s query filtering to only request records updated at or since the provider’s recorded last update.
 
-From 9.5.8 and 9.6.1, with `use_minimal_state: false`:
+{applies_to}`stack: preview 9.5+` With `use_minimal_state: false`:
 
 * A request that fails with a server error or a network error is retried as the [`request.retry`](#_okta_request_retry_max_attempts) settings say, with API token and OAuth2 authentication alike. OAuth2 token requests are also retried after a 429 (Too Many Requests) response, and share a limit of 10 retries in any five minutes. Requests that enrich individual users share a limit of 20 retries in any five minutes.
 * An API request that receives a 429 response waits until the rate limit resets, as the `X-Rate-Limit-Reset` response header says, up to 30 minutes, also when `limit_fixed` is set. Without that header, it waits one second, doubling for each further 429 response. It tries again up to five times, and gives up at the sixth 429 response in a row.
