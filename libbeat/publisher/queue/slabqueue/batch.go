@@ -141,6 +141,9 @@ func (b *batch[T]) Done() {
 	// queue's ackLoop, which runs their ACK callbacks in publish order and
 	// recycles them.
 	q := b.queue
+	// Read the count before marking the batch done. Once it is done, another
+	// batch's Done can pass it to ackLoop, which may recycle it at any time.
+	eventCount := len(b.indices)
 	q.mu.Lock()
 	b.done = true
 	// Two cases return the live-event budget here instead of in ackLoop.
@@ -165,7 +168,7 @@ func (b *batch[T]) Done() {
 	}
 	q.mu.Unlock()
 	if abandoned || waitingBehindUnfinishedBatch {
-		q.releaseLive(len(b.indices))
+		q.releaseLive(eventCount)
 	}
 }
 
