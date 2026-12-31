@@ -21,8 +21,9 @@ const (
 	// DefaultScheduledMaxEvents is the scheduled publishing queue capacity
 	// when elastic_options.publishing.scheduled.max_events is unset.
 	DefaultScheduledMaxEvents = 3200
-	// DefaultLivePublishTimeout is how long a live result may wait to be
-	// published when elastic_options.publishing.live.timeout is unset.
+	// DefaultLivePublishTimeout is how long a live query waits while the
+	// output accepts none of its rows, when
+	// elastic_options.publishing.live.timeout is unset.
 	DefaultLivePublishTimeout = 60 * time.Second
 )
 
@@ -433,6 +434,7 @@ type ScheduledPublishingConfig struct {
 
 // LivePublishingConfig configures live result publishing.
 type LivePublishingConfig struct {
-	// Timeout bounds how long a live result may wait to be published. Default: 60s.
+	// Timeout is how long a live query waits while the output accepts none of
+	// its rows, before the remaining rows are dropped. Default: 60s.
 	Timeout time.Duration `config:"timeout"`
 }
