@@ -232,9 +232,14 @@ prospector.scanner.fingerprint.enabled: true
 file_identity.fingerprint:
   growing: true`
 	}
+	// preset.default keeps every row on the same code path: without it the
+	// rows with at least 5000 files would resolve to high_cardinality (500
+	// harvesters, close.reader.on_eof ignored) and stop being comparable with
+	// the other rows and with earlier results.
 	return fmt.Sprintf(`
 id: benchmark
 type: filestream
+preset.default: ~
 prospector.scanner.check_interval: 100ms
 close.reader.on_eof: true%s
 paths:
@@ -449,36 +454,38 @@ paths:
   - /var/log/foo
 %s
 `, extra))
-		_, harvester, err := configure(cfg, logger, srcIdentifier, nil)
+		prospector, harvester, err := configure(cfg, logger, srcIdentifier, nil)
 		require.NoError(t, err)
 		fs, ok := harvester.(*filestream)
 		require.True(t, ok)
+		require.NoError(t, prospector.Init(newMockStoreUpdater(nil), newMockStoreUpdater(nil),
+			func(loginp.Source) string { return "" }))
 		return fs
 	}
 
 	t.Run("unset by default", func(t *testing.T) {
 		fs := build(t, "")
-		assert.Zero(t, fs.sliceBudget, "no setting needs a bounded slice")
+		assert.Zero(t, fs.sliceBudget(), "no setting needs a bounded slice")
 	})
 
 	t.Run("set when harvester_limit is enabled", func(t *testing.T) {
 		fs := build(t, "harvester_limit: 5")
-		assert.Equal(t, fs.closerConfig.OnStateChange.CheckInterval, fs.sliceBudget)
+		assert.Equal(t, fs.closerConfig.OnStateChange.CheckInterval, fs.sliceBudget())
 	})
 
 	t.Run("set when close.on_state_change.renamed is enabled", func(t *testing.T) {
 		fs := build(t, "close.on_state_change.renamed: true")
-		assert.Equal(t, fs.closerConfig.OnStateChange.CheckInterval, fs.sliceBudget)
+		assert.Equal(t, fs.closerConfig.OnStateChange.CheckInterval, fs.sliceBudget())
 	})
 
 	t.Run("set when close.reader.after_interval is enabled", func(t *testing.T) {
 		fs := build(t, "close.reader.after_interval: 30s")
-		assert.Equal(t, fs.closerConfig.OnStateChange.CheckInterval, fs.sliceBudget)
+		assert.Equal(t, fs.closerConfig.OnStateChange.CheckInterval, fs.sliceBudget())
 	})
 
 	t.Run("unaffected by settings that don't need it", func(t *testing.T) {
 		fs := build(t, "close.on_state_change.inactive: 1m\nclose.on_state_change.removed: true")
-		assert.Zero(t, fs.sliceBudget)
+		assert.Zero(t, fs.sliceBudget())
 	})
 }
 
@@ -554,6 +561,7 @@ func TestNewFile(t *testing.T) {
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
 			inp := &filestream{
+				preset:       &resolvedPreset{},
 				compression:  tc.compression,
 				readerConfig: defaultReaderConfig(),
 			}
@@ -625,6 +633,7 @@ func TestOpenFile_GZIPNeverTruncated(t *testing.T) {
 
 	for _, tc := range tcs {
 		inp := filestream{
+			preset:          &resolvedPreset{},
 			compression:     tc.compression,
 			encodingFactory: encoding.Plain,
 			readerConfig:    readerConfig{BufferSize: 32},
