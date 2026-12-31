@@ -248,6 +248,8 @@ Options that control how Filebeat deals with log messages that span multiple lin
 
 A list of regular expressions to match the files that you want Filebeat to ignore. By default no files are excluded.
 
+{applies_to}`stack: ga 9.5.9+` When [`symlinks`](#_symlinks) is enabled, patterns are matched against both the symlink path and the resolved target path, including for files under symlinked directories.
+
 The following example configures Filebeat to ignore all the files that have a `gz` extension:
 
 ```yaml
@@ -444,6 +446,8 @@ You can use this setting to avoid indexing old log lines when you run Filebeat o
 #### `symlinks` [_symlinks]
 
 The `symlinks` option allows Filebeat to harvest symlinks in addition to regular files. When harvesting symlinks, Filebeat opens and reads the original file even though it reports the path of the symlink.
+
+{applies_to}`stack: ga 9.5.9+` When `symlinks` is disabled (`false`), Filebeat skips symlinked directories when scanning configured paths, except for the default macOS top-level symlinks `/var`, `/tmp`, and `/etc`. In versions earlier than 9.5.9, Filebeat followed symlinked directories even when `symlinks` was disabled.
 
 When you configure a symlink for harvesting, make sure the original path is excluded. If a single input is configured to harvest both the symlink and the original file, Filebeat will detect the problem and only process the first file it finds. However, if two different inputs are configured (one to read the symlink and the other the original path), both paths will be harvested, causing Filebeat to send duplicate data and the inputs to overwrite each other’s state.
 

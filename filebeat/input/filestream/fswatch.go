@@ -26,6 +26,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -616,15 +618,20 @@ type fileScanner struct {
 
 	// lastCount is the number of unique files the previous scan produced.
 	lastCount int
+
+	// isExemptSymlinkFn reports whether a clean directory path is an exempt
+	// system symlink. Default file.IsExemptSystemSymlink.
+	isExemptSymlinkFn func(string) bool
 }
 
 func newFileScanner(logger *logp.Logger, paths []string, config fileScannerConfig, compression string) (*fileScanner, error) {
 	s := fileScanner{
-		paths:       paths,
-		cfg:         config,
-		log:         logger.Named(scannerDebugKey),
-		hasher:      sha256.New(),
-		compression: compression,
+		paths:             paths,
+		cfg:               config,
+		log:               logger.Named(scannerDebugKey),
+		hasher:            sha256.New(),
+		compression:       compression,
+		isExemptSymlinkFn: file.IsExemptSystemSymlink,
 	}
 
 	if s.cfg.Fingerprint.Enabled {
@@ -707,14 +714,15 @@ func (s *fileScanner) GetFiles(opts loginp.FileScanOptions) (map[string]loginp.F
 	scanMetrics := loginp.FileScanMetrics{}
 
 	for _, path := range s.paths {
-		matches, err := filepath.Glob(path)
+		matches, err := s.glob(path)
 		if err != nil {
 			s.log.Errorf("glob(%s) failed: %v", path, err)
 			continue
 		}
 		scanMetrics.FilesMatched += int64(len(matches))
 
-		for _, filename := range matches {
+		for _, m := range matches {
+			filename := m.path
 			// in case multiple globs match on the same file we filter out duplicates
 			if _, knownFile := uniqueFiles[filename]; knownFile {
 				scanMetrics.FilesNoIngestTarget++
@@ -722,7 +730,7 @@ func (s *fileScanner) GetFiles(opts loginp.FileScanOptions) (map[string]loginp.F
 			}
 			uniqueFiles[filename] = struct{}{}
 
-			it, err := s.getIngestTarget(filename)
+			it, err := s.getIngestTarget(filename, m.dirIsSymlink)
 			if err != nil {
 				if errors.Is(err, errFileEmpty) {
 					scanMetrics.FilesEmpty++
@@ -779,6 +787,240 @@ func (s *fileScanner) GetFiles(opts loginp.FileScanOptions) (map[string]loginp.F
 	return fdByName, scanMetrics
 }
 
+type globMatch struct {
+	path         string
+	dirIsSymlink bool
+}
+
+// globMagic is the set of glob metacharacters filepath.Match recognises. On
+// Windows the backslash is the path separator, so it does not escape there.
+var globMagic = func() string {
+	if filepath.Separator == '\\' {
+		return `*?[`
+	}
+	return `*?[\`
+}()
+
+func hasGlobMeta(path string) bool {
+	return strings.ContainsAny(path, globMagic)
+}
+
+// globRoot returns the longest leading directory of pattern that has no glob
+// metacharacter.
+func globRoot(pattern string) string {
+	dir := pattern
+	for hasGlobMeta(dir) {
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return dir
+}
+
+// patternComponents returns pattern's path segments below root, ignoring empty
+// segments produced by consecutive path separators.
+func patternComponents(root, pattern string) []string {
+	rel := strings.TrimPrefix(pattern, root)
+	raw := strings.Split(rel, string(filepath.Separator))
+	comps := make([]string, 0, len(raw))
+	for _, seg := range raw {
+		if seg != "" {
+			comps = append(comps, seg)
+		}
+	}
+	if len(comps) == 0 {
+		return nil
+	}
+	return comps
+}
+
+func (s *fileScanner) hasSymlinkAncestor(path string) (bool, error) {
+	volLen := len(filepath.VolumeName(path))
+	for cur := filepath.Clean(path); len(cur) > volLen; {
+		if s.isExemptSymlinkFn(cur) {
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				break
+			}
+			cur = parent
+			continue
+		}
+		fi, err := os.Lstat(cur)
+		if err != nil {
+			return false, err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return true, nil
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return false, nil
+}
+
+func (s *fileScanner) globLiteral(pattern string) []globMatch {
+	clean := filepath.Clean(pattern)
+	fi, err := os.Lstat(clean)
+	if err != nil {
+		return nil
+	}
+	var dirIsSymlink bool
+	if fi.Mode()&os.ModeSymlink == 0 {
+		dirIsSymlink, err = s.hasSymlinkAncestor(filepath.Dir(clean))
+		if err != nil {
+			return nil
+		}
+	}
+	return []globMatch{{path: clean, dirIsSymlink: dirIsSymlink}}
+}
+
+func (s *fileScanner) glob(pattern string) ([]globMatch, error) {
+	if _, err := filepath.Match(pattern, ""); err != nil {
+		return nil, err
+	}
+
+	if !hasGlobMeta(pattern) {
+		return s.globLiteral(pattern), nil
+	}
+
+	root := globRoot(pattern)
+	comps := patternComponents(root, pattern)
+	if len(comps) == 0 {
+		return nil, nil
+	}
+	// Validate each component's glob syntax upfront; the full-pattern check
+	// above stops at the first '*' and misses malformed segments after it.
+	for _, c := range comps {
+		if _, err := filepath.Match(c, ""); err != nil {
+			return nil, err
+		}
+	}
+
+	rootIsSymlink, err := s.hasSymlinkAncestor(root)
+	if err != nil {
+		s.log.Debugf("cannot resolve directory %q: %s", root, err)
+		return nil, nil
+	}
+	if !s.cfg.Symlinks && rootIsSymlink {
+		s.log.Debugf("skipping directory %q as it traverses a symlink and symlinks are disabled", root)
+		return nil, nil
+	}
+
+	var matches []globMatch
+	var matchErr error
+	var rec func(dir string, idx int, dirIsSymlink bool)
+	rec = func(dir string, idx int, dirIsSymlink bool) {
+		if matchErr != nil {
+			return
+		}
+		comp := comps[idx]
+		if idx == len(comps)-1 {
+			if !hasGlobMeta(comp) {
+				full := filepath.Join(dir, comp)
+				if _, err := os.Lstat(full); err == nil {
+					matches = append(matches, globMatch{path: full, dirIsSymlink: dirIsSymlink})
+				}
+				return
+			}
+			d, err := os.Open(dir)
+			if err != nil {
+				return
+			}
+			names, err := d.Readdirnames(-1)
+			_ = d.Close()
+			if err != nil {
+				return
+			}
+			slices.Sort(names)
+			for _, name := range names {
+				ok, err := filepath.Match(comp, name)
+				if err != nil {
+					matchErr = err
+					return
+				}
+				if ok {
+					matches = append(matches, globMatch{
+						path:         filepath.Join(dir, name),
+						dirIsSymlink: dirIsSymlink,
+					})
+				}
+			}
+			return
+		}
+
+		if !hasGlobMeta(comp) {
+			full := filepath.Join(dir, comp)
+			fi, err := os.Lstat(full)
+			if err != nil {
+				return
+			}
+			isDir := fi.IsDir()
+			isSymlink := fi.Mode()&os.ModeSymlink != 0
+			if !isDir && !isSymlink {
+				return
+			}
+			exemptSymlink := isSymlink && s.isExemptSymlinkFn(full)
+			if !s.cfg.Symlinks && isSymlink && !exemptSymlink {
+				return
+			}
+			if !isDir {
+				info, statErr := os.Stat(full)
+				if statErr != nil || !info.IsDir() {
+					return
+				}
+			}
+			rec(full, idx+1, dirIsSymlink || (isSymlink && !exemptSymlink))
+			return
+		}
+
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			ok, err := filepath.Match(comp, e.Name())
+			if err != nil {
+				matchErr = err
+				return
+			}
+			if !ok {
+				continue
+			}
+			isDir := e.IsDir()
+			isSymlink := e.Type()&os.ModeSymlink != 0
+			if !isDir && !isSymlink {
+				continue
+			}
+			full := filepath.Join(dir, e.Name())
+			exemptSymlink := isSymlink && s.isExemptSymlinkFn(full)
+			if !s.cfg.Symlinks && isSymlink && !exemptSymlink {
+				continue
+			}
+			if !isDir {
+				info, statErr := os.Stat(full)
+				if statErr != nil || !info.IsDir() {
+					continue
+				}
+			}
+			rec(full, idx+1, dirIsSymlink || (isSymlink && !exemptSymlink))
+			if matchErr != nil {
+				return
+			}
+		}
+	}
+
+	rec(root, 0, rootIsSymlink)
+	if matchErr != nil {
+		return nil, matchErr
+	}
+	return matches, nil
+}
+
 type ingestTarget struct {
 	filename         string
 	originalFilename string
@@ -786,7 +1028,7 @@ type ingestTarget struct {
 	info             commonfile.ExtendedFileInfo
 }
 
-func (s *fileScanner) getIngestTarget(filename string) (it ingestTarget, err error) {
+func (s *fileScanner) getIngestTarget(filename string, dirIsSymlink ...bool) (it ingestTarget, err error) {
 	if s.isFileExcluded(filename) {
 		return it, ignoredFileError(fmt.Sprintf("file %q is excluded from ingestion", filename))
 	}
@@ -816,26 +1058,43 @@ func (s *fileScanner) getIngestTarget(filename string) (it ingestTarget, err err
 	it.info = commonfile.ExtendFileInfo(info)
 	it.symlink = symlink
 
+	if !it.symlink {
+		if len(dirIsSymlink) > 0 {
+			it.symlink = dirIsSymlink[0]
+		} else {
+			isSymlink, evalErr := s.hasSymlinkAncestor(filepath.Dir(it.filename))
+			if evalErr != nil {
+				return it, fmt.Errorf("failed to evaluate symlinks for %q: %w", it.filename, evalErr)
+			}
+			it.symlink = isSymlink
+		}
+	}
+
 	if it.symlink {
 		if !s.cfg.Symlinks {
 			return it, fmt.Errorf("file %q is a symlink and they're disabled", it.filename)
 		}
 
-		// now we know it's a symlink, we stat with link resolution
-		info, err := os.Stat(it.filename)
-		if err != nil {
-			return it, fmt.Errorf("failed to stat the symlink %q: %w", it.filename, err)
-		}
-		// we don't need to process empty files
-		if info.Size() == 0 {
-			return it, errFileEmpty
+		if symlink {
+			// now we know it's a symlink, we stat with link resolution
+			info, err := os.Stat(it.filename)
+			if err != nil {
+				return it, fmt.Errorf("failed to stat the symlink %q: %w", it.filename, err)
+			}
+			if info.IsDir() {
+				return it, fmt.Errorf("file %q is a directory", it.filename)
+			}
+			// we don't need to process empty files
+			if info.Size() == 0 {
+				return it, errFileEmpty
+			}
+
+			it.info = commonfile.ExtendFileInfo(info)
 		}
 
-		it.info = commonfile.ExtendFileInfo(info)
 		it.originalFilename, err = filepath.EvalSymlinks(it.filename)
 		if err != nil {
-			s.log.Debugf("finding path to original file has failed %s: %+v", it.filename, err)
-			it.originalFilename = it.filename
+			return it, fmt.Errorf("failed to resolve symlink %q: %w", it.filename, err)
 		}
 
 		if s.isFileExcluded(it.originalFilename) {
