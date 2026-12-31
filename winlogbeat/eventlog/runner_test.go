@@ -23,6 +23,7 @@ import (
 	"io"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -180,48 +181,48 @@ func TestRunResetsReadBackoffAfterReadWithRecords(t *testing.T) {
 	restore := stubRecoverableForTest(errRead)
 	defer restore()
 	// Use the production delays. No time is spent because the wait function
-	// below returns at once.
+	// below runs in a synctest bubble
 	readRetryInitialDelay = 5 * time.Second
 	retryMaxDelay = time.Minute
 
-	var delays []time.Duration
-	after := func(d time.Duration) <-chan time.Time {
-		delays = append(delays, d)
-		fired := make(chan time.Time, 1)
-		fired <- time.Time{}
-		return fired
-	}
+	log := logptest.NewTestingLogger(t, "eventlog_runner_test")
 
-	api := &scriptedReadEventLog{
-		reads: []scriptedRead{
-			{err: errRead},
-			{}, // An empty read. It waits one second and must not reset the backoff.
-			{err: errRead},
-			{err: errRead},
-			{records: []Record{{}}},
-			{err: errRead},
-			{err: io.EOF},
-		},
-	}
+	synctest.Test(t, func(t *testing.T) {
+		api := &scriptedReadEventLog{
+			reads: []scriptedRead{
+				{err: errRead},
+				{}, // An empty read. It waits one second and must not reset the backoff.
+				{err: errRead},
+				{err: errRead},
+				{records: []Record{{}}},
+				{err: errRead},
+				{err: io.EOF},
+			},
+		}
 
-	err := run(
-		noOpStatusReporter{},
-		context.Background(),
-		monitoring.NewRegistry(),
-		api,
-		checkpoint.EventLogState{Name: "System"},
-		noOpPublisher{},
-		after,
-		logptest.NewTestingLogger(t, "eventlog_runner_test"),
-	)
-	require.NoError(t, err, "run must end cleanly at io.EOF")
+		err := run(
+			noOpStatusReporter{},
+			context.Background(),
+			monitoring.NewRegistry(),
+			api,
+			checkpoint.EventLogState{Name: "System"},
+			noOpPublisher{},
+			log,
+		)
+		require.NoError(t, err, "run must end cleanly at io.EOF")
 
-	// The one-second entry is the wait after the empty read. The other
-	// entries are backoff delays.
-	require.Equal(t,
-		[]time.Duration{5 * time.Second, time.Second, 10 * time.Second, 20 * time.Second, 5 * time.Second},
-		delays,
-		"the backoff must double on repeated read errors, also across an empty read, and start again at the initial delay after a read that returns records")
+		delays := make([]time.Duration, 0, len(api.readAt))
+		for i := 1; i < len(api.readAt); i++ {
+			delays = append(delays, api.readAt[i].Sub(api.readAt[i-1]))
+		}
+
+		// The one-second entry is the wait after the empty read. The other
+		// entries are backoff delays.
+		require.Equal(t,
+			[]time.Duration{5 * time.Second, time.Second, 10 * time.Second, 20 * time.Second, 5 * time.Second},
+			delays,
+			"the backoff must double on repeated read errors, also across an empty read, and start again at the initial delay after a read that returns records")
+	})
 }
 
 type scriptedRead struct {
@@ -231,8 +232,9 @@ type scriptedRead struct {
 
 // scriptedReadEventLog returns a fixed sequence of Read results.
 type scriptedReadEventLog struct {
-	reads []scriptedRead
-	next  int
+	reads  []scriptedRead
+	next   int
+	readAt []time.Time
 }
 
 func (l *scriptedReadEventLog) Open(_ checkpoint.EventLogState, _ *monitoring.Registry) error {
@@ -244,6 +246,7 @@ func (l *scriptedReadEventLog) Checkpoint() checkpoint.EventLogState {
 }
 
 func (l *scriptedReadEventLog) Read() ([]Record, error) {
+	l.readAt = append(l.readAt, time.Now())
 	if l.next >= len(l.reads) {
 		return nil, io.EOF
 	}
