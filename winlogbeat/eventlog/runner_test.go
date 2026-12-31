@@ -211,6 +211,11 @@ func TestRunResetsReadBackoffAfterReadWithRecords(t *testing.T) {
 		)
 		require.NoError(t, err, "run must end cleanly at io.EOF")
 
+		delays := make([]time.Duration, 0, len(api.readAt))
+		for i := 1; i < len(api.readAt); i++ {
+			delays = append(delays, api.readAt[i].Sub(api.readAt[i-1]))
+		}
+
 		// The one-second entry is the wait after the empty read. The other
 		// entries are backoff delays.
 		require.Equal(t,
