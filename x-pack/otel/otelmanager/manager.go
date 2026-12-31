@@ -48,6 +48,27 @@ type WithActionExtension interface {
 	SetActionExtension(name string, ext ActionExtension)
 }
 
+// RunnerReporter declares the inputs a source wants running and hands out the
+// status reporter of a single one. It is the part of
+// x-pack/otel/status.RunnerReporter a manager needs, declared here so this
+// package doesn't depend on the status package.
+type RunnerReporter interface {
+	// SetRunners sets the IDs of the inputs source wants running. The reporter
+	// keeps a status entry for each of them, and for no other input.
+	SetRunners(source any, ids []string)
+	// GetReporterForRunner returns the reporter for the input with id, or nil
+	// if no source wants that input running.
+	GetReporterForRunner(id string) status.StatusReporter
+}
+
+// WithRunnerReporter is implemented by managers that report the status of
+// individual inputs themselves, next to the inputs that report their own.
+type WithRunnerReporter interface {
+	// SetRunnerReporter sets the reporter the manager reports input statuses
+	// through. It must be called before the manager is started.
+	SetRunnerReporter(reporter RunnerReporter)
+}
+
 var _ management.Manager = (*OtelManager)(nil)
 var _ WithDiagnosticExtension = (*OtelManager)(nil)
 var _ WithActionExtension = (*OtelManager)(nil)

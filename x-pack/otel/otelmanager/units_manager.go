@@ -7,17 +7,19 @@ package otelmanager
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"sync"
 	"time"
 
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
+	grpcstatus "google.golang.org/grpc/status"
 	gproto "google.golang.org/protobuf/proto"
 
 	"github.com/elastic/beats/v7/libbeat/common/reload"
 	"github.com/elastic/beats/v7/libbeat/management"
+	"github.com/elastic/beats/v7/libbeat/management/status"
 	"github.com/elastic/beats/v7/pkg/logp"
 	xpmanagement "github.com/elastic/beats/v7/x-pack/libbeat/management"
 	"github.com/elastic/elastic-agent-client/v7/pkg/client"
@@ -47,6 +49,12 @@ type UnitsManager struct {
 	transform UnitTransform
 	logger    *logp.Logger
 
+	// runnerReporter reports the status of the input units the manager handles
+	// itself, through the same reporter the inputs report theirs. The receiver
+	// sets it before the beat starts the manager, so the run loop can read it
+	// without synchronisation.
+	runnerReporter RunnerReporter
+
 	ready     chan struct{}
 	readyOnce sync.Once
 	stop      chan struct{}
@@ -64,6 +72,10 @@ type UnitsManager struct {
 	lastOutput    *proto.UnitExpectedConfig
 	lastInputs    map[string]*proto.UnitExpectedConfig
 	lastAgentInfo *client.AgentInfo
+	// failedUnits maps the ID of every input unit whose config the transform
+	// rejected to the ID its status was reported under, so the failure can be
+	// cleared once the unit is fixed or removed.
+	failedUnits map[string]string
 
 	// the configs last applied, for the beat-rendered-config diagnostic
 	renderedMx     sync.Mutex
@@ -73,6 +85,7 @@ type UnitsManager struct {
 }
 
 var _ management.Manager = (*UnitsManager)(nil)
+var _ WithRunnerReporter = (*UnitsManager)(nil)
 
 // NewUnitsManager returns a manager that applies the units it gets from
 // agentClient to the beat's reloaders in registry.
@@ -87,7 +100,14 @@ func NewUnitsManager(agentClient client.V2, registry *reload.Registry, transform
 		ready:       make(chan struct{}),
 		stop:        make(chan struct{}),
 		units:       make(map[string]*client.Unit),
+		failedUnits: make(map[string]string),
 	}
+}
+
+// SetRunnerReporter sets the reporter the manager reports the status of input
+// units through. The receiver calls it before the beat starts the manager.
+func (m *UnitsManager) SetRunnerReporter(reporter RunnerReporter) {
+	m.runnerReporter = reporter
 }
 
 // ConfigFromControlProtocol returns true: the inputs come from Elastic Agent
@@ -181,7 +201,7 @@ func (m *UnitsManager) run() {
 		case err := <-m.client.Errors():
 			// Stopping the client cancels its gRPC streams, which then fail
 			// with a Canceled status rather than context.Canceled.
-			if !errors.Is(err, context.Canceled) && status.Code(err) != codes.Canceled {
+			if !errors.Is(err, context.Canceled) && grpcstatus.Code(err) != codes.Canceled {
 				m.logger.Errorf("elastic-agent-client error: %v", err)
 			}
 		case change := <-m.client.UnitChanges():
@@ -266,26 +286,43 @@ func (m *UnitsManager) applyInputs(inputs map[string]*proto.UnitExpectedConfig) 
 		return
 	}
 	// The transform adds the agent info to the inputs, so a change to it needs
-	// a reload too.
+	// a reload too. While a unit is failing, the units are always applied
+	// again: removing that unit leaves the configs unchanged, but its failure
+	// still has to be cleared.
 	agentInfo := m.client.AgentInfo()
-	if m.lastInputs != nil && m.lastAgentInfo.Equal(agentInfo) &&
+	if m.lastInputs != nil && len(m.failedUnits) == 0 && m.lastAgentInfo.Equal(agentInfo) &&
 		maps.EqualFunc(m.lastInputs, inputs, func(a, b *proto.UnitExpectedConfig) bool { return gproto.Equal(a, b) }) {
 		return
 	}
 
 	var configs []*reload.ConfigWithMeta
+	failed := make(map[string]error)
 	for _, id := range slices.Sorted(maps.Keys(inputs)) {
 		unitConfigs, err := m.transform(inputs[id], agentInfo)
 		if err != nil {
-			// Inputs report their status through the collector, but this input
-			// never starts, so it can only be logged.
-			m.logger.Errorf("failed to generate config for input unit %s: %v", id, err)
+			// BeatV2Manager.reloadInputs stops at the first unit it can't
+			// transform, because it reports the whole beat as failed anyway.
+			// Here each unit is reported on its own, so all of them are
+			// collected and every broken unit is reported.
+			m.logger.Errorf("failed to generate configuration for unit %q: %v", id, err)
+			failed[id] = err
 			continue
 		}
 		for _, c := range unitConfigs {
 			c.InputUnitID = id
 		}
 		configs = append(configs, unitConfigs...)
+	}
+	// Report before reloading, so that an input that starts again overrides
+	// the status reported for it here with its own.
+	m.reportInputUnits(inputs, failed)
+	if len(failed) > 0 {
+		// As in BeatV2Manager.reloadInputs, a unit the transform rejects
+		// cancels the whole reload: the inputs that are running keep running,
+		// instead of the broken unit also stopping the healthy ones. The
+		// configs aren't remembered either, so the next unit change retries
+		// them.
+		return
 	}
 	// Input errors are reported through the collector status by the inputs.
 	// After a failed reload the configs aren't remembered, so the next update
@@ -299,6 +336,76 @@ func (m *UnitsManager) applyInputs(inputs map[string]*proto.UnitExpectedConfig) 
 	m.renderedMx.Lock()
 	m.renderedInputs = configs
 	m.renderedMx.Unlock()
+}
+
+// reportInputUnits reports the input units the transform rejected as failed,
+// and clears the ones that have been fixed or removed since.
+//
+// The statuses go to the receiver's status reporter, which is also where the
+// inputs report theirs, under the unit's config ID: Heartbeat names a monitor
+// after its input unless the monitor comes from the Synthetics app, and
+// Elastic Agent falls back to the input unit's config ID when it maps a
+// reported status back to a unit, so a failure reported here reaches the right
+// unit in Fleet.
+//
+// Unlike BeatV2Manager, which also marks the whole beat as failed, only the
+// unit is reported as failed. A receiver reports its status to the collector,
+// which never lets a component leave PermanentError, so failing the receiver
+// would make a unit with a broken config unrecoverable. The failed unit alone
+// is enough for the aggregated status to show the problem.
+func (m *UnitsManager) reportInputUnits(inputs map[string]*proto.UnitExpectedConfig, failed map[string]error) {
+	var recovered []string
+	for id, key := range m.failedUnits {
+		if _, stillFailing := failed[id]; !stillFailing {
+			recovered = append(recovered, key)
+			delete(m.failedUnits, id)
+		}
+	}
+	keys := make([]string, 0, len(failed))
+	for id := range failed {
+		key := statusKey(id, inputs[id])
+		m.failedUnits[id] = key
+		keys = append(keys, key)
+	}
+	if m.runnerReporter == nil {
+		return
+	}
+
+	// The reporter keeps a status entry for every input a source wants
+	// running, and drops the rest, so declaring the units reported here is
+	// also what drops the entry of a unit that was fixed or removed, unless an
+	// input of that unit is still running.
+	slices.Sort(keys)
+	m.runnerReporter.SetRunners(m, keys)
+	for id, err := range failed {
+		m.reportUnitStatus(statusKey(id, inputs[id]), status.Failed,
+			fmt.Sprintf("failed to generate configuration for unit %q: %v", id, err))
+	}
+	// An entry the reporter kept because an input of that unit is still
+	// running must not stay failed. That input reports its own status again
+	// only when it is restarted, which a unit fixed by going back to the
+	// config that is already running never is.
+	for _, key := range recovered {
+		m.reportUnitStatus(key, status.Running, "")
+	}
+}
+
+// reportUnitStatus reports the status of one input unit, if the reporter has
+// an entry for it. It has none when no source wants that input running, which
+// here means the unit was fixed or removed and none of its inputs is running.
+func (m *UnitsManager) reportUnitStatus(key string, state status.Status, msg string) {
+	if reporter := m.runnerReporter.GetReporterForRunner(key); reporter != nil {
+		reporter.UpdateStatus(state, msg)
+	}
+}
+
+// statusKey returns the ID an input unit's status is reported under: the ID of
+// its config, or the unit ID for a unit without one.
+func statusKey(unitID string, cfg *proto.UnitExpectedConfig) string {
+	if id := cfg.GetId(); id != "" {
+		return id
+	}
+	return unitID
 }
 
 // renderedConfig returns the configs last applied, as the process manager does
