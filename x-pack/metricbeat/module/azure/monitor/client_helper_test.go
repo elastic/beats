@@ -120,7 +120,7 @@ func TestMapMetricWithConfiguredTimegrain(t *testing.T) {
 		m := &azure.MockService{}
 		m.On("GetMetricDefinitionsWithRetry", mock.Anything, mock.Anything).Return(armmonitor.MetricDefinitionCollection{}, fmt.Errorf("invalid resource ID"))
 		client.AzureMonitorService = m
-		metric, err := mapMetrics(client, []*armresources.GenericResourceExpanded{resource}, resourceConfig)
+		metric, err := mapMetrics(t.Context(), client, []*armresources.GenericResourceExpanded{resource}, resourceConfig)
 		assert.Error(t, err)
 		assert.Equal(t, metric, []azure.Metric(nil))
 		m.AssertExpectations(t)
@@ -131,7 +131,7 @@ func TestMapMetricWithConfiguredTimegrain(t *testing.T) {
 		client.AzureMonitorService = m
 		metricConfig.Name = []string{"*"}
 		resourceConfig.Metrics = []azure.MetricConfig{metricConfig}
-		metrics, err := mapMetrics(client, []*armresources.GenericResourceExpanded{resource}, resourceConfig)
+		metrics, err := mapMetrics(t.Context(), client, []*armresources.GenericResourceExpanded{resource}, resourceConfig)
 		assert.NoError(t, err)
 		assert.Equal(t, metrics[0].ResourceId, "123")
 		assert.Equal(t, metrics[0].Namespace, "namespace")
@@ -148,7 +148,7 @@ func TestMapMetricWithConfiguredTimegrain(t *testing.T) {
 		metricConfig.Name = []string{"TotalRequests", "Capacity"}
 		metricConfig.Aggregations = []string{"Average"}
 		resourceConfig.Metrics = []azure.MetricConfig{metricConfig}
-		metrics, err := mapMetrics(client, []*armresources.GenericResourceExpanded{resource}, resourceConfig)
+		metrics, err := mapMetrics(t.Context(), client, []*armresources.GenericResourceExpanded{resource}, resourceConfig)
 		assert.NoError(t, err)
 
 		assert.True(t, len(metrics) > 0)
@@ -182,7 +182,7 @@ func TestInvalidConfiguredTimegrain(t *testing.T) {
 	client.AzureMonitorService = m
 	metricConfig.Name = []string{"*"}
 	resourceConfig.Metrics = []azure.MetricConfig{metricConfig}
-	metrics, err := mapMetrics(client,
+	metrics, err := mapMetrics(t.Context(), client,
 		[]*armresources.GenericResourceExpanded{resource}, resourceConfig)
 
 	assert.NoError(t, err)
@@ -209,7 +209,7 @@ func TestMapMetricNoConfiguredTimegrain(t *testing.T) {
 		m := &azure.MockService{}
 		m.On("GetMetricDefinitionsWithRetry", mock.Anything, mock.Anything).Return(armmonitor.MetricDefinitionCollection{}, fmt.Errorf("invalid resource ID"))
 		client.AzureMonitorService = m
-		metric, err := mapMetrics(client, []*armresources.GenericResourceExpanded{resource}, resourceConfig)
+		metric, err := mapMetrics(t.Context(), client, []*armresources.GenericResourceExpanded{resource}, resourceConfig)
 		assert.Error(t, err)
 		assert.Equal(t, metric, []azure.Metric(nil))
 		m.AssertExpectations(t)
@@ -220,7 +220,7 @@ func TestMapMetricNoConfiguredTimegrain(t *testing.T) {
 		client.AzureMonitorService = m
 		metricConfig.Name = []string{"*"}
 		resourceConfig.Metrics = []azure.MetricConfig{metricConfig}
-		metrics, err := mapMetrics(client, []*armresources.GenericResourceExpanded{resource}, resourceConfig)
+		metrics, err := mapMetrics(t.Context(), client, []*armresources.GenericResourceExpanded{resource}, resourceConfig)
 		assert.NoError(t, err)
 
 		// we should have two groups, one per first timegrain value
@@ -256,7 +256,7 @@ func TestMapMetricNoConfiguredTimegrain(t *testing.T) {
 		metricConfig.Name = []string{"TotalRequests", "Capacity"}
 		metricConfig.Aggregations = []string{"Average"}
 		resourceConfig.Metrics = []azure.MetricConfig{metricConfig}
-		metrics, err := mapMetrics(client, []*armresources.GenericResourceExpanded{resource}, resourceConfig)
+		metrics, err := mapMetrics(t.Context(), client, []*armresources.GenericResourceExpanded{resource}, resourceConfig)
 		assert.NoError(t, err)
 
 		assert.True(t, len(metrics) > 0)
@@ -349,7 +349,7 @@ func TestMapMetricsSkipsUnsupportedPlatformMetricNamespace(t *testing.T) {
 		Return(metricDefinitions, nil).Once()
 	client.AzureMonitorService = service
 
-	metrics, err := mapMetrics(client, []*armresources.GenericResourceExpanded{unsupported, supported}, resourceConfig)
+	metrics, err := mapMetrics(t.Context(), client, []*armresources.GenericResourceExpanded{unsupported, supported}, resourceConfig)
 
 	assert.NoError(t, err, "HTTP 400 for an unsupported platform metric namespace should be skipped when ignore_unsupported is true")
 	assert.NotEmpty(t, metrics, "metrics for the supported resource should still be collected")
@@ -405,7 +405,7 @@ func TestMapMetricsUnsupportedNamespaceStaysFatalWithoutIgnoreUnsupported(t *tes
 		Return(armmonitor.MetricDefinitionCollection{}, unsupportedPlatformMetricNamespaceError(metricConfig.Namespace)).Once()
 	client.AzureMonitorService = service
 
-	metrics, err := mapMetrics(client, []*armresources.GenericResourceExpanded{resource}, azure.ResourceConfig{Metrics: []azure.MetricConfig{metricConfig}})
+	metrics, err := mapMetrics(t.Context(), client, []*armresources.GenericResourceExpanded{resource}, azure.ResourceConfig{Metrics: []azure.MetricConfig{metricConfig}})
 
 	assert.Error(t, err, "unsupported namespace HTTP 400 should still fail when ignore_unsupported is false")
 	assert.Empty(t, metrics, "no metrics should be returned when mapping fails")
@@ -426,7 +426,7 @@ func TestMapMetricsDoesNotSkipOtherDefinitionErrors(t *testing.T) {
 		Return(armmonitor.MetricDefinitionCollection{}, azureBadRequest("The resource id is invalid")).Once()
 	client.AzureMonitorService = service
 
-	metrics, err := mapMetrics(client, []*armresources.GenericResourceExpanded{resource}, azure.ResourceConfig{Metrics: []azure.MetricConfig{metricConfig}})
+	metrics, err := mapMetrics(t.Context(), client, []*armresources.GenericResourceExpanded{resource}, azure.ResourceConfig{Metrics: []azure.MetricConfig{metricConfig}})
 
 	assert.Error(t, err, "ignore_unsupported should not skip a 400 that is not an unsupported platform metric namespace")
 	assert.Empty(t, metrics, "no metrics should be returned when mapping fails")

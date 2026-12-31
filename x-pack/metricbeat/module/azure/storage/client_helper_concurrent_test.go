@@ -44,7 +44,7 @@ func TestConcurrentMapMetrics(t *testing.T) {
 		client.ResourceConfigurations.ErrorChan = make(chan error, 1)
 		var wg sync.WaitGroup
 		wg.Add(1)
-		concurrentMapMetrics(client, []*armresources.GenericResourceExpanded{resource}, resourceConfig, &wg)
+		concurrentMapMetrics(t.Context(), client, []*armresources.GenericResourceExpanded{resource}, resourceConfig, &wg)
 		go func() {
 			wg.Wait() // Wait for all the resource collection goroutines to finish
 			// Once all the goroutines are done, close the channels
@@ -94,7 +94,7 @@ func TestConcurrentMapMetrics(t *testing.T) {
 		client.ResourceConfigurations.ErrorChan = make(chan error, 1)
 		var wg sync.WaitGroup
 		wg.Add(1)
-		concurrentMapMetrics(client, []*armresources.GenericResourceExpanded{resource}, resourceConfig, &wg)
+		concurrentMapMetrics(t.Context(), client, []*armresources.GenericResourceExpanded{resource}, resourceConfig, &wg)
 		go func() {
 			wg.Wait() // Wait for all the resource collection goroutines to finish
 			// Once all the goroutines are done, close the channels

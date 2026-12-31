@@ -7,6 +7,7 @@
 package monitor
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -29,7 +30,7 @@ const missingMetricDefinitions = "no metric definitions were found for resource 
 const unsupportedPlatformMetricNamespaceMessage = "not a supported platform metric namespace"
 
 // mapMetrics should validate and map the metric related configuration to relevant azure monitor api parameters
-func mapMetrics(client *azure.Client, resources []*armresources.GenericResourceExpanded, resourceConfig azure.ResourceConfig) ([]azure.Metric, error) {
+func mapMetrics(ctx context.Context, client *azure.Client, resources []*armresources.GenericResourceExpanded, resourceConfig azure.ResourceConfig) ([]azure.Metric, error) {
 	var metrics []azure.Metric
 
 	for _, resource := range resources {
@@ -44,7 +45,7 @@ func mapMetrics(client *azure.Client, resources []*armresources.GenericResourceE
 
 			metricDefinitions, exists := namespaceMetrics[metricConfig.Namespace]
 			if !exists {
-				metricDefinitions, err = client.AzureMonitorService.GetMetricDefinitionsWithRetry(*resource.ID, metricConfig.Namespace)
+				metricDefinitions, err = client.AzureMonitorService.GetMetricDefinitionsWithRetry(ctx, *resource.ID, metricConfig.Namespace)
 				if err != nil {
 					if metricConfig.IgnoreUnsupported && isUnsupportedPlatformMetricNamespace(err) {
 						client.Log.Infof("skipping resource %s namespace %s: %s", *resource.ID, metricConfig.Namespace, unsupportedPlatformMetricNamespaceMessage)

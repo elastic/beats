@@ -7,6 +7,7 @@
 package azure
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -44,7 +45,7 @@ type Client struct {
 }
 
 // mapResourceMetrics function type will map the configuration options to client metrics (depending on the metricset)
-type mapResourceMetrics func(client *Client, resources []*armresources.GenericResourceExpanded, resourceConfig ResourceConfig) ([]Metric, error)
+type mapResourceMetrics func(ctx context.Context, client *Client, resources []*armresources.GenericResourceExpanded, resourceConfig ResourceConfig) ([]Metric, error)
 
 // NewClient instantiates the Azure monitoring client. Pass nil for metrics
 // to disable API instrumentation (e.g. in tests).
@@ -73,7 +74,7 @@ func NewClient(config Config, logger *logp.Logger, metrics *monitoring.Registry)
 
 // InitResources function will retrieve and validate the resources configured by the users and then map the information configured to client metrics.
 // the mapMetric function sent in this case will handle the mapping part as different metric and aggregation options work for different metricsets
-func (client *Client) InitResources(fn mapResourceMetrics) error {
+func (client *Client) InitResources(ctx context.Context, fn mapResourceMetrics) error {
 	if len(client.Config.Resources) == 0 {
 		return fmt.Errorf("no resource options defined")
 	}
@@ -83,12 +84,15 @@ func (client *Client) InitResources(fn mapResourceMetrics) error {
 		return nil
 	}
 
+	// Build the new resources and metric definitions aside and replace the
+	// cached ones together only when the refresh succeeds: a failed refresh
+	// must keep the metricset collecting from the previous discovery until
+	// the next refresh.
 	var metrics []Metric
-	//reset client resources
-	client.Resources = []Resource{}
+	var resources []Resource
 	for _, resource := range client.Config.Resources {
 		// retrieve azure resources information
-		resourceList, err := client.AzureMonitorService.GetResourceDefinitions(resource.Id, resource.Group, resource.Type, resource.Query)
+		resourceList, err := client.AzureMonitorService.GetResourceDefinitions(ctx, resource.Id, resource.Group, resource.Type, resource.Query)
 		if err != nil {
 			err = fmt.Errorf("failed to retrieve resources: %w", err)
 			return err
@@ -103,8 +107,8 @@ func (client *Client) InitResources(fn mapResourceMetrics) error {
 
 		// Map resources to the client
 		for _, resource := range resourceList {
-			if !containsResource(*resource.ID, client.Resources) {
-				client.Resources = append(client.Resources, Resource{
+			if !containsResource(*resource.ID, resources) {
+				resources = append(resources, Resource{
 					Id:           *resource.ID,
 					Name:         *resource.Name,
 					Location:     *resource.Location,
@@ -116,7 +120,7 @@ func (client *Client) InitResources(fn mapResourceMetrics) error {
 		}
 
 		// Collects and stores metrics definitions for the cloud resources.
-		resourceMetrics, err := fn(client, resourceList, resource)
+		resourceMetrics, err := fn(ctx, client, resourceList, resource)
 		if err != nil {
 			return err
 		}
@@ -136,14 +140,19 @@ func (client *Client) InitResources(fn mapResourceMetrics) error {
 		client.Log.Debugf("unique metric definition count: %v", metricCount)
 	}
 
+	client.Resources = resources
 	client.ResourceConfigurations.Metrics = metrics
 
 	return nil
 }
 
-// GetMetricValues returns the metric values for the given cloud resources.
-func (client *Client) GetMetricValues(referenceTime time.Time, metrics []Metric, reporter mb.ReporterV2) []Metric {
+// GetMetricValues returns the metric values for the given cloud resources and
+// the number of Azure API queries that succeeded. Metrics skipped because they
+// are not due for collection add no query. It returns an error when a query
+// fails; the metric values collected before the failure are still returned.
+func (client *Client) GetMetricValues(ctx context.Context, referenceTime time.Time, metrics []Metric, reporter mb.ReporterV2) ([]Metric, int, error) {
 	var result []Metric
+	var succeeded int
 
 	for _, metric := range metrics {
 		startTime, endTime := calculateTimespan(referenceTime, metric.TimeGrain, client.Config)
@@ -184,6 +193,7 @@ func (client *Client) GetMetricValues(referenceTime time.Time, metrics []Metric,
 
 		// Fetch the metric values from the Azure API.
 		resp, timeGrain, err := client.AzureMonitorService.GetMetricValues(
+			ctx,
 			metric.ResourceSubId,
 			metric.Namespace,
 			metric.TimeGrain,
@@ -197,9 +207,10 @@ func (client *Client) GetMetricValues(referenceTime time.Time, metrics []Metric,
 			client.Log.Error(err)
 			reporter.Error(err)
 
-			// Skip this metric and continue with the next one.
-			break
+			// Skip the remaining metrics of this resource.
+			return result, succeeded, err
 		}
+		succeeded++
 
 		// Update the metric registry with the latest timestamp and
 		// time grain for each metric.
@@ -237,7 +248,7 @@ func (client *Client) GetMetricValues(referenceTime time.Time, metrics []Metric,
 		}
 	}
 
-	return result
+	return result, succeeded, nil
 }
 
 // CreateMetric function will create a client metric based on the resource and metrics configured
@@ -286,7 +297,7 @@ func (client *Client) MapMetricByPrimaryAggregation(metrics []armmonitor.MetricD
 
 // GetVMForMetadata func will retrieve the VM details in order to fill in the cloud metadata
 // and also update the client resources
-func (client *BaseClient) GetVMForMetadata(resource *Resource, referencePoint KeyValuePoint) VmResource {
+func (client *BaseClient) GetVMForMetadata(ctx context.Context, resource *Resource, referencePoint KeyValuePoint) VmResource {
 	var (
 		vm           VmResource
 		resourceName = resource.Name
@@ -308,7 +319,7 @@ func (client *BaseClient) GetVMForMetadata(resource *Resource, referencePoint Ke
 	}
 
 	// an additional call is necessary in order to retrieve the vm specific details
-	expandedResource, err := client.AzureMonitorService.GetResourceDefinitionById(resourceId)
+	expandedResource, err := client.AzureMonitorService.GetResourceDefinitionById(ctx, resourceId)
 	if err != nil {
 		client.Log.Error(err, "could not retrieve the resource details by resource ID %s", resourceId)
 		return VmResource{}
@@ -374,7 +385,7 @@ func (client *BaseClient) AddVmToResource(resourceId string, vm VmResource) {
 }
 
 // mapToEvents maps the metric values to events and reports them to Elasticsearch.
-func (client *BaseClient) MapToEvents(metrics []Metric, reporter mb.ReporterV2) error {
+func (client *BaseClient) MapToEvents(ctx context.Context, metrics []Metric, reporter mb.ReporterV2) error {
 
 	// Map the metric values into a list of key/value points.
 	//
@@ -435,7 +446,7 @@ func (client *BaseClient) MapToEvents(metrics []Metric, reporter mb.ReporterV2) 
 		// Enrich the event with cloud metadata.
 		//
 		if client.Config.AddCloudMetadata {
-			vm := client.GetVMForMetadata(&resource, referencePoint)
+			vm := client.GetVMForMetadata(ctx, &resource, referencePoint)
 			addCloudVMMetadata(&event, vm, resource.Subscription)
 		}
 

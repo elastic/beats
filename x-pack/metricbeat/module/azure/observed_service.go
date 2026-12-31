@@ -7,6 +7,7 @@
 package azure
 
 import (
+	"context"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/monitor/query/azmetrics"
@@ -36,43 +37,44 @@ func newObservedAzureMonitorService(next Service, registry *monitoring.Registry,
 	return newObservedService(next, newAzureAPIMetrics(registry, logger))
 }
 
-func (s *observedService) GetResourceDefinitionById(id string) (resp armresources.GenericResource, err error) {
+func (s *observedService) GetResourceDefinitionById(ctx context.Context, id string) (resp armresources.GenericResource, err error) {
 	start := time.Now()
 	defer func() {
 		s.metrics.observe(operationGetResourceDefinitionByID, time.Since(start).Nanoseconds(), err)
 	}()
 
-	return s.next.GetResourceDefinitionById(id)
+	return s.next.GetResourceDefinitionById(ctx, id)
 }
 
-func (s *observedService) GetResourceDefinitions(id []string, group []string, rType string, query string) (resp []*armresources.GenericResourceExpanded, err error) {
+func (s *observedService) GetResourceDefinitions(ctx context.Context, id []string, group []string, rType string, query string) (resp []*armresources.GenericResourceExpanded, err error) {
 	start := time.Now()
 	defer func() {
 		s.metrics.observe(operationGetResourceDefinitions, time.Since(start).Nanoseconds(), err)
 	}()
 
-	return s.next.GetResourceDefinitions(id, group, rType, query)
+	return s.next.GetResourceDefinitions(ctx, id, group, rType, query)
 }
 
-func (s *observedService) GetMetricDefinitionsWithRetry(resourceId string, namespace string) (resp armmonitor.MetricDefinitionCollection, err error) {
+func (s *observedService) GetMetricDefinitionsWithRetry(ctx context.Context, resourceId string, namespace string) (resp armmonitor.MetricDefinitionCollection, err error) {
 	start := time.Now()
 	defer func() {
 		s.metrics.observe(operationGetMetricDefinitions, time.Since(start).Nanoseconds(), err)
 	}()
 
-	return s.next.GetMetricDefinitionsWithRetry(resourceId, namespace)
+	return s.next.GetMetricDefinitionsWithRetry(ctx, resourceId, namespace)
 }
 
-func (s *observedService) GetMetricNamespaces(resourceId string) (resp armmonitor.MetricNamespaceCollection, err error) {
+func (s *observedService) GetMetricNamespaces(ctx context.Context, resourceId string) (resp armmonitor.MetricNamespaceCollection, err error) {
 	start := time.Now()
 	defer func() {
 		s.metrics.observe(operationGetMetricNamespaces, time.Since(start).Nanoseconds(), err)
 	}()
 
-	return s.next.GetMetricNamespaces(resourceId)
+	return s.next.GetMetricNamespaces(ctx, resourceId)
 }
 
 func (s *observedService) GetMetricValues(
+	ctx context.Context,
 	resourceId string,
 	namespace string,
 	timegrain string,
@@ -86,10 +88,11 @@ func (s *observedService) GetMetricValues(
 		s.metrics.observe(operationGetMetricValues, time.Since(start).Nanoseconds(), err)
 	}()
 
-	return s.next.GetMetricValues(resourceId, namespace, timegrain, timespan, metricNames, aggregations, filter)
+	return s.next.GetMetricValues(ctx, resourceId, namespace, timegrain, timespan, metricNames, aggregations, filter)
 }
 
 func (s *observedService) QueryResources(
+	ctx context.Context,
 	resourceIDs []string,
 	subscriptionID string,
 	namespace string,
@@ -106,7 +109,7 @@ func (s *observedService) QueryResources(
 		s.metrics.observe(operationQueryResources, time.Since(start).Nanoseconds(), err)
 	}()
 
-	return s.next.QueryResources(resourceIDs, subscriptionID, namespace, timegrain, startTime, endTime, metricNames, aggregations, filter, location)
+	return s.next.QueryResources(ctx, resourceIDs, subscriptionID, namespace, timegrain, startTime, endTime, metricNames, aggregations, filter, location)
 }
 
 var _ Service = (*observedService)(nil)
