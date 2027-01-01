@@ -1,0 +1,4 @@
+kind: bug-fix
+summary: Preserve dotted header names in `playwright_options.extraHTTPHeaders` for browser and api monitors instead of expanding them into nested objects.
+component: heartbeat
+issue: https://github.com/elastic/beats/issues/55418
