@@ -145,6 +145,31 @@ func TestTransform_BrowserParamsDottedKeys(t *testing.T) {
 	}
 }
 
+// TestTransform_PlaywrightExtraHTTPHeadersDottedKeys verifies that dotted header
+// names in playwright_options.extraHTTPHeaders stay literal
+// (see https://github.com/elastic/beats/issues/55418).
+func TestTransform_PlaywrightExtraHTTPHeadersDottedKeys(t *testing.T) {
+	for _, kind := range []string{"browser", "api"} {
+		t.Run(kind, func(t *testing.T) {
+			got := runBrowserCfg(t, map[string]any{
+				"type": kind,
+				"playwright_options": map[string]any{
+					"ignoreHTTPSErrors": true,
+					"extraHTTPHeaders": map[string]any{
+						"X":      "plain",
+						"X.Test": "dummy",
+					},
+				},
+			})
+			opts, ok := got[0]["playwright_options"].(map[string]any)
+			require.True(t, ok, "expected playwright_options map in monitor config")
+			assert.Equal(t, true, opts["ignoreHTTPSErrors"], "expected sibling playwright option to be preserved")
+			assert.Equal(t, map[string]any{"X": "plain", "X.Test": "dummy"}, opts["extraHTTPHeaders"],
+				"expected dotted header names to stay literal")
+		})
+	}
+}
+
 // runBrowserCfg loads the browser test fixture, merges the given fields into its
 // first (browser) stream, runs it through Transform, and returns the
 // resulting monitor configs as maps.
